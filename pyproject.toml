@@ -1,0 +1,40 @@
+[project]
+name = "alphaarena"
+version = "0.1.0"
+description = "Train reinforcement-learning agents for turn-based games against any simulator that speaks the AlphaArena protocol."
+readme = "README.md"
+requires-python = "==3.12.*"
+dependencies = [
+    "numpy>=2.1",
+    "torch==2.10.0",
+    "triton-rocm==3.6.0; sys_platform == 'linux'",
+]
+
+[project.scripts]
+alphaarena = "alphaarena.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "aa-deckbuilder",
+]
+
+[build-system]
+requires = ["uv_build>=0.9,<0.20"]
+build-backend = "uv_build"
+
+[tool.uv.workspace]
+members = ["games/deckbuilder"]
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-rocm" }]
+triton-rocm = [{ index = "pytorch-rocm" }]
+aa-deckbuilder = { workspace = true }
+
+[[tool.uv.index]]
+name = "pytorch-rocm"
+url = "https://download.pytorch.org/whl/rocm7.1"
+explicit = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
