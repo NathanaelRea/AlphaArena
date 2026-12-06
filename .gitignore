@@ -5,3 +5,5 @@ target/
 runs/
 *.so
 .pytest_cache/
+gpucore.*
+core.*

@@ -88,8 +88,9 @@ class ModelConfig:
     cat_dim: int = 16                       # embedding size for categorical fields
     dropout: float = 0.0
     head_hidden: int = 256
-    attention: str = "auto"                 # auto | grouped | padded (plain-PyTorch fallback)
+    attention: str = "auto"                 # auto | grouped | padded (plain-PyTorch fallback) | nested
     compile: bool = False                   # torch.compile (falls back cleanly if unsupported)
+    bf16: bool = False                      # bf16 autocast on GPU (ignored on CPU)
     fields: dict[str, FieldOverride] = field(default_factory=dict)   # key "type.field" or "actions.field"
 
 

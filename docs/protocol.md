@@ -304,7 +304,8 @@ arrays passed in. The batched calls should release the GIL and may run games in 
 For simulators that are a plain shared library (`.so`), loaded with `ctypes`. Every function returns
 `0` on success unless stated; on a call error it returns nonzero and `aa_last_error(sim, -1, ...)` holds
 the message. Strings are UTF-8. Functions that return text or bytes into a caller buffer return the full
-length needed; if it exceeds `cap`, nothing is written and the caller retries with a larger buffer.
+length needed (negative on a call error); if it exceeds `cap`, nothing is written and the caller retries
+with a larger buffer.
 
 ```c
 typedef struct { int32_t *count; int32_t *ids; float *fields; } aa_entity_buffers;   /* one per entity type */
@@ -365,8 +366,8 @@ payload. Requests are answered in order. Payload layouts below keep arrays 4-byt
 | 13 | ENCODE_JSON | `u32 n`, `i32 env_ids[n]` | UTF-8 JSON list of frames |
 | 14 | CLOSE | — | — (then the simulator closes the connection) |
 
-The `u64` arrays in SNAPSHOT responses and RESTORE / RELEASE requests start 8 bytes after the opcode or
-status word, so they are 8-byte aligned relative to it. NEW must come before any call that uses envs.
+The `u64` arrays in SNAPSHOT responses and RESTORE / RELEASE requests start right after `u32 n`, 8 bytes
+from the start of the opcode or status word, so they are 8-byte aligned relative to it. NEW must come before any call that uses envs.
 Game-level errors follow section 5.2 (they show up in `result`, not as an error status).
 
 `python -m alphaarena serve` wraps any in-process simulator as a server, and `games/deckbuilder` has a

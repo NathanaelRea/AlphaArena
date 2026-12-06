@@ -1,0 +1,13 @@
+# The example game (games/deckbuilder): a small deckbuilder in Rust, loaded in-process through PyO3.
+# After changing its Rust code: uv sync --reinstall-package aa-deckbuilder
+# See docs/config.md for every key. Training, model and hint sections are filled in later (M3-M5).
+
+[simulator]
+kind = "pyo3"
+module = "aa_deckbuilder"
+# The same library through its C interface (protocol section 5.3):
+#   kind = "capi"
+#   library = "aa_deckbuilder._native"     # a path, or an extension module whose file is the library
+# Out of process (protocol section 6), through `alphaarena serve` or the game's native server:
+#   kind = "pipe"
+#   command = ["{python}", "-m", "alphaarena", "serve", "{config}", "--set", "simulator.kind=pyo3", "--stdio"]
