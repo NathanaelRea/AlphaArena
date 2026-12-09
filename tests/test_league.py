@@ -106,7 +106,7 @@ def test_league_on_toy_mp(mp_players, tmp_path):
     out = tmp_path / "league"
     res = league(cfg, [str(d / "untrained" / "checkpoints" / "v000000.pt"), str(d / "trained"), "reference", "random"],
                  games=60, per_run=1, out=out, log=QUIET)
-    labels = ["untrained/v0", "trained/v16", "reference", "random"]
+    labels = ["untrained/v0", "trained/v32", "reference", "random"]
     assert sorted(x["label"] for x in res["players"]) == sorted(labels)
     assert res["seats"] == 3 and res["tables"] == 4 and res["games_per_table"] == 60 and res["games"] == 240
     assert res["errors"] == 0 and res["anchor"] == "reference"
@@ -114,7 +114,7 @@ def test_league_on_toy_mp(mp_players, tmp_path):
     assert elo["reference"] == 0
     # in five runs the trained network was 50 to 180 Elo above the untrained one and random play, the reference
     # bot about 130 above random play
-    assert elo["trained/v16"] > elo["untrained/v0"] and elo["trained/v16"] > elo["random"] + 30, elo
+    assert elo["trained/v32"] > elo["untrained/v0"] and elo["trained/v32"] > elo["random"] + 30, elo
     assert elo["reference"] > elo["random"] + 50, elo
     assert [r["rank"] for r in res["ratings"]] == [1, 2, 3, 4]
     assert all(r["games"] == 180 for r in res["ratings"])           # 3 tables x 60 games each
@@ -129,8 +129,8 @@ def test_league_on_toy_mp(mp_players, tmp_path):
     rt = list(csv.DictReader(open(out / "ratings.csv")))
     assert [r["player"] for r in rt] == [r["player"] for r in res["ratings"]]
     pw = {(p["a"], p["b"]): p for p in json.loads((out / "league.json").read_text())["pairwise"]}
-    assert pw[("trained/v16", "random")]["games"] == 120 and pw[("random", "trained/v16")]["score"] == pytest.approx(
-        1 - pw[("trained/v16", "random")]["score"])
+    assert pw[("trained/v32", "random")]["games"] == 120 and pw[("random", "trained/v32")]["score"] == pytest.approx(
+        1 - pw[("trained/v32", "random")]["score"])
 
 
 def test_league_command_on_a_run_directory(mp_players, tmp_path, capsys):
@@ -139,7 +139,7 @@ def test_league_command_on_a_run_directory(mp_players, tmp_path, capsys):
                    "--bootstrap", "20", "--out", str(out)])
     assert rc == 0
     res = json.loads((out / "league.json").read_text())
-    assert [p["label"] for p in res["players"]] == ["trained/v8", "trained/v16", "reference"]
+    assert [p["label"] for p in res["players"]] == ["trained/v16", "trained/v32", "reference"]
     assert res["tables"] == 1 and res["games"] == 6
     assert "ratings (Elo, reference = 0" in capsys.readouterr().out
     assert cli.main(["league", TOY_MP, "--players", "reference", "random", "--settings", "players=[3, 4]",
