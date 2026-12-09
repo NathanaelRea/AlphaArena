@@ -1,7 +1,8 @@
-"""Random valid frames for any schema, written into `allocate_buffers` buffers (tests only).
+"""Random valid frames (protocol version 2) for any schema, written into `allocate_buffers` buffers (tests only).
 
-Every frame respects capacities, name lists, categorical ranges, refs and slot targets, so
-`frames.validate_row` passes. Options restrict ids (to leave some names unused) and set fields.
+Every frame respects capacities, name lists, categorical ranges, refs and slot targets, and names a seat
+to play (`to_play`, always 0 in single-player schemas), so `frames.validate_row` passes. Options restrict
+ids (to leave some names unused) and set fields.
 """
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def tiny_duel_schema() -> dict:
     """The worked example of docs/protocol.md section 3.3."""
     text = ROOT.joinpath("docs/protocol.md").read_text()
-    start = text.index('{"protocol_version": 1, "game": "tiny_duel"')
+    start = text.index('{"protocol_version": 2, "game": "tiny_duel"')
     end = text.index("```", start)
     return json.loads(text[start:end])
 
@@ -26,7 +27,7 @@ def tiny_duel_schema() -> dict:
 def rich_schema() -> dict:
     """Several entity types, name lists, cat/bool/ref/privileged/hint_group fields, multi-slot actions, action names."""
     return {
-        "protocol_version": 1, "game": "synthetic", "game_version": "1",
+        "protocol_version": 2, "game": "synthetic", "game_version": "1",
         "capabilities": ["deterministic_seed"],
         "name_lists": {"card": ["strike", "defend", "bash", "anger", "cleave", "zap"],
                        "monster": ["slime", "cultist", "louse"],
@@ -75,6 +76,38 @@ def rich_schema() -> dict:
         "settings": []}
 
 
+def mp_schema() -> dict:
+    """A multiplayer trading game (2 to 4 seats) in the style of docs/protocol.md section 3.4: one `seat` entity
+    per seat numbered relative to the actor, hidden hands as privileged fields, the actor's own cards as
+    entities, and an offer that another seat answers."""
+    return {
+        "protocol_version": 2, "game": "synthetic_mp", "game_version": "1",
+        "capabilities": ["deterministic_seed"],
+        "players": {"min": 2, "max": 4},
+        "settings": [{"name": "players", "kind": "int", "min": 2, "max": 4, "default": 3}],
+        "name_lists": {"resource": ["grain", "ore", "wool"]},
+        "entity_types": [
+            {"name": "seat", "capacity": 4, "fields": [
+                {"name": "rel", "kind": "cat", "size": 4},
+                {"name": "points", "kind": "float", "norm": "none"},
+                {"name": "cards_in_hand", "kind": "float", "norm": "none"},
+                {"name": "grain", "kind": "float", "privileged": True}]},
+            {"name": "card", "capacity": 10, "names": "resource", "fields": [
+                {"name": "tradeable", "kind": "bool"}]},
+            {"name": "offer", "capacity": 1, "fields": [
+                {"name": "give", "kind": "cat", "names": "resource"},
+                {"name": "from", "kind": "ref", "target": "seat"}]}],
+        "action_fields": [{"name": "points_gained", "kind": "float", "hint_group": "previews"}],
+        "action_types": [
+            {"name": "end_turn", "slots": []},
+            {"name": "offer", "names": "resource", "slots": [{"name": "give", "target": "card"},
+                                                             {"name": "to", "target": "seat"}]},
+            {"name": "accept", "slots": [{"name": "offer", "target": "offer"}]},
+            {"name": "refuse", "slots": []}],
+        "max_actions": 12,
+        "outcome": {"scalars": [{"name": "points"}]}}
+
+
 def _field_values(rng: np.random.Generator, f: Field, n: int, counts: dict[str, int]) -> np.ndarray:
     if f.kind == "float":
         return (rng.normal(size=n) * 5.0 + rng.integers(-2, 3, size=n)).astype(np.float32)
@@ -100,6 +133,7 @@ def fill_random(schema: Schema, bufs: dict[str, np.ndarray], rows, rng: np.rando
     max_count = max_count or {}
     S = schema.max_slots
     for r in rows:
+        bufs["to_play"][r] = int(rng.integers(0, schema.max_players))
         counts = {}
         for t in schema.entity_types:
             hi = min(t.capacity, max_count.get(t.name, t.capacity))
@@ -172,6 +206,7 @@ def convert_buffers(old: Schema, ob: dict[str, np.ndarray], new: Schema, rows, r
         return lut[vals.astype(np.int64)]
 
     for i, r in enumerate(rows):
+        nb["to_play"][i] = ob["to_play"][r]
         counts = {t.name: int(ob[f"{t.name}.count"][r]) if t.name in otypes else 0 for t in new.entity_types}
         for t in new.entity_types:
             c = counts[t.name]

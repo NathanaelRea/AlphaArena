@@ -1,9 +1,9 @@
-"""A tiny pure-Python simulator for tests and quick experiments: `toy_duel`, a short card duel.
+"""A tiny pure-Python simulator for tests and quick experiments: `toy_duel`, a short single-player card duel.
 
-It implements the protocol's Python interface (docs/protocol.md section 5.1): a module-level `schema()`
-and a `Simulator` class, so `[simulator] kind = "pyo3", module = "alphaarena.sim.toy"` loads it like a
-compiled module. It declares all five capabilities and uses a ref field, a privileged field, hint-group
-fields and a setting.
+It implements the protocol's Python interface (docs/protocol.md section 5.1, through pysim.py): a
+module-level `schema()` and a `Simulator` class, so `[simulator] kind = "pyo3", module = "alphaarena.sim.toy"`
+loads it like a compiled module. It declares all five capabilities and uses a ref field, a privileged
+field, hint-group fields and a setting. The multiplayer counterpart is `toy_mp`.
 
 The game: the player (30 HP, 3 energy a turn) fights two monsters. Each turn the player draws 4 cards
 (strike: 1 energy, 4 damage; guard: 1 energy, 5 block; heavy: 2 energy, 9 damage) and plays them until
@@ -20,14 +20,10 @@ from __future__ import annotations
 
 import json
 
-import numpy as np
+from ..schema import PROTOCOL_VERSION
+from .pysim import ALL_CAPABILITIES, COMMON_FAULTS, PySimulator, rand
 
-from ..frames import encode_frames as _encode_frames
-from ..frames import frame_to_json
-from ..schema import Schema, allocate_buffers
-
-ALL_CAPABILITIES = ("deterministic_seed", "snapshot_restore", "reference_bot", "json_frames", "describe")
-FAULTS = ("nondeterministic", "invalid_frame", "json_mismatch", "snapshot")
+FAULTS = COMMON_FAULTS + ("invalid_frame",)
 
 CARDS = ("strike", "guard", "heavy")
 STRIKE, GUARD, HEAVY = 0, 1, 2
@@ -40,13 +36,12 @@ ATTACK = ((3, 6), (2, 9), (0, 14))  # intent damage range per monster (inclusive
 PLAYER_HP, ENERGY, HAND, MAX_TURNS = 30, 3, 4, 10
 END_TURN, PLAY = 0, 1
 MAX_ACTIONS = 1 + HAND * 2
-_MASK = (1 << 64) - 1
 
 
 def schema_dict(capabilities=ALL_CAPABILITIES) -> dict:
     scale = lambda s: {"kind": "scale", "scale": s}  # noqa: E731
     return {
-        "protocol_version": 1, "game": "toy_duel", "game_version": "1",
+        "protocol_version": PROTOCOL_VERSION, "game": "toy_duel", "game_version": "1",
         "capabilities": list(capabilities),
         "name_lists": {"card": list(CARDS), "monster": list(MONSTERS)},
         "settings": [{"name": "difficulty", "kind": "int", "min": 0, "max": 2, "default": 0}],
@@ -88,24 +83,19 @@ def schema() -> str:
 
 class _Game:
     """One game. Monsters are [kind, hp, intent, next_intent, protects (monster index or -1)]."""
-    __slots__ = ("rng", "difficulty", "hp", "block", "energy", "turn", "enemies", "hand", "done", "result", "acts")
+    __slots__ = ("rng", "difficulty", "hp", "block", "energy", "turn", "enemies", "hand", "done", "status", "won",
+                 "acts")
 
     def copy(self) -> "_Game":
         g = _Game.__new__(_Game)
         g.rng, g.difficulty, g.hp, g.block, g.energy, g.turn = self.rng, self.difficulty, self.hp, self.block, self.energy, self.turn
         g.enemies = [e[:] for e in self.enemies]
         g.hand = self.hand[:]
-        g.done, g.result, g.acts = self.done, self.result, self.acts   # acts is never mutated in place
+        g.done, g.status, g.won, g.acts = self.done, self.status, self.won, self.acts   # acts is never mutated in place
         return g
 
 
-def _rand(g: _Game, n: int) -> int:
-    """splitmix64; the whole RNG state is one int, so snapshots copy it for free."""
-    s = (g.rng + 0x9E3779B97F4A7C15) & _MASK
-    g.rng = s
-    z = ((s ^ (s >> 30)) * 0xBF58476D1CE4E5B9) & _MASK
-    z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & _MASK
-    return (z ^ (z >> 31)) % n
+_rand = rand
 
 
 def _roll_intent(g: _Game, kind: int) -> int:
@@ -115,8 +105,8 @@ def _roll_intent(g: _Game, kind: int) -> int:
 
 def _new_game(seed: int, difficulty: int) -> _Game:
     g = _Game()
-    g.rng, g.difficulty = seed & _MASK, difficulty
-    g.hp, g.block, g.energy, g.turn, g.done, g.result = PLAYER_HP, 0, ENERGY, 1, False, 0
+    g.rng, g.difficulty = seed, difficulty
+    g.hp, g.block, g.energy, g.turn, g.done, g.status, g.won = PLAYER_HP, 0, ENERGY, 1, False, 0, False
     g.enemies = []
     for _ in range(2):
         k = _rand(g, len(MONSTERS))
@@ -171,7 +161,7 @@ def _end_turn(g: _Game) -> None:
     g.hp -= dmg - min(g.block, dmg)
     g.turn += 1
     if g.hp <= 0 or g.turn > MAX_TURNS:
-        g.done, g.result, g.acts = True, 0, []
+        g.done, g.acts = True, []
         return
     for i in alive:
         e = g.enemies[i]
@@ -191,7 +181,7 @@ def _apply(g: _Game, a: int) -> None:
     else:
         g.enemies[target][1] -= int(dmg)
         if not _alive(g):
-            g.done, g.result, g.acts = True, 1, []
+            g.done, g.won, g.acts = True, True, []
             return
     _refresh(g)
 
@@ -222,113 +212,40 @@ def _reference(g: _Game) -> int:
 
 # ---- protocol interface -------------------------------------------------------------------------
 
-class Simulator:
-    """The section 5.1 interface. Game-level errors end the game with result -1 (P7); misuse raises."""
+class Simulator(PySimulator):
+    """toy_duel behind the section 5.1 interface (pysim.PySimulator does the plumbing)."""
 
-    def __init__(self, n_envs: int, options: str = "{}"):
-        opts = json.loads(options or "{}")
-        unknown = set(opts) - {"capabilities", "fault"}
-        if unknown:
-            raise ValueError(f"toy: unknown options {sorted(unknown)}")
-        caps = tuple(opts.get("capabilities", ALL_CAPABILITIES))
-        if any(c not in ALL_CAPABILITIES for c in caps):
-            raise ValueError(f"toy: unknown capabilities in {caps}")
-        self.fault = opts.get("fault")
-        if self.fault is not None and self.fault not in FAULTS:
-            raise ValueError(f"toy: unknown fault {self.fault!r}; known: {FAULTS}")
-        self.n_envs = int(n_envs)
-        self._schema_json = json.dumps(schema_dict(caps))
-        self._schema = Schema.from_json(self._schema_json)
-        self.games: list[_Game | None] = [None] * self.n_envs
-        self.errors: list[str | None] = [None] * self.n_envs
-        self._snaps: dict[int, _Game] = {}
-        self._next_handle = 1
-        self._resets = 0
-        self._scratch = allocate_buffers(self._schema, self.n_envs)
+    NAME = "toy"
+    FAULTS = ("invalid_frame",)
+    schema_dict = staticmethod(schema_dict)
 
-    # -- helpers
-    def _ids(self, env_ids) -> list[int]:
-        if not isinstance(env_ids, np.ndarray) or env_ids.dtype != np.int32 or env_ids.ndim != 1:
-            raise TypeError("env_ids must be a 1-D int32 numpy array")
-        ids = env_ids.tolist()
-        for e in ids:
-            if not 0 <= e < self.n_envs:
-                raise ValueError(f"env id {e} out of range [0, {self.n_envs})")
-        return ids
-
-    @staticmethod
-    def _arr(a, dtype, n: int, name: str) -> np.ndarray:
-        if not isinstance(a, np.ndarray) or a.dtype != dtype or a.shape[0] != n or not a.flags.c_contiguous:
-            raise TypeError(f"{name} must be a C-contiguous {np.dtype(dtype).name} array with {n} rows")
-        return a
-
-    def _fail(self, e: int, msg: str) -> None:
-        self.errors[e] = msg
-        g = self.games[e]
-        if g is not None:
-            g.done, g.result, g.acts = True, -1, []
-
-    # -- calls
-    def schema(self) -> str:
-        return self._schema_json
-
-    def reset_many(self, env_ids, seeds, settings: str = "{}") -> None:
-        ids = self._ids(env_ids)
-        seeds = self._arr(seeds, np.uint64, len(ids), "seeds").tolist()
-        s = json.loads(settings or "{}")
+    def check_settings(self, s: dict) -> dict:
         unknown = set(s) - {"difficulty"}
         if unknown:
             raise ValueError(f"toy: unknown settings {sorted(unknown)}")
         d = s.get("difficulty", 0)
         if not isinstance(d, int) or isinstance(d, bool) or not 0 <= d <= 2:
             raise ValueError(f"toy: difficulty must be an int in [0, 2], got {d!r}")
-        for e, seed in zip(ids, seeds):
-            if self.fault == "nondeterministic":
-                self._resets += 1
-                seed ^= self._resets
-            self.games[e] = _new_game(seed, d)
-            self.errors[e] = None
+        return {"difficulty": d}
 
-    def step_many(self, env_ids, actions, done, result, scalars) -> None:
-        ids = self._ids(env_ids)
-        n = len(ids)
-        acts = self._arr(actions, np.int32, n, "actions").tolist()
-        self._arr(done, np.uint8, n, "done")
-        self._arr(result, np.int8, n, "result")
-        self._arr(scalars, np.float32, n, "scalars")
-        for r, (e, a) in enumerate(zip(ids, acts)):
-            g = self.games[e]
-            if g is None:
-                self.errors[e] = "step before reset"
-                done[r], result[r], scalars[r] = 1, -1, 0.0
-                continue
-            if g.done:
-                self._fail(e, "step on a finished game")
-            elif not 0 <= a < len(g.acts):
-                self._fail(e, f"invalid action {a} ({len(g.acts)} legal)")
-            else:
-                try:
-                    _apply(g, a)
-                except Exception as ex:  # a rules bug ends this game only (P7)
-                    self._fail(e, f"{type(ex).__name__}: {ex}")
-            done[r], result[r] = g.done, g.result
-            if g.done and g.result >= 0:
-                scalars[r, 0], scalars[r, 1] = min(g.turn, MAX_TURNS), max(g.hp, 0)
-            else:
-                scalars[r] = 0.0
+    def new_game(self, seed: int, settings: dict) -> _Game:
+        return _new_game(seed, settings["difficulty"])
 
-    def encode_into(self, env_ids, buffers) -> None:
-        ids = self._ids(env_ids)
-        b = buffers
+    def apply(self, g: _Game, a: int) -> None:
+        _apply(g, a)
+
+    def outcome(self, g: _Game, scores, scalars) -> None:
+        scores[0] = 1.0 if g.won else 0.0
+        scalars[0, 0], scalars[0, 1] = min(g.turn, MAX_TURNS), max(g.hp, 0)
+
+    def encode_rows(self, rows: list, b: dict) -> None:
+        tp = b["to_play"]
         pc, pi, pf = b["player.count"], b["player.ids"], b["player.fields"]
         cc, ci, cf = b["card.count"], b["card.ids"], b["card.fields"]
         ec, ei, ef = b["enemy.count"], b["enemy.ids"], b["enemy.fields"]
         ac, at, aid, asl, af = b["actions.count"], b["actions.type"], b["actions.id"], b["actions.slots"], b["actions.fields"]
-        for r, e in enumerate(ids):
-            g = self.games[e]
-            if g is None or g.done:
-                pc[r] = cc[r] = ec[r] = ac[r] = 0
-                continue
+        for r, g in rows:
+            tp[r] = 0
             pc[r] = 1
             pi[r, 0] = 0
             pf[r, 0] = (g.hp, g.block, g.energy, g.turn, g.difficulty, _incoming(g))
@@ -351,71 +268,12 @@ class Simulator:
             asl[r, :na] = [(a[1], a[2]) for a in g.acts]
             af[r, :na, 0] = [a[3] for a in g.acts]
 
-    def encode_frames(self, env_ids) -> bytes:
-        n = len(self._ids(env_ids))
-        self.encode_into(env_ids, self._scratch)
-        return _encode_frames(self._schema, self._scratch, range(n))
+    def reference(self, g: _Game) -> int:
+        return _reference(g)
 
-    def encode_json(self, env_ids) -> str:
-        n = len(self._ids(env_ids))
-        self.encode_into(env_ids, self._scratch)
-        frames = [frame_to_json(self._schema, self._scratch, r) for r in range(n)]
-        if self.fault == "json_mismatch":
-            for f in frames:
-                for row in f["entities"]["player"]["fields"]:
-                    row[0] += 1.0
-        return json.dumps(frames)
-
-    def last_error(self, env_id: int) -> str | None:
-        if not 0 <= env_id < self.n_envs:
-            raise ValueError(f"env id {env_id} out of range")
-        return self.errors[env_id]
-
-    def snapshot_many(self, env_ids, handles) -> None:
-        ids = self._ids(env_ids)
-        self._arr(handles, np.uint64, len(ids), "handles")
-        for r, e in enumerate(ids):
-            g = self.games[e]
-            if g is None:
-                raise ValueError(f"snapshot of env {e} before reset")
-            self._snaps[self._next_handle] = g.copy()
-            handles[r] = self._next_handle
-            self._next_handle += 1
-
-    def restore_many(self, env_ids, handles) -> None:
-        ids = self._ids(env_ids)
-        hs = self._arr(handles, np.uint64, len(ids), "handles").tolist()
-        for e, h in zip(ids, hs):
-            if h not in self._snaps:
-                raise ValueError(f"unknown snapshot handle {h}")
-            g = self._snaps[h].copy()
-            if self.fault == "snapshot" and self.games[e] is not None:
-                g.rng = self.games[e].rng
-            self.games[e] = g
-            self.errors[e] = None
-
-    def release_many(self, handles) -> None:
-        if not isinstance(handles, np.ndarray) or handles.dtype != np.uint64:
-            raise TypeError("handles must be a uint64 numpy array")
-        for h in handles.tolist():
-            if self._snaps.pop(h, None) is None:
-                raise ValueError(f"unknown snapshot handle {h}")
-
-    def reference_actions(self, env_ids, out) -> None:
-        ids = self._ids(env_ids)
-        self._arr(out, np.int32, len(ids), "out")
-        for r, e in enumerate(ids):
-            g = self.games[e]
-            out[r] = _reference(g) if g is not None and not g.done else 0
-
-    def describe(self, env_id: int) -> str:
-        if not 0 <= env_id < self.n_envs:
-            raise ValueError(f"env id {env_id} out of range")
-        g = self.games[env_id]
-        if g is None:
-            return "(not started)"
+    def describe_game(self, g: _Game) -> str:
         if g.done:
-            return {1: "won", 0: "lost", -1: f"error: {self.errors[env_id]}"}[g.result] + f" on turn {min(g.turn, MAX_TURNS)}, hp {max(g.hp, 0)}"
+            return ("won" if g.won else "lost") + f" on turn {min(g.turn, MAX_TURNS)}, hp {max(g.hp, 0)}"
         alive = _alive(g)
         lines = [f"turn {g.turn}/{MAX_TURNS}  hp {g.hp}  block {g.block}  energy {g.energy}  difficulty {g.difficulty}"
                  f"  incoming {_incoming(g)}"]

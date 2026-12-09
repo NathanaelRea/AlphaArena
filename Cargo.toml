@@ -1,0 +1,9 @@
+# Rust workspace: the shared simulator crate (crates/aa-sim) and the example games built on it.
+# Each game is also a uv workspace member (its own pyproject.toml, built with maturin).
+[workspace]
+resolver = "3"
+members = ["crates/*", "games/*"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

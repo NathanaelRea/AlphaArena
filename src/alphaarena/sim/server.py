@@ -34,7 +34,7 @@ class Session:
     def __init__(self, cfg: Config, schema_json: str):
         self.cfg, self.schema_json = cfg, schema_json
         self.backend: Backend | None = None
-        self.K = 0
+        self.P, self.K = 1, 0
 
     def _sim(self) -> Backend:
         if self.backend is None:
@@ -55,10 +55,12 @@ class Session:
         if len(p) < off + 4 * n:
             raise SimulatorError("STEP request shorter than its env count says")
         acts = np.frombuffer(p, "<i4", n, off).copy()
-        done, result = np.zeros(n, np.uint8), np.zeros(n, np.int8)
-        scalars = np.zeros((n, self.K), np.float32)
-        sim.step_many(ids, acts, done, result, scalars)
-        parts = [done.astype("<i4"), result.astype("<i4"), scalars]
+        done, status = np.zeros(n, np.uint8), np.zeros(n, np.int8)
+        scores = np.zeros((n, self.P), np.float32)
+        scalars = np.zeros((n, self.P, self.K), np.float32)
+        sim.step_many(ids, acts, done, status, scores, scalars)
+        parts = [done.astype("<i4"), status.astype("<i4"), scores.astype("<f4", copy=False),
+                 scalars.astype("<f4", copy=False)]
         if encode:
             parts.append(sim.encode_frames(ids))
         return parts
@@ -77,7 +79,7 @@ class Session:
                 self.backend.close()
                 self.backend = None
             self.backend = open_backend(replace(self.cfg.simulator, options=opts, frames="binary"), int(n), self.cfg.path)
-            self.K = len(self.backend.schema.outcome_scalars)
+            self.P, self.K = self.backend.schema.max_players, len(self.backend.schema.outcome_scalars)
             return []
         if op == OP_RESET:
             sim = self._sim()

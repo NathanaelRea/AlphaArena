@@ -1,4 +1,5 @@
-"""The example game (games/deckbuilder) against the protocol: PyO3 module, C interface and native server.
+"""The example game (games/deckbuilder, on crates/aa-sim) against protocol version 2: PyO3 module, C
+interface and native server.
 
 After changing the Rust code: `uv sync --reinstall-package aa-deckbuilder`.
 """
@@ -26,6 +27,7 @@ from alphaarena.schema import Schema, allocate_buffers  # noqa: E402
 GAME_DIR = Path(__file__).resolve().parents[1] / "games" / "deckbuilder"
 SCHEMA = Schema.from_json(aa.schema())
 K = len(SCHEMA.outcome_scalars)
+P = SCHEMA.max_players
 
 
 def i32(x) -> np.ndarray:
@@ -37,15 +39,17 @@ def u64(x) -> np.ndarray:
 
 
 def step(sim, ids, actions):
+    """step_many with fresh outputs: (done uint8[n], status int8[n], scores float32[n, P], scalars float32[n, P, K])."""
     n = len(ids)
-    d, r, s = np.zeros(n, np.uint8), np.zeros(n, np.int8), np.zeros((n, K), np.float32)
-    sim.step_many(i32(ids), i32(actions), d, r, s)
-    return d, r, s
+    d, st = np.zeros(n, np.uint8), np.zeros(n, np.int8)
+    sc, sl = np.zeros((n, P), np.float32), np.zeros((n, P, K), np.float32)
+    sim.step_many(i32(ids), i32(actions), d, st, sc, sl)
+    return d, st, sc, sl
 
 
 def rows_equal(a: dict, b: dict, n: int) -> list[str]:
     """Keys whose first `n` rows differ within the counts."""
-    bad = []
+    bad = [] if np.array_equal(a["to_play"][:n], b["to_play"][:n]) else ["to_play"]
     for t in SCHEMA.entity_types:
         c = a[f"{t.name}.count"][:n]
         if not np.array_equal(c, b[f"{t.name}.count"][:n]):
@@ -69,7 +73,8 @@ def rows_equal(a: dict, b: dict, n: int) -> list[str]:
 
 def test_schema_validates_and_uses_the_protocol_features():
     s = SCHEMA
-    assert s.protocol_version == aa.PROTOCOL_VERSION == 1
+    assert s.protocol_version == aa.PROTOCOL_VERSION == 2
+    assert (s.min_players, s.max_players, s.multiplayer) == (1, 1, False)
     assert s.capabilities == {"deterministic_seed", "snapshot_restore", "reference_bot", "json_frames", "describe"}
     assert [t.name for t in s.entity_types] == ["player", "card", "enemy", "power"]
     assert s.entity("player").capacity == 1
@@ -116,8 +121,9 @@ def check_frames_to_the_end(sim, ids: np.ndarray, rng, p_reference: float = 0.0)
         if p_reference:
             sim.reference_actions(live, ref[:m])
             actions = np.where(rng.random(m) < p_reference, ref[:m], actions).astype(np.int32)
-        d, r, _ = step(sim, live, actions)
-        assert (r >= 0).all(), [sim.last_error(int(e)) for e in live[r < 0]]
+        d, st, sc, sl = step(sim, live, actions)
+        assert (st == 0).all(), [sim.last_error(int(e)) for e in live[st < 0]]
+        assert set(np.unique(sc[d == 1])) <= {0.0, 1.0} and not sc[d == 0].any() and not sl[d == 0].any()
         live = live[d == 0]
     assert frames > 10 * n
     # Finished games have empty frames.
@@ -125,19 +131,21 @@ def check_frames_to_the_end(sim, ids: np.ndarray, rng, p_reference: float = 0.0)
     for row in range(n):
         assert validate_row(SCHEMA, A, row, done=True) == []
     assert all(A[f"{t.name}.count"][:n].sum() == 0 for t in SCHEMA.entity_types)
+    assert not A["to_play"][:n].any() and not A["actions.count"][:n].any()
     return dict(zip((a.name for a in SCHEMA.action_types), seen.tolist()))
 
 
 def test_json_binary_and_buffers_match_on_1000_seeds():
     """M2 done criterion: 1,000 seeds played to the end with seeded random legal actions."""
     n = 1000
-    sim = aa.Simulator(n)
+    sim = aa.Simulator(n, '{"validate": true}')  # the simulator also checks every frame itself
     ids = i32(np.arange(n))
     for asc in range(6):  # every setting, 1000 seeds in total
         sel = ids[ids % 6 == asc]
         sim.reset_many(sel, u64(sel + 10_000), json.dumps({"ascension": asc}))
     check_frames_to_the_end(sim, ids, np.random.default_rng(1234))
-    assert json.loads(sim.encode_json(ids[:1])) == [{"entities": {t.name: {"ids": [], "fields": []} for t in SCHEMA.entity_types},
+    assert json.loads(sim.encode_json(ids[:1])) == [{"to_play": 0,
+                                                     "entities": {t.name: {"ids": [], "fields": []} for t in SCHEMA.entity_types},
                                                      "actions": []}]
 
 
@@ -168,9 +176,9 @@ def play_recording(sim, ids, seeds, settings: str, rng_seed: int, max_steps: int
         sim.encode_into(live, bufs)
         a = (rng.random(len(live)) * bufs["actions.count"][: len(live)]).astype(np.int32)
         acts.append(a)
-        d, r, s = step(sim, live, a)
+        d, st, sc, sl = step(sim, live, a)
         for k in np.flatnonzero(d):
-            outcome[int(live[k])] = (int(r[k]), s[k].tolist())
+            outcome[int(live[k])] = (int(st[k]), sc[k].tolist(), sl[k].tolist())
         live = live[d == 0]
     return frames, acts, outcome
 
@@ -225,16 +233,17 @@ def test_game_errors_end_only_that_game():
     bufs = allocate_buffers(SCHEMA, 3)
     sim.encode_into(ids, bufs)
     bad = int(bufs["actions.count"][0])  # one past the last legal index
-    d, r, s = step(sim, [0, 1, 2], [bad, 0, -1])
+    d, r, sc, sl = step(sim, [0, 1, 2], [bad, 0, -1])
     assert (d[0], r[0]) == (1, -1) and (d[2], r[2]) == (1, -1)
     assert (d[1], r[1]) == (0, 0)
+    assert not sc.any() and not sl.any()  # failed games report no outcome
     assert "invalid action index" in sim.last_error(0) and "invalid action index -1" in sim.last_error(2)
     assert sim.last_error(1) is None
     sim.encode_into(ids, bufs)
     assert bufs["actions.count"][0] == 0 and bufs["card.count"][0] == 0 and bufs["actions.count"][1] > 0
-    d, r, _ = step(sim, [0], [0])  # stepping a finished game
+    d, r, _, _ = step(sim, [0], [0])  # stepping a finished game
     assert (d[0], r[0]) == (1, -1)
-    d, r, _ = step(sim, [3], [0])  # never reset
+    d, r, _, _ = step(sim, [3], [0])  # never reset
     assert (d[0], r[0]) == (1, -1) and "never reset" in sim.last_error(3)
     sim.reset_many(i32([0]), u64([1]))
     assert sim.last_error(0) is None
@@ -252,6 +261,12 @@ def test_call_errors_raise():
         sim.reset_many(np.array([0], np.int64), u64([1]))
     with pytest.raises(ValueError, match="twice"):
         step(sim, [0, 0], [0, 0])
+    with pytest.raises(ValueError, match="scores"):  # scores must be [n, P]
+        sim.step_many(i32([0]), i32([0]), np.zeros(1, np.uint8), np.zeros(1, np.int8), np.zeros(1, np.float32),
+                      np.zeros((1, P, K), np.float32))
+    with pytest.raises(ValueError, match="scalars"):  # scalars must be [n, P, K]
+        sim.step_many(i32([0]), i32([0]), np.zeros(1, np.uint8), np.zeros(1, np.int8), np.zeros((1, P), np.float32),
+                      np.zeros((1, K), np.float32))
     with pytest.raises(ValueError):
         aa.Simulator(2, '{"nope": 1}')
     b = allocate_buffers(SCHEMA, 1)
@@ -274,8 +289,13 @@ def test_reference_bot_and_describe():
         sim.encode_into(live, bufs)
         sim.reference_actions(live, out[:m])
         assert ((out[:m] >= 0) & (out[:m] < bufs["actions.count"][:m])).all()
-        d, r, _ = step(sim, live, out[:m])
-        wins += int((r == 1).sum())
+        d, st, sc, sl = step(sim, live, out[:m])
+        assert (st == 0).all()
+        wins += int(sc[:, 0].sum())
+        floor, hp_left = (SCHEMA.outcome_scalars.index(k) for k in ("floor", "hp_left"))
+        won, lost = (d == 1) & (sc[:, 0] == 1), (d == 1) & (sc[:, 0] == 0)
+        assert (sl[won, 0, floor] == 9).all() and (sl[won, 0, hp_left] > 0).all()
+        assert (sl[lost, 0, floor] < 9).all() and (sl[lost, 0, hp_left] == 0).all()
         live = live[d == 0]
     sim.reference_actions(ids[:2], out[:2])
     assert out[:2].tolist() == [-1, -1]  # finished games
@@ -291,7 +311,7 @@ class EntityBuffers(ctypes.Structure):
 
 
 class Buffers(ctypes.Structure):
-    _fields_ = [("entities", ctypes.POINTER(EntityBuffers)),
+    _fields_ = [("to_play", ctypes.POINTER(ctypes.c_int32)), ("entities", ctypes.POINTER(EntityBuffers)),
                 ("action_count", ctypes.POINTER(ctypes.c_int32)), ("action_type", ctypes.POINTER(ctypes.c_int32)),
                 ("action_id", ctypes.POINTER(ctypes.c_int32)), ("action_slots", ctypes.POINTER(ctypes.c_int32)),
                 ("action_fields", ctypes.POINTER(ctypes.c_float))]
@@ -299,24 +319,24 @@ class Buffers(ctypes.Structure):
 
 def load_capi():
     lib = ctypes.CDLL(aa._native.__file__)
-    P, I32, I64, U64 = ctypes.c_void_p, ctypes.c_int32, ctypes.c_int64, ctypes.POINTER(ctypes.c_uint64)
+    V, I32, I64, U64 = ctypes.c_void_p, ctypes.c_int32, ctypes.c_int64, ctypes.POINTER(ctypes.c_uint64)
     pi = ctypes.POINTER(ctypes.c_int32)
     sig = {
         "aa_schema": (I64, [ctypes.c_char_p, I64]),
-        "aa_new": (P, [I32, ctypes.c_char_p]),
-        "aa_free": (None, [P]),
-        "aa_reset_many": (I32, [P, I32, pi, U64, ctypes.c_char_p]),
-        "aa_step_many": (I32, [P, I32, pi, pi, ctypes.POINTER(ctypes.c_uint8), ctypes.POINTER(ctypes.c_int8),
-                               ctypes.POINTER(ctypes.c_float)]),
-        "aa_encode_into": (I32, [P, I32, pi, ctypes.POINTER(Buffers)]),
-        "aa_encode_frames": (I64, [P, I32, pi, ctypes.c_char_p, I64]),
-        "aa_encode_json": (I64, [P, I32, pi, ctypes.c_char_p, I64]),
-        "aa_last_error": (I64, [P, I32, ctypes.c_char_p, I64]),
-        "aa_snapshot_many": (I32, [P, I32, pi, U64]),
-        "aa_restore_many": (I32, [P, I32, pi, U64]),
-        "aa_release_many": (I32, [P, I32, U64]),
-        "aa_reference_actions": (I32, [P, I32, pi, pi]),
-        "aa_describe": (I64, [P, I32, ctypes.c_char_p, I64]),
+        "aa_new": (V, [I32, ctypes.c_char_p]),
+        "aa_free": (None, [V]),
+        "aa_reset_many": (I32, [V, I32, pi, U64, ctypes.c_char_p]),
+        "aa_step_many": (I32, [V, I32, pi, pi, ctypes.POINTER(ctypes.c_uint8), ctypes.POINTER(ctypes.c_int8),
+                               ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float)]),
+        "aa_encode_into": (I32, [V, I32, pi, ctypes.POINTER(Buffers)]),
+        "aa_encode_frames": (I64, [V, I32, pi, ctypes.c_char_p, I64]),
+        "aa_encode_json": (I64, [V, I32, pi, ctypes.c_char_p, I64]),
+        "aa_last_error": (I64, [V, I32, ctypes.c_char_p, I64]),
+        "aa_snapshot_many": (I32, [V, I32, pi, U64]),
+        "aa_restore_many": (I32, [V, I32, pi, U64]),
+        "aa_release_many": (I32, [V, I32, U64]),
+        "aa_reference_actions": (I32, [V, I32, pi, pi]),
+        "aa_describe": (I64, [V, I32, ctypes.c_char_p, I64]),
     }
     for name, (res, args) in sig.items():
         f = getattr(lib, name)
@@ -359,7 +379,7 @@ def test_c_interface_matches_the_python_module():
         ents = (EntityBuffers * len(SCHEMA.entity_types))(*[
             EntityBuffers(ptr(cb[f"{t.name}.count"], ctypes.c_int32), ptr(cb[f"{t.name}.ids"], ctypes.c_int32),
                           ptr(cb[f"{t.name}.fields"], ctypes.c_float)) for t in SCHEMA.entity_types])
-        bufs = Buffers(ents, ptr(cb["actions.count"], ctypes.c_int32), ptr(cb["actions.type"], ctypes.c_int32),
+        bufs = Buffers(ptr(cb["to_play"], ctypes.c_int32), ents, ptr(cb["actions.count"], ctypes.c_int32), ptr(cb["actions.type"], ctypes.c_int32),
                        ptr(cb["actions.id"], ctypes.c_int32), ptr(cb["actions.slots"], ctypes.c_int32),
                        ptr(cb["actions.fields"], ctypes.c_float))
         rng = np.random.default_rng(3)
@@ -378,20 +398,23 @@ def test_c_interface_matches_the_python_module():
             assert np.array_equal(ref, pref)
             acts = np.where(rng.random(m) < 0.5, ref, (rng.random(m) * pb["actions.count"][:m]).astype(np.int32))
             acts = i32(acts)
-            d, r, s = np.zeros(m, np.uint8), np.zeros(m, np.int8), np.zeros((m, K), np.float32)
+            d, r = np.zeros(m, np.uint8), np.zeros(m, np.int8)
+            sc, sl = np.zeros((m, P), np.float32), np.zeros((m, P, K), np.float32)
             assert lib.aa_step_many(sim, m, ptr(live, ctypes.c_int32), ptr(acts, ctypes.c_int32), ptr(d, ctypes.c_uint8),
-                                    ptr(r, ctypes.c_int8), ptr(s, ctypes.c_float)) == 0
-            pd, pr, ps = step(py, live, acts)
-            assert np.array_equal(d, pd) and np.array_equal(r, pr) and np.array_equal(s, ps)
+                                    ptr(r, ctypes.c_int8), ptr(sc, ctypes.c_float), ptr(sl, ctypes.c_float)) == 0
+            pd, pr, psc, psl = step(py, live, acts)
+            assert np.array_equal(d, pd) and np.array_equal(r, pr)
+            assert np.array_equal(sc, psc) and np.array_equal(sl, psl)
             live = live[d == 0]
 
         # errors, snapshots, describe
         sim_ids = i32([0, 1])
         assert lib.aa_reset_many(sim, 2, ptr(sim_ids, ctypes.c_int32), ptr(u64([7, 8]), ctypes.c_uint64), None) == 0
         bad = i32([999, 0])
-        d, r, s = np.zeros(2, np.uint8), np.zeros(2, np.int8), np.zeros((2, K), np.float32)
+        d, r = np.zeros(2, np.uint8), np.zeros(2, np.int8)
+        sc, sl = np.zeros((2, P), np.float32), np.zeros((2, P, K), np.float32)
         assert lib.aa_step_many(sim, 2, ptr(sim_ids, ctypes.c_int32), ptr(bad, ctypes.c_int32), ptr(d, ctypes.c_uint8),
-                                ptr(r, ctypes.c_int8), ptr(s, ctypes.c_float)) == 0
+                                ptr(r, ctypes.c_int8), ptr(sc, ctypes.c_float), ptr(sl, ctypes.c_float)) == 0
         assert (d[0], r[0], d[1], r[1]) == (1, -1, 0, 0)
         assert b"invalid action index 999" in c_text(lib.aa_last_error, sim, 0)
         assert c_text(lib.aa_last_error, sim, 1) is None
@@ -416,7 +439,8 @@ def server_exe() -> str:
     cargo = shutil.which("cargo")
     if cargo is None:
         pytest.skip("cargo is not installed")
-    out = subprocess.run([cargo, "build", "--release", "--bin", "deckbuilder-server", "--message-format=json-render-diagnostics"],
+    out = subprocess.run([cargo, "build", "--release", "-p", "aa-deckbuilder", "--bin", "deckbuilder-server",
+                          "--message-format=json-render-diagnostics"],
                          cwd=GAME_DIR, capture_output=True, text=True)
     assert out.returncode == 0, out.stderr[-3000:]
     for line in out.stdout.splitlines():
@@ -483,8 +507,8 @@ def exercise_server(c: Client) -> None:
         assert np.array_equal(ref, pref)
         py.encode_into(live, bufs)
         acts = i32((rng.random(m) * bufs["actions.count"][:m]).astype(np.int32))
-        d, r, s = step(py, live, acts)
-        want = i32(d).tobytes() + i32(r).tobytes() + s.tobytes()
+        d, r, sc, sl = step(py, live, acts)
+        want = i32(d).tobytes() + i32(r).tobytes() + sc.tobytes() + sl.tobytes()  # i32 done, i32 status, f32 scores, f32 scalars
         if k % 2:
             assert c.call(4, req + acts.tobytes()) == want
         else:

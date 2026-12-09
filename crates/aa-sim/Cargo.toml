@@ -1,0 +1,17 @@
+[package]
+name = "aa-sim"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Shared plumbing for AlphaArena simulators written in Rust: frames, batching, snapshots, PyO3, C interface, server."
+
+[features]
+default = []
+# The PyO3 glue (`python_module!`). A game turns this on through its own `python` feature, which maturin
+# enables; `cargo test` and server binaries build without it and need no Python.
+python = ["dep:pyo3", "dep:numpy"]
+
+[dependencies]
+serde_json = "1"
+pyo3 = { version = "0.30", features = ["abi3-py312"], optional = true }
+numpy = { version = "0.30", optional = true }

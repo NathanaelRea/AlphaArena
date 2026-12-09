@@ -12,9 +12,9 @@ import numpy as np
 
 from .schema import Schema
 
-MAGIC = 0x31464141  # bytes b"AAF1" read as little-endian u32
+MAGIC = 0x32464141  # bytes b"AAF2" read as little-endian u32 (protocol version 2)
 _U32 = struct.Struct("<I")
-_HDR = struct.Struct("<IIII")  # magic, byte_length, n_entity_types, n_actions
+_HDR = struct.Struct("<IIIII")  # magic, byte_length, n_entity_types, n_actions, to_play
 
 
 class FrameError(ValueError):
@@ -36,7 +36,7 @@ def encode_frame(schema: Schema, bufs: dict[str, np.ndarray], row: int) -> bytes
     parts.append(np.ascontiguousarray(bufs["actions.slots"][row, :na, :S], "<i4").tobytes())
     parts.append(np.ascontiguousarray(bufs["actions.fields"][row, :na, :G], "<f4").tobytes())
     body_len = sum(len(p) for p in parts)
-    parts[0] = _HDR.pack(MAGIC, _HDR.size + body_len, len(schema.entity_types), na)
+    parts[0] = _HDR.pack(MAGIC, _HDR.size + body_len, len(schema.entity_types), na, int(bufs["to_play"][row]))
     return b"".join(parts)
 
 
@@ -48,21 +48,21 @@ def encode_frames(schema: Schema, bufs: dict[str, np.ndarray], rows) -> bytes:
 def empty_frame(schema: Schema) -> bytes:
     """The frame sent for a game that is done (no entities, no actions)."""
     n = len(schema.entity_types)
-    return _HDR.pack(MAGIC, _HDR.size + 4 * n, n, 0) + bytes(4 * n)
+    return _HDR.pack(MAGIC, _HDR.size + 4 * n, n, 0, 0) + bytes(4 * n)
 
 
 def frame_views(schema: Schema, data, offset: int = 0) -> tuple[dict[str, np.ndarray], int]:
     """Zero-copy views of one binary frame starting at `offset`. Returns (views, offset after the frame).
 
     View keys match the buffer keys without the row axis: `"{type}.ids"` int32[count],
-    `"{type}.fields"` float32[count, F], `"actions.type"` etc., plus `"{type}.count"`/`"actions.count"` ints.
+    `"{type}.fields"` float32[count, F], `"actions.type"` etc., plus `"{type}.count"`/`"actions.count"`/`"to_play"` ints.
     """
     mv = memoryview(data)
     if len(mv) - offset < _HDR.size:
         raise FrameError("truncated frame header")
-    magic, length, n_types, na = _HDR.unpack_from(mv, offset)
+    magic, length, n_types, na, to_play = _HDR.unpack_from(mv, offset)
     if magic != MAGIC:
-        raise FrameError(f"bad frame magic {magic:#x}")
+        raise FrameError(f"bad frame magic {magic:#x} (expected {MAGIC:#x}, protocol version 2)")
     if n_types != len(schema.entity_types):
         raise FrameError(f"frame has {n_types} entity types, schema has {len(schema.entity_types)}")
     end = offset + length
@@ -71,7 +71,7 @@ def frame_views(schema: Schema, data, offset: int = 0) -> tuple[dict[str, np.nda
     pos = offset + _HDR.size
     counts = np.frombuffer(mv, "<u4", n_types, pos)
     pos += 4 * n_types
-    out: dict[str, np.ndarray] = {}
+    out: dict[str, np.ndarray] = {"to_play": to_play}
 
     def take(dtype, n, shape):
         nonlocal pos
@@ -120,6 +120,7 @@ def decode_frames_into(schema: Schema, data, bufs: dict[str, np.ndarray], offset
 
 
 def _views_into(schema: Schema, v: dict, bufs: dict[str, np.ndarray], row: int) -> None:
+    bufs["to_play"][row] = v["to_play"]
     for t in schema.entity_types:
         c = v[f"{t.name}.count"]
         bufs[f"{t.name}.count"][row] = c
@@ -147,12 +148,13 @@ def frame_to_json(schema: Schema, bufs: dict[str, np.ndarray], row: int) -> dict
                      "id": int(bufs["actions.id"][row, a]),
                      "slots": bufs["actions.slots"][row, a, :S].tolist(),
                      "fields": bufs["actions.fields"][row, a, :G].tolist()})
-    return {"entities": ents, "actions": acts}
+    return {"to_play": int(bufs["to_play"][row]), "entities": ents, "actions": acts}
 
 
 def json_into(schema: Schema, obj: dict, bufs: dict[str, np.ndarray], row: int) -> None:
-    """Write a JSON frame (dict) into `bufs[...][row]`. Missing entity types mean count 0."""
+    """Write a JSON frame (dict) into `bufs[...][row]`. Missing entity types mean count 0; missing `to_play` means 0."""
     S, G = schema.max_slots, schema.n_action_fields
+    bufs["to_play"][row] = int(obj.get("to_play", 0))
     ents = obj.get("entities", {})
     unknown = set(ents) - {t.name for t in schema.entity_types}
     if unknown:
@@ -201,6 +203,11 @@ def json_into(schema: Schema, obj: dict, bufs: dict[str, np.ndarray], row: int) 
 def validate_row(schema: Schema, bufs: dict[str, np.ndarray], row: int, done: bool = False) -> list[str]:
     """Every way the frame in `row` breaks the schema (empty list = valid). Used by tests and `check` commands."""
     errs: list[str] = []
+    tp = int(bufs["to_play"][row])
+    if done and tp != 0:
+        errs.append(f"finished game has to_play {tp}, must be 0")
+    elif not 0 <= tp < schema.max_players:
+        errs.append(f"to_play {tp} outside [0, {schema.max_players})")
     counts = {}
     for t in schema.entity_types:
         c = int(bufs[f"{t.name}.count"][row])

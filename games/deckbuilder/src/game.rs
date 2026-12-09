@@ -1,30 +1,32 @@
 //! The rules of one run: fights with shown enemy intents, card rewards, path choices and rest sites.
 //!
 //! All numbers are integers and all chance comes from the game's own generators, so a game is a pure
-//! function of its seed, settings and actions. `Game` is `Clone`; a clone is a snapshot.
+//! function of its seed, settings and actions. `Deckbuilder` is `Clone`; a clone is a snapshot.
 
 use crate::content::cid::*;
 use crate::content::eid::*;
 use crate::content::pw;
 use crate::content::*;
-use crate::rng::Rng;
+use aa_sim::Rng;
 
 pub const N_FLOORS: usize = 9;
 pub const ENERGY_PER_TURN: i32 = 3;
 pub const CARDS_PER_TURN: usize = 5;
 pub const MAX_HAND: usize = 10;
-/// Cards in a combat (all piles). Status cards that would go past this are not added.
+/// Cards in a combat (all piles). Junk cards that would go past this are not added.
 pub const MAX_COMBAT_CARDS: usize = 40;
 /// A combat that reaches this turn is lost.
 pub const MAX_TURNS: u16 = 40;
 pub const MAX_ASCENSION: u8 = 5;
 /// HP healed after winning a fight (2 less from ascension 4).
 pub const POST_FIGHT_HEAL: i32 = 4;
+/// Block that brittle takes off each block card.
+pub const BRITTLE_PENALTY: i32 = 2;
 
 // Schema limits (entity capacities and the action list bound).
 pub const CAP_CARDS: usize = MAX_COMBAT_CARDS;
 pub const CAP_ENEMIES: usize = 4;
-pub const CAP_POWERS: usize = 24;
+pub const CAP_POWERS: usize = 32;
 pub const MAX_ACTIONS: usize = 64;
 
 /// Action types, in schema order.
@@ -88,7 +90,7 @@ pub struct Creature {
     pub dexterity: i32,
     pub vulnerable: i32,
     pub weak: i32,
-    pub frail: i32,
+    pub brittle: i32,
     pub poison: i32,
     pub powers: [i32; N_POWERS],
 }
@@ -106,6 +108,9 @@ impl Creature {
         self.hp -= lost;
         lost
     }
+    pub fn heal(&mut self, n: i32) {
+        self.hp = (self.hp + n.max(0)).min(self.max_hp);
+    }
 }
 
 /// Attack damage: (base + strength), x0.75 if the attacker is weak, x1.5 if the target is vulnerable,
@@ -118,16 +123,9 @@ pub fn attack_damage(base: i32, strength: i32, weak: bool, vulnerable: bool) -> 
     d * if weak { 3 } else { 4 } * if vulnerable { 3 } else { 2 } / 8
 }
 
-/// Block from a card: (base + dexterity), x0.75 if frail, rounded down.
-pub fn block_amount(base: i32, dexterity: i32, frail: bool) -> i32 {
-    let b = base + dexterity;
-    if b <= 0 {
-        0
-    } else if frail {
-        b * 3 / 4
-    } else {
-        b
-    }
+/// Block from a card: base + dexterity, less `BRITTLE_PENALTY` while brittle.
+pub fn block_amount(base: i32, dexterity: i32, brittle: bool) -> i32 {
+    (base + dexterity - if brittle { BRITTLE_PENALTY } else { 0 }).max(0)
 }
 
 #[derive(Clone, Debug)]
@@ -135,19 +133,22 @@ pub struct Enemy {
     pub kind: u8,
     pub c: Creature,
     pub intent: Move,
-    /// The move after `intent`, already rolled (privileged: triggers such as waking up may replace it).
+    /// The move after `intent`, already rolled (privileged: some moves force what follows).
     pub next: Move,
     pub prev: Option<Move>,
-    /// Louse: bite damage. Sentry: position. Guardian: mode-shift threshold.
+    /// Gnat: bite damage.
     pub param: i32,
-    /// Louse: green (spits webs) instead of red (grows).
-    pub alt: bool,
+    /// Lost HP since its previous turn (thorn creeper's regrow).
+    pub hurt: bool,
     pub alive: bool,
 }
 
 impl Enemy {
     pub fn def(&self) -> &'static EnemyDef {
         &ENEMIES[self.kind as usize]
+    }
+    pub fn intends_attack(&self) -> bool {
+        move_info(self.intent, self.param).2 > 0
     }
 }
 
@@ -202,9 +203,12 @@ pub enum Phase {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Select {
     None = 0,
-    Exhaust = 1,
-    Upgrade = 2,
-    ToDrawTop = 3,
+    /// Discard a card from your hand (rummage).
+    Discard = 1,
+    /// Exhaust a card from your hand (cull).
+    Exhaust = 2,
+    /// Take a card from your discard pile into your hand (recall).
+    Recall = 3,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -241,25 +245,24 @@ enum Debuff {
     Vulnerable,
     Weak,
     Poison,
-    StrengthDown,
 }
 
 const FRESH_VULN: u8 = 1;
 const FRESH_WEAK: u8 = 2;
-const FRESH_FRAIL: u8 = 4;
+const FRESH_BRITTLE: u8 = 4;
 
 #[derive(Clone, Debug)]
-pub struct Game {
-    pub started: bool,
+pub struct Deckbuilder {
     pub ascension: u8,
     pub phase: Phase,
     pub select: Select,
-    select_draw: u8,
     pub floor: u8,
     pub plan: [Node; N_FLOORS],
     pub boss: u8,
     pub player: Creature,
     pub energy: i32,
+    /// Attack cards played this turn (sharpen).
+    pub attacks_played: u8,
     /// Player debuffs applied during the enemy turn skip the next end-of-round decrement.
     fresh: u8,
     enemy_turn: bool,
@@ -278,9 +281,8 @@ pub struct Game {
     pub fights_won: u16,
     pub elites_won: u16,
     pub decisions: u32,
-    /// 1 win, 0 loss (or running), -1 error.
-    pub result: i8,
-    pub error: Option<String>,
+    /// The boss was beaten (meaningful once the game is over).
+    pub won: bool,
     rng_combat: Rng,
     rng_cards: Rng,
     /// Legal actions at the current decision point (empty when done).
@@ -290,20 +292,18 @@ pub struct Game {
 pub const N_SCALARS: usize = 5;
 pub const SCALAR_NAMES: [&str; N_SCALARS] = ["floor", "fights_won", "elites_won", "hp_left", "decisions"];
 
-impl Game {
-    /// An env that has not been reset: finished, with an empty frame.
-    pub fn empty() -> Game {
-        Game {
-            started: false,
+impl Deckbuilder {
+    fn empty() -> Deckbuilder {
+        Deckbuilder {
             ascension: 0,
             phase: Phase::Done,
             select: Select::None,
-            select_draw: 0,
             floor: 0,
             plan: [Node::Rest; N_FLOORS],
             boss: 0,
             player: Creature::default(),
             energy: 0,
+            attacks_played: 0,
             fresh: 0,
             enemy_turn: false,
             deck: Vec::new(),
@@ -319,17 +319,16 @@ impl Game {
             fights_won: 0,
             elites_won: 0,
             decisions: 0,
-            result: 0,
-            error: None,
+            won: false,
             rng_combat: Rng::new(0),
             rng_cards: Rng::new(0),
             actions: Vec::new(),
         }
     }
 
-    pub fn new(seed: u64, ascension: u8) -> Game {
-        let mut g = Game::empty();
-        g.started = true;
+    /// A new run: the map, the boss and the encounters are rolled from the seed.
+    pub fn start(seed: u64, ascension: u8) -> Deckbuilder {
+        let mut g = Deckbuilder::empty();
         g.ascension = ascension.min(MAX_ASCENSION);
         let mut run = Rng::stream(seed, 0);
         g.rng_combat = Rng::stream(seed, 1);
@@ -355,9 +354,9 @@ impl Game {
             Node::Fight(Enc::Boss(boss)),
         ];
 
-        g.deck = [[STRIKE; 5].as_slice(), &[DEFEND; 4], &[BASH]].concat().into_iter().map(Card::new).collect();
+        g.deck = [[SLASH; 5].as_slice(), &[GUARD; 4], &[HOOK]].concat().into_iter().map(Card::new).collect();
         if g.ascension >= 5 {
-            g.deck.push(Card::new(WOUND));
+            g.deck.push(Card::new(BRUISE));
         }
         let hp = if g.ascension >= 3 { 65 } else { 70 };
         g.player = Creature { hp, max_hp: hp, ..Default::default() };
@@ -382,23 +381,13 @@ impl Game {
         })
     }
 
-    /// Ends the game with an error (protocol P7): done, result -1, message kept for `last_error`.
-    pub fn fail(&mut self, msg: String) {
-        self.phase = Phase::Done;
-        self.result = -1;
-        self.actions.clear();
-        if self.error.is_none() {
-            self.error = Some(msg);
-        }
-    }
-
     /// Outcome scalars in schema order (0 while the game runs).
     pub fn scalars(&self) -> [f32; N_SCALARS] {
-        if !self.is_done() || self.result < 0 {
+        if !self.is_done() {
             return [0.0; N_SCALARS];
         }
-        let floor = if self.result == 1 { N_FLOORS as f32 } else { self.floor as f32 };
-        let hp_left = if self.result == 1 { self.player.hp as f32 } else { 0.0 };
+        let floor = if self.won { N_FLOORS as f32 } else { self.floor as f32 };
+        let hp_left = if self.won { self.player.hp as f32 } else { 0.0 };
         [floor, self.fights_won as f32, self.elites_won as f32, hp_left, self.decisions as f32]
     }
 
@@ -460,13 +449,13 @@ impl Game {
         self.fresh = 0;
         self.enemies.clear();
         let class = self.fight_class().unwrap();
-        for (pos, &kind) in enc.enemies().iter().enumerate() {
+        for &kind in enc.enemies() {
             let def = &ENEMIES[kind as usize];
             let mut hp = self.rng_combat.range(def.hp.0, def.hp.1);
             let mut strength = 0;
             let a = self.ascension;
             // Ascension (cumulative): 1 elites and bosses +5% HP, 2 normal enemies +1 strength,
-            // 3 max HP 65, 4 less healing, 5 normal enemies +10% HP and a wound in the deck.
+            // 3 max HP 65, 4 less healing, 5 normal enemies +10% HP and a bruise in the deck.
             match class {
                 Class::Normal => {
                     if a >= 2 {
@@ -482,7 +471,7 @@ impl Game {
                     }
                 }
             }
-            let e = self.spawn(kind, pos as i32, hp, strength);
+            let e = self.spawn(kind, hp, strength);
             self.enemies.push(e);
         }
         self.turn = 1;
@@ -491,38 +480,30 @@ impl Game {
         self.start_player_turn();
     }
 
-    fn spawn(&mut self, kind: u8, pos: i32, hp: i32, strength: i32) -> Enemy {
+    fn spawn(&mut self, kind: u8, hp: i32, strength: i32) -> Enemy {
         let rng = &mut self.rng_combat;
         let mut e = Enemy {
             kind,
             c: Creature { hp, max_hp: hp, strength, ..Default::default() },
-            intent: Move::Sleep,
-            next: Move::Sleep,
+            intent: Move::Nip,
+            next: Move::Nip,
             prev: None,
             param: 0,
-            alt: false,
+            hurt: false,
             alive: true,
         };
+        let p = &mut e.c.powers;
         match kind {
-            LOUSE => {
-                e.c.powers[pw::CURL_UP] = rng.range(3, 7);
+            GNAT => {
                 e.param = rng.range(5, 7);
-                e.alt = rng.below(2) == 1;
+                p[pw::SWARM] = 1;
             }
-            FUNGI_BEAST => e.c.powers[pw::SPORE_CLOUD] = 2,
-            LAGAVULIN => {
-                e.c.powers[pw::ASLEEP] = 3;
-                e.c.powers[pw::METALLICIZE] = 8;
-            }
-            SENTRY => {
-                e.c.powers[pw::ARTIFACT] = 1;
-                e.param = pos;
-            }
-            SLIME_BOSS => e.c.powers[pw::SPLIT] = 1,
-            GUARDIAN => {
-                e.param = 30;
-                e.c.powers[pw::MODE_SHIFT] = 30;
-            }
+            MIRE_TOAD => p[pw::BLOAT] = 3,
+            THORN_CREEPER => p[pw::REGROW] = 5,
+            BOG_HAG => p[pw::DRAIN] = 1,
+            STONE_WARDEN => p[pw::RUNE_SHIELD] = 1,
+            SPARK_WISP => p[pw::LINK] = 1,
+            MIRE_MOTHER => p[pw::BROOD] = 1,
             _ => {}
         }
         e.intent = first_move(&e, rng);
@@ -533,18 +514,21 @@ impl Game {
     // ---- the player's turn -------------------------------------------------------------------
 
     fn start_player_turn(&mut self) {
-        if self.player.powers[pw::BARRICADE] == 0 {
-            self.player.block = 0;
-        }
-        self.energy = ENERGY_PER_TURN;
-        self.player.strength += self.player.powers[pw::DEMON_FORM];
-        let fumes = self.player.powers[pw::NOXIOUS_FUMES];
-        if fumes > 0 {
-            for i in 0..self.enemies.len() {
-                self.debuff(i, Debuff::Poison, fumes);
+        let p = &mut self.player;
+        p.block = std::mem::take(&mut p.powers[pw::BRACED]);
+        self.energy = ENERGY_PER_TURN + p.powers[pw::OVERDRIVE] + std::mem::take(&mut p.powers[pw::STOCKPILE]);
+        self.attacks_played = 0;
+        let fester = p.powers[pw::FESTER];
+        for i in 0..self.enemies.len() {
+            if fester > 0 && self.enemies[i].c.poison > 0 {
+                self.debuff(i, Debuff::Poison, fester);
+            }
+            if self.enemies[i].kind == STONE_WARDEN {
+                self.enemies[i].c.powers[pw::RUNE_SHIELD] = 1;
             }
         }
-        self.draw_cards(CARDS_PER_TURN);
+        let draw = (CARDS_PER_TURN as i32 - self.player.powers[pw::OVERDRIVE]).max(2);
+        self.draw_cards(draw as usize);
     }
 
     pub fn total_combat_cards(&self) -> usize {
@@ -568,32 +552,39 @@ impl Game {
         }
     }
 
-    fn add_status_cards(&mut self, id: u8, n: usize) {
+    /// Adds junk cards to the discard pile (or shuffled into the draw pile), up to the combat limit.
+    fn add_junk(&mut self, id: u8, n: usize, into_draw: bool) {
         for _ in 0..n {
-            if self.total_combat_cards() < MAX_COMBAT_CARDS {
+            if self.total_combat_cards() >= MAX_COMBAT_CARDS {
+                return;
+            }
+            if into_draw {
+                let at = self.rng_combat.below(self.draw.len() as u32 + 1) as usize;
+                self.draw.insert(at, Card::new(id));
+            } else {
                 self.discard.push(Card::new(id));
             }
         }
     }
 
-    fn exhaust_card(&mut self, c: Card) {
-        self.exhaust.push(c);
-        let fnp = self.player.powers[pw::FEEL_NO_PAIN];
-        if fnp > 0 {
-            self.player.block += fnp;
-        }
-    }
-
     fn gain_block(&mut self, base: i32) {
-        self.player.block += block_amount(base, self.player.dexterity, self.player.frail > 0);
+        self.player.block += block_amount(base, self.player.dexterity, self.player.brittle > 0);
     }
 
-    fn random_alive_enemy(&mut self) -> Option<usize> {
-        let alive: Vec<usize> = (0..self.enemies.len()).filter(|&i| self.enemies[i].alive).collect();
-        if alive.is_empty() {
-            return None;
+    /// Haze cards in hand take this much off each of your attack hits.
+    pub fn haze_penalty(&self) -> i32 {
+        self.hand.iter().filter(|c| c.id == HAZE).map(|c| c.def().magic[0] as i32).sum()
+    }
+
+    /// Damage of one of your attack hits on `e` with this base, given whether its rune shield is up
+    /// and its pinned bonus.
+    pub fn hit_amount(&self, e: &Enemy, base: i32, shield: bool, pinned: i32) -> i32 {
+        if shield {
+            return 0;
         }
-        Some(alive[self.rng_combat.below(alive.len() as u32) as usize])
+        let p = &self.player;
+        let d = attack_damage(base + pinned - self.haze_penalty(), p.strength, p.weak > 0, e.c.vulnerable > 0);
+        if e.c.powers[pw::EXPOSED] > 0 { 2 * d } else { d }
     }
 
     /// One hit of a player attack on enemy `i`.
@@ -601,61 +592,64 @@ impl Game {
         if !self.enemies[i].alive {
             return;
         }
-        let (strength, weak) = (self.player.strength, self.player.weak > 0);
+        let e = &self.enemies[i];
+        let (shield, pinned) = (e.c.powers[pw::RUNE_SHIELD] > 0, e.c.powers[pw::PINNED]);
+        let dmg = self.hit_amount(e, base, shield, pinned);
         let e = &mut self.enemies[i];
-        let lost = e.c.take_damage(attack_damage(base, strength, weak, e.c.vulnerable > 0));
-        if lost > 0 && e.c.hp > 0 && e.c.powers[pw::CURL_UP] > 0 {
-            e.c.block += e.c.powers[pw::CURL_UP];
-            e.c.powers[pw::CURL_UP] = 0;
+        if shield {
+            e.c.powers[pw::RUNE_SHIELD] = 0;
+        } else {
+            e.c.powers[pw::PINNED] = 0;
         }
+        let lost = e.c.take_damage(dmg);
         self.after_hp_loss(i, lost);
+    }
+
+    /// Damage that is not an attack (ember ward, spiked shell, the toad's burst on you is separate).
+    fn harm(&mut self, i: usize, dmg: i32) {
+        if !self.enemies[i].alive {
+            return;
+        }
+        let lost = self.enemies[i].c.take_damage(dmg);
+        self.after_hp_loss(i, lost);
+    }
+
+    fn after_hp_loss(&mut self, i: usize, lost: i32) {
+        if lost > 0 {
+            self.enemies[i].hurt = true;
+        }
         if self.enemies[i].c.hp <= 0 {
             self.kill(i);
         }
     }
 
-    /// Reactions to an enemy losing HP (from attacks or poison).
-    fn after_hp_loss(&mut self, i: usize, lost: i32) {
-        if lost <= 0 {
-            return;
-        }
-        let e = &mut self.enemies[i];
-        if e.c.hp <= 0 {
-            return;
-        }
-        if e.c.powers[pw::ASLEEP] > 0 {
-            // Woken up early: stunned for its next turn.
-            e.c.powers[pw::ASLEEP] = 0;
-            e.c.powers[pw::METALLICIZE] = 0;
-            e.prev = Some(Move::Sleep);
-            e.intent = Move::Stunned;
-            e.next = Move::Smash;
-        }
-        if e.c.powers[pw::MODE_SHIFT] > 0 {
-            e.c.powers[pw::MODE_SHIFT] -= lost;
-            if e.c.powers[pw::MODE_SHIFT] <= 0 {
-                e.c.powers[pw::MODE_SHIFT] = 0;
-                e.c.block += 20;
-                e.param += 10;
-                e.prev = Some(e.intent);
-                e.intent = Move::CloseUp;
-                e.next = Move::RollAttack;
-            }
-        }
-        if e.c.powers[pw::SPLIT] > 0 && e.c.hp * 2 <= e.c.max_hp && e.intent != Move::Split {
-            e.intent = Move::Split;
-            e.next = Move::Split;
-        }
-    }
-
     fn kill(&mut self, i: usize) {
         let e = &mut self.enemies[i];
+        if !e.alive {
+            return;
+        }
         e.alive = false;
         e.c.hp = 0;
         e.c.block = 0;
-        let spores = e.c.powers[pw::SPORE_CLOUD];
-        if spores > 0 {
-            self.debuff_player(FRESH_VULN, spores);
+        let (kind, bloat) = (e.kind, e.c.powers[pw::BLOAT]);
+        if bloat > 0 {
+            // The toad bursts.
+            self.player.take_damage(bloat);
+        }
+        for j in 0..self.enemies.len() {
+            let o = &mut self.enemies[j];
+            if !o.alive {
+                continue;
+            }
+            if kind == SPARK_WISP && o.c.powers[pw::LINK] > 0 {
+                o.c.heal(8);
+                o.c.strength += 2;
+            }
+            if kind == MIRE_MOTHER && o.kind == HATCHLING {
+                // The brood scatters when its mother falls.
+                o.alive = false;
+                o.c.hp = 0;
+            }
         }
     }
 
@@ -664,15 +658,10 @@ impl Game {
         if !e.alive || n <= 0 {
             return;
         }
-        if e.c.powers[pw::ARTIFACT] > 0 {
-            e.c.powers[pw::ARTIFACT] -= 1;
-            return;
-        }
         match d {
             Debuff::Vulnerable => e.c.vulnerable += n,
             Debuff::Weak => e.c.weak += n,
             Debuff::Poison => e.c.poison += n,
-            Debuff::StrengthDown => e.c.strength -= n,
         }
     }
 
@@ -681,7 +670,7 @@ impl Game {
         let v = match which {
             FRESH_VULN => &mut p.vulnerable,
             FRESH_WEAK => &mut p.weak,
-            _ => &mut p.frail,
+            _ => &mut p.brittle,
         };
         if *v == 0 && self.enemy_turn {
             self.fresh |= which;
@@ -700,114 +689,132 @@ impl Game {
         self.energy -= c.cost();
         self.limbo = Some(c);
         let t = target.max(0) as usize;
-        if d.kind == Kind::Skill {
-            for e in self.enemies.iter_mut().filter(|e| e.alive) {
-                e.c.strength += e.c.powers[pw::ENRAGE];
-            }
-        }
-        if d.kind == Kind::Attack {
-            let thorns: i32 = self.enemies.iter().filter(|e| e.alive).map(|e| e.c.powers[pw::SHARP_HIDE]).sum();
-            if thorns > 0 {
-                self.player.take_damage(thorns);
-            }
+        match d.kind {
+            Kind::Attack => self.attacks_played = self.attacks_played.saturating_add(1),
+            Kind::Skill => self.player.block += self.player.powers[pw::STONEHIDE],
+            _ => {}
         }
         let (dmg, hits, block, magic) = (d.damage[u] as i32, d.hits[u] as i32, d.block[u] as i32, d.magic[u] as i32);
+        let intends_attack = target >= 0 && self.enemies[t].intends_attack();
         match c.id {
-            STRIKE | TWIN_STRIKE | CARNAGE | BLUDGEON => {
+            SLASH => self.hit(t, dmg),
+            FLURRY => {
                 for _ in 0..hits {
                     self.hit(t, dmg);
                 }
             }
-            DEFEND | IMPERVIOUS => self.gain_block(block),
-            BASH => {
+            GUARD | MUCK => self.gain_block(block),
+            HOOK => {
                 self.hit(t, dmg);
                 self.debuff(t, Debuff::Vulnerable, magic);
             }
-            SLIMED => {}
-            CLEAVE => {
+            SWEEP => {
                 for i in 0..self.enemies.len() {
                     self.hit(i, dmg);
                 }
             }
-            IRON_WAVE => {
-                self.gain_block(block);
-                self.hit(t, dmg);
+            RIPOSTE => {
+                for _ in 0..if intends_attack { 2 } else { 1 } {
+                    self.hit(t, dmg);
+                }
             }
-            POMMEL_STRIKE => {
+            PARRY => {
+                self.gain_block(block);
+                if intends_attack {
+                    self.debuff(t, Debuff::Weak, magic);
+                }
+            }
+            MAUL => {
                 self.hit(t, dmg);
+                if !self.enemies[t].alive {
+                    self.energy += magic;
+                }
+            }
+            TOXIN_DART => {
+                self.hit(t, dmg);
+                self.debuff(t, Debuff::Poison, magic);
+            }
+            SIDESTEP => {
+                self.gain_block(block);
                 self.draw_cards(magic as usize);
             }
-            SHRUG_IT_OFF | BACKFLIP => {
-                self.gain_block(block);
+            RUMMAGE => {
                 self.draw_cards(magic as usize);
-            }
-            CLOTHESLINE | NEUTRALIZE => {
-                self.hit(t, dmg);
-                self.debuff(t, Debuff::Weak, magic);
-            }
-            HEADBUTT => {
-                self.hit(t, dmg);
-                if !self.discard.is_empty() {
-                    self.select = Select::ToDrawTop;
+                if !self.hand.is_empty() {
+                    self.select = Select::Discard;
                 }
             }
-            SWORD_BOOMERANG => {
-                for _ in 0..hits {
-                    if let Some(i) = self.random_alive_enemy() {
-                        self.hit(i, dmg);
-                    }
+            FLARE => {
+                for i in 0..self.enemies.len() {
+                    self.debuff(i, Debuff::Weak, magic);
                 }
             }
-            DEADLY_POISON => self.debuff(t, Debuff::Poison, magic),
-            INFLAME => self.player.strength += magic,
-            METALLICIZE => self.player.powers[pw::METALLICIZE] += magic,
-            NOXIOUS_FUMES => self.player.powers[pw::NOXIOUS_FUMES] += magic,
-            FEEL_NO_PAIN => self.player.powers[pw::FEEL_NO_PAIN] += magic,
-            DEMON_FORM => self.player.powers[pw::DEMON_FORM] += magic,
-            BARRICADE => self.player.powers[pw::BARRICADE] = 1,
-            UPPERCUT => {
+            BRACE => {
+                self.gain_block(block);
+                self.player.powers[pw::BRACED] += block_amount(magic, self.player.dexterity, false);
+            }
+            PIN => {
                 self.hit(t, dmg);
-                self.debuff(t, Debuff::Weak, magic);
-                self.debuff(t, Debuff::Vulnerable, magic);
-            }
-            BOUNCING_FLASK => {
-                for _ in 0..hits {
-                    if let Some(i) = self.random_alive_enemy() {
-                        self.debuff(i, Debuff::Poison, magic);
-                    }
+                if self.enemies[t].alive {
+                    self.enemies[t].c.powers[pw::PINNED] += magic;
                 }
             }
-            CATALYST => {
-                let p = self.enemies[t].c.poison;
-                self.debuff(t, Debuff::Poison, p * (magic - 1));
+            EMBER_WARD => self.player.powers[pw::EMBER_WARD] += magic,
+            SHARPEN => {
+                self.player.strength += magic;
+                self.player.powers[pw::SHARPEN] += 1;
             }
-            BURNING_PACT => {
+            STONEHIDE => self.player.powers[pw::STONEHIDE] += magic,
+            FESTER => self.player.powers[pw::FESTER] += magic,
+            RUPTURE => {
+                let poison = self.enemies[t].c.poison;
+                self.hit(t, dmg + poison);
+                self.enemies[t].c.poison /= 2;
+            }
+            MIASMA => {
+                for i in 0..self.enemies.len() {
+                    self.debuff(i, Debuff::Poison, magic);
+                }
+            }
+            STOCKPILE => self.player.powers[pw::STOCKPILE] += magic,
+            CULL => {
                 if self.hand.is_empty() {
-                    self.draw_cards(magic as usize);
+                    self.gain_block(block);
                 } else {
                     self.select = Select::Exhaust;
-                    self.select_draw = magic as u8;
                 }
             }
-            ARMAMENTS => {
-                self.gain_block(block);
-                if c.up {
-                    for x in self.hand.iter_mut() {
-                        if x.upgradable() {
-                            x.up = true;
-                        }
-                    }
-                } else if self.hand.iter().any(|x| x.upgradable()) {
-                    self.select = Select::Upgrade;
+            RECALL => {
+                if !self.discard.is_empty() && self.hand.len() < MAX_HAND {
+                    self.select = Select::Recall;
                 }
             }
-            DISARM => self.debuff(t, Debuff::StrengthDown, magic),
-            SEEING_RED => self.energy += magic,
-            LIMIT_BREAK => self.player.strength *= 2,
-            OFFERING => {
-                self.player.lose_hp(6);
-                self.energy += 2;
+            BRAND => {
+                self.hit(t, dmg);
+                self.debuff(t, Debuff::Vulnerable, magic);
+                if intends_attack {
+                    self.debuff(t, Debuff::Weak, 2);
+                }
+            }
+            LUNGE => {
+                self.hit(t, dmg);
                 self.draw_cards(magic as usize);
+            }
+            OVERDRIVE => self.player.powers[pw::OVERDRIVE] += magic,
+            REAP => {
+                let e = &self.enemies[t].c;
+                let low = e.hp * 10 <= e.max_hp * 3;
+                self.hit(t, if low { 3 * dmg } else { dmg });
+            }
+            SPIKED_SHELL => self.player.powers[pw::SPIKED_SHELL] += magic,
+            BLIGHT => self.player.powers[pw::BLIGHT] = 1,
+            SUNDER => {
+                self.enemies[t].c.block = 0;
+                self.hit(t, dmg);
+            }
+            LAST_STAND => {
+                let missing = self.player.max_hp - self.player.hp;
+                self.gain_block((2 * missing).min(magic));
             }
             _ => panic!("card {} cannot be played", d.name),
         }
@@ -831,21 +838,24 @@ impl Game {
 
     fn resolve_select(&mut self, index: usize) {
         match self.select {
+            Select::Discard => {
+                let c = self.hand.remove(index);
+                self.discard.push(c);
+            }
             Select::Exhaust => {
                 let c = self.hand.remove(index);
-                self.exhaust_card(c);
-                let n = self.select_draw as usize;
-                self.draw_cards(n);
+                self.exhaust.push(c);
+                let cull = self.limbo.expect("cull is being played");
+                let (b, per) = (cull.def().block[cull.u()] as i32, cull.def().magic[cull.u()] as i32);
+                self.gain_block(b + per * c.cost().max(0));
             }
-            Select::Upgrade => self.hand[index].up = true,
-            Select::ToDrawTop => {
+            Select::Recall => {
                 let c = self.discard.remove(index);
-                self.draw.push(c);
+                self.hand.push(c);
             }
             Select::None => panic!("no choice pending"),
         }
         self.select = Select::None;
-        self.select_draw = 0;
         self.phase = Phase::Combat;
         self.finish_card();
     }
@@ -857,7 +867,7 @@ impl Game {
             if d.kind == Kind::Power {
                 // Powers leave the deck for the rest of the combat.
             } else if d.exhaust[c.u()] {
-                self.exhaust_card(c);
+                self.exhaust.push(c);
             } else {
                 self.discard.push(c);
             }
@@ -868,13 +878,25 @@ impl Game {
 
     fn end_turn(&mut self) {
         for c in std::mem::take(&mut self.hand) {
-            if c.def().ethereal {
-                self.exhaust_card(c);
+            if c.def().fleeting {
+                self.exhaust.push(c);
             } else {
                 self.discard.push(c);
             }
         }
-        self.player.block += self.player.powers[pw::METALLICIZE];
+        let ward = self.player.powers[pw::EMBER_WARD];
+        if ward > 0 {
+            for i in 0..self.enemies.len() {
+                self.harm(i, ward);
+            }
+            if self.player.hp <= 0 {
+                self.lose();
+                return;
+            }
+        }
+        if self.attacks_played >= 3 {
+            self.player.strength += self.player.powers[pw::SHARPEN];
+        }
 
         self.enemy_turn = true;
         let n = self.enemies.len();
@@ -885,43 +907,46 @@ impl Game {
             let poison = self.enemies[i].c.poison;
             if poison > 0 {
                 let lost = self.enemies[i].c.lose_hp(poison);
-                self.enemies[i].c.poison -= 1;
+                if self.player.powers[pw::BLIGHT] == 0 {
+                    self.enemies[i].c.poison -= 1;
+                }
                 self.after_hp_loss(i, lost);
-                if self.enemies[i].c.hp <= 0 {
-                    self.kill(i);
+                if self.player.hp <= 0 {
+                    break;
+                }
+                if !self.enemies[i].alive {
                     continue;
                 }
             }
-            self.enemies[i].c.block = 0;
+            let e = &mut self.enemies[i].c;
+            e.block = 0;
+            e.powers[pw::EXPOSED] = 0;
             let mv = self.enemies[i].intent;
             self.execute(i, mv);
             if self.player.hp <= 0 {
-                self.enemy_turn = false;
-                self.lose();
-                return;
+                break;
             }
-            if mv == Move::Split {
+            if !self.enemies[i].alive {
                 continue;
             }
             let e = &mut self.enemies[i];
-            e.c.block += e.c.powers[pw::METALLICIZE];
-            if mv != Move::Incantation {
-                e.c.strength += e.c.powers[pw::RITUAL];
+            if e.c.powers[pw::REGROW] > 0 && !e.hurt {
+                e.c.heal(e.c.powers[pw::REGROW]);
+            }
+            e.hurt = false;
+            if e.c.powers[pw::BLOAT] > 0 {
+                e.c.powers[pw::BLOAT] += 1;
             }
             e.prev = Some(mv);
             e.intent = e.next;
             let nx = next_move(e, Some(mv), e.intent, &mut self.rng_combat);
             e.next = nx;
-            if mv == Move::Sleep && e.c.powers[pw::ASLEEP] > 0 {
-                e.c.powers[pw::ASLEEP] -= 1;
-                if e.c.powers[pw::ASLEEP] == 0 {
-                    e.c.powers[pw::METALLICIZE] = 0;
-                    e.intent = Move::Smash;
-                    e.next = Move::Smash;
-                }
-            }
         }
         self.enemy_turn = false;
+        if self.player.hp <= 0 {
+            self.lose();
+            return;
+        }
         self.enemies.retain(|e| e.alive);
         if self.enemies.is_empty() {
             self.win_combat();
@@ -933,7 +958,7 @@ impl Game {
         }
         let fresh = self.fresh;
         let p = &mut self.player;
-        for (bit, v) in [(FRESH_VULN, &mut p.vulnerable), (FRESH_WEAK, &mut p.weak), (FRESH_FRAIL, &mut p.frail)] {
+        for (bit, v) in [(FRESH_VULN, &mut p.vulnerable), (FRESH_WEAK, &mut p.weak), (FRESH_BRITTLE, &mut p.brittle)] {
             if fresh & bit == 0 {
                 *v = (*v - 1).max(0);
             }
@@ -947,82 +972,136 @@ impl Game {
         self.start_player_turn();
     }
 
-    fn enemy_attack(&mut self, i: usize, base: i32, hits: i32) {
+    fn living(&self, kind: u8, except: usize) -> i32 {
+        self.enemies.iter().enumerate().filter(|&(j, o)| j != except && o.alive && o.kind == kind).count() as i32
+    }
+
+    /// (intent, base damage per hit including the enemy's own bonuses, hits) of `mv` for enemy `i`.
+    pub fn move_for(&self, i: usize, mv: Move) -> (Intent, i32, i32) {
+        let e = &self.enemies[i];
+        let (intent, mut base, hits) = move_info(mv, e.param);
+        if hits > 0 {
+            base += match e.kind {
+                GNAT => e.c.powers[pw::SWARM] * self.living(GNAT, i),
+                MIRE_MOTHER => e.c.powers[pw::BROOD] * self.living(HATCHLING, i),
+                IRON_COLOSSUS => 3 * e.c.powers[pw::HEAT],
+                _ => 0,
+            };
+        }
+        (intent, base, hits)
+    }
+
+    /// Enemy `i` attacks: `hits` hits of `base`. Returns the HP you lost.
+    fn enemy_attack(&mut self, i: usize, base: i32, hits: i32) -> i32 {
+        let mut total = 0;
         for _ in 0..hits {
             let e = &self.enemies[i];
             let d = attack_damage(base, e.c.strength, e.c.weak > 0, self.player.vulnerable > 0);
-            self.player.take_damage(d);
+            let blocked = d > 0 && self.player.block >= d;
+            total += self.player.take_damage(d);
             if self.player.hp <= 0 {
-                return;
+                break;
+            }
+            let shell = self.player.powers[pw::SPIKED_SHELL];
+            if blocked && shell > 0 {
+                self.harm(i, shell);
+                if !self.enemies[i].alive {
+                    break;
+                }
             }
         }
+        total
     }
 
     fn execute(&mut self, i: usize, mv: Move) {
         use Move::*;
-        let (_, dmg, hits) = move_info(mv, self.enemies[i].param);
+        let (_, dmg, hits) = self.move_for(i, mv);
+        let attack = |g: &mut Self| g.enemy_attack(i, dmg, hits);
         match mv {
-            Chomp | DarkStrike | Bite | Tackle | FungiBite | Stab | Rush | Smash | Beam | Slam | FierceBash
-            | Whirlwind | RollAttack => self.enemy_attack(i, dmg, hits),
-            Thrash => {
-                self.enemy_attack(i, dmg, hits);
-                self.enemies[i].c.block += 5;
+            Lunge | DrumStrike | Bite | Sear | Lash | Smash | Pound | Zap | Crush | Nip => {
+                attack(self);
             }
-            Bellow => {
-                self.enemies[i].c.strength += 3;
-                self.enemies[i].c.block += 6;
-            }
-            Incantation => self.enemies[i].c.powers[pw::RITUAL] += 3,
-            Grow | FungiGrow => self.enemies[i].c.strength += 3,
-            SpitWeb => self.debuff_player(FRESH_WEAK, 2),
-            CorrosiveSpit | FlameTackle => {
-                self.enemy_attack(i, dmg, hits);
-                self.add_status_cards(SLIMED, 1);
-            }
-            Lick => self.debuff_player(FRESH_WEAK, 1),
-            FrailLick => self.debuff_player(FRESH_FRAIL, 1),
-            Rake => {
-                self.enemy_attack(i, dmg, hits);
+            Drag | Tongue => {
+                attack(self);
                 self.debuff_player(FRESH_WEAK, 1);
             }
-            NobBellow => self.enemies[i].c.powers[pw::ENRAGE] += 2,
-            SkullBash => {
-                self.enemy_attack(i, dmg, hits);
-                self.debuff_player(FRESH_VULN, 2);
+            Submerge => self.enemies[i].c.block += 10,
+            WarDrum => {
+                for o in self.enemies.iter_mut().filter(|o| o.alive) {
+                    o.c.strength += 2;
+                }
             }
-            Sleep | Stunned | Preparing => {}
-            SiphonSoul => {
-                self.player.strength -= 1;
+            Buzz => self.debuff_player(FRESH_VULN, 1),
+            Gulp => {
+                let e = &mut self.enemies[i].c;
+                e.block += 7;
+                e.powers[pw::BLOAT] += 2;
+            }
+            Belch => {
+                attack(self);
+                self.add_junk(HAZE, 1, false);
+            }
+            Ooze => self.add_junk(MUCK, 2, false),
+            Entwine => self.debuff_player(FRESH_BRITTLE, 2),
+            Grind => {
+                attack(self);
+                self.debuff_player(FRESH_BRITTLE, 2);
+            }
+            Patch => {
+                let e = &mut self.enemies[i].c;
+                e.heal(8);
+                e.block += 4;
+            }
+            Hex => self.add_junk(BRUISE, 2, true),
+            Drain => {
+                let lost = attack(self);
+                self.enemies[i].c.heal(lost);
+            }
+            Wither => {
+                attack(self);
                 self.player.dexterity -= 1;
             }
-            Bolt => self.add_status_cards(DAZED, 2),
-            GoopSpray => self.add_status_cards(SLIMED, 3),
-            Split => self.split(i),
-            ChargingUp => self.enemies[i].c.block += 9,
-            VentSteam => {
-                self.debuff_player(FRESH_WEAK, 2);
-                self.debuff_player(FRESH_VULN, 2);
+            Quake => {
+                attack(self);
+                self.debuff_player(FRESH_VULN, 1);
             }
-            CloseUp => self.enemies[i].c.powers[pw::SHARP_HIDE] = 3,
-            TwinSlam => {
-                self.enemy_attack(i, dmg, hits);
-                let e = &mut self.enemies[i];
-                e.c.powers[pw::SHARP_HIDE] = 0;
-                e.c.powers[pw::MODE_SHIFT] = e.param;
+            Fortify => self.enemies[i].c.block += 12,
+            Flicker => {
+                self.enemies[i].c.block += 6;
+                self.add_junk(HAZE, 1, false);
             }
+            Spit => {
+                attack(self);
+                self.debuff_player(FRESH_WEAK, 1);
+            }
+            Brood => {
+                self.enemies[i].c.block += 8;
+                for _ in 0..2 {
+                    if self.enemies.iter().filter(|o| o.alive).count() < CAP_ENEMIES {
+                        let hp =
+                            self.rng_combat.range(ENEMIES[HATCHLING as usize].hp.0, ENEMIES[HATCHLING as usize].hp.1);
+                        let h = self.spawn(HATCHLING, hp, 0);
+                        self.enemies.push(h);
+                    }
+                }
+            }
+            Hammer => {
+                attack(self);
+            }
+            Slam => {
+                attack(self);
+                self.enemies[i].c.block += 8;
+            }
+            Stoke => {
+                let e = &mut self.enemies[i].c;
+                e.block += 10;
+                e.strength += 2;
+            }
+            Vent => self.enemies[i].c.powers[pw::EXPOSED] = 1,
         }
-    }
-
-    /// The slime boss splits into an acid slime and a spike slime with its current HP.
-    fn split(&mut self, i: usize) {
-        let hp = self.enemies[i].c.hp;
-        let strength = self.enemies[i].c.strength + 3;
-        let e = &mut self.enemies[i];
-        e.alive = false;
-        e.c.hp = 0;
-        for (k, kind) in [ACID_SLIME, SPIKE_SLIME].into_iter().enumerate() {
-            let s = self.spawn(kind, k as i32, hp, strength);
-            self.enemies.push(s);
+        if self.enemies[i].kind == IRON_COLOSSUS {
+            let heat = &mut self.enemies[i].c.powers[pw::HEAT];
+            *heat = if mv == Vent { 0 } else { *heat + 1 };
         }
     }
 
@@ -1045,12 +1124,12 @@ impl Game {
         self.player = Creature { hp: self.player.hp, max_hp: self.player.max_hp, ..Default::default() };
         if class == Class::Boss {
             self.phase = Phase::Done;
-            self.result = 1;
+            self.won = true;
             self.actions.clear();
             return;
         }
         let heal = if self.ascension >= 4 { POST_FIGHT_HEAL - 2 } else { POST_FIGHT_HEAL };
-        self.player.hp = (self.player.hp + heal).min(self.player.max_hp);
+        self.player.heal(heal);
         self.roll_offer(class == Class::Elite);
         self.phase = Phase::Reward;
     }
@@ -1058,7 +1137,6 @@ impl Game {
     fn lose(&mut self) {
         self.player.hp = self.player.hp.max(0);
         self.phase = Phase::Done;
-        self.result = 0;
         self.actions.clear();
     }
 
@@ -1142,15 +1220,18 @@ impl Game {
             }
             Phase::Select => {
                 let (zone, base) = match self.select {
-                    Select::ToDrawTop => (&self.discard, self.discard_offset()),
+                    Select::Recall => (&self.discard, self.discard_offset()),
                     _ => (&self.hand, 0),
                 };
                 for i in 0..zone.len() {
-                    let c = zone[i];
-                    if zone[..i].contains(&c) || (self.select == Select::Upgrade && !c.upgradable()) {
-                        continue;
+                    if !zone[..i].contains(&zone[i]) {
+                        acts.push(Action::new(
+                            Act::Select { index: i as u8 },
+                            at::SELECT_CARD,
+                            0,
+                            [(base + i) as i32, -1],
+                        ));
                     }
-                    acts.push(Action::new(Act::Select { index: i as u8 }, at::SELECT_CARD, 0, [(base + i) as i32, -1]));
                 }
             }
             Phase::Reward => {
@@ -1185,6 +1266,27 @@ impl Game {
         self.actions = acts;
     }
 
+    /// Total damage of `hits` hits of `base` on `e`, and whether they kill it (block, rune shield and
+    /// pinned bonus included).
+    pub fn attack_on(&self, e: &Enemy, base: i32, hits: i32) -> (i32, bool) {
+        let (mut block, mut hp) = (e.c.block, e.c.hp);
+        let (mut shield, mut pinned) = (e.c.powers[pw::RUNE_SHIELD] > 0, e.c.powers[pw::PINNED]);
+        let mut total = 0;
+        for _ in 0..hits {
+            let d = self.hit_amount(e, base, shield, pinned);
+            if shield {
+                shield = false;
+            } else {
+                pinned = 0;
+            }
+            total += d;
+            let a = d.min(block);
+            block -= a;
+            hp -= d - a;
+        }
+        (total, hp <= 0)
+    }
+
     /// Damage, block, poison, kills and cost of playing `c` (on enemy `t`), as shown in the frame.
     pub fn preview(&self, c: Card, t: Option<usize>) -> [f32; N_ACTION_FIELDS] {
         let d = c.def();
@@ -1192,49 +1294,51 @@ impl Game {
         let p = &self.player;
         let mut f = [0.0f32; N_ACTION_FIELDS];
         f[af::COST] = c.cost() as f32;
-        if d.block[u] > 0 {
-            f[af::BLOCK] = block_amount(d.block[u] as i32, p.dexterity, p.frail > 0) as f32;
+        let block = match c.id {
+            LAST_STAND => (2 * (p.max_hp - p.hp)).min(d.magic[u] as i32),
+            _ => d.block[u] as i32,
+        };
+        if block > 0 {
+            f[af::BLOCK] = block_amount(block, p.dexterity, p.brittle > 0) as f32;
         }
         let (base, hits) = (d.damage[u] as i32, d.hits[u] as i32);
-        let weak = p.weak > 0;
-        let kills = |e: &Enemy, per: i32| {
-            let (mut block, mut hp) = (e.c.block, e.c.hp);
-            for _ in 0..hits {
-                let a = per.min(block);
-                block -= a;
-                hp -= per - a;
-            }
-            hp <= 0
-        };
         if base > 0 {
-            if c.id == CLEAVE {
+            if c.id == SWEEP {
                 for e in self.enemies.iter().filter(|e| e.alive) {
-                    let per = attack_damage(base, p.strength, weak, e.c.vulnerable > 0);
-                    f[af::DAMAGE] += (per * hits) as f32;
-                    f[af::KILLS] += kills(e, per) as i32 as f32;
+                    let (dmg, kill) = self.attack_on(e, base, hits);
+                    f[af::DAMAGE] += dmg as f32;
+                    f[af::KILLS] += kill as i32 as f32;
                 }
             } else if let Some(t) = t {
-                let e = &self.enemies[t];
-                let per = attack_damage(base, p.strength, weak, e.c.vulnerable > 0);
-                f[af::DAMAGE] = (per * hits) as f32;
-                f[af::KILLS] = kills(e, per) as i32 as f32;
-            } else {
-                f[af::DAMAGE] = (attack_damage(base, p.strength, weak, false) * hits) as f32;
+                let mut e = self.enemies[t].clone();
+                let (base, hits) = match c.id {
+                    RIPOSTE if e.intends_attack() => (base, 2),
+                    RUPTURE => (base + e.c.poison, hits),
+                    REAP if e.c.hp * 10 <= e.c.max_hp * 3 => (3 * base, hits),
+                    _ => (base, hits),
+                };
+                if c.id == SUNDER {
+                    e.c.block = 0;
+                }
+                let (dmg, kill) = self.attack_on(&e, base, hits);
+                f[af::DAMAGE] = dmg as f32;
+                f[af::KILLS] = kill as i32 as f32;
             }
         }
         let magic = d.magic[u] as i32;
+        let alive = self.enemies.iter().filter(|e| e.alive).count() as i32;
         f[af::POISON] = match c.id {
-            DEADLY_POISON => magic as f32,
-            BOUNCING_FLASK => (magic * hits) as f32,
-            CATALYST => t.map_or(0.0, |t| (self.enemies[t].c.poison * (magic - 1)) as f32),
+            TOXIN_DART => magic as f32,
+            MIASMA => (magic * alive) as f32,
             _ => 0.0,
         };
         f
     }
 
-    /// (damage per hit after modifiers, hits) of an enemy's shown intent; (0, 0) if it does not attack.
-    pub fn intent_damage(&self, e: &Enemy) -> (i32, i32) {
-        let (_, base, hits) = move_info(e.intent, e.param);
+    /// (damage per hit after modifiers, hits) of enemy `i`'s shown intent; (0, 0) if it does not attack.
+    pub fn intent_damage(&self, i: usize) -> (i32, i32) {
+        let e = &self.enemies[i];
+        let (_, base, hits) = self.move_for(i, e.intent);
         if hits == 0 {
             return (0, 0);
         }
@@ -1243,46 +1347,13 @@ impl Game {
 
     /// Total damage the shown intents will deal this turn (before block).
     pub fn incoming_damage(&self) -> i32 {
-        self.enemies
-            .iter()
-            .filter(|e| e.alive)
-            .map(|e| {
-                let (d, h) = self.intent_damage(e);
+        (0..self.enemies.len())
+            .filter(|&i| self.enemies[i].alive)
+            .map(|i| {
+                let (d, h) = self.intent_damage(i);
                 d * h
             })
             .sum()
-    }
-
-    /// Number of power entities in the frame.
-    pub fn n_powers(&self) -> usize {
-        let p = self.player.powers.iter().filter(|&&v| v != 0).count();
-        p + self.enemies.iter().map(|e| e.c.powers.iter().filter(|&&v| v != 0).count()).sum::<usize>()
-    }
-
-    pub fn n_frame_cards(&self) -> usize {
-        if self.in_combat() { self.total_combat_cards() } else { self.deck.len() + self.offer.len() }
-    }
-
-    /// Checks that the current frame fits the schema's capacities (protocol P7).
-    pub fn check_capacity(&self) -> Result<(), String> {
-        if self.is_done() {
-            return Ok(());
-        }
-        let checks = [
-            ("card", self.n_frame_cards(), CAP_CARDS),
-            ("enemy", self.enemies.len(), CAP_ENEMIES),
-            ("power", self.n_powers(), CAP_POWERS),
-            ("actions", self.actions.len(), MAX_ACTIONS),
-        ];
-        for (what, n, cap) in checks {
-            if n > cap {
-                return Err(format!("frame would hold {n} {what} entries, capacity is {cap}"));
-            }
-        }
-        if self.actions.is_empty() {
-            return Err("no legal actions in a running game".into());
-        }
-        Ok(())
     }
 }
 
@@ -1291,19 +1362,11 @@ impl Game {
 fn first_move(e: &Enemy, rng: &mut Rng) -> Move {
     use Move::*;
     match e.kind {
-        JAW_WORM => Chomp,
-        CULTIST => Incantation,
-        GREMLIN_NOB => NobBellow,
-        LAGAVULIN => Sleep,
-        SENTRY => {
-            if e.param % 2 == 0 {
-                Bolt
-            } else {
-                Beam
-            }
-        }
-        SLIME_BOSS => GoopSpray,
-        GUARDIAN => ChargingUp,
+        DRUMMER => WarDrum,
+        BOG_HAG => Hex,
+        MIRE_MOTHER => Spit,
+        HATCHLING => Nip,
+        IRON_COLOSSUS => Hammer,
         _ => roll(e, None, None, rng),
     }
 }
@@ -1312,33 +1375,23 @@ fn first_move(e: &Enemy, rng: &mut Rng) -> Move {
 fn next_move(e: &Enemy, prev: Option<Move>, cur: Move, rng: &mut Rng) -> Move {
     use Move::*;
     match e.kind {
-        CULTIST => DarkStrike,
-        LAGAVULIN => match cur {
-            Sleep => Sleep,
-            Smash if prev == Some(Smash) => SiphonSoul,
-            _ => Smash,
+        BOG_LURKER if cur == Submerge => Lunge,
+        DRUMMER => match (prev, cur) {
+            (_, WarDrum) => DrumStrike,
+            (Some(WarDrum), DrumStrike) => DrumStrike,
+            _ => WarDrum,
         },
-        SENTRY => {
-            if cur == Bolt {
-                Beam
-            } else {
-                Bolt
-            }
-        }
-        SLIME_BOSS => match cur {
-            GoopSpray => Preparing,
-            Preparing => Slam,
-            Split => Split,
-            _ => GoopSpray,
+        MIRE_MOTHER => match cur {
+            Spit => Crush,
+            Crush => Brood,
+            _ => Spit,
         },
-        GUARDIAN => match cur {
-            ChargingUp => FierceBash,
-            FierceBash => VentSteam,
-            VentSteam => Whirlwind,
-            CloseUp => RollAttack,
-            RollAttack => TwinSlam,
-            TwinSlam => Whirlwind,
-            _ => ChargingUp,
+        HATCHLING => Nip,
+        IRON_COLOSSUS => match cur {
+            Hammer => Slam,
+            Slam => Stoke,
+            Stoke => Vent,
+            _ => Hammer,
         },
         _ => roll(e, prev, Some(cur), rng),
     }
@@ -1351,18 +1404,15 @@ fn roll(e: &Enemy, prev: Option<Move>, cur: Option<Move>, rng: &mut Rng) -> Move
     let twice = |m: Move| cur == Some(m) && prev == Some(m);
     let w = |blocked: bool, weight: u32| if blocked { 0 } else { weight };
     let opts: [(Move, u32); 3] = match e.kind {
-        JAW_WORM => [(Chomp, w(last(Chomp), 25)), (Thrash, w(twice(Thrash), 30)), (Bellow, w(last(Bellow), 45))],
-        LOUSE => {
-            let b = if e.alt { SpitWeb } else { Grow };
-            [(Bite, w(twice(Bite), 75)), (b, w(last(b), 25)), (Bite, 0)]
-        }
-        ACID_SLIME => {
-            [(CorrosiveSpit, w(twice(CorrosiveSpit), 30)), (Tackle, w(last(Tackle), 40)), (Lick, w(last(Lick), 30))]
-        }
-        SPIKE_SLIME => [(FlameTackle, w(twice(FlameTackle), 30)), (FrailLick, w(twice(FrailLick), 70)), (FrailLick, 0)],
-        FUNGI_BEAST => [(FungiBite, w(twice(FungiBite), 60)), (FungiGrow, w(last(FungiGrow), 40)), (FungiBite, 0)],
-        SLAVER => [(Stab, w(twice(Stab), 60)), (Rake, w(last(Rake), 40)), (Stab, 0)],
-        GREMLIN_NOB => [(SkullBash, 33), (Rush, w(twice(Rush), 67)), (Rush, 0)],
+        BOG_LURKER => [(Lunge, w(twice(Lunge), 35)), (Drag, w(twice(Drag), 35)), (Submerge, w(last(Submerge), 30))],
+        GNAT => [(Bite, w(twice(Bite), 75)), (Buzz, w(last(Buzz), 25)), (Bite, 0)],
+        MIRE_TOAD => [(Tongue, w(twice(Tongue), 60)), (Gulp, w(last(Gulp), 40)), (Tongue, 0)],
+        SMOG_CRAWLER => [(Belch, w(twice(Belch), 40)), (Sear, w(twice(Sear), 35)), (Ooze, w(last(Ooze), 25))],
+        THORN_CREEPER => [(Lash, w(twice(Lash), 60)), (Entwine, w(last(Entwine), 40)), (Lash, 0)],
+        SCRAP_GOLEM => [(Grind, w(twice(Grind), 35)), (Smash, w(twice(Smash), 40)), (Patch, w(last(Patch), 25))],
+        BOG_HAG => [(Drain, w(twice(Drain), 45)), (Wither, w(twice(Wither), 35)), (Hex, w(last(Hex), 20))],
+        STONE_WARDEN => [(Pound, w(twice(Pound), 35)), (Quake, w(twice(Quake), 35)), (Fortify, w(last(Fortify), 30))],
+        SPARK_WISP => [(Zap, w(twice(Zap), 55)), (Flicker, w(twice(Flicker), 45)), (Zap, 0)],
         k => panic!("enemy {k} has no random moves"),
     };
     let weights = [opts[0].1, opts[1].1, opts[2].1];
@@ -1373,11 +1423,10 @@ fn roll(e: &Enemy, prev: Option<Move>, cur: Option<Move>, rng: &mut Rng) -> Move
 mod tests {
     use super::*;
 
-    fn play_random(seed: u64, asc: u8) -> Game {
-        let mut g = Game::new(seed, asc);
+    fn play_random(seed: u64, asc: u8) -> Deckbuilder {
+        let mut g = Deckbuilder::start(seed, asc);
         let mut r = Rng::new(seed ^ 0xABCD);
         while !g.is_done() {
-            g.check_capacity().unwrap();
             let n = g.actions.len() as u32;
             g.apply(r.below(n) as usize);
         }
@@ -1393,6 +1442,7 @@ mod tests {
         assert_eq!(attack_damage(3, -5, false, false), 0);
         assert_eq!(block_amount(5, 1, false), 6);
         assert_eq!(block_amount(5, 0, true), 3);
+        assert_eq!(block_amount(1, 0, true), 0);
         let mut c = Creature { hp: 10, block: 4, ..Default::default() };
         assert_eq!(c.take_damage(6), 2);
         assert_eq!((c.hp, c.block), (8, 0));
@@ -1402,7 +1452,7 @@ mod tests {
 
     #[test]
     fn new_game_starts_in_combat_with_five_cards() {
-        let g = Game::new(1, 0);
+        let g = Deckbuilder::start(1, 0);
         assert_eq!(g.phase, Phase::Combat);
         assert_eq!(g.hand.len(), 5);
         assert_eq!(g.draw.len(), 5);
@@ -1412,101 +1462,152 @@ mod tests {
         assert!(g.enemies.iter().all(|e| e.alive));
     }
 
-    /// A new game whose first fight is against one enemy of `kind` with no block.
-    fn versus(seed: u64, kind: u8) -> Game {
-        let mut g = Game::new(seed, 0);
+    /// A new game whose first fight is against one enemy of `kind` with `hp` and no block.
+    fn versus(seed: u64, kind: u8, hp: i32) -> Deckbuilder {
+        let mut g = Deckbuilder::start(seed, 0);
         g.enemies.clear();
-        let e = g.spawn(kind, 0, 50, 0);
+        let e = g.spawn(kind, hp, 0);
         g.enemies.push(e);
         g
     }
 
-    #[test]
-    fn strike_damages_and_costs_energy() {
-        let mut g = versus(3, JAW_WORM);
-        g.hand = vec![Card::new(STRIKE)];
+    fn play(g: &mut Deckbuilder, cards: &[u8], card: u8, target: i8) {
+        g.hand = cards.iter().map(|&c| Card::new(c)).collect();
+        g.energy = 3;
         g.refresh_actions();
-        let hp0 = g.enemies[0].c.hp;
-        let block0 = g.enemies[0].c.block;
+        let h = g.hand.iter().position(|c| c.id == card).unwrap() as u8;
+        let i = g.actions.iter().position(|a| a.act == Act::Play { hand: h, target }).unwrap();
+        g.apply(i);
+    }
+
+    #[test]
+    fn slash_damages_and_costs_energy() {
+        let mut g = versus(3, BOG_LURKER, 50);
+        g.hand = vec![Card::new(SLASH)];
+        g.refresh_actions();
         let i = g.actions.iter().position(|a| matches!(a.act, Act::Play { target: 0, .. })).unwrap();
         assert_eq!(g.actions[i].fields[af::DAMAGE], 6.0);
         g.apply(i);
         assert_eq!(g.energy, 2);
-        assert_eq!(g.enemies[0].c.hp + g.enemies[0].c.block, hp0 + block0 - 6);
-        assert_eq!(g.discard, vec![Card::new(STRIKE)]);
+        assert_eq!(g.enemies[0].c.hp, 44);
+        assert_eq!(g.discard, vec![Card::new(SLASH)]);
     }
 
     #[test]
     fn vulnerable_and_end_of_round_decrement() {
-        let mut g = versus(5, JAW_WORM);
-        g.hand = vec![Card::new(BASH), Card::new(STRIKE)];
-        g.refresh_actions();
-        let bash = g.actions.iter().position(|a| a.act == Act::Play { hand: 0, target: 0 }).unwrap();
-        g.apply(bash);
-        assert_eq!(g.enemies[0].c.hp, 42);
+        let mut g = versus(5, BOG_LURKER, 50);
+        play(&mut g, &[HOOK, SLASH], HOOK, 0);
+        assert_eq!(g.enemies[0].c.hp, 46);
         assert_eq!(g.enemies[0].c.vulnerable, 2);
-        let strike = g.actions.iter().position(|a| matches!(a.act, Act::Play { target: 0, .. })).unwrap();
-        assert_eq!(g.actions[strike].fields[af::DAMAGE], 9.0);
+        let slash = g.actions.iter().position(|a| matches!(a.act, Act::Play { target: 0, .. })).unwrap();
+        assert_eq!(g.actions[slash].fields[af::DAMAGE], 9.0);
         g.apply(0); // end turn
         assert_eq!(g.enemies[0].c.vulnerable, 1);
     }
 
     #[test]
-    fn select_choice_from_burning_pact() {
-        let mut g = Game::new(9, 0);
-        g.hand = vec![Card::new(BURNING_PACT), Card::new(WOUND), Card::new(DEFEND)];
+    fn rummage_draws_then_asks_for_a_discard() {
+        let mut g = Deckbuilder::start(9, 0);
+        g.hand = vec![Card::new(RUMMAGE), Card::new(BRUISE), Card::new(GUARD)];
         g.refresh_actions();
         let i = g.actions.iter().position(|a| a.act == Act::Play { hand: 0, target: -1 }).unwrap();
         g.apply(i);
         assert_eq!(g.phase, Phase::Select);
-        assert_eq!(g.select, Select::Exhaust);
-        assert_eq!(g.limbo, Some(Card::new(BURNING_PACT)));
-        assert_eq!(g.actions.len(), 2);
-        g.apply(0); // exhaust the wound
+        assert_eq!(g.select, Select::Discard);
+        assert_eq!(g.limbo, Some(Card::new(RUMMAGE)));
+        assert_eq!(g.hand.len(), 4);
+        let bruise = g.actions.iter().position(|a| a.act == Act::Select { index: 0 }).unwrap();
+        g.apply(bruise);
         assert_eq!(g.phase, Phase::Combat);
-        assert_eq!(g.exhaust, vec![Card::new(WOUND)]);
-        assert_eq!(g.discard, vec![Card::new(BURNING_PACT)]);
-        assert_eq!(g.hand.len(), 3); // defend + 2 drawn
+        assert_eq!(g.discard, vec![Card::new(BRUISE), Card::new(RUMMAGE)]);
+        assert_eq!(g.hand.len(), 3);
     }
 
     #[test]
-    fn lagavulin_wakes_when_hurt() {
-        let mut g = versus(11, LAGAVULIN);
-        g.hand = vec![Card::new(BLUDGEON)];
-        g.energy = 3;
-        g.refresh_actions();
-        assert_eq!(g.enemies[0].intent, Move::Sleep);
+    fn cull_and_recall() {
+        let mut g = versus(9, BOG_LURKER, 50);
+        play(&mut g, &[CULL, MAUL, GUARD], CULL, -1);
+        assert_eq!(g.select, Select::Exhaust);
+        let maul = g.actions.iter().position(|a| a.act == Act::Select { index: 0 }).unwrap();
+        g.apply(maul);
+        assert_eq!(g.player.block, 4 + 3 * 2);
+        assert_eq!(g.exhaust, vec![Card::new(MAUL)]);
+        g.discard = vec![Card::new(SWEEP), Card::new(FLARE)];
+        play(&mut g, &[RECALL], RECALL, -1);
+        assert_eq!(g.select, Select::Recall);
+        assert_eq!(g.actions[1].slots[0] as usize, g.discard_offset() + 1);
         g.apply(1);
-        assert_eq!(g.enemies[0].intent, Move::Stunned);
-        assert_eq!(g.enemies[0].c.powers[pw::ASLEEP], 0);
+        assert_eq!(g.hand, vec![Card::new(FLARE)]);
     }
 
     #[test]
-    fn slime_boss_splits() {
-        let mut g = versus(13, SLIME_BOSS);
-        g.enemies[0].c.max_hp = 140;
-        g.enemies[0].c.hp = 75;
-        g.hand = vec![Card::new(BLUDGEON)];
-        g.energy = 3;
+    fn pin_rune_shield_and_exposed() {
+        let mut g = versus(11, STONE_WARDEN, 80);
+        play(&mut g, &[FLURRY], FLURRY, 0);
+        assert_eq!(g.enemies[0].c.hp, 74, "the first hit is absorbed by the rune shield");
+        play(&mut g, &[PIN, SLASH], PIN, 0);
+        assert_eq!((g.enemies[0].c.hp, g.enemies[0].c.powers[pw::PINNED]), (70, 6));
+        let i = g.actions.iter().position(|a| matches!(a.act, Act::Play { target: 0, .. })).unwrap();
+        assert_eq!(g.actions[i].fields[af::DAMAGE], 12.0);
+        g.apply(i);
+        assert_eq!((g.enemies[0].c.hp, g.enemies[0].c.powers[pw::PINNED]), (58, 0));
+        let mut g = versus(13, IRON_COLOSSUS, 150);
+        g.enemies[0].c.powers[pw::EXPOSED] = 1;
+        play(&mut g, &[SLASH], SLASH, 0);
+        assert_eq!(g.enemies[0].c.hp, 138);
+    }
+
+    #[test]
+    fn toad_bursts_and_wisps_link() {
+        let mut g = versus(15, MIRE_TOAD, 5);
+        g.enemies[0].c.powers[pw::BLOAT] = 9;
+        let e = g.spawn(MIRE_TOAD, 30, 0);
+        g.enemies.push(e);
+        let hp = g.player.hp;
+        play(&mut g, &[SLASH], SLASH, 0);
+        assert_eq!(g.player.hp, hp - 9);
+        let mut g = versus(17, SPARK_WISP, 5);
+        let e = g.spawn(SPARK_WISP, 30, 0);
+        g.enemies.push(e);
+        g.enemies[1].c.hp = 20;
+        play(&mut g, &[SLASH], SLASH, 0);
+        assert_eq!((g.enemies[0].c.hp, g.enemies[0].c.strength), (28, 2));
+    }
+
+    #[test]
+    fn mother_broods_and_colossus_vents() {
+        let mut g = versus(19, MIRE_MOTHER, 124);
+        g.player.hp = 70;
+        g.enemies[0].intent = Move::Brood;
+        g.hand.clear();
         g.refresh_actions();
-        g.apply(1);
-        assert_eq!(g.enemies[0].intent, Move::Split);
-        g.apply(0); // end turn: it splits
-        assert_eq!(g.enemies.len(), 2);
-        assert_eq!(g.enemies[0].kind, ACID_SLIME);
-        assert_eq!(g.enemies[0].c.hp, 43);
-        assert_eq!(g.enemies[1].c.max_hp, 43);
+        g.apply(0);
+        assert_eq!(g.enemies.iter().filter(|e| e.kind == HATCHLING).count(), 2);
+        assert_eq!(g.move_for(0, Move::Crush).1, 16 + 2);
+        let mut g = versus(21, IRON_COLOSSUS, 150);
+        g.player.hp = 200;
+        g.player.max_hp = 200;
+        let mut seen = vec![];
+        for k in 0..5 {
+            seen.push((g.enemies[0].intent, g.enemies[0].c.powers[pw::HEAT]));
+            if k < 4 {
+                g.hand.clear();
+                g.refresh_actions();
+                g.apply(0);
+            }
+        }
+        use Move::*;
+        assert_eq!(seen, [(Hammer, 0), (Slam, 1), (Stoke, 2), (Vent, 3), (Hammer, 0)]);
+        assert_eq!(g.enemies[0].c.powers[pw::EXPOSED], 1);
     }
 
     #[test]
-    fn random_games_finish_and_fit_the_schema() {
+    fn random_games_finish() {
         let mut wins = 0;
         let mut decisions = 0;
         for seed in 0..300 {
             let g = play_random(seed, (seed % 6) as u8);
-            assert!(g.result == 0 || g.result == 1);
-            assert!(g.error.is_none());
-            wins += (g.result == 1) as u32;
+            wins += g.won as u32;
             decisions += g.decisions;
         }
         assert!(wins < 30, "random play wins too often: {wins}/300");
@@ -1515,7 +1616,7 @@ mod tests {
 
     #[test]
     fn clone_is_a_snapshot() {
-        let mut g = Game::new(21, 2);
+        let mut g = Deckbuilder::start(21, 2);
         let mut r = Rng::new(5);
         for _ in 0..15 {
             if g.is_done() {

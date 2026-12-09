@@ -1,6 +1,8 @@
-"""Every backend against the toy simulator: module (reference), JSON frames, socket and pipe through
-`alphaarena serve` in a subprocess; the C library backend against aa_deckbuilder when it exports the C ABI."""
+"""Every backend against the toy simulators (single-player toy, multiplayer toy_mp): module (reference), JSON
+frames, socket and pipe through `alphaarena serve` in a subprocess; the C library backend against
+aa_deckbuilder when it exports the C ABI and speaks this protocol version."""
 import ctypes
+import json
 import os
 import subprocess
 import sys
@@ -12,24 +14,27 @@ import pytest
 
 from alphaarena import config
 from alphaarena.frames import encode_frame
+from alphaarena.schema import PROTOCOL_VERSION
 from alphaarena.sim import SimulatorError, load_schema, make_sim, random_actions
-from alphaarena.sim.backend import ClientBackend, connect
+from alphaarena.sim.backend import ClientBackend, c_schema_json, connect
 from alphaarena.sim.check import run_check
 
 ROOT = Path(__file__).resolve().parents[1]
 TOY = ROOT / "configs" / "toy.toml"
+TOY_MP = ROOT / "configs" / "toy_mp.toml"
 SERVE = ["{python}", "-m", "alphaarena", "serve", "{config}", "--set", "simulator.kind=pyo3"]
+GAMES = {"toy": (TOY, lambda i: {"difficulty": i % 3}), "toy_mp": (TOY_MP, lambda i: {"players": 2 + i % 3})}
 
 
 def toy(**over):
     return config.load(TOY, over)
 
 
-def trace(sim, seeds, steps=40, seed=0) -> list:
+def trace(sim, seeds, settings, steps=40, seed=0) -> list:
     """Frames, outcomes, snapshots and reference choices over a fixed random action sequence."""
     rng = np.random.default_rng(seed)
     n = len(seeds)
-    sim.reset(np.arange(n), seeds, [{"difficulty": i % 3} for i in range(n)])
+    sim.reset(np.arange(n), seeds, [settings(i) for i in range(n)])
     out = []
     bufs = sim.observe(np.arange(n))
     for t in range(steps):
@@ -46,20 +51,24 @@ def trace(sim, seeds, steps=40, seed=0) -> list:
             bufs = sim.observe(np.arange(n))
             out.append([encode_frame(sim.schema, bufs, r) for r in range(n)])
         res, bufs = sim.step_observe(np.arange(n), acts)
-        out.append((res.done.tolist(), res.result.tolist(), res.scalars.tolist(), res.errors))
+        out.append((res.done.tolist(), res.status.tolist(), res.scores.tolist(), res.scalars.tolist(), res.errors,
+                    bufs["to_play"][:n].tolist()))
         if res.done.any():
             d = np.flatnonzero(res.done)
-            sim.reset(d, d + 1000 * (t + 1))
+            sim.reset(d, d + 1000 * (t + 1), [settings(int(i)) for i in d])
             bufs = sim.observe(np.arange(n))
     out.append(sim.describe(1))
+    out.append(sim.players.tolist())
     return out
 
 
-@pytest.fixture(scope="module")
-def reference():
-    sim = make_sim(toy(), 6)
+@pytest.fixture(scope="module", params=sorted(GAMES))
+def game(request):
+    """(game name, its config path, per-env settings, the module backend's trace as the reference)."""
+    path, settings = GAMES[request.param]
+    sim = make_sim(config.load(path), 6)
     try:
-        return trace(sim, list(range(6)))
+        return request.param, path, settings, trace(sim, list(range(6)), settings)
     finally:
         sim.close()
 
@@ -74,21 +83,27 @@ SOCKET = {"simulator.kind": "socket", "simulator.command": SERVE + ["--socket", 
     SOCKET,
     dict(PIPE, **{"simulator.frames": "json"}),
 ], ids=["json", "pipe", "socket", "pipe+json"])
-def test_backend_matches_module(over, reference):
-    sim = make_sim(toy(**over), 6)
+def test_backend_matches_module(over, game):
+    name, path, settings, reference = game
+    sim = make_sim(config.load(path, over), 6)
     try:
         assert sim.kind.split("+")[0] == over.get("simulator.kind", "pyo3")
-        got = trace(sim, list(range(6)))
+        got = trace(sim, list(range(6)), settings)
         assert got == reference
         assert sim.stats["errors"] >= 1
+        if name == "toy_mp":                                  # several seats acted, scores went to several seats
+            assert sim.max_players == 4 and len({tp for x in got if isinstance(x, tuple) for tp in x[5]}) > 1
     finally:
         sim.close()
 
 
-def test_check_passes_over_socket():
-    sim = make_sim(toy(**SOCKET), 4)
+@pytest.mark.parametrize("name", sorted(GAMES))
+def test_check_passes_over_socket(name):
+    path, _ = GAMES[name]
+    cfg = config.load(path, SOCKET)
+    sim = make_sim(cfg, 4)
     try:
-        s = run_check(sim, {"difficulty": [0, 1, 2]}, games=30)
+        s = run_check(sim, cfg.settings["train"], games=30)
         assert s["ok"], s["failures"]
         assert s["backend"] == "socket"
     finally:
@@ -171,23 +186,29 @@ def test_socket_without_server_times_out(tmp_path):
 # ---- C library backend: needs aa_deckbuilder built with its C ABI --------------------------------
 
 def _deckbuilder_lib() -> str | None:
+    """The deckbuilder's library if it exports the C ABI and speaks this protocol version."""
     try:
         import aa_deckbuilder
         path = aa_deckbuilder._native.__file__
-        return path if hasattr(ctypes.CDLL(path), "aa_schema") else None
+        if not hasattr(ctypes.CDLL(path), "aa_schema"):
+            return None
+        return path if json.loads(c_schema_json(path))["protocol_version"] == PROTOCOL_VERSION else None
     except Exception:           # not installed, or mid-rebuild: skip
         return None
 
 
 def _deckbuilder_has_simulator() -> bool:
+    """aa_deckbuilder's Python module is built and speaks this protocol version."""
     try:
         import aa_deckbuilder
-        return hasattr(aa_deckbuilder, "Simulator")
+        return (hasattr(aa_deckbuilder, "Simulator")
+                and json.loads(aa_deckbuilder.schema())["protocol_version"] == PROTOCOL_VERSION)
     except Exception:
         return False
 
 
-@pytest.mark.skipif(_deckbuilder_lib() is None, reason="aa_deckbuilder does not export the C ABI (aa_schema) yet")
+@pytest.mark.skipif(_deckbuilder_lib() is None,
+                    reason=f"aa_deckbuilder does not export the C ABI (aa_schema) for protocol {PROTOCOL_VERSION} yet")
 def test_capi_backend_on_deckbuilder():
     cfg = config.Config(simulator=config.SimulatorConfig(kind="capi", library="aa_deckbuilder._native"))
     sim = make_sim(cfg, 8)
@@ -209,7 +230,8 @@ def test_capi_backend_on_deckbuilder():
                     acts = random_actions(b1, 8, rng)
                     r1, b1 = sim.step_observe(sim.all_ids, acts)
                     r2, b2 = mod.step_observe(mod.all_ids, acts)
-                    assert np.array_equal(r1.result, r2.result) and np.array_equal(r1.done, r2.done)
+                    assert np.array_equal(r1.status, r2.status) and np.array_equal(r1.done, r2.done)
+                    assert np.array_equal(r1.scores, r2.scores) and np.array_equal(r1.scalars, r2.scalars)
                     if r1.done.any():
                         d = np.flatnonzero(r1.done)
                         sim.reset(d, d + 100)
@@ -221,7 +243,8 @@ def test_capi_backend_on_deckbuilder():
         sim.close()
 
 
-@pytest.mark.skipif(not _deckbuilder_has_simulator(), reason="aa_deckbuilder.Simulator is not built yet")
+@pytest.mark.skipif(not _deckbuilder_has_simulator(),
+                    reason=f"aa_deckbuilder.Simulator is not built for protocol {PROTOCOL_VERSION} yet")
 def test_check_deckbuilder_config(capsys):
     from alphaarena.cli import main
     rc = main(["check", str(ROOT / "configs" / "deckbuilder.toml"), "--games", "50"])
@@ -231,13 +254,15 @@ def test_check_deckbuilder_config(capsys):
 
 # ---- vectorized frame batch decoder (used by the socket/pipe client) ------------------------------
 
-def test_decode_batch_matches_frame_by_frame():
+@pytest.mark.parametrize("name", sorted(GAMES))
+def test_decode_batch_matches_frame_by_frame(name):
     from alphaarena.frames import FrameError, decode_frames_into
     from alphaarena.schema import allocate_buffers
     from alphaarena.sim.backend import decode_batch_into
-    sim = make_sim(toy(), 32)
+    path, settings = GAMES[name]
+    sim = make_sim(config.load(path), 32)
     rng = np.random.default_rng(0)
-    sim.reset(sim.all_ids, range(32))
+    sim.reset(sim.all_ids, range(32), [settings(i) for i in range(32)])
     try:
         for step in range(25):
             raw = sim.encode_frames(sim.all_ids)               # includes empty frames of finished games

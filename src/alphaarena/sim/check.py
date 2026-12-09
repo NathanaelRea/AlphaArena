@@ -1,14 +1,20 @@
 """`alphaarena schema CONFIG` and `alphaarena check CONFIG` (protocol section 8).
 
 `check` plays games with random legal actions and checks, for any simulator:
-- every frame with `frames.validate_row`, and that finished games have empty frames;
+- every frame with `frames.validate_row`; that `to_play` is a seat of that game (its `players` setting);
+  that finished games have empty frames with `to_play` 0;
+- every step's outcome: status 0 or -1; scores and scalars 0 while the game runs; when it ends, per-seat
+  scores in [0, 1] (0 or 1 in single-player games) that are 0 for seats the game does not have, with the
+  win shared equally (the winners' scores sum to 1) or no winner at all;
 - that `encode_into`, the binary frames (`encode_frames`) and, with `json_frames`, the JSON frames agree;
 - with `deterministic_seed`: every game replayed from its seed, settings and actions gives byte-identical
   frames and the same outcome (the PRD's determinism check);
 - with `snapshot_restore`: restoring a mid-game snapshot into another env (and again into the same env)
   reproduces the continuation;
-- with `reference_bot`: the bot's choices are legal (and its win rate is reported); with `describe`: text;
-- the error path (P7): an invalid action ends only that game, with result -1 and a message, and is counted.
+- with `reference_bot`: the bot's choices are legal for every seat, and it plays games to the end (its win
+  rate is reported; in multiplayer games, playing every seat, and one seat against random play);
+- with `describe`: text;
+- the error path (P7): an invalid action ends only that game, with status -1 and a message, and is counted.
 Exit status 0 and a JSON summary on success; 1 and a readable list of problems on failure.
 """
 from __future__ import annotations
@@ -26,7 +32,7 @@ from ..frames import FrameError, decode_frames_into, encode_frame, frame_views, 
 from ..schema import Schema, SchemaError, allocate_buffers
 from . import load_schema_json, make_sim
 from .backend import SimulatorError
-from .vec import SettingsError, VecSim, random_actions, sample_settings, validate_settings
+from .vec import SettingsError, StepResult, VecSim, players_of, random_actions, sample_settings, validate_settings
 
 
 # ---- schema ------------------------------------------------------------------------------------
@@ -40,6 +46,7 @@ def schema_info(schema: Schema) -> dict:
         "action_types": {a.name: {"slots": [s.name for s in a.slots], "names": a.names} for a in schema.action_types},
         "action_fields": [f.name for f in schema.action_fields], "max_actions": schema.max_actions,
         "outcome_scalars": list(schema.outcome_scalars),
+        "players": {"min": schema.min_players, "max": schema.max_players},
         "settings": {s.name: {"kind": s.kind, "default": s.default} for s in schema.settings},
         "name_lists": {k: len(v) for k, v in schema.name_lists.items()},
     }
@@ -71,6 +78,9 @@ def schema_summary(schema: Schema) -> str:
     if schema.action_fields:
         lines.append("action fields: " + ", ".join(ftag(f) for f in schema.action_fields))
     lines.append("outcome scalars: " + (", ".join(schema.outcome_scalars) or "(none)"))
+    if schema.multiplayer:
+        lo, hi = schema.min_players, schema.max_players
+        lines.append(f"players: {lo}" + (f" to {hi} (setting `players`)" if lo < hi else "") + ", one score per seat")
     if schema.settings:
         lines.append("settings: " + ", ".join(
             f"{s.name} ({s.kind}" + (f" {list(s.values)}" if s.kind == "cat" else f" {s.min}..{s.max}")
@@ -118,16 +128,25 @@ def _write_json(out: str, obj: dict) -> None:
 class GameRecord:
     seed: int
     settings: dict
+    players: int = 1                                    # seats in this game
     frames: list[bytes] = field(default_factory=list)   # binary frame before each action
     actions: list[int] = field(default_factory=list)
-    result: int | None = None                           # None: not finished (cut at max_steps or abandoned)
-    scalars: list[float] | None = None
+    status: int | None = None                           # 0 ended normally, -1 error; None: not finished (cut or abandoned)
+    scores: list[float] | None = None                   # per seat (schema.max_players)
+    scalars: list[list[float]] | None = None            # per seat, per outcome scalar
     invalid: bool = False
     note: str = ""
 
     def label(self) -> str:
         s = ", ".join(f"{k}={v}" for k, v in self.settings.items())
         return f"seed {self.seed}" + (f" ({s})" if s else "") + (f", {self.note}" if self.note else "")
+
+    def end(self, res: StepResult, j: int) -> None:
+        """Record row j of a step result as this game's outcome."""
+        self.status, self.scores, self.scalars = int(res.status[j]), res.scores[j].tolist(), res.scalars[j].tolist()
+
+    def outcome(self) -> tuple:
+        return self.status, self.scores, self.scalars
 
 
 def frame_diff(schema: Schema, a: bytes, b: bytes) -> str:
@@ -185,6 +204,8 @@ class Checker:
         s, sim = self.schema, self.sim
         self.summary.update(game=s.game, game_version=s.game_version, schema_hash=s.hash, backend=sim.kind,
                             capabilities=sorted(s.capabilities), games=self.n_games, envs=sim.n_envs, seed=self.seed)
+        if s.multiplayer:
+            self.summary["players"] = {"min": s.min_players, "max": s.max_players}
         records = self._make_records(self.n_games, self.seed)
         self._phase("random_play", lambda: self._random_play(records))
         if s.has("deterministic_seed"):
@@ -217,11 +238,52 @@ class Checker:
         recs = []
         for g in range(n):
             st = validate_settings(self.schema, sample_settings(self.spec, self.rng))
-            recs.append(GameRecord(seed=seed + g, settings=st))
+            recs.append(GameRecord(seed=seed + g, settings=st, players=players_of(self.schema, st)))
         return recs
 
     def _reset(self, envs: np.ndarray, recs: list[GameRecord]) -> None:
         self.sim.reset(envs, [r.seed for r in recs], [r.settings for r in recs])
+
+    # -- per-frame and per-step rules
+    def _frame_errors(self, bufs: dict, r: int, rec: GameRecord) -> list[str]:
+        """validate_row, plus: `to_play` must be a seat of this game, not only below the schema's maximum."""
+        errs = validate_row(self.schema, bufs, r)
+        tp = int(bufs["to_play"][r])
+        if rec.players <= tp < self.schema.max_players:
+            errs.insert(0, f"to_play {tp} is not a seat of this {rec.players}-seat game")
+        return errs
+
+    def _outcome_errors(self, res: StepResult, j: int, players: int) -> list[str]:
+        """Protocol section 5.2 rules for row j of a step result in a game with `players` seats."""
+        st, sc, sk = int(res.status[j]), res.scores[j], res.scalars[j]
+        if st not in (0, -1):
+            return [f"status {st} is not 0 or -1"]
+        if not res.done[j]:
+            return ["scores or scalars are not 0 while the game runs"] if sc.any() or sk.any() else []
+        if st != 0:
+            return []
+        errs = []
+        if not np.isfinite(sc).all() or not np.isfinite(sk).all():
+            return [f"non-finite scores {sc.tolist()} or scalars"]
+        live = sc[:players]
+        if (live < 0).any() or (live > 1).any():
+            errs.append(f"scores {live.tolist()} outside [0, 1]")
+        if sc[players:].any() or sk[players:].any():
+            errs.append(f"seats past the game's {players} have nonzero scores or scalars")
+        if players == 1:
+            if live[0] not in (0.0, 1.0):
+                errs.append(f"single-player score {live[0]} is not 1 (win) or 0 (loss)")
+        else:
+            won = live[live > 0]
+            if won.size and (abs(float(won.sum()) - 1.0) > 1e-4 or float(won.max() - won.min()) > 1e-4):
+                errs.append(f"scores {live.tolist()} are not well formed: the winners must share 1 equally "
+                            "(1 win, 0 loss, a share for a tie)")
+        return errs
+
+    def _check_outcomes(self, res: StepResult, recs: list[GameRecord], what: str) -> None:
+        for j, rec in enumerate(recs):
+            for e in self._outcome_errors(res, j, rec.players):
+                self.fail(f"malformed outcome{what}: {rec.label()}: {e}")
 
     def _parity(self, envs: np.ndarray, bufs: dict, raws: list[bytes], recs: list[GameRecord], t: list[int]) -> None:
         s, sim, k = self.schema, self.sim, len(envs)
@@ -258,6 +320,9 @@ class Checker:
             counts = [int(b[f"{t.name}.count"][r]) for t in self.schema.entity_types] + [int(b["actions.count"][r])]
             if any(counts):
                 self.fail(f"finished game's frame is not empty (protocol section 3): {rec.label()}, counts {counts}")
+            if int(b["to_play"][r]) != 0:
+                self.fail(f"finished game's frame has to_play {int(b['to_play'][r])}, must be 0 (protocol "
+                          f"section 3): {rec.label()}")
 
     def _random_play(self, records: list[GameRecord]) -> dict:
         sim, s, E = self.sim, self.schema, self.sim.n_envs
@@ -285,7 +350,7 @@ class Checker:
             steps = [len(rec.actions) for rec in recs]
             ok = np.ones(k, bool)
             for r, rec in enumerate(recs):
-                errs = validate_row(s, bufs, r)
+                errs = self._frame_errors(bufs, r, rec)
                 if errs:
                     self.fail(f"invalid frame: {rec.label()} step {steps[r]}: " + "; ".join(errs[:3]))
                     ok[r] = False
@@ -295,7 +360,8 @@ class Checker:
                 ra = sim.reference_actions(envs)
                 bad = np.flatnonzero(ok & ((ra < 0) | (ra >= bufs["actions.count"][:k])))
                 for r in bad[:3]:
-                    self.fail(f"reference bot chose action {ra[r]} of {bufs['actions.count'][r]}: {recs[r].label()}")
+                    self.fail(f"reference bot chose action {ra[r]} of {bufs['actions.count'][r]} for seat "
+                              f"{bufs['to_play'][r]}: {recs[r].label()}")
             if s.has("describe") and described < 5:
                 text = sim.describe(int(envs[0]))
                 described += 1
@@ -313,18 +379,15 @@ class Checker:
             if live.size:
                 res = sim.step(envs[live], acts[live])
                 errs = dict(res.errors)
+                self._check_outcomes(res, [recs[r] for r in live], "")
                 done_envs, done_recs = [], []
                 for j, r in enumerate(live.tolist()):
                     rec, e = recs[r], int(envs[r])
                     if res.done[j]:
-                        rec.result, rec.scalars = int(res.result[j]), res.scalars[j].tolist()
-                        if rec.result == -1:
+                        rec.end(res, j)
+                        if rec.status == -1:
                             self.fail(f"simulator error during random legal play: {rec.label()} step {steps[r]}: "
                                       f"{errs.get(e, '?')}")
-                        elif rec.result not in (0, 1):
-                            self.fail(f"result {rec.result} is not 1, 0 or -1: {rec.label()}")
-                        if not np.isfinite(res.scalars[j]).all():
-                            self.fail(f"non-finite outcome scalars {rec.scalars}: {rec.label()}")
                         done_envs.append(e)
                         done_recs.append(rec)
                     elif len(rec.actions) >= self.max_steps:
@@ -333,14 +396,20 @@ class Checker:
                 self._check_empty(np.asarray(done_envs, np.int32), done_recs)
                 ended += done_envs
             start(ended)
-        fin = [r for r in records if r.result is not None]
-        wins = sum(r.result == 1 for r in fin)
+        fin = [r for r in records if r.status is not None]
         steps = sum(len(r.actions) for r in records)
-        return {"finished": len(fin), "unfinished": unfinished, "invalid": sum(r.invalid for r in records),
-                "wins": wins, "losses": sum(r.result == 0 for r in fin), "errors": sum(r.result == -1 for r in fin),
-                "win_rate": round(wins / max(len(fin), 1), 4), "steps": steps,
-                "mean_steps": round(steps / max(len(records), 1), 2), "frames_validated": self._counts["frames"],
-                "binary_parity_frames": self._counts["binary_parity"], "json_parity_frames": self._counts["json_parity"]}
+        out = {"finished": len(fin), "unfinished": unfinished, "invalid": sum(r.invalid for r in records),
+               "errors": sum(r.status == -1 for r in fin)}
+        if s.multiplayer:
+            out["mean_scores"] = _mean_scores([r for r in fin if r.status == 0])
+        else:
+            wins = sum(r.status == 0 and r.scores[0] >= 1 for r in fin)
+            out.update(wins=wins, losses=sum(r.status == 0 for r in fin) - wins,
+                       win_rate=round(wins / max(len(fin), 1), 4))
+        out.update(steps=steps, mean_steps=round(steps / max(len(records), 1), 2),
+                   frames_validated=self._counts["frames"], binary_parity_frames=self._counts["binary_parity"],
+                   json_parity_frames=self._counts["json_parity"])
+        return out
 
     def _replay(self, envs: np.ndarray, recs: list[GameRecord], what: str) -> int:
         """envs[i] sits at recs[i].frames[0]; step through recs[i].actions comparing frames and outcome."""
@@ -365,14 +434,16 @@ class Checker:
             nxt = []
             for j, i in enumerate(live):
                 rec = recs[i]
-                ended_before = t == len(rec.actions) and rec.result is not None
+                ended_before = t == len(rec.actions) and rec.status is not None
                 if bool(res.done[j]) != ended_before:
                     self.fail(f"{what}: {rec.label()} " + (f"ended at step {t}, originally after {len(rec.actions)}"
                               if res.done[j] else f"originally ended after step {t}, replay goes on"))
                 elif res.done[j]:
-                    if int(res.result[j]) != rec.result or res.scalars[j].tolist() != rec.scalars:
-                        self.fail(f"{what}: {rec.label()} outcome {int(res.result[j])} {res.scalars[j].tolist()}, "
-                                  f"originally {rec.result} {rec.scalars}")
+                    again = GameRecord(rec.seed, rec.settings)
+                    again.end(res, j)
+                    if again.outcome() != rec.outcome():
+                        self.fail(f"{what}: {rec.label()} outcome (status, scores, scalars) {again.outcome()}, "
+                                  f"originally {rec.outcome()}")
                 elif t < len(rec.actions):
                     nxt.append(i)
             live = nxt
@@ -404,7 +475,7 @@ class Checker:
             nxt = []
             for j, i in enumerate(live):
                 if res.done[j]:
-                    recs[i].result, recs[i].scalars = int(res.result[j]), res.scalars[j].tolist()
+                    recs[i].end(res, j)
                 elif len(recs[i].actions) < limit:
                     nxt.append(i)
             live = nxt
@@ -433,8 +504,8 @@ class Checker:
             if not live.size:
                 continue
             handles = sim.snapshot(live)
-            cont = [GameRecord(seed=batch[j].seed, settings=batch[j].settings, note=f"snapshot after step {mid[j]}")
-                    for j in np.flatnonzero(alive)]
+            cont = [GameRecord(seed=batch[j].seed, settings=batch[j].settings, players=batch[j].players,
+                               note=f"snapshot after step {mid[j]}") for j in np.flatnonzero(alive)]
             self._play_random(live, cont, self.max_steps)
             targets = B[alive]
             sim.restore(targets, handles)
@@ -446,23 +517,61 @@ class Checker:
         return {"tests": tests, "steps": steps}
 
     def _reference(self, records: list[GameRecord]) -> dict:
-        sim, E = self.sim, self.sim.n_envs
         games = [r for r in records if not r.invalid][: self.reference_games]
-        wins = fin = 0
+        if not self.schema.multiplayer:
+            return self._bot_games(games, against_random=False)
+        return {"self_play": self._bot_games(games, against_random=False),
+                "vs_random": self._bot_games(games, against_random=True)}
+
+    def _bot_games(self, games: list[GameRecord], against_random: bool) -> dict:
+        """The reference bot plays every seat, or (against_random) one seat, rotating over games, with random
+        legal actions in the others. Every game must end within max_steps, without errors."""
+        sim, E = self.sim, self.sim.n_envs
+        what = " (reference bot against random play)" if against_random else " (reference bot)"
+        fin = unfinished = 0
+        score_sum: dict[int, np.ndarray] = {}         # seat count -> summed scores per seat (hero score at [0])
+        count: dict[int, int] = {}
         for i in range(0, len(games), E):
             batch = games[i:i + E]
             envs = np.arange(len(batch), dtype=np.int32)
+            hero = np.array([(i + j) % g.players for j, g in enumerate(batch)])
             self._reset(envs, batch)
-            live, steps = envs, 0
+            live, steps = np.arange(len(batch)), 0
             while live.size and steps < self.max_steps:
-                res = sim.step(live, sim.reference_actions(live))
+                ids = envs[live]
+                acts = sim.reference_actions(ids)
+                if against_random:
+                    b = sim.observe(ids)
+                    acts = np.where(b["to_play"][:live.size] == hero[live], acts,
+                                    random_actions(b, live.size, self.rng))
+                res = sim.step(ids, acts)
                 for e, msg in res.errors:
-                    self.fail(f"simulator error while the reference bot played: env {e}: {msg}")
-                wins += int((res.result[res.done] == 1).sum())
-                fin += int(res.done.sum())
+                    self.fail(f"simulator error{what}: {batch[int(e)].label()}: {msg}")
+                self._check_outcomes(res, [batch[k] for k in live], what)
+                for j in np.flatnonzero(res.finished):
+                    k = int(live[j])
+                    p = batch[k].players
+                    sc = res.scores[j, :p].astype(np.float64)
+                    if against_random:
+                        sc = np.roll(sc, -int(hero[k]))[:1]
+                    score_sum[p] = score_sum.get(p, 0.0) + sc
+                    count[p] = count.get(p, 0) + 1
+                    fin += 1
                 live = live[~res.done]
                 steps += 1
-        return {"games": fin, "win_rate": round(wins / max(fin, 1), 4)}
+            unfinished += live.size
+        if unfinished:
+            self.fail(f"the reference bot left {unfinished} game(s) unfinished after {self.max_steps} steps{what}"
+                      " (raise --max-steps if games are that long)")
+        out: dict = {"games": fin, "unfinished": int(unfinished)}
+        if not self.schema.multiplayer:
+            out["win_rate"] = round(float(score_sum.get(1, [0.0])[0]) / max(fin, 1), 4)
+        elif against_random:
+            out["score"] = {str(p): {"games": count[p], "mean": round(float(score_sum[p][0]) / count[p], 4),
+                                     "fair_share": round(1 / p, 4)} for p in sorted(count)}
+        else:
+            out["mean_scores"] = {str(p): [round(float(x) / count[p], 4) for x in score_sum[p]] for p in sorted(count)}
+        return out
 
     def _error_path(self) -> str:
         sim, E = self.sim, self.sim.n_envs
@@ -478,28 +587,36 @@ class Checker:
         try:
             res = sim.step(ids, acts)
         except SimulatorError as e:
-            self.fail(f"P7: an invalid action index raised a call error instead of ending the game with result -1: {e}")
+            self.fail(f"P7: an invalid action index raised a call error instead of ending the game with status -1: {e}")
             return "failed"
-        if not (res.done[0] and res.result[0] == -1):
-            problems.append(f"an invalid action gave done={bool(res.done[0])} result={int(res.result[0])}, "
-                            "expected done=1 result=-1")
+        if not (res.done[0] and res.status[0] == -1):
+            problems.append(f"an invalid action gave done={bool(res.done[0])} status={int(res.status[0])}, "
+                            "expected done=1 status=-1")
         elif not res.errors or not res.errors[0][1] or res.errors[0][1] == "unknown error":
-            problems.append("no last_error message for a game that ended with result -1")
-        if ids.size > 1 and res.result[1] == -1:
+            problems.append("no last_error message for a game that ended with status -1")
+        if ids.size > 1 and res.status[1] == -1:
             problems.append("an invalid action in one env made another env fail")
-        if sim.stats["errors"] != before + int((res.result == -1).sum()):
+        if sim.stats["errors"] != before + int((res.status == -1).sum()):
             problems.append("errors were not counted")
-        if res.result[0] == -1:
+        if res.status[0] == -1:
             self._check_empty(ids[:1], [GameRecord(self.seed, {})])
             try:
                 again = sim.step(ids[:1], [0])
-                if again.result[0] != -1:
-                    problems.append(f"stepping a finished game gave result {int(again.result[0])}, expected -1")
+                if again.status[0] != -1:
+                    problems.append(f"stepping a finished game gave status {int(again.status[0])}, expected -1")
             except SimulatorError as e:
                 problems.append(f"stepping a finished game raised a call error: {e}")
         for p in problems:
             self.fail(f"P7: {p}")
         return "ok" if not problems else "failed"
+
+
+def _mean_scores(recs: list[GameRecord]) -> dict[str, list[float]]:
+    """Mean score per seat of games that ended normally, by seat count."""
+    by: dict[int, list[list[float]]] = {}
+    for r in recs:
+        by.setdefault(r.players, []).append(r.scores[:r.players])
+    return {str(p): np.round(np.mean(v, 0), 4).tolist() for p, v in sorted(by.items())}
 
 
 def run_check(sim: VecSim, settings_spec: dict | None = None, games: int = 200, seed: int = 0,

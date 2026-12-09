@@ -1,4 +1,4 @@
-"""Schema parsing, validation and hashing (protocol P1), and buffer layout for frames (P2, P3).
+"""Schema parsing, validation and hashing (protocol P1), and buffer layout for frames (P2, P3, P8).
 
 The schema is the single source of truth for everything game-specific: entity types and their
 fields, name lists, action types and the entities each action points at, outcome scalars,
@@ -14,13 +14,14 @@ from typing import Any
 
 import numpy as np
 
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 FIELD_KINDS = ("float", "bool", "cat", "ref")
 NORM_KINDS = ("none", "scale", "log1p", "symlog")
 KNOWN_CAPABILITIES = ("snapshot_restore", "deterministic_seed", "reference_bot", "json_frames", "describe")
 SETTING_KINDS = ("int", "float", "cat")
 RESERVED_TYPE_NAMES = ("actions",)
+PLAYERS_SETTING = "players"   # the setting that picks the number of seats in a multiplayer game
 
 
 class SchemaError(ValueError):
@@ -115,6 +116,8 @@ class Schema:
     max_actions: int
     outcome_scalars: tuple[str, ...]
     settings: tuple[Setting, ...]
+    min_players: int = 1
+    max_players: int = 1
     raw: dict = field(repr=False, compare=False, default_factory=dict)
     hash: str = ""
 
@@ -126,6 +129,10 @@ class Schema:
     @property
     def n_action_fields(self) -> int:
         return len(self.action_fields)
+
+    @property
+    def multiplayer(self) -> bool:
+        return self.max_players > 1
 
     def has(self, capability: str) -> bool:
         return capability in self.capabilities
@@ -328,19 +335,44 @@ def _parse(obj: dict) -> Schema:
         values = tuple(s.get("values", ()))
         if kind == "cat" and not values:
             raise SchemaError(f"setting {sn!r}: categorical settings need `values`")
-        settings.append(Setting(sn, kind, _need(s, "default", f"setting {sn!r}"), s.get("min"), s.get("max"), values))
+        default = _need(s, "default", f"setting {sn!r}")
+        lo, hi = s.get("min"), s.get("max")
+        if kind == "cat":
+            if default not in values:
+                raise SchemaError(f"setting {sn!r}: default {default!r} not in values {list(values)}")
+        elif (lo is not None and default < lo) or (hi is not None and default > hi):
+            raise SchemaError(f"setting {sn!r}: default {default} outside [{lo}, {hi}]")
+        settings.append(Setting(sn, kind, default, lo, hi, values))
+
+    players = obj.get("players") or {"min": 1, "max": 1}
+    try:
+        pmin, pmax = int(players["min"]), int(players["max"])
+    except (KeyError, TypeError, ValueError):
+        raise SchemaError("players: needs integer `min` and `max`") from None
+    if not 1 <= pmin <= pmax:
+        raise SchemaError(f"players: need 1 <= min <= max, got min {pmin}, max {pmax}")
+    ps = [s for s in settings if s.name == PLAYERS_SETTING]
+    if pmax == 1 and ps:
+        raise SchemaError(f"setting {PLAYERS_SETTING!r} is reserved for multiplayer games (declare `players`)")
+    if pmin < pmax and not ps:
+        raise SchemaError(f"players: min {pmin} < max {pmax} needs an int setting {PLAYERS_SETTING!r} choosing the seat count")
+    if ps:
+        p = ps[0]
+        if p.kind != "int" or p.min != pmin or p.max != pmax or not pmin <= int(p.default) <= pmax:
+            raise SchemaError(f"setting {PLAYERS_SETTING!r} must be kind int with min {pmin}, max {pmax} and a default in range")
 
     return Schema(protocol_version=pv, game=str(_need(obj, "game", "schema")), game_version=str(obj.get("game_version", "")),
                   capabilities=frozenset(caps), name_lists=name_lists, entity_types=tuple(entity_types),
                   action_fields=action_fields, action_types=tuple(action_types), max_actions=max_actions,
-                  outcome_scalars=scal, settings=tuple(settings), raw=obj, hash=schema_hash(obj))
+                  outcome_scalars=scal, settings=tuple(settings), min_players=pmin, max_players=pmax,
+                  raw=obj, hash=schema_hash(obj))
 
 
 # ---- frame buffers (P3 encode_into) ------------------------------------------------------------
 
 def buffer_spec(schema: Schema) -> list[tuple[str, np.dtype, tuple[int, ...]]]:
     """(key, dtype, per-row shape) for every array `encode_into` writes. Row i belongs to env_ids[i]."""
-    spec: list[tuple[str, np.dtype, tuple[int, ...]]] = []
+    spec: list[tuple[str, np.dtype, tuple[int, ...]]] = [("to_play", np.dtype(np.int32), ())]
     for t in schema.entity_types:
         spec.append((f"{t.name}.count", np.dtype(np.int32), ()))
         spec.append((f"{t.name}.ids", np.dtype(np.int32), (t.capacity,)))

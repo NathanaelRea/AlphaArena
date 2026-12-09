@@ -15,9 +15,11 @@ src/alphaarena/
     backend.py       Backend implementations: PyO3 module, C library (ctypes), socket/pipe client, JSON-frames wrapper
     vec.py           VecSim: one simulator instance + its frame buffers; the only API the rest of the code uses
     server.py        `alphaarena serve`: wrap an in-process simulator as a P4 socket/pipe server
-    check.py         `alphaarena schema` / `alphaarena check`: validation, encoding parity, determinism, snapshots
+    check.py         `alphaarena schema` / `alphaarena check`: validation, encoding parity, determinism, snapshots, seats and scores
     bench.py         `alphaarena bench`: steps per second, framework overhead per step
-    toy.py           A tiny pure-Python simulator (same interface as a PyO3 module) for tests
+    pysim.py         The protocol's Python interface around a game written in Python (used by the toys)
+    toy.py           toy_duel: a tiny single-player card duel (same interface as a PyO3 module) for tests
+    toy_mp.py        toy_market: a small gem-trading game for 2 to 4 seats, for multiplayer tests and self-play
   model/
     inputs.py        InputSpec: the model's named inputs from schema + config (norms, dropped hint groups, extra action fields)
     batch.py         Frame buffer rows -> packed tensors (ragged; attention padded only within length groups)
@@ -62,6 +64,16 @@ third_party/alphadefect/   AlphaDefect sources at 51b6ccb, unchanged, for refere
 5. Actors step games, record trajectories (frames as packed numpy, actions, behaviour log-probs, values,
    policy version, rewards), and send them to the learner, which runs PPO and publishes weights.
 6. Evaluation, sweeps, hint trials and the mistake report are all built on `VecSim` + `PolicyValueNet`.
+
+Multiplayer games (P8, PRD 5.7). A game has `sim.players[env]` seats (the `players` setting). Every
+frame names its acting seat, `bufs["to_play"][row]`, and is encoded from that seat's perspective: other
+seats are numbered relative to it and their hidden state is only in privileged fields, which reach the
+value head, never the policy. So one network plays every seat unchanged, and its value is the actor's.
+`step` applies the acting seat's choice; the next decision point may belong to any seat, including one
+asked to answer another's move. At the end `StepResult.scores[i, seat]` and `scalars[i, seat]` hold each
+seat's outcome. `PackedFrames.to_play` keeps the acting seat of every step, so a game's steps split into
+one trajectory per seat, each rewarded from that seat's own score; the other seats' moves are part of its
+environment. A single-player game is the case of one seat (`to_play` always 0).
 
 ## Conventions
 

@@ -23,8 +23,8 @@ def play(sim, schema: Schema, seeds: np.ndarray, ascension: int, policy: str, rn
     ids = np.arange(n, dtype=np.int32)
     sim.reset_many(ids, seeds.astype(np.uint64), json.dumps({"ascension": ascension}))
     bufs = allocate_buffers(schema, n)
-    K = len(schema.outcome_scalars)
-    result = np.zeros(n, np.int8)
+    K, P = len(schema.outcome_scalars), schema.max_players
+    result = np.zeros(n, np.int8)  # 1 win, 0 loss, -1 error
     scalars = np.zeros((n, K), np.float32)
     live = ids.copy()
     while len(live):
@@ -36,11 +36,12 @@ def play(sim, schema: Schema, seeds: np.ndarray, ascension: int, policy: str, rn
         else:
             actions = np.empty(m, np.int32)
             sim.reference_actions(live, actions)
-        d, r, s = np.zeros(m, np.uint8), np.zeros(m, np.int8), np.zeros((m, K), np.float32)
-        sim.step_many(live, actions, d, r, s)
+        d, st = np.zeros(m, np.uint8), np.zeros(m, np.int8)
+        sc, sl = np.zeros((m, P), np.float32), np.zeros((m, P, K), np.float32)
+        sim.step_many(live, actions, d, st, sc, sl)
         fin = d.astype(bool)
-        result[live[fin]] = r[fin]
-        scalars[live[fin]] = s[fin]
+        result[live[fin]] = np.where(st[fin] < 0, -1, sc[fin, 0].astype(np.int8))  # single-player: seat 0
+        scalars[live[fin]] = sl[fin, 0]
         live = live[~fin]
     if (result < 0).any():
         bad = int(np.flatnonzero(result < 0)[0])

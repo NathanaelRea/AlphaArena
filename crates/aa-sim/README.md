@@ -1,0 +1,127 @@
+# aa-sim: writing a Rust simulator for AlphaArena
+
+`aa-sim` is everything a Rust simulator needs except its rules: the schema checks, the frame formats,
+batched calls over many envs, snapshots, error handling (P7), threads, and all three bindings of
+[docs/protocol.md](../../docs/protocol.md) (version 2): the PyO3 module (5.1), the C interface (5.3)
+and the socket / stdio server (6). A game supplies its rules, its schema and how it encodes a decision
+point. [games/deckbuilder](../../games/deckbuilder) is a complete single-player example;
+`tests/common/mod.rs` has `Race`, a small multiplayer one.
+
+## 1. The crate layout
+
+```
+games/mygame/
+  Cargo.toml          crate-type = ["cdylib", "rlib"]; aa-sim = { path = "../../crates/aa-sim" };
+                      [features] python = ["aa-sim/python"]
+  pyproject.toml      maturin; module-name = "aa_mygame._native"; features = ["python"]
+  python/aa_mygame/__init__.py     from ._native import *
+  src/lib.rs          the rules, `impl aa_sim::Game`, and the two macros below
+  src/bin/mygame-server.rs         fn main() { aa_sim::server::main::<aa_mygame::MyGame>("mygame-server") }
+```
+
+Add the game to the uv workspace (`[tool.uv.workspace] members` and `[tool.uv.sources]` in the root
+`pyproject.toml`); the root `Cargo.toml` already includes `games/*`.
+
+## 2. The schema
+
+Write it with the helpers in `aa_sim::schema`. Entity types, action types and fields are numbered by
+their order here; keep constants (`T_CARD = 1`, ...) next to the schema and test them against
+`aa_sim::spec::<MyGame>()`.
+
+```rust
+use aa_sim::schema::{ActionType, EntityType, Field, Schema, Setting};
+
+fn schema() -> serde_json::Value {
+    Schema::new("mygame", "1.0")
+        .all_capabilities()                         // snapshots, determinism, bot, JSON, describe
+        .name_list("card", ["ace", "two", "three"])
+        .players(3, 4)                              // multiplayer: also declares the `players` setting
+        .setting(Setting::int("difficulty", 0, 3, 0))
+        .entity(EntityType::new("seat", 4).fields([
+            Field::cat_size("rel", 4).describe("0 = the acting seat, 1 = next in turn order, ..."),
+            Field::float("points").no_norm(),
+            Field::float("hand_size").scale(10.0),
+            Field::float("gold").privileged(),      // hidden information: value head only
+        ]))
+        .entity(EntityType::new("card", 20).names("card").field(Field::boolean("playable")))
+        .action_field(Field::float("gain").hint("previews"))
+        .action(ActionType::new("pass"))
+        .action(ActionType::new("play").slot("card", "card").optional_slot("target", "seat"))
+        .max_actions(32)
+        .scalars(["points"])                        // reported per seat at the end
+        .build()
+}
+```
+
+`aa_sim::spec::<G>()` validates it once per process with the same rules as `alphaarena.schema`, so a
+mistake fails your first `cargo test`.
+
+## 3. The game
+
+```rust
+#[derive(Clone)]                       // a clone is a snapshot: keep all state, RNGs included, inside
+pub struct MyGame { /* ... */ rng: aa_sim::Rng }
+
+impl aa_sim::Game for MyGame {
+    fn schema() -> serde_json::Value { schema() }
+    fn new(seed: u64, s: &aa_sim::Settings) -> Self { /* s.players(), s.int("difficulty") */ }
+    fn n_actions(&self) -> usize { /* legal actions now; 0 once over */ }
+    fn step(&mut self, action: usize) { /* apply it for the seat to play; advance to the next decision */ }
+    fn is_over(&self) -> bool { /* ... */ }
+    fn to_play(&self) -> usize { /* the acting seat; leave the default 0 in single-player games */ }
+    fn outcome(&self, out: &mut aa_sim::Outcome) {
+        out.share(&winners);                         // 1 / len(winners) each; or out.win(seat)
+        out.set_scalars(seat, &[points]);            // for every seat
+    }
+    fn encode(&self, f: &mut aa_sim::Frame) {
+        f.entity(T_SEAT, 0, &[rel, points, hand_size, gold]);   // fields in schema order
+        f.action(A_PLAY, 0, &[card_index, -1], &[gain]);        // in the order `step` numbers them
+    }
+    fn reference_action(&self) -> Option<usize> { Some(bot(self)) }
+    fn describe(&self) -> String { /* what the acting seat sees */ }
+}
+
+aa_sim::export_c_abi!(MyGame);                       // the C interface, from the same library
+#[cfg(feature = "python")]
+aa_sim::python_module!(MyGame, _native);             // `aa_mygame._native` with schema() and Simulator
+```
+
+Rules of thumb:
+
+- **Determinism.** All chance comes from `aa_sim::Rng` streams seeded in `new`; no global randomness,
+  no hash-map iteration order. Same seed, settings and actions give byte-identical frames.
+- **Perspective.** In multiplayer games encode every frame for `to_play`: number other seats relative
+  to it (`rel`), leave out what it cannot see or mark it `privileged`, and do not let entity order
+  leak hidden information (sort hidden piles).
+- **Errors.** Panic on a rules bug. The crate catches every panic (in `new`, `step`, `encode`,
+  `outcome`, the bot) and ends that game with `status = -1` and a message for `last_error`.
+
+## 4. What the crate does for you
+
+- **Frames** (`frame`): `encode` writes into a `Frame` once per decision point (right after each reset,
+  step and restore). `encode_into` rows, binary frames (section 3.1) and JSON frames (7) are all read
+  from it, so the three formats agree by construction. A finished game has the empty frame.
+- **Checks on every frame**: capacities, 1 to `max_actions` actions, `to_play` a seat of this game, slot
+  indices in range, `n_actions()` equal to the frame's action count. Any failure ends the game (P7).
+  The option `{"validate": true}` adds every rule of section 3.2 (ids, field kinds, finite values); use it
+  in tests.
+- **Batching** (`Sim<G>`): reset/step/encode/snapshot/restore/release/reference/describe over env ids;
+  call errors (bad ids, lengths, settings) are returned before anything changes. Snapshots are clones
+  behind handles, restorable into any env any number of times until released. `{"threads": N}` steps,
+  encodes and resets on N threads.
+- **Settings**: parsed and range-checked against the schema (unknown settings are errors); read them
+  in `new` with `Settings::int/float/cat/players`.
+- **Outcome**: `scores [n, P]` and `scalars [n, P, K]`; seats past the game's player count and running
+  games stay 0; failed games report 0 with `status = -1`.
+- **Server**: `aa_sim::server::main::<G>(name)` serves `--stdio` or `--socket PATH [--once]`; or call
+  `server::serve::<G>(reader, writer)` yourself.
+
+## 5. Testing
+
+- `cargo test -p aa-sim`: the crate on the protocol's worked example (byte for byte) and on `Race`, a 2-3
+  seat test game (`to_play`, perspective, shared scores, scalars per seat, empty final frames, errors,
+  snapshots, threads, the C interface and the server).
+- In your game: a `Sim::<MyGame>::new(n, r#"{"validate": true}"#)` test that plays many seeds to the end
+  with random and bot actions; then the Python side, as in `tests/test_deckbuilder.py`: JSON, binary and
+  `encode_into` frames equal on 1,000 seeds, determinism, snapshots, errors, all three bindings, and
+  `alphaarena check CONFIG`.

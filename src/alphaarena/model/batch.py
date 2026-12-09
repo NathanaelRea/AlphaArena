@@ -5,8 +5,10 @@ Two stages, both vectorized NumPy (no Python loop over steps or entities):
 
 1. `pack_rows` copies decision points (steps) out of frame buffers into a `PackedFrames`: a ragged store
    where every entity type's ids and raw fields, and all actions, are concatenated across steps with
-   per-step offsets. Nothing is padded. Buffers get overwritten every step, so actors pack right away;
-   `concat` and `select` build learner minibatches.
+   per-step offsets. Nothing is padded. Each step keeps its acting seat (`to_play`), so trajectories can be
+   split by seat in multiplayer games; the network itself ignores it, as frames are already encoded from
+   the actor's perspective. Buffers get overwritten every step, so actors pack right away; `concat` and
+   `select` build learner minibatches.
 2. `to_batch` turns packed frames into torch tensors for `PolicyValueNet`: the input columns the spec
    keeps, global token indices for refs and action slots, per-step segment ids, and the attention layout.
 
@@ -63,6 +65,11 @@ class PackedFrames:
     act_slots: np.ndarray               # [N_a, S] int32, per-type local entity indices (-1 = empty)
     act_fields: np.ndarray              # [N_a, G + L] float32: schema action fields, then extra fields
     act_off: np.ndarray                 # [n_steps + 1] int64
+    to_play: np.ndarray | None = None   # [n_steps] int32: the seat that acts at each step (zeros if not given)
+
+    def __post_init__(self) -> None:
+        if self.to_play is None:
+            self.to_play = np.zeros(self.n_steps, np.int32)
 
     @property
     def n_steps(self) -> int:
@@ -159,7 +166,7 @@ def pack_rows(spec_or_schema: InputSpec | Schema, bufs: dict[str, np.ndarray], r
     elif L > 0:
         raise ValueError(f"the input spec has {L} extra action fields; pass extra_action_fields")
     return PackedFrames(ent_ids, ent_fields, ent_off, act_type, act_id, act_slots,
-                        np.ascontiguousarray(af, np.float32), act_off)
+                        np.ascontiguousarray(af, np.float32), act_off, bufs["to_play"][rows].astype(np.int32))
 
 
 def _cat_off(offs: list[np.ndarray]) -> np.ndarray:
@@ -184,7 +191,7 @@ def concat(parts: Sequence[PackedFrames]) -> PackedFrames:
         [_cat_off([p.ent_off[t] for p in parts]) for t in range(nt)],
         np.concatenate([p.act_type for p in parts]), np.concatenate([p.act_id for p in parts]),
         np.concatenate([p.act_slots for p in parts]), np.concatenate([p.act_fields for p in parts]),
-        _cat_off([p.act_off for p in parts]))
+        _cat_off([p.act_off for p in parts]), np.concatenate([p.to_play for p in parts]))
 
 
 def _take(off: np.ndarray, idx: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -206,7 +213,7 @@ def select(packed: PackedFrames, step_indices) -> PackedFrames:
         offs.append(o)
     g, o = _take(packed.act_off, idx)
     return PackedFrames(ids, flds, offs, packed.act_type[g], packed.act_id[g], packed.act_slots[g],
-                        packed.act_fields[g], o)
+                        packed.act_fields[g], o, packed.to_play[idx])
 
 
 # ---- batches for the network --------------------------------------------------------------------

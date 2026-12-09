@@ -6,11 +6,11 @@ requires-python = ">=3.12"
 dependencies = ["numpy>=2.1"]
 
 [build-system]
-requires = ["maturin>=1.9,<2"]
+requires = ["maturin>=1.9.4,<2"]
 build-backend = "maturin"
 
 [tool.maturin]
 bindings = "pyo3"
 python-source = "python"
 module-name = "aa_deckbuilder._native"
-features = ["python", "pyo3/extension-module"]
+features = ["python"]

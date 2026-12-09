@@ -34,6 +34,8 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from ..schema import PROTOCOL_VERSION
+
 # ---- device choice ------------------------------------------------------------------------------
 
 
@@ -103,7 +105,7 @@ def bench_schema() -> dict:
     """A deckbuilder-sized schema for benchmarks (about 45 entities and 20 actions per decision)."""
     f = lambda name, kind="float", **kw: {"name": name, "kind": kind, **kw}     # noqa: E731
     return {
-        "protocol_version": 1, "game": "bench", "game_version": "1", "capabilities": [],
+        "protocol_version": PROTOCOL_VERSION, "game": "bench", "game_version": "1", "capabilities": [],
         "name_lists": {"card": [f"card{i}" for i in range(120)], "monster": [f"m{i}" for i in range(40)],
                        "status": [f"s{i}" for i in range(30)], "relic": [f"r{i}" for i in range(80)],
                        "potion": [f"p{i}" for i in range(20)]},

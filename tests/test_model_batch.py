@@ -8,7 +8,7 @@ from alphaarena.frames import validate_row
 from alphaarena.model.batch import _bucket_steps, concat, pack_rows, select, to_batch
 from alphaarena.model.inputs import InputSpec
 from alphaarena.schema import Field, Norm, Schema
-from synth import random_buffers, rich_schema, tiny_duel_schema
+from synth import mp_schema, random_buffers, rich_schema, tiny_duel_schema
 
 
 @pytest.fixture(scope="module")
@@ -16,12 +16,13 @@ def rich():
     return Schema.from_json(rich_schema())
 
 
-@pytest.mark.parametrize("make", [tiny_duel_schema, rich_schema])
+@pytest.mark.parametrize("make", [tiny_duel_schema, rich_schema, mp_schema])
 def test_synth_frames_are_valid(make):
     s = Schema.from_json(make())
     b = random_buffers(s, 200, seed=3)
     for r in range(200):
         assert validate_row(s, b, r) == [], r
+    assert set(b["to_play"].tolist()) == set(range(s.max_players))         # every seat acts somewhere
 
 
 def test_spec_names_and_drops(rich):
@@ -81,6 +82,7 @@ def test_extra_action_fields(rich):
 
 
 def _packed_equals_rows(spec, p, b, rows):
+    assert p.to_play.dtype == np.int32 and np.array_equal(p.to_play, b["to_play"][rows])
     for i, r in enumerate(rows):
         for t, e in enumerate(spec.entities):
             c = int(b[f"{e.name}.count"][r])
@@ -109,6 +111,31 @@ def test_pack_select_concat_roundtrip(rich):
     assert concat([pack_rows(rich, b, idx[:2]), pack_rows(rich, b, idx[2:3]), pack_rows(rich, b, idx[3:])]).equals(
         pack_rows(rich, b, idx))
     assert select(full, []).n_steps == 0
+
+
+def test_to_play_roundtrips_through_pack_concat_select():
+    s = Schema.from_json(mp_schema())
+    spec = InputSpec.build(s)
+    b = random_buffers(s, 60, seed=8)
+    rows = np.array([5, 0, 59, 5, 17, 33, 2])
+    p = pack_rows(spec, b, rows)
+    _packed_equals_rows(spec, p, b, rows)
+    assert len(set(p.to_play.tolist())) > 1
+    full = pack_rows(s, b, np.arange(60))
+    idx = np.array([10, 3, 3, 47, 0, 59])
+    sel = select(full, idx)
+    assert sel.equals(pack_rows(s, b, idx)) and np.array_equal(sel.to_play, b["to_play"][idx])
+    cat = concat([pack_rows(s, b, idx[:2]), pack_rows(s, b, idx[2:])])
+    assert cat.equals(sel) and np.array_equal(cat.to_play, b["to_play"][idx])
+    by_seat = {seat: select(full, np.flatnonzero(full.to_play == seat)) for seat in range(s.max_players)}
+    assert sum(x.n_steps for x in by_seat.values()) == 60
+    assert all((x.to_play == seat).all() for seat, x in by_seat.items())
+    p.to_play[:] = 9                                               # a copy, not a view of the buffers
+    assert not (b["to_play"] == 9).any()
+    # PackedFrames built without to_play (older code paths) default to seat 0
+    from alphaarena.model.batch import PackedFrames
+    q = PackedFrames(p.ent_ids, p.ent_fields, p.ent_off, p.act_type, p.act_id, p.act_slots, p.act_fields, p.act_off)
+    assert q.to_play.tolist() == [0] * len(rows)
 
 
 def test_to_batch_roundtrip(rich):

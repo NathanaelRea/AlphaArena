@@ -1,4 +1,4 @@
-"""VecSim over the module backend, with the pure-Python toy simulator (alphaarena.sim.toy)."""
+"""VecSim over the module backend, with the pure-Python toy simulators (alphaarena.sim.toy, alphaarena.sim.toy_mp)."""
 import json
 
 import numpy as np
@@ -8,13 +8,17 @@ from alphaarena.config import Config, SimulatorConfig
 from alphaarena.frames import encode_frame, validate_row
 from alphaarena.schema import Schema, allocate_buffers
 from alphaarena.sim import (CapabilityError, SettingsError, SimulatorError, StepResult, VecSim, load_schema, make_sim,
-                            random_actions, sample_settings, sample_settings_batch, validate_settings)
-from alphaarena.sim import toy
+                            players_of, random_actions, sample_settings, sample_settings_batch, validate_settings)
+from alphaarena.sim import toy, toy_mp
 from alphaarena.sim.backend import ModuleBackend
 
 
 def toy_cfg(**options) -> Config:
     return Config(simulator=SimulatorConfig(kind="pyo3", module="alphaarena.sim.toy", options=options))
+
+
+def mp_cfg(**options) -> Config:
+    return Config(simulator=SimulatorConfig(kind="pyo3", module="alphaarena.sim.toy_mp", options=options))
 
 
 @pytest.fixture
@@ -42,11 +46,13 @@ def test_reset_observe_step_shapes_and_dtypes(sim):
     assert bufs is sim.bufs
     for r in range(8):
         assert validate_row(sim.schema, bufs, r) == []
+    assert bufs["to_play"][:8].tolist() == [0] * 8                   # single-player: always seat 0
+    assert sim.max_players == 1 and sim.players.tolist() == [1] * 8
     res = sim.step(sim.all_ids, np.zeros(8, np.int64))       # dtypes are coerced
     assert isinstance(res, StepResult)
     assert res.done.dtype == bool and res.done.shape == (8,)
-    assert res.result.dtype == np.int8 and res.scalars.dtype == np.float32
-    assert res.scalars.shape == (8, len(sim.schema.outcome_scalars))
+    assert res.status.dtype == np.int8 and res.scores.dtype == np.float32 and res.scalars.dtype == np.float32
+    assert res.scores.shape == (8, 1) and res.scalars.shape == (8, 1, len(sim.schema.outcome_scalars))
     assert res.errors == []
     assert sim.stats["steps"] == 8 and sim.stats["resets"] == 8
 
@@ -60,7 +66,10 @@ def test_random_games_finish_and_count(sim):
             break
         bufs = sim.observe(live)
         res = sim.step(live, random_actions(bufs, live.size, rng))
-        assert set(res.result[res.done].tolist()) <= {0, 1}
+        assert (res.status == 0).all()
+        assert set(res.scores[res.done, 0].tolist()) <= {0.0, 1.0}
+        assert not res.scores[~res.done].any() and not res.scalars[~res.done].any()      # 0 while running
+        assert np.array_equal(res.win, res.done & (res.scores[:, 0] == 1))
         live = live[~res.done]
     assert not live.size
     st = sim.stats
@@ -78,7 +87,8 @@ def test_step_observe_matches_step_then_observe():
         ra, ba = a.step_observe(a.all_ids, acts)
         rb = b.step(b.all_ids, acts)
         bb = b.observe(b.all_ids)
-        assert np.array_equal(ra.done, rb.done) and np.array_equal(ra.result, rb.result)
+        assert np.array_equal(ra.done, rb.done) and np.array_equal(ra.status, rb.status)
+        assert np.array_equal(ra.scores, rb.scores) and np.array_equal(ra.scalars, rb.scalars)
         for r in range(4):
             assert encode_frame(a.schema, ba, r) == encode_frame(b.schema, bb, r)
         live = ~ra.done
@@ -127,18 +137,18 @@ def test_p7_invalid_action_ends_only_that_game(sim):
     acts = np.zeros(8, np.int32)
     acts[3] = bufs["actions.count"][3] + 4
     res = sim.step(sim.all_ids, acts)
-    assert res.done[3] and res.result[3] == -1
+    assert res.done[3] and res.status[3] == -1 and res.error[3] and not res.finished[3] and not res.win[3]
     assert res.errors == [(3, f"invalid action {acts[3]} ({bufs['actions.count'][3]} legal)")]
-    assert (res.result[np.arange(8) != 3] != -1).all()
+    assert (res.status[np.arange(8) != 3] == 0).all()
     assert sim.stats["errors"] == 1 and list(sim.recent_errors) == res.errors
     assert sim.last_error(3) and sim.last_error(0) is None
     b = sim.observe([3])
     assert b["actions.count"][0] == 0 and b["enemy.count"][0] == 0      # empty frame
     again = sim.step([3], [0])                                           # stepping a finished game
-    assert again.result[0] == -1 and sim.stats["errors"] == 2
+    assert again.status[0] == -1 and sim.stats["errors"] == 2
     # the other envs keep going
     res = sim.step([0, 1], [0, 0])
-    assert (res.result != -1).all()
+    assert (res.status == 0).all()
     sim.reset([3], [99])
     assert sim.last_error(3) is None
 
@@ -160,9 +170,9 @@ def test_snapshot_restore_into_other_env(sim):
         assert len(frames) == 1
         a = random_actions(b, 1, rng)[0]
         res = sim.step([0, 5, 6], [a, a, a])
-        assert len(set(res.result.tolist())) == 1 and len(set(res.done.tolist())) == 1
+        assert len(set(res.status.tolist())) == 1 and len(set(res.done.tolist())) == 1
         if res.done[0]:
-            assert np.array_equal(res.scalars[0], res.scalars[1])
+            assert np.array_equal(res.scores[0], res.scores[1]) and np.array_equal(res.scalars[0], res.scalars[1])
             break
     sim.release(h)
     with pytest.raises(Exception):
@@ -191,7 +201,7 @@ def test_reference_bot_clearly_beats_random():
             b = s.observe(live)
             acts = random_actions(b, live.size, rng) if policy == "random" else s.reference_actions(live)
             res = s.step(live, acts)
-            wins += int((res.result[res.done] == 1).sum())
+            wins += int(res.win.sum())
             live = live[~res.done]
         rates[policy] = wins / n
         s.close()

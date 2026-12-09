@@ -25,13 +25,14 @@ def main() -> None:
     a = ap.parse_args()
 
     schema = Schema.from_json(aa_deckbuilder.schema())
-    n, K = a.envs, len(schema.outcome_scalars)
+    n, K, P = a.envs, len(schema.outcome_scalars), schema.max_players
     sim = aa_deckbuilder.Simulator(n, json.dumps({"threads": a.threads}))
     ids = np.arange(n, dtype=np.int32)
     sim.reset_many(ids, np.arange(n, dtype=np.uint64))
     bufs = allocate_buffers(schema, n)
     rng = np.random.default_rng(0)
-    done, result, scalars = np.zeros(n, np.uint8), np.zeros(n, np.int8), np.zeros((n, K), np.float32)
+    done, status = np.zeros(n, np.uint8), np.zeros(n, np.int8)
+    scores, scalars = np.zeros((n, P), np.float32), np.zeros((n, P, K), np.float32)
     ref = np.zeros(n, np.int32)
     next_seed, steps, games = n, 0, 0
     t_sim = 0.0
@@ -46,7 +47,7 @@ def main() -> None:
             sim.reference_actions(ids, ref)
             actions = ref
         t = time.perf_counter()
-        sim.step_many(ids, actions, done, result, scalars)
+        sim.step_many(ids, actions, done, status, scores, scalars)
         t_sim += time.perf_counter() - t
         steps += n
         fin = np.flatnonzero(done)

@@ -158,8 +158,9 @@ trial_updates = 50
 log = "hints/decisions.jsonl"
 ```
 
-The configs in `configs/` are working examples: `configs/toy.toml` (the pure-Python test game) and
-`configs/deckbuilder.toml` (the example game).
+The configs in `configs/` are working examples: `configs/toy.toml` and `configs/toy_mp.toml` (the
+pure-Python test games, single-player and for 2 to 4 players) and `configs/deckbuilder.toml` (the example
+game).
 
 ## `[simulator]`: loading the simulator
 
@@ -212,6 +213,10 @@ default.
 - A list is sampled uniformly for each game: `character = ["ironclad", "silent"]`
   (`alphaarena.sim.sample_settings`).
 
+In multiplayer games the setting `players` is the number of seats (protocol sections 2.1 and 2.5), such as
+`players = [3, 4]`. It is checked against the schema's `players` range; a game with a fixed seat count
+accepts `players` equal to that count even if it does not declare the setting.
+
 `[settings.train]` is used for training games (and by `alphaarena check` and `alphaarena bench`);
 `[settings.eval]` for evaluation games. Only these two tables are read.
 
@@ -228,12 +233,14 @@ Training and evaluation use disjoint seed ranges (PRD E1).
 
 ## `[reward]`: reward
 
-The terminal result plus optional shaping terms (C1).
+The terminal reward plus optional shaping terms (C1). At the end of a game each seat is rewarded for its
+own score (protocol section 5.2): 1 for a win, 0 for a loss, a share for a tie, which gets the reward in
+proportion between `loss` and `win`. A single-player game has one seat.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `win` | float | `1.0` | Reward at the end of a won game (result 1). |
-| `loss` | float | `0.0` | Reward at the end of a lost game (result 0). Games that end in a simulator error (result -1) are discarded, not rewarded (P7). |
+| `win` | float | `1.0` | Reward at the end of a won game (score 1). |
+| `loss` | float | `0.0` | Reward at the end of a lost game (score 0). Games that end in a simulator error (status -1) are discarded, not rewarded (P7). |
 | `shaping` | array of tables | `[]` | Shaping terms, below. |
 
 Each `[[reward.shaping]]` term has exactly one of `field` or `scalar`:
@@ -241,7 +248,7 @@ Each `[[reward.shaping]]` term has exactly one of `field` or `scalar`:
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `field` | string | — | `"type.field"`: an entity field, summed over the entities of that type in each frame. |
-| `scalar` | string | — | An outcome scalar name (the schema's `outcome.scalars`); applied at the end of the game only. |
+| `scalar` | string | — | An outcome scalar name (the schema's `outcome.scalars`), the seat's own value; applied at the end of the game only. |
 | `weight` | float | `0.0` | Multiplier. |
 | `kind` | string | `"delta"` | For `field` terms: `delta` (potential-based on the change between frames, consistent with `gamma`) or `value` (the value itself, every step). |
 

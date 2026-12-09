@@ -13,7 +13,7 @@ fn statuses(c: &Creature) -> String {
         ("dex", c.dexterity),
         ("vuln", c.vulnerable),
         ("weak", c.weak),
-        ("frail", c.frail),
+        ("brittle", c.brittle),
         ("poison", c.poison),
     ] {
         if v != 0 {
@@ -32,11 +32,8 @@ fn cards(v: &[Card]) -> String {
     v.iter().map(|c| c.label()).collect::<Vec<_>>().join(", ")
 }
 
-pub fn describe(g: &Game) -> String {
+pub fn describe(g: &Deckbuilder) -> String {
     let mut s = String::new();
-    if !g.started {
-        return "env not reset".into();
-    }
     let node = ["fight", "path choice", "rest site", "boss"][g.plan[g.floor as usize].kind_index()];
     let _ = writeln!(
         s,
@@ -50,11 +47,7 @@ pub fn describe(g: &Game) -> String {
         g.decisions
     );
     if g.is_done() {
-        let r = match g.result {
-            1 => "WON".to_string(),
-            0 => "LOST".to_string(),
-            _ => format!("ERROR: {}", g.error.as_deref().unwrap_or("?")),
-        };
+        let r = if g.won { "WON" } else { "LOST" };
         let _ = writeln!(s, "Game over: {r}. HP {}/{}", g.player.hp, g.player.max_hp);
         return s;
     }
@@ -68,7 +61,7 @@ pub fn describe(g: &Game) -> String {
         let _ = writeln!(s, "Enemies (incoming damage {}):", g.incoming_damage());
         for (i, e) in g.enemies.iter().enumerate() {
             let (intent, _, _) = move_info(e.intent, e.param);
-            let (dmg, hits) = g.intent_damage(e);
+            let (dmg, hits) = g.intent_damage(i);
             let what = if hits > 0 { format!(" {dmg}x{hits}") } else { String::new() };
             let _ = writeln!(
                 s,
@@ -113,7 +106,7 @@ pub fn describe(g: &Game) -> String {
                 format!("play {}{on} (cost {})", c.label(), c.cost())
             }
             Act::Select { index } => {
-                let zone = if g.select == Select::ToDrawTop { &g.discard } else { &g.hand };
+                let zone = if g.select == Select::Recall { &g.discard } else { &g.hand };
                 format!("choose {}", zone[index as usize].label())
             }
             Act::Pick { offer } => format!("take {}", g.offer[offer as usize].label()),

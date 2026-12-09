@@ -15,7 +15,7 @@ from typing import Any
 # name: (module, function, one-line help)
 COMMANDS: dict[str, tuple[str, str, str]] = {
     "schema": ("alphaarena.sim.check", "schema_main", "validate a simulator's schema; print its hash and a summary"),
-    "check": ("alphaarena.sim.check", "main", "play random games and check frames, encodings, determinism, snapshots"),
+    "check": ("alphaarena.sim.check", "main", "play random games and check frames, seats, outcomes, encodings, determinism, snapshots"),
     "serve": ("alphaarena.sim.server", "main", "run a simulator as a socket or stdin/stdout server (protocol section 6)"),
     "bench": ("alphaarena.sim.bench", "main", "simulator steps per second and AlphaArena's overhead per step"),
     "check-gpu": ("alphaarena.model.device", "main", "check that PyTorch sees the GPU (ROCm or CUDA) and what works on it"),

@@ -10,6 +10,7 @@ from alphaarena import cli
 
 ROOT = Path(__file__).resolve().parents[1]
 TOY = str(ROOT / "configs" / "toy.toml")
+TOY_MP = str(ROOT / "configs" / "toy_mp.toml")
 
 
 def test_every_command_is_registered():
@@ -63,13 +64,22 @@ def test_schema_command(capsys, tmp_path):
     assert json.loads(raw.read_text())["game"] == "toy_duel"
 
 
+def test_schema_command_multiplayer(capsys):
+    assert cli.main(["schema", TOY_MP]) == 0
+    out = capsys.readouterr().out
+    assert "toy_market" in out and "players: 2 to 4 (setting `players`)" in out and "amber (float, privileged)" in out
+    assert cli.main(["schema", TOY_MP, "--json", "-"]) == 0
+    assert json.loads(capsys.readouterr().out)["players"] == {"min": 2, "max": 4}
+
+
 def test_schema_command_reports_bad_simulator(capsys):
     assert cli.main(["schema", TOY, "--set", "simulator.module=alphaarena.no_such_sim"]) == 1
     assert "cannot import" in capsys.readouterr().err
 
 
-def test_bench_command(capsys):
-    assert cli.main(["bench", TOY, "--envs", "4", "--seconds", "0.2"]) == 0
+@pytest.mark.parametrize("path", [TOY, TOY_MP])
+def test_bench_command(capsys, path):
+    assert cli.main(["bench", path, "--envs", "4", "--seconds", "0.2"]) == 0
     r = json.loads(capsys.readouterr().out)
     assert r["envs"] == 4 and r["steps_per_second"] > 0
 

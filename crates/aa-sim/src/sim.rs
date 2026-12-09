@@ -1,0 +1,503 @@
+//! `Sim<G>`: many games side by side, addressed by env id, with the batched calls of protocol section 5.
+//! The PyO3 class, the C interface and the server are thin wrappers around it.
+//!
+//! Each env keeps its game and the frame of its current decision point, encoded once right after every
+//! reset, step and restore; `encode_into`, `encode_frames` and `encode_json` copy that frame out.
+//!
+//! **Call errors** (misuse: an unknown env id, mismatched lengths, an env id twice in one call, an
+//! unknown handle, bad settings or options) return `Err` before anything changes. **Game errors** (an
+//! invalid action index, stepping a finished or never-reset env, a panic in the rules, a frame over
+//! capacity or with no actions, a reference bot that fails) end that game with `done = 1, status = -1`
+//! and a message for `last_error`, and never cross the boundary (P7).
+
+#![allow(clippy::needless_range_loop)] // batched calls index several arrays by row
+
+use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use serde_json::Value;
+
+use crate::frame::{Frame, RawBuffers};
+use crate::spec::{Spec, try_spec};
+use crate::{Game, Outcome};
+
+pub type CallResult<T> = Result<T, String>;
+
+pub fn panic_message(p: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = p.downcast_ref::<&str>() {
+        s.to_string()
+    } else if let Some(s) = p.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown panic".into()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EnvState {
+    /// Never reset: stepping it is a game error, its frame is empty.
+    Fresh,
+    Running,
+    /// Ended normally.
+    Over,
+    /// Ended by a game error (`last_error` says why).
+    Failed,
+}
+
+struct Env<G> {
+    game: Option<G>,
+    state: EnvState,
+    error: Option<String>,
+    n_players: usize,
+    frame: Frame,
+}
+
+struct Snapshot<G> {
+    game: Option<G>,
+    state: EnvState,
+    error: Option<String>,
+    n_players: usize,
+}
+
+impl<G: Game> Env<G> {
+    fn fail(&mut self, msg: String) {
+        self.state = EnvState::Failed;
+        if self.error.is_none() {
+            self.error = Some(msg);
+        }
+        self.frame.clear();
+    }
+
+    /// After the game changed: either it is over (empty frame) or its new decision point is encoded
+    /// and checked. Any problem fails the game.
+    fn settle(&mut self, validate: bool) {
+        let Some(game) = self.game.as_ref() else { return };
+        let (frame, n_players) = (&mut self.frame, self.n_players);
+        let r = catch_unwind(AssertUnwindSafe(|| -> Result<bool, String> {
+            frame.clear();
+            if game.is_over() {
+                return Ok(true);
+            }
+            frame.set_to_play(game.to_play());
+            game.encode(frame);
+            frame.check(n_players)?;
+            if game.n_actions() != frame.n_actions() {
+                return Err(format!(
+                    "n_actions() is {} but the frame has {} actions",
+                    game.n_actions(),
+                    frame.n_actions()
+                ));
+            }
+            if validate {
+                frame.validate()?;
+            }
+            Ok(false)
+        }));
+        match r {
+            Ok(Ok(over)) => self.state = if over { EnvState::Over } else { EnvState::Running },
+            Ok(Err(m)) => self.fail(m),
+            Err(p) => self.fail(format!("error in the rules: {}", panic_message(&*p))),
+        }
+    }
+
+    /// One step. Writes this env's row of `scores` (`P`) and `scalars` (`P * K`); returns (done, status).
+    fn step(&mut self, action: i32, validate: bool, scores: &mut [f32], scalars: &mut [f32]) -> (u8, i8) {
+        scores.fill(0.0);
+        scalars.fill(0.0);
+        match self.state {
+            EnvState::Fresh => self.fail("step on an env that was never reset".into()),
+            EnvState::Over | EnvState::Failed => self.fail("step on a finished game".into()),
+            EnvState::Running => {
+                let n = self.frame.n_actions();
+                if action < 0 || action as usize >= n {
+                    self.fail(format!("invalid action index {action}: the frame has {n} actions"));
+                } else {
+                    let game = self.game.as_mut().expect("a running env has a game");
+                    match catch_unwind(AssertUnwindSafe(|| game.step(action as usize))) {
+                        Err(p) => self.fail(format!("error in the rules: {}", panic_message(&*p))),
+                        Ok(()) => self.settle(validate),
+                    }
+                    if self.state == EnvState::Over {
+                        let (game, np) = (self.game.as_ref().unwrap(), self.n_players);
+                        let r = catch_unwind(AssertUnwindSafe(|| game.outcome(&mut Outcome::new(scores, scalars, np))));
+                        if let Err(p) = r {
+                            self.fail(format!("error in the outcome: {}", panic_message(&*p)));
+                        }
+                    }
+                }
+            }
+        }
+        match self.state {
+            EnvState::Running => (0, 0),
+            EnvState::Over => (1, 0),
+            _ => {
+                scores.fill(0.0);
+                scalars.fill(0.0);
+                (1, -1)
+            }
+        }
+    }
+}
+
+/// A pointer that may cross the threads of one call; every thread touches disjoint elements.
+struct SyncPtr<T>(*mut T);
+impl<T> Clone for SyncPtr<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T> Copy for SyncPtr<T> {}
+unsafe impl<T: Send> Send for SyncPtr<T> {}
+unsafe impl<T: Send> Sync for SyncPtr<T> {}
+
+impl<T> SyncPtr<T> {
+    fn new(s: &mut [T]) -> Self {
+        SyncPtr(s.as_mut_ptr())
+    }
+    /// SAFETY: `i` in range of the original slice, and no other reference to element `i` is live.
+    unsafe fn at<'a>(self, i: usize) -> &'a mut T {
+        unsafe { &mut *self.0.add(i) }
+    }
+    /// SAFETY: as `at`, for every element of `lo..lo + len`.
+    unsafe fn slice<'a>(self, lo: usize, len: usize) -> &'a mut [T] {
+        unsafe { std::slice::from_raw_parts_mut(self.0.add(lo), len) }
+    }
+}
+
+/// Runs `f(lo, hi)` over `0..n` in contiguous chunks, on up to `threads` threads (small calls stay on
+/// the calling thread).
+fn chunked(n: usize, threads: usize, f: impl Fn(usize, usize) + Sync) {
+    if threads <= 1 || n <= 64 {
+        f(0, n);
+        return;
+    }
+    let c = n.div_ceil(threads).max(32);
+    std::thread::scope(|s| {
+        let f = &f;
+        let mut lo = 0;
+        while lo + c < n {
+            let hi = lo + c;
+            s.spawn(move || f(lo, hi));
+            lo = hi;
+        }
+        f(lo, n);
+    });
+}
+
+/// Many games of type `G` side by side (protocol section 5).
+pub struct Sim<G: Game> {
+    spec: &'static Spec,
+    envs: Vec<Env<G>>,
+    snapshots: HashMap<u64, Snapshot<G>>,
+    next_handle: u64,
+    threads: usize,
+    validate: bool,
+}
+
+impl<G: Game> Sim<G> {
+    /// `options` (JSON object): `{"threads": N}` runs batched calls on N threads (default 1);
+    /// `{"validate": true}` checks every frame against all the rules of protocol section 3.2.
+    pub fn new(n_envs: i64, options: &str) -> CallResult<Sim<G>> {
+        let spec = try_spec::<G>()?;
+        if !(1..=1 << 22).contains(&n_envs) {
+            return Err(format!("n_envs = {n_envs} must be in [1, 4194304]"));
+        }
+        let text = if options.trim().is_empty() { "{}" } else { options };
+        let v: Value = serde_json::from_str(text).map_err(|e| format!("options are not valid JSON: {e}"))?;
+        let obj = v.as_object().ok_or("options must be a JSON object")?;
+        let (mut threads, mut validate) = (1usize, false);
+        for (k, val) in obj {
+            match k.as_str() {
+                "threads" => {
+                    threads = val
+                        .as_u64()
+                        .filter(|&t| (1..=256).contains(&t))
+                        .ok_or("option threads must be an integer in [1, 256]")? as usize
+                }
+                "validate" => validate = val.as_bool().ok_or("option validate must be true or false")?,
+                _ => return Err(format!("unknown option {k:?} (options: threads, validate)")),
+            }
+        }
+        let envs = (0..n_envs)
+            .map(|_| Env {
+                game: None,
+                state: EnvState::Fresh,
+                error: None,
+                n_players: spec.max_players,
+                frame: Frame::new(spec),
+            })
+            .collect();
+        Ok(Sim { spec, envs, snapshots: HashMap::new(), next_handle: 1, threads, validate })
+    }
+
+    pub fn spec(&self) -> &'static Spec {
+        self.spec
+    }
+
+    pub fn n_envs(&self) -> usize {
+        self.envs.len()
+    }
+
+    // ---- argument checks (call errors) -----------------------------------------------------------
+
+    pub fn check_ids(&self, env_ids: &[i32]) -> CallResult<()> {
+        if let Some(e) = env_ids.iter().find(|&&e| e < 0 || e as usize >= self.envs.len()) {
+            return Err(format!("env id {e} is outside [0, {})", self.envs.len()));
+        }
+        Ok(())
+    }
+
+    fn check_unique(env_ids: &[i32]) -> CallResult<()> {
+        let dup = if env_ids.len() <= 32 {
+            (1..env_ids.len()).find_map(|i| env_ids[..i].contains(&env_ids[i]).then_some(env_ids[i]))
+        } else {
+            let mut s = env_ids.to_vec();
+            s.sort_unstable();
+            s.windows(2).find(|w| w[0] == w[1]).map(|w| w[0])
+        };
+        match dup {
+            Some(e) => Err(format!("env id {e} appears twice in one call")),
+            None => Ok(()),
+        }
+    }
+
+    fn check_len(what: &str, got: usize, want: usize) -> CallResult<()> {
+        if got != want {
+            return Err(format!("{what} has length {got}, expected {want}"));
+        }
+        Ok(())
+    }
+
+    fn env(&self, env_id: i32) -> CallResult<&Env<G>> {
+        self.check_ids(&[env_id])?;
+        Ok(&self.envs[env_id as usize])
+    }
+
+    // ---- reading one env (for Rust callers, bots and tests) --------------------------------------
+
+    /// The env's game (None before its first reset, or if its reset failed).
+    pub fn game(&self, env_id: i32) -> CallResult<Option<&G>> {
+        Ok(self.env(env_id)?.game.as_ref())
+    }
+
+    pub fn state(&self, env_id: i32) -> CallResult<EnvState> {
+        Ok(self.env(env_id)?.state)
+    }
+
+    /// The frame of the env's current decision point (empty when it is not running).
+    pub fn frame(&self, env_id: i32) -> CallResult<&Frame> {
+        Ok(&self.env(env_id)?.frame)
+    }
+
+    pub fn n_snapshots(&self) -> usize {
+        self.snapshots.len()
+    }
+
+    // ---- the calls of protocol section 5 ---------------------------------------------------------
+
+    pub fn reset_many(&mut self, env_ids: &[i32], seeds: &[u64], settings: &str) -> CallResult<()> {
+        self.check_ids(env_ids)?;
+        Self::check_unique(env_ids)?;
+        Self::check_len("seeds", seeds.len(), env_ids.len())?;
+        let settings = self.spec.parse_settings(settings)?;
+        let (envs, validate) = (SyncPtr::new(&mut self.envs), self.validate);
+        chunked(env_ids.len(), self.threads, |lo, hi| {
+            for i in lo..hi {
+                // SAFETY: ids are in range and unique, and each index is handled by one thread.
+                let env = unsafe { envs.at(env_ids[i] as usize) };
+                env.error = None;
+                env.n_players = settings.players();
+                env.frame.clear();
+                match catch_unwind(AssertUnwindSafe(|| G::new(seeds[i], &settings))) {
+                    Ok(g) => {
+                        env.game = Some(g);
+                        env.state = EnvState::Running;
+                        env.settle(validate);
+                    }
+                    Err(p) => {
+                        env.game = None;
+                        env.fail(format!("error in the rules at reset: {}", panic_message(&*p)));
+                    }
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// Steps each env with its action. `done`, `status`: `[n]`; `scores`: `[n, P]`; `scalars`:
+    /// `[n, P, K]` (row-major).
+    pub fn step_many(
+        &mut self,
+        env_ids: &[i32],
+        actions: &[i32],
+        done: &mut [u8],
+        status: &mut [i8],
+        scores: &mut [f32],
+        scalars: &mut [f32],
+    ) -> CallResult<()> {
+        let n = env_ids.len();
+        let (p, pk) = (self.spec.max_players, self.spec.max_players * self.spec.n_scalars());
+        self.check_ids(env_ids)?;
+        Self::check_unique(env_ids)?;
+        Self::check_len("actions", actions.len(), n)?;
+        Self::check_len("done", done.len(), n)?;
+        Self::check_len("status", status.len(), n)?;
+        Self::check_len("scores", scores.len(), n * p)?;
+        Self::check_len("scalars", scalars.len(), n * pk)?;
+        let envs = SyncPtr::new(&mut self.envs);
+        let (d, st, sc, sl) = (SyncPtr::new(done), SyncPtr::new(status), SyncPtr::new(scores), SyncPtr::new(scalars));
+        let validate = self.validate;
+        chunked(n, self.threads, |lo, hi| {
+            for i in lo..hi {
+                // SAFETY: ids are in range and unique; row i of every output belongs to this thread.
+                unsafe {
+                    let env = envs.at(env_ids[i] as usize);
+                    let (dd, ss) = env.step(actions[i], validate, sc.slice(i * p, p), sl.slice(i * pk, pk));
+                    *d.at(i) = dd;
+                    *st.at(i) = ss;
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// Writes each env's frame into rows `0..env_ids.len()` of the buffers.
+    ///
+    /// # Safety
+    /// `buffers` must point to C-contiguous arrays with at least `env_ids.len()` rows, shaped as in
+    /// protocol section 4 for this game's schema, and nothing else may access them during the call.
+    pub unsafe fn encode_into(&self, env_ids: &[i32], buffers: &RawBuffers) -> CallResult<()> {
+        self.check_ids(env_ids)?;
+        Self::check_len("buffers.entities", buffers.entities.len(), self.spec.entity_types.len())?;
+        chunked(env_ids.len(), self.threads, |lo, hi| {
+            for i in lo..hi {
+                // SAFETY: the caller's guarantee; each row is written by one thread.
+                unsafe { self.envs[env_ids[i] as usize].frame.write_row(buffers, i) };
+            }
+        });
+        Ok(())
+    }
+
+    /// A binary frame batch (section 3.1).
+    pub fn encode_frames(&self, env_ids: &[i32]) -> CallResult<Vec<u8>> {
+        self.check_ids(env_ids)?;
+        let mut out = Vec::with_capacity(4 + env_ids.len() * 1024);
+        out.extend_from_slice(&(env_ids.len() as u32).to_le_bytes());
+        for &e in env_ids {
+            self.envs[e as usize].frame.write_binary(&mut out);
+        }
+        Ok(out)
+    }
+
+    /// A JSON list of frames (section 7).
+    pub fn encode_json(&self, env_ids: &[i32]) -> CallResult<String> {
+        self.check_ids(env_ids)?;
+        let mut out = String::from("[");
+        for (i, &e) in env_ids.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            self.envs[e as usize].frame.write_json(&mut out);
+        }
+        out.push(']');
+        Ok(out)
+    }
+
+    /// Why the env's game ended with an error (None if it did not).
+    pub fn last_error(&self, env_id: i32) -> CallResult<Option<String>> {
+        Ok(self.env(env_id)?.error.clone())
+    }
+
+    pub fn snapshot_many(&mut self, env_ids: &[i32], handles: &mut [u64]) -> CallResult<()> {
+        self.check_ids(env_ids)?;
+        Self::check_len("handles", handles.len(), env_ids.len())?;
+        for (&e, h) in env_ids.iter().zip(handles.iter_mut()) {
+            let env = &self.envs[e as usize];
+            *h = self.next_handle;
+            self.next_handle += 1;
+            let snap = Snapshot {
+                game: env.game.clone(),
+                state: env.state,
+                error: env.error.clone(),
+                n_players: env.n_players,
+            };
+            self.snapshots.insert(*h, snap);
+        }
+        Ok(())
+    }
+
+    /// Puts saved states into envs (any env, any number of times until released).
+    pub fn restore_many(&mut self, env_ids: &[i32], handles: &[u64]) -> CallResult<()> {
+        self.check_ids(env_ids)?;
+        Self::check_len("handles", handles.len(), env_ids.len())?;
+        if let Some(h) = handles.iter().find(|h| !self.snapshots.contains_key(h)) {
+            return Err(format!("unknown snapshot handle {h}"));
+        }
+        for (&e, h) in env_ids.iter().zip(handles) {
+            let (snap, env) = (&self.snapshots[h], &mut self.envs[e as usize]);
+            env.game.clone_from(&snap.game);
+            env.state = snap.state;
+            env.error.clone_from(&snap.error);
+            env.n_players = snap.n_players;
+            env.frame.clear();
+            if env.state == EnvState::Running {
+                env.settle(self.validate);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn release_many(&mut self, handles: &[u64]) -> CallResult<()> {
+        if let Some(h) = handles.iter().find(|h| !self.snapshots.contains_key(h)) {
+            return Err(format!("unknown snapshot handle {h}"));
+        }
+        for h in handles {
+            self.snapshots.remove(h);
+        }
+        Ok(())
+    }
+
+    /// The reference bot's action index for each env, for the seat that is to play: -1 for an env that
+    /// is not running. A bot that panics or answers out of range fails that game (and writes -1).
+    pub fn reference_actions(&mut self, env_ids: &[i32], out: &mut [i32]) -> CallResult<()> {
+        if !self.spec.has("reference_bot") {
+            return Err(format!("{} has no reference bot (capability reference_bot)", self.spec.game));
+        }
+        self.check_ids(env_ids)?;
+        Self::check_unique(env_ids)?;
+        Self::check_len("out", out.len(), env_ids.len())?;
+        let (envs, o) = (SyncPtr::new(&mut self.envs), SyncPtr::new(out));
+        chunked(env_ids.len(), self.threads, |lo, hi| {
+            for i in lo..hi {
+                // SAFETY: ids are in range and unique; out[i] belongs to this thread.
+                let (env, o) = unsafe { (envs.at(env_ids[i] as usize), o.at(i)) };
+                *o = -1;
+                if env.state != EnvState::Running {
+                    continue;
+                }
+                let game = env.game.as_ref().unwrap();
+                match catch_unwind(AssertUnwindSafe(|| game.reference_action())) {
+                    Ok(Some(a)) if a < env.frame.n_actions() => *o = a as i32,
+                    Ok(Some(a)) => env.fail(format!("reference bot chose action {a} of {}", env.frame.n_actions())),
+                    Ok(None) => env.fail("the reference bot made no choice".into()),
+                    Err(p) => env.fail(format!("error in the reference bot: {}", panic_message(&*p))),
+                }
+            }
+        });
+        Ok(())
+    }
+
+    pub fn describe(&self, env_id: i32) -> CallResult<String> {
+        let env = self.env(env_id)?;
+        let mut s = match (&env.game, env.state) {
+            (_, EnvState::Fresh) => return Ok("env not reset".into()),
+            (None, _) => String::new(),
+            (Some(g), _) => catch_unwind(AssertUnwindSafe(|| g.describe()))
+                .unwrap_or_else(|p| format!("describe failed: {}\n", panic_message(&*p))),
+        };
+        if let (EnvState::Failed, Some(e)) = (env.state, &env.error) {
+            s.push_str(&format!("ERROR (the game ended here): {e}\n"));
+        }
+        Ok(s)
+    }
+}

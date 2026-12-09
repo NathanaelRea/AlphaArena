@@ -8,12 +8,14 @@
 `open_backend(sim_cfg, n_envs)` builds the one a `[simulator]` config section asks for. The rest of
 AlphaArena does not use backends directly; it uses `VecSim` (vec.py).
 
-Call set (arrays are C-contiguous NumPy arrays with exactly these dtypes; outputs are written in place):
+Call set (arrays are C-contiguous NumPy arrays with exactly these dtypes; outputs are written in place;
+P = schema.max_players, K = number of outcome scalars):
     reset_many(env_ids i32[n], seeds u64[n], settings_json) ; step_many(env_ids, actions i32[n], done u8[n],
-    result i8[n], scalars f32[n,K]) ; encode_into(env_ids, bufs) ; encode_frames(env_ids) -> bytes ;
-    encode_json(env_ids) -> str ; last_error(env_id) -> str | None ; snapshot_many(env_ids, handles u64[n]) ;
-    restore_many(env_ids, handles) ; release_many(handles) ; reference_actions(env_ids, out i32[n]) ;
-    describe(env_id) -> str ; step_encode(env_ids, actions, done, result, scalars, bufs) ; close()
+    status i8[n], scores f32[n,P], scalars f32[n,P,K]) ; encode_into(env_ids, bufs) ;
+    encode_frames(env_ids) -> bytes ; encode_json(env_ids) -> str ; last_error(env_id) -> str | None ;
+    snapshot_many(env_ids, handles u64[n]) ; restore_many(env_ids, handles) ; release_many(handles) ;
+    reference_actions(env_ids, out i32[n]) ; describe(env_id) -> str ;
+    step_encode(env_ids, actions, done, status, scores, scalars, bufs) ; close()
 """
 from __future__ import annotations
 
@@ -71,7 +73,7 @@ class Backend:
     def reset_many(self, env_ids, seeds, settings_json: str) -> None:
         raise NotImplementedError
 
-    def step_many(self, env_ids, actions, done, result, scalars) -> None:
+    def step_many(self, env_ids, actions, done, status, scores, scalars) -> None:
         raise NotImplementedError
 
     def encode_into(self, env_ids, bufs) -> None:
@@ -83,9 +85,9 @@ class Backend:
     def last_error(self, env_id: int) -> str | None:
         raise NotImplementedError
 
-    def step_encode(self, env_ids, actions, done, result, scalars, bufs) -> None:
+    def step_encode(self, env_ids, actions, done, status, scores, scalars, bufs) -> None:
         """step_many then encode_into for the same envs; one round trip where the transport allows it."""
-        self.step_many(env_ids, actions, done, result, scalars)
+        self.step_many(env_ids, actions, done, status, scores, scalars)
         self.encode_into(env_ids, bufs)
 
     def _missing(self, call: str):
@@ -169,8 +171,9 @@ class _EntityBuffers(ctypes.Structure):
 
 
 class _Buffers(ctypes.Structure):
-    _fields_ = [("entities", ctypes.c_void_p), ("action_count", ctypes.c_void_p), ("action_type", ctypes.c_void_p),
-                ("action_id", ctypes.c_void_p), ("action_slots", ctypes.c_void_p), ("action_fields", ctypes.c_void_p)]
+    _fields_ = [("to_play", ctypes.c_void_p), ("entities", ctypes.c_void_p), ("action_count", ctypes.c_void_p),
+                ("action_type", ctypes.c_void_p), ("action_id", ctypes.c_void_p), ("action_slots", ctypes.c_void_p),
+                ("action_fields", ctypes.c_void_p)]
 
 
 _P, _I32, _I64 = ctypes.c_void_p, ctypes.c_int32, ctypes.c_int64
@@ -179,7 +182,7 @@ _C_FUNCS = {   # name: (restype, argtypes, required)
     "aa_new": (_P, [_I32, ctypes.c_char_p], True),
     "aa_free": (None, [_P], True),
     "aa_reset_many": (_I32, [_P, _I32, _P, _P, ctypes.c_char_p], True),
-    "aa_step_many": (_I32, [_P, _I32, _P, _P, _P, _P, _P], True),
+    "aa_step_many": (_I32, [_P, _I32, _P, _P, _P, _P, _P, _P], True),
     "aa_encode_into": (_I32, [_P, _I32, _P, ctypes.POINTER(_Buffers)], True),
     "aa_encode_frames": (_I64, [_P, _I32, _P, _P, _I64], True),
     "aa_last_error": (_I64, [_P, _I32, _P, _I64], True),
@@ -288,9 +291,10 @@ class CLibBackend(Backend):
         self._check(self.fns["aa_reset_many"](self.sim, len(env_ids), env_ids.ctypes.data, seeds.ctypes.data,
                                               settings_json.encode("utf-8")), "aa_reset_many")
 
-    def step_many(self, env_ids, actions, done, result, scalars) -> None:
+    def step_many(self, env_ids, actions, done, status, scores, scalars) -> None:
         self._check(self.fns["aa_step_many"](self.sim, len(env_ids), env_ids.ctypes.data, actions.ctypes.data,
-                                             done.ctypes.data, result.ctypes.data, scalars.ctypes.data), "aa_step_many")
+                                             done.ctypes.data, status.ctypes.data, scores.ctypes.data,
+                                             scalars.ctypes.data), "aa_step_many")
 
     def _c_buffers(self, bufs: dict) -> _Buffers:
         c = self._buf_cache
@@ -302,8 +306,9 @@ class CLibBackend(Backend):
             ents[i].count = bufs[f"{t.name}.count"].ctypes.data
             ents[i].ids = bufs[f"{t.name}.ids"].ctypes.data
             ents[i].fields = bufs[f"{t.name}.fields"].ctypes.data
-        cb = _Buffers(ctypes.addressof(ents), bufs["actions.count"].ctypes.data, bufs["actions.type"].ctypes.data,
-                      bufs["actions.id"].ctypes.data, bufs["actions.slots"].ctypes.data, bufs["actions.fields"].ctypes.data)
+        cb = _Buffers(bufs["to_play"].ctypes.data, ctypes.addressof(ents), bufs["actions.count"].ctypes.data,
+                      bufs["actions.type"].ctypes.data, bufs["actions.id"].ctypes.data, bufs["actions.slots"].ctypes.data,
+                      bufs["actions.fields"].ctypes.data)
         cb._keep = ents
         self._buf_cache = (bufs, tuple(bufs.items()), cb)
         return cb
@@ -364,7 +369,7 @@ class _BatchLayout:
     def __init__(self, schema: Schema):
         T = len(schema.entity_types)
         self.T = T
-        self.header = struct.Struct(f"<IIII{T}I")
+        self.header = struct.Struct(f"<IIIII{T}I")     # magic, length, n_entity_types, n_actions, to_play, counts
         self.capacity = np.array([t.capacity for t in schema.entity_types], np.int64)
         S, G, A = schema.max_slots, schema.n_action_fields, schema.max_actions
         self.max_actions = A
@@ -412,7 +417,7 @@ def decode_batch_into(schema: Schema, data, bufs: dict[str, np.ndarray], offset:
         raise FrameError(f"bad frame magic {int(H[H[:, 0] != MAGIC][0, 0]):#x}")
     if (H[:, 2] != T).any():
         raise FrameError(f"frame has {int(H[H[:, 2] != T][0, 2])} entity types, schema has {T}")
-    counts, na = H[:, 4:], H[:, 3]
+    counts, na, to_play = H[:, 5:], H[:, 3], H[:, 4]
     if (counts > lay.capacity).any():
         r, t = np.argwhere(counts > lay.capacity)[0]
         raise FrameError(f"{schema.entity_types[t].name}: count {counts[r, t]} exceeds capacity {lay.capacity[t]}")
@@ -422,7 +427,7 @@ def decode_batch_into(schema: Schema, data, bufs: dict[str, np.ndarray], offset:
     for j, (_, _, per, _) in enumerate(lay.segments):
         lens[:, j] = (counts[:, j // 2] if j < 2 * T else na) * per
     words = (H[:, 1] // 4)
-    if ((4 + T + lens.sum(1)) != words).any():
+    if ((5 + T + lens.sum(1)) != words).any():
         raise FrameError("frame length does not match its counts")
     base = offset + 4
     w_i = np.frombuffer(mv, "<i4", (pos - base) // 4, base)
@@ -430,7 +435,7 @@ def decode_batch_into(schema: Schema, data, bufs: dict[str, np.ndarray], offset:
     starts = np.empty(n, np.int64)
     starts[0] = 0
     np.cumsum(words[:-1], out=starts[1:])
-    seg_off = starts[:, None] + (4 + T) + np.cumsum(lens, 1) - lens
+    seg_off = starts[:, None] + (5 + T) + np.cumsum(lens, 1) - lens
     rows = np.arange(n, dtype=np.int64)
     for j, (key, is_float, _, rowsize) in enumerate(lay.segments):
         L = lens[:, j]
@@ -448,6 +453,7 @@ def decode_batch_into(schema: Schema, data, bufs: dict[str, np.ndarray], offset:
     for t, k in enumerate(lay.count_keys):
         bufs[k][:n] = counts[:, t]
     bufs["actions.count"][:n] = na
+    bufs["to_play"][:n] = to_play
     return pos
 
 
@@ -620,7 +626,7 @@ class ClientBackend(Backend):
         except BaseException:
             self._finalizer()
             raise
-        self._K = len(self.schema.outcome_scalars)
+        self._P, self._K = self.schema.max_players, len(self.schema.outcome_scalars)
 
     @classmethod
     def open(cls, sim_cfg: SimulatorConfig, n_envs: int, config_path: str | None = None) -> "ClientBackend":
@@ -651,20 +657,23 @@ class ClientBackend(Backend):
         self._call(OP_RESET, _U32.pack(len(env_ids)), seeds.astype("<u8", copy=False), env_ids.astype("<i4", copy=False),
                    settings_json.encode("utf-8"))
 
-    def _read_step(self, payload: memoryview, n: int, done, result, scalars) -> int:
-        K = self._K
-        if len(payload) < 4 * n * (2 + K):
+    def _read_step(self, payload: memoryview, n: int, done, status, scores, scalars) -> int:
+        """STEP response: i32 done[n], i32 status[n], f32 scores[n*P], f32 scalars[n*P*K]. Returns its size."""
+        P, K = self._P, self._K
+        size = 4 * n * (2 + P + P * K)
+        if len(payload) < size:
             raise SimulatorError(f"STEP response too short ({len(payload)} bytes for {n} envs)")
         done[:n] = np.frombuffer(payload, "<i4", n, 0)
-        result[:n] = np.frombuffer(payload, "<i4", n, 4 * n)
+        status[:n] = np.frombuffer(payload, "<i4", n, 4 * n)
+        scores[:n] = np.frombuffer(payload, "<f4", n * P, 8 * n).reshape(n, P)
         if K:
-            scalars[:n] = np.frombuffer(payload, "<f4", n * K, 8 * n).reshape(n, K)
-        return 4 * n * (2 + K)
+            scalars[:n] = np.frombuffer(payload, "<f4", n * P * K, 4 * n * (2 + P)).reshape(n, P, K)
+        return size
 
-    def step_many(self, env_ids, actions, done, result, scalars) -> None:
+    def step_many(self, env_ids, actions, done, status, scores, scalars) -> None:
         n = len(env_ids)
         p = self._call(OP_STEP, _U32.pack(n), env_ids.astype("<i4", copy=False), actions.astype("<i4", copy=False))
-        self._read_step(p, n, done, result, scalars)
+        self._read_step(p, n, done, status, scores, scalars)
 
     def _decode(self, payload, n: int, bufs, offset: int = 0) -> None:
         if n >= 8:          # the vectorized decoder has ~100 us of fixed cost; per frame it is ~6x cheaper
@@ -674,10 +683,10 @@ class ClientBackend(Backend):
         if end != len(payload):
             raise SimulatorError(f"frame batch has {len(payload) - end} trailing bytes")
 
-    def step_encode(self, env_ids, actions, done, result, scalars, bufs) -> None:
+    def step_encode(self, env_ids, actions, done, status, scores, scalars, bufs) -> None:
         n = len(env_ids)
         p = self._call(OP_STEP_ENCODE, _U32.pack(n), env_ids.astype("<i4", copy=False), actions.astype("<i4", copy=False))
-        self._decode(p, n, bufs, self._read_step(p, n, done, result, scalars))
+        self._decode(p, n, bufs, self._read_step(p, n, done, status, scores, scalars))
 
     def encode_into(self, env_ids, bufs) -> None:
         n = len(env_ids)
@@ -760,8 +769,8 @@ class JsonFramesBackend(Backend):
         for r, f in enumerate(frames):
             json_into(self.schema, f, bufs, r)
 
-    def step_encode(self, env_ids, actions, done, result, scalars, bufs) -> None:
-        self.inner.step_many(env_ids, actions, done, result, scalars)
+    def step_encode(self, env_ids, actions, done, status, scores, scalars, bufs) -> None:
+        self.inner.step_many(env_ids, actions, done, status, scores, scalars)
         self.encode_into(env_ids, bufs)
 
 

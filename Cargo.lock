@@ -6,6 +6,14 @@ version = 4
 name = "aa-deckbuilder"
 version = "0.1.0"
 dependencies = [
+ "aa-sim",
+ "serde_json",
+]
+
+[[package]]
+name = "aa-sim"
+version = "0.1.0"
+dependencies = [
  "numpy",
  "pyo3",
  "serde_json",

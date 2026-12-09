@@ -5,11 +5,11 @@ from __future__ import annotations
 from ..config import Config
 from ..schema import Schema
 from .backend import CapabilityError, SimulatorError, load_schema_json, open_backend
-from .vec import (SettingsError, StepResult, VecSim, random_actions, sample_settings, sample_settings_batch,
-                  validate_settings)
+from .vec import (SettingsError, StepResult, VecSim, players_of, random_actions, sample_settings,
+                  sample_settings_batch, validate_settings)
 
 __all__ = ["CapabilityError", "SettingsError", "SimulatorError", "StepResult", "VecSim", "load_schema", "make_sim",
-           "random_actions", "sample_settings", "sample_settings_batch", "validate_settings"]
+           "players_of", "random_actions", "sample_settings", "sample_settings_batch", "validate_settings"]
 
 
 def make_sim(cfg: Config, n_envs: int) -> VecSim:
