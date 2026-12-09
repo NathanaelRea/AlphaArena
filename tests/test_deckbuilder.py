@@ -1,4 +1,4 @@
-"""The example game (games/deckbuilder, on crates/aa-sim) against protocol version 2: PyO3 module, C
+"""The example game (games/deckbuilder, on crates/aa-sim) against the protocol: PyO3 module, C
 interface and native server.
 
 After changing the Rust code: `uv sync --reinstall-package aa-deckbuilder`.
@@ -73,7 +73,7 @@ def rows_equal(a: dict, b: dict, n: int) -> list[str]:
 
 def test_schema_validates_and_uses_the_protocol_features():
     s = SCHEMA
-    assert s.protocol_version == aa.PROTOCOL_VERSION == 2
+    assert s.protocol_version == aa.PROTOCOL_VERSION == 1
     assert (s.min_players, s.max_players, s.multiplayer) == (1, 1, False)
     assert s.capabilities == {"deterministic_seed", "snapshot_restore", "reference_bot", "json_frames", "describe"}
     assert [t.name for t in s.entity_types] == ["player", "card", "enemy", "power"]

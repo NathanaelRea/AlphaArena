@@ -9,7 +9,7 @@ from alphaarena.frames import (decode_frames_into, empty_frame, encode_frame, en
 from alphaarena.schema import Schema, SchemaError, allocate_buffers
 
 EXAMPLE_HEX = (
-    "41414632 90000000 03000000 03000000 00000000 01000000 02000000 01000000"
+    "41414631 90000000 03000000 03000000 00000000 01000000 02000000 01000000"
     " 00000000 00002842 00004040 00000000 00000000 02000000 0000803f 00000000"
     " 00000040 00000000 01000000 00009041 0000c040 01000000 01000000 00000000"
     " 00000000 00000000 00000000 00000000 00000000 01000000 00000000 ffffffff"
@@ -18,7 +18,7 @@ EXAMPLE_HEX = (
 
 def example_schema() -> dict:
     text = Path(__file__).resolve().parents[1].joinpath("docs/protocol.md").read_text()
-    start = text.index('{"protocol_version": 2, "game": "tiny_duel"')
+    start = text.index('{"protocol_version": 1, "game": "tiny_duel"')
     end = text.index("```", start)
     return json.loads(text[start:end])
 
@@ -35,7 +35,7 @@ def example_frame() -> dict:
 
 def test_worked_example_matches_doc():
     s = Schema.from_json(example_schema())
-    assert s.hash == "b6647b32669a6bfde6acd0456d09b0169f9c8b9bd679373e9cddd8c79346a674"
+    assert s.hash == "db10604124f04a0de9d0837a2c4d3774b84be67be916ace8b75dfb04fd78ddaf"
     assert (s.max_slots, s.n_action_fields) == (2, 1)
     b = allocate_buffers(s, 2)
     json_into(s, example_frame(), b, 1)
@@ -74,7 +74,7 @@ def test_validation_catches_errors():
 
 
 @pytest.mark.parametrize("mutate,msg", [
-    (lambda o: o.update(protocol_version=1), "protocol_version"),
+    (lambda o: o.update(protocol_version=2), "protocol_version"),
     (lambda o: o["entity_types"][1].update(names="nope"), "unknown name list"),
     (lambda o: o["action_types"][1]["slots"][0].update(target="ghost"), "not an entity type"),
     (lambda o: o["name_lists"]["card"].append("strike"), "duplicates"),

@@ -1,4 +1,4 @@
-"""Klondike solitaire (games/solitaire, on crates/aa-sim) against protocol version 2: the rules seen from
+"""Klondike solitaire (games/solitaire, on crates/aa-sim) against the protocol: the rules seen from
 outside, hidden cards, the PyO3 module, the C interface and the native server. The rules' own unit tests
 are in Rust (`cargo test -p aa-solitaire`).
 
@@ -105,7 +105,7 @@ def frame_view(bufs: dict, row: int) -> dict:
 
 def test_schema_validates_and_uses_the_protocol_features():
     s = SCHEMA
-    assert s.protocol_version == aa.PROTOCOL_VERSION == 2
+    assert s.protocol_version == aa.PROTOCOL_VERSION == 1
     assert s.game == "klondike"
     assert (s.min_players, s.max_players, s.multiplayer) == (1, 1, False)
     assert s.capabilities == {"deterministic_seed", "snapshot_restore", "reference_bot", "json_frames", "describe"}

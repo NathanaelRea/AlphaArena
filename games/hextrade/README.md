@@ -1,8 +1,8 @@
 # Hextrade: AlphaArena's multiplayer example game
 
 An original hex trading game for 3 or 4 players, written in Rust on the shared simulator crate
-[`aa-sim`](../../crates/aa-sim), and a complete multiplayer simulator for the AlphaArena protocol,
-version 2 ([docs/protocol.md](../../docs/protocol.md)). It is loaded in-process through PyO3
+[`aa-sim`](../../crates/aa-sim), and a complete multiplayer simulator for the AlphaArena protocol
+([docs/protocol.md](../../docs/protocol.md)). It is loaded in-process through PyO3
 (`aa_hextrade`), exposes the same calls as a C interface from the same library, and ships a native
 out-of-process server. It is the test bed for multiplayer self-play (PRD P8, section 5.7): one network
 plays every seat, every frame is encoded from the acting seat's perspective, and decisions move between

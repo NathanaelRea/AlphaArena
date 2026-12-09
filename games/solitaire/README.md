@@ -1,7 +1,7 @@
 # solitaire: Klondike for AlphaArena
 
 Klondike solitaire, draw 1 and draw 3, written in Rust on the shared simulator crate
-[`aa-sim`](../../crates/aa-sim) as a complete simulator for the AlphaArena protocol, version 2
+[`aa-sim`](../../crates/aa-sim) as a complete simulator for the AlphaArena protocol
 ([docs/protocol.md](../../docs/protocol.md)). It is loaded in-process through PyO3 (`aa_solitaire`),
 exposes the same calls as a C interface from the same library, and ships a native out-of-process server.
 Next to the [deckbuilder](../deckbuilder) it adds what the PRD asks of it: hidden cards and long games.

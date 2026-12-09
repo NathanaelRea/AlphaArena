@@ -1,4 +1,4 @@
-# AlphaArena simulator protocol, version 2
+# AlphaArena simulator protocol, version 1
 
 This document defines what a simulator must provide so AlphaArena can train on it (PRD requirements P1–P8).
 A simulator describes its game once, in a **schema** (section 2). After that, every decision point is a
@@ -43,7 +43,7 @@ UTF-8, any top-level `"hash"` key removed). The hash identifies the schema in ru
 
 | Key | Type | Meaning |
 |---|---|---|
-| `protocol_version` | int | Must be `2`. |
+| `protocol_version` | int | Must be `1`. |
 | `game`, `game_version` | string | Names for records and reports. |
 | `capabilities` | list of string | Optional features, section 2.6. |
 | `name_lists` | object: name → list of string | Vocabularies. An id is an index into a list. Strings are unique within a list. |
@@ -154,7 +154,7 @@ Little-endian. Every element is 4 bytes, so every array starts at a 4-byte bound
 `np.frombuffer(buf, dtype, count, offset)` without copying.
 
 ```
-u32 magic           0x32464141 (the bytes "AAF2", protocol version 2)
+u32 magic           0x31464141 (the bytes "AAF1")
 u32 byte_length     whole frame including this header; a multiple of 4
 u32 n_entity_types  must equal len(schema.entity_types)
 u32 n_actions
@@ -186,7 +186,7 @@ A **frame batch** is `u32 n_frames` followed by that many frames back to back.
 A tiny duel with three entity types (`player`, `card`, `enemy`) and two action types:
 
 ```json
-{"protocol_version": 2, "game": "tiny_duel", "game_version": "1.0",
+{"protocol_version": 1, "game": "tiny_duel", "game_version": "1.0",
  "capabilities": ["deterministic_seed", "snapshot_restore", "json_frames"],
  "name_lists": {"card": ["strike", "defend", "bash"], "monster": ["slime", "cultist"]},
  "settings": [{"name": "difficulty", "kind": "int", "min": 0, "max": 3, "default": 0}],
@@ -210,7 +210,7 @@ A tiny duel with three entity types (`player`, `card`, `enemy`) and two action t
  "outcome": {"scalars": [{"name": "turns"}]}}
 ```
 
-Its hash is `b6647b32669a6bfde6acd0456d09b0169f9c8b9bd679373e9cddd8c79346a674`. Here `S = 2`, `G = 1`
+Its hash is `db10604124f04a0de9d0837a2c4d3774b84be67be916ace8b75dfb04fd78ddaf`. Here `S = 2`, `G = 1`
 and, without a `players` key, `P = 1`.
 
 The player has 42 HP and 3 energy, holds a Strike (cost 1) and a Bash (cost 2), and faces a Cultist with
@@ -232,7 +232,7 @@ As JSON (section 7):
 The same frame in binary, 144 bytes (offsets in hex, 4-byte words as stored):
 
 ```
-0000: 41414632 90000000 03000000 03000000   magic "AAF2", length 144, 3 entity types, 3 actions
+0000: 41414631 90000000 03000000 03000000   magic "AAF1", length 144, 3 entity types, 3 actions
 0010: 00000000                              to_play 0
 0014:          01000000 02000000 01000000   counts: 1 player, 2 cards, 1 enemy
 0020: 00000000                              player ids [0]
@@ -462,8 +462,6 @@ In JSON debug mode (`[simulator] frames = "json"` in the config) AlphaArena read
 
 ## 9. Versioning
 
-`protocol_version` changes only for incompatible changes to this document. Version 2 (2026-12-08) added
-multiplayer games: the `players` key, `to_play` in frames (a new header word, magic `AAF2`), and per-seat
-`scores` and `scalars` from `step_many` in place of `result`. Adding entity types, fields,
-names, action types or settings to a game is not a protocol change: it changes the schema hash, and
-checkpoints adapt by matching names (PRD M3, M4).
+`protocol_version` changes only for incompatible changes to this document, once it is released.
+Adding entity types, fields, names, action types or settings to a game is not a protocol change: it
+changes the schema hash, and checkpoints adapt by matching names (PRD M3, M4).

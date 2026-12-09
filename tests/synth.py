@@ -1,4 +1,4 @@
-"""Random valid frames (protocol version 2) for any schema, written into `allocate_buffers` buffers (tests only).
+"""Random valid frames for any schema, written into `allocate_buffers` buffers (tests only).
 
 Every frame respects capacities, name lists, categorical ranges, refs and slot targets, and names a seat
 to play (`to_play`, always 0 in single-player schemas), so `frames.validate_row` passes. Options restrict
@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def tiny_duel_schema() -> dict:
     """The worked example of docs/protocol.md section 3.3."""
     text = ROOT.joinpath("docs/protocol.md").read_text()
-    start = text.index('{"protocol_version": 2, "game": "tiny_duel"')
+    start = text.index('{"protocol_version": 1, "game": "tiny_duel"')
     end = text.index("```", start)
     return json.loads(text[start:end])
 
@@ -27,7 +27,7 @@ def tiny_duel_schema() -> dict:
 def rich_schema() -> dict:
     """Several entity types, name lists, cat/bool/ref/privileged/hint_group fields, multi-slot actions, action names."""
     return {
-        "protocol_version": 2, "game": "synthetic", "game_version": "1",
+        "protocol_version": 1, "game": "synthetic", "game_version": "1",
         "capabilities": ["deterministic_seed"],
         "name_lists": {"card": ["strike", "defend", "bash", "anger", "cleave", "zap"],
                        "monster": ["slime", "cultist", "louse"],
@@ -81,7 +81,7 @@ def mp_schema() -> dict:
     per seat numbered relative to the actor, hidden hands as privileged fields, the actor's own cards as
     entities, and an offer that another seat answers."""
     return {
-        "protocol_version": 2, "game": "synthetic_mp", "game_version": "1",
+        "protocol_version": 1, "game": "synthetic_mp", "game_version": "1",
         "capabilities": ["deterministic_seed"],
         "players": {"min": 2, "max": 4},
         "settings": [{"name": "players", "kind": "int", "min": 2, "max": 4, "default": 3}],

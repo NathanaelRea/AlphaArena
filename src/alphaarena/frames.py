@@ -12,7 +12,7 @@ import numpy as np
 
 from .schema import Schema
 
-MAGIC = 0x32464141  # bytes b"AAF2" read as little-endian u32 (protocol version 2)
+MAGIC = 0x31464141  # bytes b"AAF1" read as little-endian u32
 _U32 = struct.Struct("<I")
 _HDR = struct.Struct("<IIIII")  # magic, byte_length, n_entity_types, n_actions, to_play
 
@@ -62,7 +62,7 @@ def frame_views(schema: Schema, data, offset: int = 0) -> tuple[dict[str, np.nda
         raise FrameError("truncated frame header")
     magic, length, n_types, na, to_play = _HDR.unpack_from(mv, offset)
     if magic != MAGIC:
-        raise FrameError(f"bad frame magic {magic:#x} (expected {MAGIC:#x}, protocol version 2)")
+        raise FrameError(f"bad frame magic {magic:#x} (expected {MAGIC:#x})")
     if n_types != len(schema.entity_types):
         raise FrameError(f"frame has {n_types} entity types, schema has {len(schema.entity_types)}")
     end = offset + length

@@ -41,7 +41,7 @@ fn schema_declares_players_and_validates() {
     );
     let v: serde_json::Value = serde_json::from_str(&sp.json).unwrap();
     assert_eq!(v["players"], serde_json::json!({"min": 2, "max": 3}));
-    assert_eq!(v["protocol_version"], 2);
+    assert_eq!(v["protocol_version"], 1);
     // Settings: players picks the seat count; unknown settings and values out of range are call errors.
     let mut s = sim(2, "{}");
     s.reset_many(&[0, 1], &[1, 2], r#"{"players": 2}"#).unwrap();

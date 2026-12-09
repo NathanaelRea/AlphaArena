@@ -10,8 +10,8 @@ use std::fmt::Write as _;
 
 use crate::spec::{FieldKind, Spec};
 
-/// Bytes "AAF2" read as a little-endian u32 (protocol version 2).
-pub const FRAME_MAGIC: u32 = 0x3246_4141;
+/// Bytes "AAF1" read as a little-endian u32.
+pub const FRAME_MAGIC: u32 = 0x3146_4141;
 /// Header words: magic, byte_length, n_entity_types, n_actions, to_play.
 pub const HEADER_WORDS: usize = 5;
 

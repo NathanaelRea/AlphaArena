@@ -2,7 +2,7 @@
 
 `aa-sim` is everything a Rust simulator needs except its rules: the schema checks, the frame formats,
 batched calls over many envs, snapshots, error handling (P7), threads, and all three bindings of
-[docs/protocol.md](../../docs/protocol.md) (version 2): the PyO3 module (5.1), the C interface (5.3)
+[docs/protocol.md](../../docs/protocol.md): the PyO3 module (5.1), the C interface (5.3)
 and the socket / stdio server (6). A game supplies its rules, its schema and how it encodes a decision
 point. [games/deckbuilder](../../games/deckbuilder) is a complete single-player example;
 `tests/common/mod.rs` has `Race`, a small multiplayer one.

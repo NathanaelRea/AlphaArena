@@ -1,7 +1,7 @@
 # deckbuilder: AlphaArena's example game
 
 A small single-player deckbuilder run, written in Rust on the shared simulator crate
-[`aa-sim`](../../crates/aa-sim), and a complete simulator for the AlphaArena protocol, version 2
+[`aa-sim`](../../crates/aa-sim), and a complete simulator for the AlphaArena protocol
 ([docs/protocol.md](../../docs/protocol.md)). It is loaded in-process through PyO3 (`aa_deckbuilder`),
 exposes the same calls as a C interface from the same library, and ships a native out-of-process
 server. It is small enough to train in minutes and is the template for writing a new simulator.

@@ -1,4 +1,4 @@
-//! Klondike solitaire for AlphaArena (protocol version 2, docs/protocol.md), built on the shared crate
+//! Klondike solitaire for AlphaArena (docs/protocol.md), built on the shared crate
 //! `aa_sim`: a single-player card game with hidden cards and long games, in draw 1 and draw 3.
 //!
 //! - `game`, `bot`: the rules (with the rules that keep every game finite) and the scripted reference bot.

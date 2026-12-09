@@ -1,4 +1,4 @@
-//! Shared plumbing for AlphaArena simulators written in Rust (protocol version 2, docs/protocol.md).
+//! Shared plumbing for AlphaArena simulators written in Rust (docs/protocol.md).
 //!
 //! A game implements [`Game`]: its rules, its schema and how it encodes a decision point into a
 //! [`Frame`]. This crate does the rest:
@@ -30,7 +30,7 @@ pub use rng::Rng;
 pub use sim::Sim;
 pub use spec::{Settings, Spec, spec, try_spec};
 
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 1;
 
 /// The rules of one game, from reset to the end. A value of the type is one game in progress.
 ///

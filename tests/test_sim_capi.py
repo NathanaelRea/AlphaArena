@@ -38,7 +38,7 @@ typedef struct { int32_t *to_play; const aa_entity_buffers *entities; int32_t *a
 typedef struct { int32_t value, target, done, status, to_play, winner; char err[128]; } game;
 typedef struct { int32_t n; game *g; game *snaps; int32_t n_snaps, cap_snaps; char call_err[256]; } sim;
 
-static const char *SCHEMA = "{\"protocol_version\":2,\"game\":\"c_count\",\"game_version\":\"1\"" SCHEMA_PLAYERS ","
+static const char *SCHEMA = "{\"protocol_version\":1,\"game\":\"c_count\",\"game_version\":\"1\"" SCHEMA_PLAYERS ","
   "\"capabilities\":[\"deterministic_seed\",\"snapshot_restore\",\"reference_bot\",\"describe\"],"
   "\"name_lists\":{\"amount\":[\"one\",\"two\",\"three\"]},"
   "\"entity_types\":[{\"name\":\"counter\",\"capacity\":1,\"fields\":[{\"name\":\"value\",\"kind\":\"float\"},"
@@ -112,8 +112,8 @@ int64_t aa_encode_frames(void *p, int32_t n, const int32_t *ids, uint8_t *out, i
   uint8_t *o = out; w32(&o, (uint32_t)n);
   for (int i = 0; i < n; i++) {
     game *g = &s->g[ids[i]];
-    if (g->done) { w32(&o, 0x32464141u); w32(&o, 24); w32(&o, 1); w32(&o, 0); w32(&o, 0); w32(&o, 0); continue; }
-    w32(&o, 0x32464141u); w32(&o, 100); w32(&o, 1); w32(&o, 4); w32(&o, (uint32_t)g->to_play); w32(&o, 1);
+    if (g->done) { w32(&o, 0x31464141u); w32(&o, 24); w32(&o, 1); w32(&o, 0); w32(&o, 0); w32(&o, 0); continue; }
+    w32(&o, 0x31464141u); w32(&o, 100); w32(&o, 1); w32(&o, 4); w32(&o, (uint32_t)g->to_play); w32(&o, 1);
     w32(&o, 0); wf(&o, (float)g->value); wf(&o, (float)g->target);
     for (int k = 0; k < 4; k++) w32(&o, k < 3 ? 0 : 1);
     for (int k = 0; k < 4; k++) w32(&o, k < 3 ? (uint32_t)k : 0);

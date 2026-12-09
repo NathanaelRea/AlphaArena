@@ -1,4 +1,4 @@
-//! Helpers that write a version-2 schema (protocol section 2) as JSON. `Game::schema()` returns the
+//! Helpers that write a schema (protocol section 2) as JSON. `Game::schema()` returns the
 //! result; `spec::<G>()` validates it once (the same checks as `alphaarena.schema`).
 //!
 //! ```

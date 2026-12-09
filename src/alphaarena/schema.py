@@ -14,7 +14,7 @@ from typing import Any
 
 import numpy as np
 
-PROTOCOL_VERSION = 2
+PROTOCOL_VERSION = 1
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 FIELD_KINDS = ("float", "bool", "cat", "ref")
 NORM_KINDS = ("none", "scale", "log1p", "symlog")

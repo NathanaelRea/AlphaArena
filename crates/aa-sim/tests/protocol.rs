@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 const PROTOCOL: &str = include_str!("../../../docs/protocol.md");
 
 fn doc_schema() -> Value {
-    let start = PROTOCOL.find(r#"{"protocol_version": 2, "game": "tiny_duel""#).expect("worked example schema");
+    let start = PROTOCOL.find(r#"{"protocol_version": 1, "game": "tiny_duel""#).expect("worked example schema");
     let end = start + PROTOCOL[start..].find("```").unwrap();
     serde_json::from_str(&PROTOCOL[start..end]).unwrap()
 }
@@ -21,7 +21,7 @@ fn doc_frame_json() -> Value {
 
 /// The hex dump of section 3.3: 4-byte words as stored, after each `offset:`.
 fn doc_frame_bytes() -> Vec<u8> {
-    let start = PROTOCOL.find("0000: 41414632").expect("worked example bytes");
+    let start = PROTOCOL.find("0000: 41414631").expect("worked example bytes");
     let end = start + PROTOCOL[start..].find("```").unwrap();
     let mut out = Vec::new();
     for line in PROTOCOL[start..end].lines() {
@@ -131,7 +131,7 @@ fn builder_writes_what_the_doc_says() {
 #[allow(clippy::type_complexity)]
 fn spec_rejects_what_the_python_side_rejects() {
     let cases: Vec<(Box<dyn Fn(&mut Value)>, &str)> = vec![
-        (Box::new(|o| o["protocol_version"] = json!(1)), "protocol_version"),
+        (Box::new(|o| o["protocol_version"] = json!(2)), "protocol_version"),
         (Box::new(|o| o["entity_types"][1]["names"] = json!("nope")), "unknown name list"),
         (Box::new(|o| o["action_types"][1]["slots"][0]["target"] = json!("ghost")), "not an entity type"),
         (Box::new(|o| o["name_lists"]["card"].as_array_mut().unwrap().push(json!("strike"))), "duplicate"),

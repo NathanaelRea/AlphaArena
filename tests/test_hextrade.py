@@ -1,4 +1,4 @@
-"""Hextrade (games/hextrade, on crates/aa-sim): the multiplayer example game against protocol version 2.
+"""Hextrade (games/hextrade, on crates/aa-sim): the multiplayer example game against the protocol.
 PyO3 module, C interface and native server; rules seen through frames; perspective and hidden cards.
 
 After changing the Rust code: `uv sync --reinstall-package aa-hextrade`.
@@ -118,7 +118,7 @@ def game_field(f: dict, name: str) -> float:
 
 def test_schema_uses_every_multiplayer_feature():
     s = SCHEMA
-    assert s.protocol_version == aa.PROTOCOL_VERSION == 2
+    assert s.protocol_version == aa.PROTOCOL_VERSION == 1
     assert (s.min_players, s.max_players, s.multiplayer) == (3, 4, True)
     assert [(x.name, x.kind, x.min, x.max, x.default) for x in s.settings] == [("players", "int", 3, 4, 4)]
     assert s.capabilities == {"deterministic_seed", "snapshot_restore", "reference_bot", "json_frames", "describe"}
