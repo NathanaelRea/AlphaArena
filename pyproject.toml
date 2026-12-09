@@ -42,3 +42,4 @@ explicit = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["slow: takes more than about 30 s (deselect with -m 'not slow')"]

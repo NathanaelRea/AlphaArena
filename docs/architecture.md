@@ -27,13 +27,15 @@ src/alphaarena/
     checkpoint.py    Save/load with weights matched by name (M3) and the schema check (M4)
     device.py        Device choice, ROCm/CUDA feature checks and fallbacks, `alphaarena check-gpu`
   train/
-    rollout.py       Trajectories, rewards (terminal + shaping), GAE
-    actor.py         Actor process: steps many games, batched inference, sends trajectories
+    rollout.py       Trajectories (one per game and seat), rewards (terminal from the seat's score + shaping), GAE
+    actor.py         Actor process: steps many games, batched inference per network, sends trajectories
+    selfplay.py      Self-play (S1, S2): who plays each seat, the snapshot pool (learner files, actor networks)
     learner.py       PPO learner (T1): staleness limit, clipped ratios vs behaviour policy, EMA, guarded steps
-    bridge.py        Remote actors over TCP (T3)
-    run.py           `alphaarena train`: run directory, records, checkpoints, resume (T4)
+    bridge.py        Remote actors over TCP (T3), weights and snapshot pool included
+    run.py           `alphaarena train`: run directory, records, metrics, checkpoints, resume (T4)
   eval/
-    play.py          Greedy / sampled / reference / random play on seed lists (E1), per-seed CSV (E3)
+    play.py          Greedy / sampled / reference / random play on seed lists (E1), per-seed CSV (E3);
+                     multiplayer: one evaluated seat (rotating) against fixed opponents (S3)
     sprt.py          Paired sequential probability ratio test (E2)
     compare.py       `alphaarena compare`
     background.py    Background evaluator during training (E4)
@@ -64,9 +66,27 @@ third_party/alphadefect/   AlphaDefect sources at 51b6ccb, unchanged, for refere
 3. `model.batch.make_batch(spec, bufs, rows, extra_action_fields=None)` turns rows of frame buffers into a
    packed batch: all entities of all rows concatenated, all actions concatenated, with per-row offsets.
 4. `PolicyValueNet(spec, cfg.model)` returns one logit per legal action (packed) and one value per row.
-5. Actors step games, record trajectories (frames as packed numpy, actions, behaviour log-probs, values,
-   policy version, rewards), and send them to the learner, which runs PPO and publishes weights.
-6. Evaluation, sweeps, hint trials and the mistake report are all built on `VecSim` + `PolicyValueNet`.
+5. Training (`alphaarena train`, `train/run.py`): the learner process starts `train.n_actors` actor processes
+   (and accepts remote actors through the bridge). Each actor steps `train.envs_per_actor` games in one
+   `VecSim`; every step it groups the games by who plays the acting seat, runs each network once on its
+   group (`make_batch` + `PolicyValueNet`), samples, and steps all games together. It keeps the current
+   policy's decisions (packed frames, actions, behaviour log-probs, values, policy version) and sends
+   finished games as a `TrajBatch` of per-seat trajectories with each seat's score and outcome scalars.
+   The learner computes rewards and GAE per trajectory, runs PPO on the fresh steps, and publishes the new
+   weights (a file actors poll between steps, so collection never waits for the learner); every
+   `checkpoint_every` updates it saves a checkpoint.
+6. Evaluation (`alphaarena eval`, `eval/play.py`), sweeps, hint trials and the mistake report are all built
+   on `VecSim` + `PolicyValueNet`; `play()` takes any `Player` (checkpoint, random, reference) for the
+   evaluated seat and another for the other seats.
+
+```
+ learner (run.py)                                   actor processes (actor.py), local or remote (bridge.py)
+ ┌──────────────────────────────┐   weights.pt      ┌───────────────────────────────────────────────┐
+ │ Learner: PPO on fresh steps  │ ─ + pool list ──▶ │ current net │ snapshot nets │ reference bot   │
+ │ SnapshotPool: pool/vN.pt     │ ─ pool/vN.pt ───▶ │      └─ one batch per network per step ─┘     │
+ │ metrics, checkpoints         │ ◀─ TrajBatch ──── │ VecSim: envs_per_actor games, seats assigned  │
+ └──────────────────────────────┘   (current seats) └───────────────────────────────────────────────┘
+```
 
 Multiplayer games (P8, PRD 5.7). A game has `sim.players[env]` seats (the `players` setting). Every
 frame names its acting seat, `bufs["to_play"][row]`, and is encoded from that seat's perspective: other
@@ -77,6 +97,21 @@ asked to answer another's move. At the end `StepResult.scores[i, seat]` and `sca
 seat's outcome. `PackedFrames.to_play` keeps the acting seat of every step, so a game's steps split into
 one trajectory per seat, each rewarded from that seat's own score; the other seats' moves are part of its
 environment. A single-player game is the case of one seat (`to_play` always 0).
+
+Self-play (PRD S1, S2; `train/selfplay.py`, `[selfplay]` in the config). When an actor resets a training
+game it assigns every seat a player: one seat, chosen uniformly, is always the current policy; each other
+seat is the current policy, a past snapshot or the reference bot, drawn with the config's weights (all
+snapshot seats of a game play the actor's active snapshot, drawn from the pool again with every new
+weights version, so only a few networks run per step). Every step, the games whose acting
+seat is the current policy form one batch for the current network, those of each snapshot one batch for
+that snapshot's network, and reference-bot seats get `sim.reference_actions`. Only the current policy's
+decisions are kept, tagged with game and seat; when a game ends they become one trajectory per current
+seat (a seat that never acted has an empty one, counted in the statistics), with the seat's own score and
+scalars, and which kinds of players held the other seats (for `score_by_opponent` in the metrics). The
+learner adds its weights to the pool at version 0 and every `snapshot_every` updates (files in
+`run_dir/pool/`, the newest `pool_size` kept, listed in every published weights file and saved in
+`latest.pt`); actors load the snapshots the list names and drop one only when no running game uses it.
+Evaluation (S3) seats the evaluated player in seat `seed % players` and a fixed opponent in the others.
 
 ## Conventions
 

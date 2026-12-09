@@ -44,6 +44,15 @@ minibatch = 512
 checkpoint_every = 10
 time_limit_minutes = 5.0
 
+# Self-play (PRD S1, S2): one seat per game is always the current policy; each other seat is the current
+# policy, a past snapshot or the reference bot with these weights.
+[selfplay]
+current = 0.5
+snapshot = 0.25
+reference = 0.25
+snapshot_every = 5
+pool_size = 6
+
 [eval]
 games = 300
 envs = 32

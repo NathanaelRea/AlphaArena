@@ -119,12 +119,25 @@ class TrainConfig:
     epochs: int = 2
     minibatch: int = 4096
     max_staleness: int = 2                  # drop steps collected by a policy more than this many versions old
+    target_kl: float = 0.0                  # stop an update's epochs early when approx KL > 1.5 x this; 0 = off
+    max_game_steps: int = 10_000            # a training game longer than this is cut off and discarded; 0 = no limit
     ema_decay: float = 0.99                 # EMA of weights for evaluation; 0 = off
     total_updates: int = 0                  # 0 = run until stopped / time limit
     time_limit_minutes: float = 0.0
     checkpoint_every: int = 25              # updates
     seed: int = 0
     bridge: BridgeConfig = field(default_factory=BridgeConfig)
+
+
+@dataclass
+class SelfplayConfig:
+    """Multiplayer self-play (PRD S1, S2): who plays the seats of a training game. One seat, chosen uniformly,
+    is always the current policy; every other seat is drawn with these weights."""
+    current: float = 0.8                    # weight: the current policy (the learner's latest weights)
+    snapshot: float = 0.2                   # weight: a past snapshot from the pool
+    reference: float = 0.0                  # weight: the simulator's reference bot (needs `reference_bot`)
+    snapshot_every: int = 10                # add the current weights to the pool every N updates (and at version 0)
+    pool_size: int = 8                      # snapshots kept; the oldest is dropped
 
 
 @dataclass
@@ -179,6 +192,7 @@ class Config:
     hints: HintsConfig = field(default_factory=HintsConfig)
     model: ModelConfig = field(default_factory=ModelConfig)
     train: TrainConfig = field(default_factory=TrainConfig)
+    selfplay: SelfplayConfig = field(default_factory=SelfplayConfig)
     eval: EvalConfig = field(default_factory=EvalConfig)
     sprt: SprtConfig = field(default_factory=SprtConfig)
     sweep: SweepConfig = field(default_factory=SweepConfig)
@@ -238,7 +252,7 @@ def _build(cls, data: Any, where: str):
 _TYPES = {"SimulatorConfig": SimulatorConfig, "SeedsConfig": SeedsConfig, "RewardConfig": RewardConfig,
           "LookaheadConfig": LookaheadConfig, "HintsConfig": HintsConfig, "ModelConfig": ModelConfig,
           "TrainConfig": TrainConfig, "EvalConfig": EvalConfig, "SprtConfig": SprtConfig, "SweepConfig": SweepConfig,
-          "LoopConfig": LoopConfig, "BridgeConfig": BridgeConfig}
+          "LoopConfig": LoopConfig, "BridgeConfig": BridgeConfig, "SelfplayConfig": SelfplayConfig}
 
 
 def _convert(tp: Any, v: Any, where: str):
@@ -265,6 +279,12 @@ def from_dict(d: dict) -> Config:
         raise ConfigError(f"simulator.kind {c.simulator.kind!r} not in (pyo3, capi, socket, pipe)")
     if c.simulator.frames not in ("binary", "json"):
         raise ConfigError("simulator.frames must be binary or json")
+    sp = c.selfplay
+    w = (sp.current, sp.snapshot, sp.reference)
+    if any(not isinstance(x, (int, float)) or x < 0 for x in w) or sum(w) <= 0:
+        raise ConfigError("selfplay: current, snapshot and reference are weights >= 0 with a positive sum")
+    if sp.snapshot_every < 1 or sp.pool_size < 1:
+        raise ConfigError("selfplay: snapshot_every and pool_size must be at least 1")
     c.settings = {"train": dict(c.settings.get("train", {})), "eval": dict(c.settings.get("eval", {}))}
     return c
 
