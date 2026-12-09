@@ -13,6 +13,12 @@ game is the case of one seat: `to_play` is 0 and `res.win` is its win/loss.
 Inputs are coerced to the protocol dtypes; env ids are range-checked. Game-level errors (P7) come back
 as `status == -1` (and `done`) with the simulator's message in `StepResult.errors`, and are counted in
 `stats`. Calls that need a capability the schema does not declare raise `CapabilityError`.
+
+Scratch envs: `make_sim(cfg, n_envs, scratch=k)` creates the simulator with `n_envs + k` envs. The game envs
+are still `0 .. n_envs-1` (`n_envs`, `all_ids`, `players`, `bufs` describe only them); the spare envs
+`scratch_ids` (`n_envs .. n_envs+k-1`) are for restoring snapshots into, such as lookahead hints (hints/).
+Every call accepts both kinds of env id. Calls made only on scratch envs are counted in `scratch_stats`, not
+`stats`, and their errors stay out of `recent_errors`, so lookahead does not change game statistics.
 """
 from __future__ import annotations
 
@@ -137,26 +143,35 @@ _STAT_KEYS = ("steps", "step_calls", "resets", "reset_calls", "observe_calls", "
 
 
 class VecSim:
-    """`n_envs` games in one simulator instance. Row i of the buffers a call fills belongs to `env_ids[i]`."""
+    """`n_envs` games in one simulator instance, plus `n_scratch` spare envs (`scratch_ids`) after them.
+    Row i of the buffers a call fills belongs to `env_ids[i]`."""
 
-    def __init__(self, backend: Backend):
+    def __init__(self, backend: Backend, scratch: int = 0):
         self.backend = backend
         self.schema: Schema = backend.schema
-        self.n_envs: int = int(backend.n_envs)
+        self.n_total: int = int(backend.n_envs)             # envs in the simulator: game envs, then scratch envs
+        self.n_scratch: int = int(scratch)
+        if not 0 <= self.n_scratch < self.n_total:
+            raise ValueError(f"scratch = {scratch} leaves no game envs in a simulator with {self.n_total} envs")
+        self.n_envs: int = self.n_total - self.n_scratch     # game envs
         self.kind: str = backend.kind
         self.bufs: dict[str, np.ndarray] = allocate_buffers(self.schema, self.n_envs)
         self.all_ids = np.arange(self.n_envs, dtype=np.int32)
+        self.scratch_ids = np.arange(self.n_envs, self.n_total, dtype=np.int32)
         self.n_scalars = len(self.schema.outcome_scalars)
         self.max_players = self.schema.max_players          # P: seats in the largest game; width of StepResult.scores
-        self.players = np.zeros(self.n_envs, np.int32)      # seats of the game in each env (0 before its first reset)
+        self._players = np.zeros(self.n_total, np.int32)    # seats of the game in each env (0 before its first reset)
+        self.players = self._players[:self.n_envs]          # the game envs' (a view)
         P, K = self.max_players, self.n_scalars
-        self._done = np.zeros(self.n_envs, np.uint8)
-        self._status = np.zeros(self.n_envs, np.int8)
-        self._scores = np.zeros((self.n_envs, P), np.float32)
-        self._scalars = np.zeros((self.n_envs, P, K), np.float32)
+        self._done = np.zeros(self.n_total, np.uint8)
+        self._status = np.zeros(self.n_total, np.int8)
+        self._scores = np.zeros((self.n_total, P), np.float32)
+        self._scalars = np.zeros((self.n_total, P, K), np.float32)
         self._spec = {k: (dt, shape) for k, dt, shape in buffer_spec(self.schema)}
         self.stats: dict[str, float] = dict.fromkeys(_STAT_KEYS, 0)
         self.stats["sim_seconds"] = self.stats["api_seconds"] = 0.0
+        self.scratch_stats: dict[str, float] = dict.fromkeys(_STAT_KEYS, 0)     # calls on scratch envs only
+        self.scratch_stats["sim_seconds"] = self.scratch_stats["api_seconds"] = 0.0
         self.recent_errors: deque[tuple[int, str]] = deque(maxlen=100)
         self._snap_players: dict[int, int] = {}            # multiplayer: snapshot handle -> seats of its game
         self.closed = False
@@ -170,11 +185,11 @@ class VecSim:
             raise ValueError(f"env_ids must be 1-D, got shape {ids.shape}")
         if ids.size:
             try:
-                c = np.bincount(ids, minlength=self.n_envs)
+                c = np.bincount(ids, minlength=self.n_total)
             except ValueError:
-                raise ValueError(f"env ids must be in [0, {self.n_envs}); got {ids.min()}") from None
-            if c.size > self.n_envs:
-                raise ValueError(f"env ids must be in [0, {self.n_envs}); got {ids.max()}")
+                raise ValueError(f"env ids must be in [0, {self.n_total}); got {ids.min()}") from None
+            if c.size > self.n_total:
+                raise ValueError(f"env ids must be in [0, {self.n_total}); got {ids.max()}")
             if unique and c.max() > 1:
                 raise ValueError(f"env ids repeat in one call: {np.flatnonzero(c > 1)[:10].tolist()}")
         return ids
@@ -187,6 +202,8 @@ class VecSim:
 
     def _check_bufs(self, bufs: dict[str, np.ndarray], n: int) -> dict[str, np.ndarray]:
         if bufs is self.bufs:
+            if n > self.n_envs:
+                raise ValueError(f"{n} rows do not fit sim.bufs ({self.n_envs} rows); pass buffers for scratch envs")
             return bufs
         for k, (dt, shape) in self._spec.items():
             a = bufs.get(k)
@@ -202,10 +219,15 @@ class VecSim:
             raise CapabilityError(f"{call} needs the {capability!r} capability; {self.schema.game!r} declares "
                                   f"{sorted(self.schema.capabilities) or 'none'}")
 
-    def _timed(self, t_api: float, t_sim: float) -> None:
+    def _scratch_only(self, ids: np.ndarray) -> bool:
+        """A call on scratch envs only: counted in `scratch_stats`."""
+        return self.n_scratch > 0 and ids.size > 0 and int(ids.min()) >= self.n_envs
+
+    def _timed(self, t_api: float, t_sim: float, ids: np.ndarray | None = None) -> None:
         now = time.perf_counter()
-        self.stats["api_seconds"] += now - t_api
-        self.stats["sim_seconds"] += t_sim
+        st = self.scratch_stats if ids is not None and self._scratch_only(ids) else self.stats
+        st["api_seconds"] += now - t_api
+        st["sim_seconds"] += t_sim
 
     # ---- calls ----
     def reset(self, env_ids, seeds, settings: Mapping[str, Any] | Sequence[Mapping[str, Any]] | None = None) -> None:
@@ -235,10 +257,11 @@ class VecSim:
             t1 = time.perf_counter()
             self.backend.reset_many(gi, gs, text)
             t_sim += time.perf_counter() - t1
-            self.players[gi] = players_of(self.schema, json.loads(text))
-        self.stats["resets"] += n
-        self.stats["reset_calls"] += len(groups)
-        self._timed(t0, t_sim)
+            self._players[gi] = players_of(self.schema, json.loads(text))
+        st = self.scratch_stats if self._scratch_only(ids) else self.stats
+        st["resets"] += n
+        st["reset_calls"] += len(groups)
+        self._timed(t0, t_sim, ids)
 
     def step(self, env_ids, actions) -> StepResult:
         """Apply `actions[i]` (an index into env_ids[i]'s legal actions, chosen by the seat to play) and advance
@@ -253,7 +276,7 @@ class VecSim:
             self.backend.step_many(ids, acts, *out)
         t_sim = time.perf_counter() - t1
         res = self._result_of(ids, *out)
-        self._timed(t0, t_sim)
+        self._timed(t0, t_sim, ids)
         return res
 
     def observe(self, env_ids, bufs: dict[str, np.ndarray] | None = None) -> dict[str, np.ndarray]:
@@ -265,8 +288,8 @@ class VecSim:
         if ids.size:
             self.backend.encode_into(ids, bufs)
         t_sim = time.perf_counter() - t1
-        self.stats["observe_calls"] += 1
-        self._timed(t0, t_sim)
+        (self.scratch_stats if self._scratch_only(ids) else self.stats)["observe_calls"] += 1
+        self._timed(t0, t_sim, ids)
         return bufs
 
     def step_observe(self, env_ids, actions, bufs: dict[str, np.ndarray] | None = None) -> tuple[StepResult, dict]:
@@ -283,8 +306,8 @@ class VecSim:
             self.backend.step_encode(ids, acts, *out, bufs)
         t_sim = time.perf_counter() - t1
         res = self._result_of(ids, *out)
-        self.stats["observe_calls"] += 1
-        self._timed(t0, t_sim)
+        (self.scratch_stats if self._scratch_only(ids) else self.stats)["observe_calls"] += 1
+        self._timed(t0, t_sim, ids)
         return res, bufs
 
     def _outputs(self, n: int) -> tuple[np.ndarray, ...]:
@@ -297,24 +320,30 @@ class VecSim:
     def _result_of(self, ids, done, status, scores, scalars) -> StepResult:
         res = StepResult(done.astype(bool), status.copy(), scores.copy(), scalars.copy())
         err = status == -1
+        game = ids < self.n_envs                            # rows of game envs (the rest are scratch envs)
         if err.any():
             res.done |= err
-            for e in ids[err].tolist():
+            for e, g in zip(ids[err].tolist(), game[err].tolist()):
                 msg = self.backend.last_error(e) or "unknown error"
                 res.errors.append((e, msg))
-                self.recent_errors.append((e, msg))
-        nd = int(res.done.sum())
+                if g:
+                    self.recent_errors.append((e, msg))
+        self._count(self.stats, res, game)
+        if self.n_scratch:
+            self._count(self.scratch_stats, res, ~game)
+        (self.scratch_stats if self._scratch_only(ids) else self.stats)["step_calls"] += 1
+        return res
+
+    def _count(self, st: dict, res: StepResult, rows: np.ndarray) -> None:
+        nd = int(res.done[rows].sum())
         if nd:
-            st = self.stats
             st["games"] += nd
             if not self.schema.multiplayer:
-                win = int(res.win.sum())
+                win = int(res.win[rows].sum())
                 st["wins"] += win
-                st["losses"] += int(res.finished.sum()) - win
-            st["errors"] += len(res.errors)
-        self.stats["steps"] += ids.size
-        self.stats["step_calls"] += 1
-        return res
+                st["losses"] += int(res.finished[rows].sum()) - win
+            st["errors"] += int(res.error[rows].sum())
+        st["steps"] += int(rows.sum())
 
     # ---- optional capabilities ----
     def snapshot(self, env_ids) -> np.ndarray:
@@ -326,8 +355,8 @@ class VecSim:
         if ids.size:
             self.backend.snapshot_many(ids, handles)
             if self.schema.multiplayer:
-                self._snap_players.update(zip(handles.tolist(), self.players[ids].tolist()))
-        self._timed(t0, time.perf_counter() - t0)
+                self._snap_players.update(zip(handles.tolist(), self._players[ids].tolist()))
+        self._timed(t0, time.perf_counter() - t0, ids)
         return handles
 
     def restore(self, env_ids, handles) -> None:
@@ -339,8 +368,8 @@ class VecSim:
         if ids.size:
             self.backend.restore_many(ids, hs)
             if self.schema.multiplayer:
-                self.players[ids] = [self._snap_players.get(h, p) for h, p in zip(hs.tolist(), self.players[ids].tolist())]
-        self._timed(t0, time.perf_counter() - t0)
+                self._players[ids] = [self._snap_players.get(h, p) for h, p in zip(hs.tolist(), self._players[ids].tolist())]
+        self._timed(t0, time.perf_counter() - t0, ids)
 
     def release(self, handles) -> None:
         self._need("snapshot_restore", "release")
@@ -394,4 +423,5 @@ class VecSim:
         self.close()
 
     def __repr__(self) -> str:
-        return f"VecSim({self.schema.game!r}, kind={self.kind!r}, n_envs={self.n_envs}, schema={self.schema.hash[:12]})"
+        sc = f", scratch={self.n_scratch}" if self.n_scratch else ""
+        return f"VecSim({self.schema.game!r}, kind={self.kind!r}, n_envs={self.n_envs}{sc}, schema={self.schema.hash[:12]})"

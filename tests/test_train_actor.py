@@ -1,6 +1,7 @@
 """Actors (train/actor.py) in-process on the toy game: frames gathered from step chunks match a replay,
-behaviour log-probs match the network, errored and cut-off games are discarded and counted, seeds and
-settings, weights pick-up, and the hint-provider hook."""
+behaviour log-probs match the network, trajectories sent in segments reassemble into the whole games,
+errored and cut-off games are discarded and counted, seeds and settings, weights pick-up, and the
+hint-provider hook."""
 from pathlib import Path
 
 import numpy as np
@@ -22,7 +23,7 @@ TOY = ROOT / "configs" / "toy.toml"
 
 
 def make_core(n=8, provider=None, **over):
-    cfg = load(TOY, {"train.envs_per_actor": n, **over})
+    cfg = load(TOY, {"train.envs_per_actor": n, "train.segment_steps": 0, **over})
     torch.manual_seed(0)
     sim, _, spec, net = build_actor(cfg, "cpu", n)
     if provider is not None:
@@ -160,8 +161,7 @@ def test_hint_provider_hook_reaches_frames_and_the_learner():
     assert compute_hints(None, sim, sim.all_ids, sim.bufs) is None
     with pytest.raises(ValueError, match="rows"):
         compute_hints(FakeHints(), sim, sim.all_ids, sim.bufs, np.arange(1))
-    with pytest.raises(NotImplementedError):
-        make_hint_provider(load(TOY, {"hints.lookahead.enabled": True}), sim.schema)
+    assert hint_fields(make_hint_provider(load(TOY, {"hints.lookahead.enabled": True}), sim.schema))
     sim.close()
 
     hints = FakeHints()
@@ -179,3 +179,84 @@ def test_hint_provider_hook_reaches_frames_and_the_learner():
     m = learner.update(batch)
     assert learner.version == 8 and m["fresh_steps"] == batch.n_steps
     sim.close()
+
+
+def play_and_take(core, steps: int, take_every: int) -> list:
+    """Step `core` `steps` times, taking what is ready every `take_every` steps; the batches taken."""
+    out = []
+    for i in range(1, steps + 1):
+        core.step()
+        if i % take_every == 0 or i == steps:
+            b, _ = core.take()
+            if b is not None:
+                b.check()
+                out.append(b)
+    return out
+
+
+def pieces(batches) -> dict:
+    """(game, seat) -> that seat's trajectory pieces from all batches, in order of t0."""
+    out: dict = {}
+    for b in batches:
+        for i in range(b.n_traj):
+            out.setdefault((int(b.game[i]), int(b.seat[i])), []).append(b.subset([i]))
+    return {k: sorted(v, key=lambda x: int(x.t0[0])) for k, v in out.items()}
+
+
+def check_segments_match_whole_games(whole_batches, seg_batches, segment_steps: int) -> dict:
+    """Every trajectory that ended in the whole-game run is, in the segmented run, the same steps cut into
+    pieces of at most `segment_steps` (exactly that many but for the first, of random length, and the last):
+    consecutive (t0 adds up, no step lost or repeated), each cut piece bootstrapped from the value and frame
+    of the next piece's first step, the result only on the last. Returns stats."""
+    whole = {k: v[0] for k, v in pieces(whole_batches).items()}
+    seg = pieces(seg_batches)
+    assert all(len(v) == 1 for v in pieces(whole_batches).values())
+    n_cut = n_checked = 0
+    for k, w in whole.items():
+        ps = seg[k]
+        assert ps[-1].ended[0] and not any(p.ended[0] for p in ps[:-1]), k
+        assert [int(p.t0[0]) for p in ps] == np.cumsum([0] + [p.n_steps for p in ps[:-1]]).tolist(), k
+        assert sum(p.n_steps for p in ps) == w.n_steps and all(p.n_steps <= segment_steps for p in ps), k
+        assert all(p.n_steps == segment_steps for p in ps[1:-1]), k
+        off = 0
+        for j, p in enumerate(ps):
+            idx = np.arange(off, off + p.n_steps)
+            assert p.frames.equals(select(w.frames, idx)), (k, j)
+            for f in ("action", "logp", "value", "version"):
+                assert np.array_equal(getattr(p, f), getattr(w, f)[idx]), (k, j, f)
+            off += p.n_steps
+            if j < len(ps) - 1:
+                assert p.next_frames.equals(select(w.frames, [off])) and p.boot[0] == w.value[off], (k, j)
+                assert p.score[0] == 0 and not p.scalars.any()
+                n_cut += 1
+            else:
+                assert p.score[0] == w.score[0] and np.array_equal(p.scalars, w.scalars) and p.boot[0] == 0
+            for f in ("seed", "players", "opp", "rank"):
+                assert getattr(p, f)[0] == getattr(w, f)[0], (k, f)
+            assert p.settings == w.settings
+        n_checked += 1
+    # pieces of games still running when the run stopped start at t0 = 0 and follow each other too
+    for k, ps in seg.items():
+        assert [int(p.t0[0]) for p in ps] == np.cumsum([0] + [p.n_steps for p in ps[:-1]]).tolist(), k
+    return {"cut": n_cut, "trajectories": n_checked}
+
+
+def test_segments_reassemble_into_the_whole_games():
+    """The same games (same seeds, weights and sampling) played once sending whole games and once in segments
+    of 3 steps, taken at a different rhythm: the segments put back together are the whole trajectories."""
+    *_, whole_core = make_core(n=6)
+    *_, seg_core = make_core(n=6, **{"train.segment_steps": 3})
+    whole = play_and_take(whole_core, 60, 60)
+    seg = play_and_take(seg_core, 60, 7)
+    st = check_segments_match_whole_games(whole, seg, 3)
+    assert st["trajectories"] >= 20 and st["cut"] >= 20
+    # the learner's view: per step the same rewards; returns differ only by the bootstrap at the cuts
+    from alphaarena.train.rollout import RewardFn, concat_batches
+    b = concat_batches(seg)
+    assert b.n_cut > 0 and set(b.ended.tolist()) == {True, False} and b.n_games >= st["trajectories"]
+    rf = RewardFn(seg_core.cfg.reward, seg_core.sim.schema)
+    assert np.isclose(rf.rewards(b, 0.99)[b.offsets()[1:][b.ended] - 1], rf.result_reward(b.score[b.ended])).all()
+    # chunks are released once their steps are sent: the actor keeps at most a few segments' worth
+    assert len(seg_core.chunks) <= len(whole_core.chunks)
+    whole_core.sim.close()
+    seg_core.sim.close()

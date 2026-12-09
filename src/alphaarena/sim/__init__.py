@@ -12,9 +12,17 @@ __all__ = ["CapabilityError", "SettingsError", "SimulatorError", "StepResult", "
            "players_of", "random_actions", "sample_settings", "sample_settings_batch", "validate_settings"]
 
 
-def make_sim(cfg: Config, n_envs: int) -> VecSim:
-    """Load the simulator `cfg.simulator` describes with `n_envs` envs."""
-    return VecSim(open_backend(cfg.simulator, n_envs, config_path=cfg.path))
+def make_sim(cfg: Config, n_envs: int, scratch: int = 0) -> VecSim:
+    """Load the simulator `cfg.simulator` describes with `n_envs` game envs and `scratch` spare envs after
+    them (`sim.scratch_ids`, for restoring snapshots into: lookahead hints, `hints.scratch_envs(cfg, n_envs)`)."""
+    if n_envs < 1 or scratch < 0:
+        raise ValueError(f"make_sim needs n_envs >= 1 and scratch >= 0, got {n_envs} and {scratch}")
+    b = open_backend(cfg.simulator, n_envs + scratch, config_path=cfg.path)
+    try:
+        return VecSim(b, scratch=scratch)
+    except BaseException:
+        b.close()
+        raise
 
 
 def load_schema(cfg: Config) -> Schema:

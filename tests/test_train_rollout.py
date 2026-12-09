@@ -173,3 +173,92 @@ def test_gae_skips_empty_trajectories():
     r = np.array([0.0, 1.0])
     adv, ret = gae(v, r, np.array([0, 2, 0]), 0.5, 1.0)
     assert np.allclose(ret, [0.5, 1.0])
+
+
+def split(b: TrajBatch, cuts: list[int], boot) -> TrajBatch:
+    """One whole trajectory (b has a single one) cut before the steps in `cuts`: segments whose next frame is
+    the frame at the cut and whose bootstrap value is boot(cut) (the last piece ends with the game)."""
+    from alphaarena.model.batch import select
+    bounds = [0, *cuts, b.n_steps]
+    pieces = []
+    for i, (s, e) in enumerate(zip(bounds[:-1], bounds[1:])):
+        last = e == b.n_steps
+        idx = np.arange(s, e)
+        pieces.append(TrajBatch(
+            frames=select(b.frames, idx), ep_len=np.array([e - s], np.int32), action=b.action[idx], logp=b.logp[idx],
+            value=b.value[idx], version=b.version[idx], score=b.score * last, scalars=b.scalars * last, seed=b.seed,
+            settings=b.settings, t0=np.array([s], np.int32), ended=np.array([last]),
+            boot=np.array([0.0 if last else boot(e)], np.float32),
+            next_frames=None if last else select(b.frames, [e])))
+    out = concat_batches(pieces)
+    out.check()
+    return out
+
+
+def test_segments_keep_the_whole_trajectorys_rewards_and_bootstrap_its_gae():
+    """A trajectory cut into segments gets the same reward at every step (terminal, scalar, delta and value
+    terms; the cut's next frame stands in for s_{t+1}), and the same advantages and returns as the whole
+    trajectory when each cut bootstraps from the true value of what follows it; bootstrapping from the
+    behaviour value V(s_b) truncates the advantage there: A_t - (gamma lambda)^(b-t) A_b."""
+    gamma, lam = 0.9, 0.8
+    fn = RewardFn(RewardConfig(win=1.0, loss=-1.0, shaping=[ShapingTerm(field="player.hp", weight=0.01, kind="delta"),
+                                                           ShapingTerm(field="enemy.hp", weight=-0.02, kind="value"),
+                                                           ShapingTerm(scalar="turns", weight=0.1)]), SCHEMA)
+    hp = [[30, 27, 27, 21, 18, 18, 12, 9]]
+    whole = toy_batch(hp, [[[12, 4], [9], [9], [6, 2], [5], [3], [3], [1]]], [1], [[4, 0]])
+    whole.value = np.array([0.1, 0.3, -0.2, 0.5, 0.4, 0.0, 0.6, 0.7], np.float32)
+    r = fn.rewards(whole, gamma)
+    adv, ret = gae(whole.value, r, whole.ep_len, gamma, lam)
+    cuts = [3, 5, 6]
+    v = whole.value.astype(np.float64)
+    # the true value of what follows a cut, as the whole computation sees it: V(s_b) + lambda A_b
+    seg = split(whole, cuts, lambda b: v[b] + lam * adv[b])
+    assert seg.n_traj == 4 and seg.n_cut == 3 and seg.ep_len.tolist() == [3, 2, 1, 2]
+    assert seg.t0.tolist() == [0, 3, 5, 6]
+    assert seg.length.tolist() == [3, 5, 6, 8]
+    rs = fn.rewards(seg, gamma)
+    assert np.allclose(rs, r, atol=1e-6)
+    a2, r2 = gae(seg.value, rs, seg.ep_len, gamma, lam, boot=seg.boot)
+    assert np.allclose(a2, adv, atol=1e-5) and np.allclose(r2, ret, atol=1e-5)
+    # lambda = 1: the true value after a cut is the discounted return actually received from there
+    a1, r1 = gae(whole.value, r, whole.ep_len, gamma, 1.0)
+    G = r1.astype(np.float64)
+    seg1 = split(whole, cuts, lambda b: G[b])
+    a3, r3 = gae(seg1.value, fn.rewards(seg1, gamma), seg1.ep_len, gamma, 1.0, boot=seg1.boot)
+    assert np.allclose(a3, a1, atol=1e-5) and np.allclose(r3, r1, atol=1e-5)
+    # the behaviour value at the cut (what actors send): truncated at each cut
+    segv = split(whole, cuts, lambda b: v[b])
+    a4, _ = gae(segv.value, fn.rewards(segv, gamma), segv.ep_len, gamma, lam, boot=segv.boot)
+    nxt = {t: min(c for c in [*cuts, 8] if c > t) for t in range(8)}
+    want = [adv[t] - (gamma * lam) ** (nxt[t] - t) * (adv[nxt[t]] if nxt[t] < 8 else 0.0) for t in range(8)]
+    assert np.allclose(a4, want, atol=1e-5)
+    # the terminal reward and scalar terms come only with the last piece; parts() counts that piece once
+    assert np.isclose(fn.parts(seg, gamma)["result"], 1.0) and np.isclose(fn.parts(seg, gamma)["scalar:turns"], 0.4)
+    assert np.isclose(sum(fn.parts(seg, gamma).values()), r.sum(), atol=1e-5)
+
+
+def test_subset_concat_and_finished_keep_next_frames_aligned():
+    whole = toy_batch([[30, 27, 24, 21, 18], [10, 9, 8]], [[[1]] * 5, [[2]] * 3], [1, 0], [[2, 0], [3, 0]])
+    a = split(whole.subset([0]), [2, 4], lambda b: float(b))          # pieces 0-1, 2-3, 4 (ends)
+    b = split(whole.subset([1]), [1], lambda b: 10.0 + b)             # pieces 0, 1-2 (ends)
+    both = concat_batches([a, b])
+    both.check()
+    assert both.n_cut == 3 and both.ended.tolist() == [False, False, True, False, True]
+    hp = lambda f: field_sums(f, SCHEMA.entity_index("player"), 0).tolist()       # noqa: E731
+    assert hp(both.next_frames) == [24, 18, 9] and both.boot.tolist() == [2, 4, 0, 11, 0]
+    s = both.subset([1, 3, 4])
+    s.check()
+    assert hp(s.frames) == [24, 21, 10, 9, 8] and hp(s.next_frames) == [18, 9] and s.boot.tolist() == [4, 11, 0]
+    f = both.finished()
+    f.check()
+    assert f.n_traj == 2 and f.n_cut == 0 and f.next_frames is None and f.length.tolist() == [5, 3]
+    assert f.score.tolist() == [1, 0] and hp(f.frames) == [18, 9, 8]
+    # a malformed batch: a cut without its next frame, or a bootstrap value on a trajectory that ended
+    bad = both.subset([0, 1])
+    bad.next_frames = None
+    with pytest.raises(ValueError, match="next frames"):
+        bad.check()
+    bad = both.subset([2])
+    bad.boot = np.array([1.0], np.float32)
+    with pytest.raises(ValueError, match="boot"):
+        bad.check()

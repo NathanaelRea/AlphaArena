@@ -354,6 +354,38 @@ def default_opponent(schema: Schema) -> Player:
     return ReferencePlayer() if schema.has("reference_bot") else RandomPlayer(salt=1)
 
 
+def load_opponent(cfg: Config, name: str, schema: Schema, **kw) -> Player:
+    """A player for the other seats: like `load_player`, but a random opponent draws from its own stream (salt 1,
+    not the same moves as a random evaluated player on the same seed)."""
+    if name == "random":
+        return RandomPlayer(salt=1)
+    return load_player(cfg, name, **({} if name == "reference" else {"schema": schema, **kw}))
+
+
+def fixed_opponents(cfg: Config, schema: Schema, names: Sequence[str] | None = None, **kw) -> list[Player]:
+    """The fixed opponents of `[eval] opponents` (S3) for a multiplayer game, in order (the first is the one
+    results are ranked by): `reference` (left out when the simulator has no reference bot), `random`, or a
+    checkpoint. Never empty: random play when nothing else is left. Keyword arguments go to checkpoints."""
+    out: list[Player] = []
+    for n in (cfg.eval.opponents if names is None else names):
+        if n == "reference" and not schema.has("reference_bot"):
+            continue
+        if any(p.label == n for p in out):
+            continue
+        out.append(load_opponent(cfg, n, schema, **kw))
+    return out or [RandomPlayer(salt=1)]
+
+
+def seeds_arg(cfg: Config, text: str | int | None) -> list[int]:
+    """Seeds from a command-line value: `held-out` (or None: `[seeds]`), N (the first N held-out seeds), or a
+    file (a JSON list or one seed per line)."""
+    if text is None or text == "held-out":
+        return heldout_seeds(cfg)
+    if isinstance(text, int) or str(text).isdigit():
+        return heldout_seeds(cfg, int(text))
+    return load_seed_file(text)
+
+
 # ---- playing ------------------------------------------------------------------------------------
 
 def seats_for(seeds: Sequence[int], players: Sequence[int], seats: int | Sequence[int] | None) -> list[int]:
@@ -390,7 +422,8 @@ def play(cfg: Config, player: Player, seeds: Sequence[int],
     own = sim is None
     n_env = min(int(envs or cfg.eval.envs), n_total) if own else min(sim.n_envs, n_total)
     if own:
-        sim = make_sim(cfg, n_env)
+        from ..hints import scratch_envs
+        sim = make_sim(cfg, n_env, scratch=scratch_envs(cfg, n_env))
     try:
         schema = sim.schema
         players = [players_of(schema, validate_settings(schema, s)) for s in sets]
@@ -540,12 +573,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         from ..sim import load_schema
         schema = load_schema(cfg)
-        if args.seeds == "held-out":
-            seeds = heldout_seeds(cfg)
-        elif args.seeds.isdigit():
-            seeds = heldout_seeds(cfg, int(args.seeds))
-        else:
-            seeds = load_seed_file(args.seeds)
+        seeds = seeds_arg(cfg, args.seeds)
         settings = {**cfg.settings.get("eval", {}), **_parse_settings(args.settings)}
 
         def model_kw(name):

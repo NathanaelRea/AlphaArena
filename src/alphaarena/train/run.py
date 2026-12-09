@@ -18,6 +18,9 @@ Run directory:
     summary.json         totals when the session ends
 
     pool/                multiplayer self-play: snapshot weights vNNNNNN.pt (selfplay.py)
+    eval.jsonl, eval/, best/, eval_status.json
+                         the background evaluator (`[eval] background`, eval/background.py): one line per
+                         evaluation, per-seed CSVs, the best checkpoints so far
 
 Multiplayer games (PRD S1, S2): actors assign the seats of every training game to the current policy, a
 past snapshot or the reference bot (`[selfplay]`), and send one trajectory per seat the current policy
@@ -53,7 +56,7 @@ import torch
 
 from ..config import Config
 from .actor import run_actor
-from .rollout import TrajBatch, concat_batches, opponent_label
+from .rollout import TrajBatch, opponent_label
 from .selfplay import SnapshotPool, check_selfplay, pool_enabled
 
 REPO = Path(__file__).resolve().parents[3]
@@ -209,6 +212,7 @@ def game_stats(b: TrajBatch | None, scalar_names: tuple[str, ...]) -> dict:
     """Statistics of the current policy's trajectories (one per game and seat it played): score (1 win,
     0 loss, a share for a tie), win rate (score 1), by settings, and in multiplayer games by what played
     the other seats (`by_opponent`, with the fair share 1/players) and by seat count."""
+    b = b.finished() if b is not None else None      # a game counts when it ends (not its earlier segments)
     if b is None or b.n_traj == 0:
         return {"games": 0, "traj": 0, "wins": 0, "win_rate": None, "score": None, "score_sum": 0.0, "ep_len": None,
                 "scalars": {}, "by_settings": {}, "by_opponent": {}, "by_players": {}}
@@ -216,7 +220,7 @@ def game_stats(b: TrajBatch | None, scalar_names: tuple[str, ...]) -> dict:
     wins = score >= 1.0
     keys = [_settings_key(s) for s in b.settings]
     out = {"games": b.n_games, "traj": b.n_traj, "wins": int(wins.sum()), "win_rate": float(wins.mean()),
-           "score": float(score.mean()), "score_sum": float(score.sum()), "ep_len": float(b.ep_len.mean()),
+           "score": float(score.mean()), "score_sum": float(score.sum()), "ep_len": float(b.length.mean()),
            "scalars": {n: float(b.scalars[:, k].mean()) for k, n in enumerate(scalar_names)},
            "by_settings": _group(keys, score, b.players) if len(set(keys)) > 1 else {},
            "by_opponent": {}, "by_players": {}}
@@ -261,7 +265,7 @@ def train(cfg: Config, run_dir: str | Path | None = None, resume: str | None = N
     from ..model.device import configure_backend, pick_device
     from ..model.inputs import InputSpec
     from ..sim import load_schema
-    from .learner import Learner, params_finite, restore_optimizer
+    from .learner import Learner, UpdateBuffer, learner_threads, params_finite, restore_optimizer
 
     log = log or (lambda s: print(s, flush=True))
     tc = cfg.train
@@ -284,8 +288,7 @@ def train(cfg: Config, run_dir: str | Path | None = None, resume: str | None = N
     spec = InputSpec.build(schema, cfg, extra_action_fields=hint_fields(provider))
     device = pick_device(tc.device)
     configure_backend(device)
-    if device.type == "cpu":
-        torch.set_num_threads(max(1, min(8, (os.cpu_count() or 2) // 2)))
+    torch.set_num_threads(learner_threads(tc.learner_threads, device))
     torch.manual_seed(tc.seed)
     learner = Learner(cfg, schema, spec, device)
     next_seed = int(cfg.seeds.train_start)
@@ -338,6 +341,7 @@ def train(cfg: Config, run_dir: str | Path | None = None, resume: str | None = N
     allocator = SeedAllocator(next_seed, max(64, tc.envs_per_actor))
     actors: list = []
     bridge = None
+    evaluator = None                         # background evaluator (E4, eval/background.py)
 
     def pump():                              # mp queue -> local feed (unpickling off the main thread)
         while not halt.is_set():
@@ -377,12 +381,11 @@ def train(cfg: Config, run_dir: str | Path | None = None, resume: str | None = N
                          **({"pool": pool.state_dict()} if pool is not None else {})})
         return time.perf_counter() - t0
 
+    pending = UpdateBuffer(tc.max_staleness)  # what arrived beyond an update's steps waits for the next one
+
     def collect() -> TrajBatch | None:
-        from .learner import fresh_mask
-        parts: list[TrajBatch] = []
-        fresh = 0
         t_wait = time.time()
-        while fresh < tc.steps_per_update:
+        while pending.fresh(learner.version) < tc.steps_per_update:
             if stop.is_set() or time.time() >= deadline:
                 return None
             dead = [p for p in actors if not p.is_alive()]
@@ -399,11 +402,8 @@ def train(cfg: Config, run_dir: str | Path | None = None, resume: str | None = N
             if kind == "error":
                 raise TrainingError(f"actor {rank} failed:\n{payload}")
             stats.add_info(int(rank), payload["info"])
-            b = payload.get("batch")
-            if b is not None and b.n_traj:
-                parts.append(b)
-                fresh += int(fresh_mask(learner.version, b.version, tc.max_staleness).sum())
-        return concat_batches(parts)
+            pending.add(payload.get("batch"))
+        return pending.take(learner.version, tc.steps_per_update)
 
     try:
         if threading.current_thread() is threading.main_thread():
@@ -428,6 +428,9 @@ def train(cfg: Config, run_dir: str | Path | None = None, resume: str | None = N
             actors.append(p)
         log(f"training {schema.game} (schema {schema.hash[:12]}) in {run_dir}: learner on {device}, {n_act} actors x "
             f"{tc.envs_per_actor} games on {tc.actor_device}, {tc.steps_per_update} steps per update")
+        if cfg.eval.background:
+            from ..eval.background import start_background
+            evaluator = start_background(cfg, run_dir, log)      # its own process; never raises
         while True:
             if tc.total_updates and learner.version >= tc.total_updates:
                 stop_reason = "total_updates"
@@ -481,8 +484,8 @@ def train(cfg: Config, run_dir: str | Path | None = None, resume: str | None = N
                    **{k: m[k] for k in ("loss_pi", "loss_v", "entropy", "approx_kl", "clip_frac", "explained_variance",
                                         "grad_norm", "skipped", "epochs", "early_stop", "minibatches", "value_mean",
                                         "return_mean", "adv_std", "reward_per_traj", "steps", "fresh_steps",
-                                        "stale_steps", "dropped_games")},
-                   "skipped_total": tot["skipped"], "lag_mean": m["lag_mean"],
+                                        "stale_steps", "dropped_games", "segments")},
+                   "carried_steps": pending.n_steps, "skipped_total": tot["skipped"], "lag_mean": m["lag_mean"],
                    "messages": w["messages"], "remote_messages": w["remote_messages"],
                    "t_collect": round(t_collect, 3), "t_prep": round(m["t_prep"], 3), "t_ppo": round(m["t_ppo"], 3),
                    "t_mb_wait": round(m["t_mb_wait"], 3), "t_publish": round(t_pub, 3), "t_checkpoint": round(t_ck, 3),
@@ -507,6 +510,8 @@ def train(cfg: Config, run_dir: str | Path | None = None, resume: str | None = N
     finally:
         halt.set()
         stop_ev.set()
+        if evaluator is not None:
+            evaluator.request_stop()
         if bridge is not None:
             bridge.close()
         t_end = time.time()
@@ -519,6 +524,8 @@ def train(cfg: Config, run_dir: str | Path | None = None, resume: str | None = N
             metrics_f.close()
             errors_f.close()
             _shutdown(actors, out_q, other_queues=(seed_q,))
+            if evaluator is not None:
+                evaluator.stop()
             for s, h in old_handlers.items():
                 signal.signal(s, h)
     tot = dict(stats.total)

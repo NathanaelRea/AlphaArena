@@ -54,15 +54,20 @@ class RewardConfig:
 
 @dataclass
 class LookaheadConfig:
+    """Generic lookahead hints (H2); see hints/lookahead.py and docs/config.md."""
     enabled: bool = False
     policy: str = "action_types"            # action_types | reference | first
     action_types: list[str] = field(default_factory=list)   # continuation: pick the first legal action of these types, in this priority
-    max_steps: int = 1                      # continuation steps after the candidate action
-    fields: list[str] = field(default_factory=list)          # "type.field" whose change (sum over entities) becomes `la_delta_<type>_<field>`
+    max_steps: int = 1                      # continuation steps of the acting seat after the candidate action
+    stop_after: list[str] = field(default_factory=list)      # stop at the acting seat's next decision after it took one of these (candidate included)
+    fields: list[str] = field(default_factory=list)          # "type.field" (sum over entities) or "type[i].field" (entity i): change becomes `la_delta_...`
     entities_removed: list[str] = field(default_factory=list)  # entity types whose count drop becomes `la_removed_<type>`
     game_over: bool = True                  # `la_win`, `la_loss` action fields
     only_when: list[str] = field(default_factory=list)       # compute only for frames containing an action of one of these types (empty = always)
     max_actions: int = 0                    # skip frames with more legal actions than this (0 = no limit)
+    others: str = "reference"               # multiplayer: other seats' decisions in the continuation: reference | policy | first | stop
+    max_other_steps: int = 200              # multiplayer: at most this many other seats' steps per lookahead
+    scratch_envs: int = 0                   # lookaheads run together (spare simulator envs); 0 = min(envs x 32, 1024)
 
 
 @dataclass
@@ -119,6 +124,7 @@ class TrainConfig:
     epochs: int = 2
     minibatch: int = 4096
     max_staleness: int = 2                  # drop steps collected by a policy more than this many versions old
+    segment_steps: int = 32                 # send each seat's trajectory in pieces of at most this many steps; 0 = whole
     target_kl: float = 0.0                  # stop an update's epochs early when approx KL > 1.5 x this; 0 = off
     max_game_steps: int = 10_000            # a training game longer than this is cut off and discarded; 0 = no limit
     ema_decay: float = 0.99                 # EMA of weights for evaluation; 0 = off
@@ -126,6 +132,8 @@ class TrainConfig:
     time_limit_minutes: float = 0.0
     checkpoint_every: int = 25              # updates
     seed: int = 0
+    learner_threads: int = 0                # torch intra-op threads in the learner process; 0 = auto
+    actor_threads: int = 0                  # torch intra-op threads in each actor process; 0 = auto
     bridge: BridgeConfig = field(default_factory=BridgeConfig)
 
 
@@ -150,6 +158,11 @@ class EvalConfig:
     device: str = "cpu"
     envs: int = 64
     max_steps: int = 10_000                 # per game, to stop runaway games
+    opponents: list[str] = field(default_factory=lambda: ["reference", "random"])   # multiplayer: fixed opponents (S3) for the background evaluator and sweep; the first ranks
+    background_device: str = "cpu"          # background evaluator: device (CPU by default: idle resources, not the learner's GPU)
+    background_threads: int = 2             # background evaluator: torch CPU threads
+    background_nice: int = 19               # background evaluator: added niceness (0 = same priority as training)
+    best_keep: int = 3                      # background evaluator: best checkpoints kept in run_dir/best/
 
 
 @dataclass
@@ -169,6 +182,15 @@ class SweepConfig:
     time_limit_minutes: float = 0.0
     eval_games: int = 300
     space: dict[str, Any] = field(default_factory=dict)    # "train.lr" -> [values] or {"log_uniform": [lo, hi]} / {"uniform": [lo, hi]}
+
+
+@dataclass
+class LeagueConfig:
+    """Ratings over a league of players (PRD S4): `alphaarena league`."""
+    games: int = 30                         # games per table (multiplayer: rounded up to whole seat rotations); single-player: seeds
+    per_run: int = 0                        # a run directory adds its checkpoints: all (0) or this many, evenly spaced, the last included
+    anchor: str = "auto"                    # player rated 0: auto (reference, else random, else the mean) or a player's label
+    bootstrap: int = 200                    # resamples of the games for the rating intervals (0 = none)
 
 
 @dataclass
@@ -196,6 +218,7 @@ class Config:
     eval: EvalConfig = field(default_factory=EvalConfig)
     sprt: SprtConfig = field(default_factory=SprtConfig)
     sweep: SweepConfig = field(default_factory=SweepConfig)
+    league: LeagueConfig = field(default_factory=LeagueConfig)
     loop: LoopConfig = field(default_factory=LoopConfig)
     path: str | None = None                 # file the config was loaded from (not a TOML key)
 
@@ -208,21 +231,37 @@ class Config:
         return json.dumps(self.to_dict(), sort_keys=True, indent=1)
 
     def with_overrides(self, overrides: dict[str, Any]) -> "Config":
-        """Copy with dotted-key overrides, e.g. {"train.lr": 1e-4, "hints.lookahead.enabled": True}."""
+        """Copy with dotted-key overrides, e.g. {"train.lr": 1e-4, "hints.lookahead.enabled": True}. A number
+        indexes a list of tables: {"reward.shaping.0.weight": 0.02}."""
         d = self.to_dict()
         for key, val in overrides.items():
-            node = d
-            parts = key.split(".")
-            for p in parts[:-1]:
-                if p not in node or not isinstance(node[p], dict):
-                    raise ConfigError(f"unknown config key {key!r}")
-                node = node[p]
-            if parts[-1] not in node and not _open_dict(parts):
-                raise ConfigError(f"unknown config key {key!r}")
-            node[parts[-1]] = val
+            set_dotted(d, key, val)
         c = from_dict(d)
         c.path = self.path
         return c
+
+
+def set_dotted(d: dict, key: str, val: Any) -> None:
+    """Set `key` ("train.lr", "reward.shaping.0.weight") in a config dict in place; ConfigError if the key
+    does not exist (keys under free-form tables are created)."""
+    node: Any = d
+    parts = key.split(".")
+    for p in parts[:-1]:
+        if isinstance(node, list) and p.isdigit() and int(p) < len(node):
+            node = node[int(p)]
+        elif isinstance(node, dict) and p in node and isinstance(node[p], (dict, list)):
+            node = node[p]
+        else:
+            raise ConfigError(f"unknown config key {key!r}")
+    last = parts[-1]
+    if isinstance(node, list):
+        if not (last.isdigit() and int(last) < len(node)):
+            raise ConfigError(f"unknown config key {key!r}")
+        node[int(last)] = val
+        return
+    if last not in node and not _open_dict(parts):
+        raise ConfigError(f"unknown config key {key!r}")
+    node[last] = val
 
 
 def _open_dict(parts: list[str]) -> bool:
@@ -252,7 +291,7 @@ def _build(cls, data: Any, where: str):
 _TYPES = {"SimulatorConfig": SimulatorConfig, "SeedsConfig": SeedsConfig, "RewardConfig": RewardConfig,
           "LookaheadConfig": LookaheadConfig, "HintsConfig": HintsConfig, "ModelConfig": ModelConfig,
           "TrainConfig": TrainConfig, "EvalConfig": EvalConfig, "SprtConfig": SprtConfig, "SweepConfig": SweepConfig,
-          "LoopConfig": LoopConfig, "BridgeConfig": BridgeConfig, "SelfplayConfig": SelfplayConfig}
+          "LeagueConfig": LeagueConfig, "LoopConfig": LoopConfig, "BridgeConfig": BridgeConfig, "SelfplayConfig": SelfplayConfig}
 
 
 def _convert(tp: Any, v: Any, where: str):
@@ -285,7 +324,10 @@ def from_dict(d: dict) -> Config:
         raise ConfigError("selfplay: current, snapshot and reference are weights >= 0 with a positive sum")
     if sp.snapshot_every < 1 or sp.pool_size < 1:
         raise ConfigError("selfplay: snapshot_every and pool_size must be at least 1")
-    c.settings = {"train": dict(c.settings.get("train", {})), "eval": dict(c.settings.get("eval", {}))}
+    tc = c.train
+    if min(tc.segment_steps, tc.learner_threads, tc.actor_threads) < 0:
+        raise ConfigError("train: segment_steps, learner_threads and actor_threads must be >= 0")
+    c.settings ={"train": dict(c.settings.get("train", {})), "eval": dict(c.settings.get("eval", {}))}
     return c
 
 

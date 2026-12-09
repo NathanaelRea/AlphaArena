@@ -21,6 +21,16 @@ eval_count = 200
 win = 1.0
 loss = 0.0
 
+# Lookahead hints (H2): play the action, end the turn, read the next turn. `--set hints.lookahead.enabled=true`
+# switches them on for a quick CPU run.
+[hints.lookahead]
+enabled = false
+action_types = ["end_turn"]
+stop_after = ["end_turn"]
+max_steps = 1
+fields = ["player.hp", "enemy.hp"]
+entities_removed = ["enemy"]
+
 [model]
 d_model = 64
 n_layers = 2
@@ -45,6 +55,22 @@ time_limit_minutes = 2.0
 [eval]
 games = 200
 envs = 32
-every = 5
+every = 5                           # background evaluator (E4): versions 5, 10, 15, ... -> run_dir/eval.jsonl
 device = "cpu"
 max_steps = 200
+
+# `alphaarena compare` (E2): play two players on the same seeds, 200 at a time, until the test decides.
+[sprt]
+delta = 0.05
+batch = 200
+max_games = 200                     # the toy has 200 held-out seeds
+
+# `alphaarena sweep configs/toy.toml` (T5): a few minutes on the CPU.
+[sweep]
+mode = "random"
+trials = 4
+updates = 10
+eval_games = 200
+[sweep.space]
+"train.lr" = { log_uniform = [3e-4, 3e-3] }
+"train.entropy_coef" = [0.003, 0.01, 0.03]

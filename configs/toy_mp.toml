@@ -23,6 +23,16 @@ eval_count = 300
 win = 1.0
 loss = 0.0
 
+# Lookahead hints (H2): play the action, pass, let the other seats play their turns with the reference bot,
+# and read the acting seat's next turn from its perspective. `--set hints.lookahead.enabled=true` switches them on.
+[hints.lookahead]
+enabled = false
+action_types = ["pass"]
+stop_after = ["cash", "pass"]
+max_steps = 1
+others = "reference"
+fields = ["seat[0].points", "seat.points", "hold.count"]
+
 [model]
 d_model = 64
 n_layers = 2
@@ -56,6 +66,13 @@ pool_size = 6
 [eval]
 games = 300
 envs = 32
-every = 5
+every = 5                           # background evaluator (E4): against the reference bot, then random play
 device = "cpu"
 max_steps = 400
+opponents = ["reference", "random"]
+
+# `alphaarena league configs/toy_mp.toml --players RUN reference random` (S4): tables of 3 (settings.eval).
+[league]
+games = 30
+per_run = 6
+anchor = "auto"

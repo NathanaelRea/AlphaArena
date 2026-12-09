@@ -8,7 +8,8 @@ file on both machines, never in the repository). The client then sends one role 
 
 - `H` hello: the server answers with a JSON frame `{"schema_hash", "version", "seed_block"}` and closes;
   remote actors check that they run the same game before starting.
-- `T` trajectories: the client sends frames, each one actor message `["traj", rank, {"batch", "info"}]`;
+- `T` trajectories: the client sends frames, each one actor message `["traj", rank, {"batch", "info"}]`
+  (the batch holds segments and finished games, with the cut segments' bootstrap frames, rollout.py);
   the server puts them into the learner's feed exactly like a local actor's (a full feed blocks the
   connection: backpressure reaches the remote actors).
 - `W` weights: the client sends the version it has (int64) and the snapshot versions it holds (uint64
@@ -188,8 +189,12 @@ def check_message(item) -> None:
         raise ValueError("batch is not a TrajBatch")
     if b.rank is None or not isinstance(b.settings, list) or not all(isinstance(x, dict) for x in b.settings):
         raise ValueError("batch settings / rank missing")
+    if b.next_frames is not None and not isinstance(b.next_frames, PackedFrames):
+        raise ValueError("batch next_frames is not PackedFrames")
     b.check()
     check_frames(b.frames)
+    if b.next_frames is not None:
+        check_frames(b.next_frames)
     counts = b.frames.action_counts()
     if b.score.size and not ((b.score >= 0) & (b.score <= 1)).all():
         raise ValueError("scores must be in [0, 1]")

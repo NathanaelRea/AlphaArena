@@ -1,5 +1,6 @@
 """Self-play (train/selfplay.py, PRD S1, S2): seat assignment, the snapshot pool, and actors on toy_mp that keep
-one trajectory per seat of the current policy and nothing from the other seats."""
+one trajectory per seat of the current policy and nothing from the other seats, whole or cut into segments
+per seat; training in segments end to end, with resume."""
 from pathlib import Path
 
 import numpy as np
@@ -101,7 +102,7 @@ def test_snapshot_pool_keeps_the_newest_and_mirrors_files(tmp_path):
 
 
 def mp_core(n=12, pool_versions=(), **over):
-    cfg = load(TOY_MP, {"train.envs_per_actor": n, **over})
+    cfg = load(TOY_MP, {"train.envs_per_actor": n, "train.segment_steps": 0, **over})
     torch.manual_seed(0)
     sim, _, spec, net = build_actor(cfg, "cpu", n)
     pool = None
@@ -238,3 +239,58 @@ def test_errored_multiplayer_games_are_discarded_whole():
     assert bad[0] not in batch.game.tolist()
     batch.check()
     sim.close()
+
+
+def test_segments_are_cut_per_seat():
+    """The same multiplayer games (current policy, a snapshot and the reference bot in the seats) sent whole and
+    in segments of 2 steps per seat: each seat's pieces reassemble into its whole trajectory, every seat is cut
+    on its own decisions, and seats the current policy did not play send nothing."""
+    from test_train_actor import check_segments_match_whole_games, pieces, play_and_take
+    w = {"selfplay.current": 0.4, "selfplay.snapshot": 0.3, "selfplay.reference": 0.3}
+    *_, whole_core = mp_core(pool_versions=(3,), **w)
+    *_, seg_core = mp_core(pool_versions=(3,), **w, **{"train.segment_steps": 2})
+    whole = play_and_take(whole_core, 80, 80)
+    seg = play_and_take(seg_core, 80, 9)
+    st = check_segments_match_whole_games(whole, seg, 2)
+    assert st["trajectories"] >= 20 and st["cut"] >= 40
+    ps = pieces(seg)
+    by_game: dict = {}
+    for (g, s), v in ps.items():
+        by_game.setdefault(g, {})[s] = v
+    # games where the current policy played several seats: those seats were cut at different points
+    multi = [g for g, seats in by_game.items() if len(seats) > 1 and all(v[-1].ended[0] for v in seats.values())]
+    assert multi
+    assert any(len({len(v) for v in by_game[g].values()}) > 1 or
+               len({tuple(p.n_steps for p in v) for v in by_game[g].values()}) > 1 for g in multi)
+    b = seg[0]
+    for x in seg[1:]:
+        from alphaarena.train.rollout import concat_batches
+        b = concat_batches([b, x])
+    assert np.array_equal(b.frames.to_play, np.repeat(b.seat, b.ep_len))
+    assert np.array_equal(b.next_frames.to_play, b.seat[~b.ended])          # a cut's next frame is its own seat's
+    assert set(OPP_SNAPSHOT & b.opp) == {0, OPP_SNAPSHOT} and (OPP_REFERENCE & b.opp).any()
+    whole_core.sim.close()
+    seg_core.sim.close()
+
+
+def test_training_in_segments_end_to_end_with_resume(tmp_path):
+    """toy_mp trained with segments of 3 steps per seat: every update trains on steps_per_update steps plus
+    less than one segment, or the last pieces of one game (the rest waits for the next update), games are
+    counted once, and a resumed run carries on."""
+    import json
+    from alphaarena.train.run import train
+    over = {"train.n_actors": 2, "train.envs_per_actor": 16, "train.steps_per_update": 600, "train.minibatch": 300,
+            "train.checkpoint_every": 10, "train.total_updates": 3, "train.segment_steps": 3,
+            "selfplay.snapshot_every": 1}
+    run = tmp_path / "run"
+    train(load(TOY_MP, over), run, log=lambda s: None)
+    train(load(TOY_MP, {**over, "train.total_updates": 5}), resume=str(run), log=lambda s: None)
+    m = [json.loads(x) for x in (run / "metrics.jsonl").read_text().splitlines()]
+    assert [x["version"] for x in m] == [1, 2, 3, 4, 5]
+    for x in m:
+        assert 600 <= x["fresh_steps"] < 600 + 4 * 3 and x["steps"] == x["fresh_steps"] + x["stale_steps"], x
+        assert x["segments"] > 0 and x["games"] > 0 and x["carried_steps"] >= 0
+        assert x["stale_steps"] <= 0.05 * x["steps"], x
+        assert 5 < x["ep_len"] < 60                   # whole seat trajectories (about 19 decisions), not segments
+    s = json.loads((run / "summary.json").read_text())
+    assert s["version"] == 5 and s["totals"]["games"] == sum(x["games"] for x in m)

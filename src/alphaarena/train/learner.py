@@ -1,16 +1,21 @@
 # Adapted from AlphaDefect (https://github.com/hmty-CHEN/AlphaDefect-Public, MIT, (c) 2026 Qiyue Chen), python/sts2rl/train.py at 51b6ccb.
 """PPO learner (PRD T1), adapted from AlphaDefect's learner.
 
-One update (`Learner.update`) on a batch of finished games:
+One update (`Learner.update`) on a batch of trajectories (whole, or segments of them):
 
+0. What it trains on (`UpdateBuffer`): trajectories and segments (rollout.py) in the order they arrived,
+   taken whole until `train.steps_per_update` fresh steps are in (and the other seats' last pieces of a
+   game whose last piece crossed the target, so a game counts in one update); the rest waits for the next
+   update. So an update trains on `steps_per_update` steps plus less than one piece per seat (at most
+   `train.segment_steps` steps each), however many games end at once.
 1. Staleness, per step (as AlphaDefect): a step is fresh when the policy version that chose it is at most
    `train.max_staleness` versions behind the learner (and not ahead of it). Only fresh steps enter the
-   losses, policy and value alike; stale steps stay in their game, so rewards and GAE are computed over
-   the whole trajectory with the stored behaviour values. A trajectory with no fresh step is dropped from
+   losses, policy and value alike; stale steps stay in their trajectory, so rewards and GAE are computed
+   over the whole piece with the stored behaviour values. A piece with no fresh step is dropped from
    learning but still counted in the statistics (so they do not favour short games).
-2. Rewards from the frames (`rollout.RewardFn`), GAE(lambda) with the behaviour values per trajectory (one
-   seat's decisions in one game, S1), returns = advantages + values; advantages normalized over the fresh
-   steps.
+2. Rewards from the frames (`rollout.RewardFn`), GAE(lambda) with the behaviour values per trajectory piece
+   (one seat's decisions in one game, S1, or a segment of them bootstrapped from the behaviour value at
+   the seat's next decision), returns = advantages + values; advantages normalized over the fresh steps.
 3. `train.epochs` passes over the fresh steps in minibatches of about `train.minibatch`: ratio of the
    current policy to the behaviour policy (the log-probability the actor sampled with), clipped surrogate,
    value MSE to the returns, entropy bonus, gradient norm clip. A minibatch whose gradient norm is not
@@ -24,9 +29,11 @@ One update (`Learner.update`) on a batch of finished games:
 """
 from __future__ import annotations
 
+import os
 import queue
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -39,7 +46,7 @@ from ..model.inputs import InputSpec
 from ..model.net import PolicyValueNet, log_prob, log_softmax
 from ..schema import Schema
 from .actor import publish_weights
-from .rollout import RewardFn, TrajBatch, explained_variance, gae
+from .rollout import RewardFn, TrajBatch, concat_batches, explained_variance, gae
 
 MB_WORKERS = 2                          # threads building minibatches
 
@@ -48,6 +55,65 @@ def fresh_mask(version_now: int, versions: np.ndarray, max_staleness: int) -> np
     """Steps chosen by a policy at most `max_staleness` versions older than `version_now` (and not newer)."""
     lag = int(version_now) - np.asarray(versions, np.int64)
     return (lag >= 0) & (lag <= int(max_staleness))
+
+
+def learner_threads(configured: int, device: torch.device) -> int:
+    """Torch intra-op threads for the learner process: `train.learner_threads` when set (> 0); otherwise half
+    the CPUs, at most 8 (on the GPU they build minibatches next to the actor processes)."""
+    if configured > 0:
+        return int(configured)
+    return max(1, min(8, (os.cpu_count() or 2) // 2))
+
+
+def _same_game(b: TrajBatch, i: int, j: int) -> bool:
+    rank = b.rank if b.rank is not None else np.zeros(b.n_traj, np.int32)
+    return bool(b.game[i] == b.game[j] and rank[i] == rank[j])
+
+
+class UpdateBuffer:
+    """Trajectory pieces received but not trained on yet, in arrival order. `fresh(version)` counts their
+    fresh steps; `take(version, target)` returns the oldest pieces, whole, up to the first point where
+    `target` fresh steps are in (so at most one piece over, or the other seats' last pieces of that piece's
+    game), and keeps the rest for the next update."""
+
+    def __init__(self, max_staleness: int):
+        self.max_staleness = int(max_staleness)
+        self.parts: deque[TrajBatch] = deque()
+
+    def add(self, batch: TrajBatch) -> None:
+        if batch is not None and batch.n_traj:
+            self.parts.append(batch)
+
+    @property
+    def n_steps(self) -> int:
+        return sum(p.n_steps for p in self.parts)
+
+    def _fresh_per_traj(self, b: TrajBatch, version: int) -> np.ndarray:
+        f = fresh_mask(version, b.version, self.max_staleness)
+        return np.bincount(np.repeat(np.arange(b.n_traj), b.ep_len), weights=f, minlength=b.n_traj).astype(np.int64)
+
+    def fresh(self, version: int) -> int:
+        return int(sum(int(fresh_mask(version, p.version, self.max_staleness).sum()) for p in self.parts))
+
+    def take(self, version: int, target: int) -> TrajBatch | None:
+        """None when the buffer is empty."""
+        out: list[TrajBatch] = []
+        got = 0
+        while self.parts and got < target:
+            p = self.parts.popleft()
+            per = self._fresh_per_traj(p, version)
+            if got + int(per.sum()) <= target:
+                out.append(p)
+                got += int(per.sum())
+                continue
+            k = int(np.searchsorted(np.cumsum(per), target - got)) + 1     # pieces up to the target, inclusive
+            while k < p.n_traj and p.ended[k] and p.ended[k - 1] and _same_game(p, k - 1, k):
+                k += 1                      # a game's last pieces (one per seat) stay together: it counts once
+            out.append(p.subset(np.arange(k)))
+            if k < p.n_traj:
+                self.parts.appendleft(p.subset(np.arange(k, p.n_traj)))
+            got = target
+        return concat_batches(out) if out else None
 
 
 def params_finite(net: torch.nn.Module) -> bool:
@@ -113,7 +179,7 @@ def prepare(batch: TrajBatch, version: int, cfg: Config, reward_fn: RewardFn) ->
     tc = cfg.train
     fresh = fresh_mask(version, batch.version, tc.max_staleness)
     rewards = reward_fn.rewards(batch, tc.gamma)
-    adv, ret = gae(batch.value, rewards, batch.ep_len, tc.gamma, tc.gae_lambda)
+    adv, ret = gae(batch.value, rewards, batch.ep_len, tc.gamma, tc.gae_lambda, boot=batch.boot)
     use = np.flatnonzero(fresh)
     adv_n = np.zeros_like(adv)
     if len(use):
@@ -309,8 +375,9 @@ class Learner:
             "value_mean": float(batch.value[u].mean()) if len(u) else None,
             "return_mean": float(p.ret[u].mean()) if len(u) else None,
             "adv_std": float(p.adv[u].std()) if len(u) else None,
-            "reward_per_traj": float(p.rewards.sum()) / max(int((batch.ep_len > 0).sum()), 1),
+            "reward_per_traj": float(p.rewards.sum()) / max(int((batch.ended & (batch.ep_len > 0)).sum()), 1),
             "steps": batch.n_steps, "fresh_steps": int(len(u)), "stale_steps": int(batch.n_steps - len(u)),
+            "segments": batch.n_cut,
             "dropped_games": p.dropped_games,
             "lag_mean": float((self.version - 1 - batch.version[u]).mean()) if len(u) else None,
             "t_prep": t_prep, "t_ppo": t_ppo, "t_mb_wait": timing.get("mb_wait", 0.0),

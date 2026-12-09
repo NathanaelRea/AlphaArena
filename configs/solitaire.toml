@@ -39,6 +39,18 @@ weight = 0.005
 [hints]
 disable_groups = []                 # hint groups: playable, stock, reveal, foundation, progress
 
+# Lookahead hints (H2, docs/config.md): for each legal move, make it and let the reference bot play three more
+# moves, then read the change in cards on the foundations and face-down cards (negative: cards turned up), and
+# whether the game ended. Action fields la_delta_table_foundation_cards, la_delta_table_face_down, la_win,
+# la_loss, la_error. About 4.5 lookaheads and 18 simulator steps per decision, 0.03 ms on one CPU thread
+# (`alphaarena bench configs/solitaire.toml --hints`). Off until a trial against the baseline (L4) shows it helps.
+[hints.lookahead]
+enabled = false
+policy = "reference"                # the continuation: the reference bot's moves
+max_steps = 3
+fields = ["table.foundation_cards", "table.face_down"]
+game_over = true
+
 [model]
 d_model = 128
 n_layers = 3
@@ -59,7 +71,6 @@ entropy_coef = 0.01
 steps_per_update = 16384
 epochs = 2
 minibatch = 4096
-max_staleness = 3                   # long games span updates: keep their early steps
 checkpoint_every = 25
 
 [eval]

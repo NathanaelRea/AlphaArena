@@ -14,8 +14,8 @@ TOY_MP = str(ROOT / "configs" / "toy_mp.toml")
 
 
 def test_every_command_is_registered():
-    want = {"schema", "check", "serve", "bench", "check-gpu", "train", "actor", "eval", "compare", "sweep", "plateau",
-            "report", "trial"}
+    want = {"schema", "check", "serve", "bench", "check-gpu", "train", "actor", "eval", "compare", "sweep", "league",
+            "plateau", "report", "trial"}
     assert set(cli.COMMANDS) == want
     assert cli.COMMANDS["actor"][:2] == ("alphaarena.train.bridge", "actor_main")
     assert cli.COMMANDS["schema"][:2] == ("alphaarena.sim.check", "schema_main")

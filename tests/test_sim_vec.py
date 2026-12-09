@@ -277,3 +277,54 @@ def test_vecsim_wraps_any_backend():
         assert s.n_envs == 3 and s.kind == "pyo3"
         s.reset(s.all_ids, [1, 2, 3])
         assert s.observe(s.all_ids)["player.count"][:3].tolist() == [1, 1, 1]
+
+
+def test_scratch_envs_are_spare_and_uncounted():
+    """make_sim(..., scratch=k): k spare envs after the game envs; n_envs, all_ids, players and bufs describe only
+    the game envs, and calls on scratch envs only are counted in scratch_stats, not stats."""
+    s = make_sim(toy_cfg(), 4, scratch=3)
+    assert s.n_envs == 4 and s.all_ids.tolist() == [0, 1, 2, 3] and s.scratch_ids.tolist() == [4, 5, 6]
+    assert s.n_total == 7 and s.backend.n_envs == 7 and s.n_scratch == 3
+    assert s.players.shape == (4,) and s.bufs["to_play"].shape == (4,) and "scratch=3" in repr(s)
+    s.reset(s.all_ids, [1, 2, 3, 4])
+    game = s.observe(s.all_ids)
+    want = [encode_frame(s.schema, game, r) for r in (0, 2)]
+    st0 = dict(s.stats)
+    h = s.snapshot([0, 2])
+    s.restore(s.scratch_ids[:2], h)
+    s.release(h)
+    b = allocate_buffers(s.schema, 3)
+    s.observe(s.scratch_ids[:2], b)
+    assert [encode_frame(s.schema, b, r) for r in (0, 1)] == want
+    rng = np.random.default_rng(0)
+    live = s.scratch_ids[:2]
+    while live.size:
+        res, b = s.step_observe(live, random_actions(b, live.size, rng), b)
+        live = live[~res.done]
+    res = s.step([4], [0])                                     # stepping a finished game: a game-level error
+    assert res.error[0] and res.errors and not s.recent_errors
+    for k in ("steps", "step_calls", "games", "wins", "losses", "errors", "observe_calls"):
+        assert s.stats[k] == st0[k], k
+    sc = s.scratch_stats
+    assert sc["games"] == 3 and sc["errors"] == 1 and sc["wins"] + sc["losses"] == 2 and sc["steps"] > 2
+    with pytest.raises(ValueError, match="sim.bufs"):
+        s.observe(np.arange(5))                                  # more rows than sim.bufs holds
+    with pytest.raises(ValueError, match="range|\\[0, 7\\)"):
+        s.step([7], [0])
+    s.close()
+    with pytest.raises(ValueError):
+        make_sim(toy_cfg(), 2, scratch=-1)
+    with pytest.raises(ValueError, match="no game envs"):
+        VecSim(ModuleBackend(toy, 3, {}), scratch=3)
+
+
+def test_scratch_envs_in_multiplayer_keep_game_seat_counts():
+    s = make_sim(mp_cfg(), 2, scratch=2)
+    s.reset(s.all_ids, [5, 6], [{"players": 2}, {"players": 4}])
+    h = s.snapshot([1, 0])
+    s.restore(s.scratch_ids, h)
+    assert s.players.tolist() == [2, 4] and s._players[2:].tolist() == [4, 2]
+    s.reset(s.scratch_ids, [1, 1], {"players": 3})              # any call works on scratch envs
+    assert s.players.tolist() == [2, 4] and s.stats["resets"] == 2 and s.scratch_stats["resets"] == 2
+    s.release(h)
+    s.close()

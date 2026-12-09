@@ -24,6 +24,7 @@ COMMANDS: dict[str, tuple[str, str, str]] = {
     "eval": ("alphaarena.eval.play", "main", "play a checkpoint (or a baseline) on fixed seeds; per-seed CSV"),
     "compare": ("alphaarena.eval.compare", "main", "paired comparison of two checkpoints or configs (SPRT)"),
     "sweep": ("alphaarena.eval.sweep", "main", "short trainings over a grid or random sample of settings"),
+    "league": ("alphaarena.eval.league", "main", "round-robin tables of checkpoints and baselines, with Elo ratings"),
     "plateau": ("alphaarena.loop.plateau", "main", "detect whether training has stopped improving"),
     "report": ("alphaarena.loop.report", "main", "rank a checkpoint's likely mistakes, with readable replays"),
     "trial": ("alphaarena.loop.trial", "main", "branch training with and without a hint and compare"),

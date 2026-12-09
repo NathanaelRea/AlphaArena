@@ -37,6 +37,29 @@ loss = 0.0
 [hints]
 disable_groups = []                 # hint groups: production, race, plans, previews
 
+# Lookahead hints (H2, docs/config.md): for each legal action of the seat whose turn it is, take it, settle a
+# proposal (trade with the first seat that accepted, else cancel), end the turn, let the other seats play their
+# turns with the reference bot (the acting seat's answers to their proposals too), and read the start of the
+# acting seat's next turn, after its roll, from its own perspective: its cards, its points, every seat's points,
+# and whether the game ended. Action fields la_delta_resource_held, la_delta_seat0_points,
+# la_delta_seat_points, la_win, la_loss, la_error. A round of other seats' turns per action makes this the
+# costliest lookahead of the example games: about 13 lookaheads and 240 simulator steps per decision with
+# reference-bot play, 0.5-0.7 ms on one CPU thread (`alphaarena bench configs/hextrade.toml --hints`). For the
+# state right after the action only (about 0.05 ms), use max_steps = 0 and others = "stop". Off until a trial
+# (L4) shows it helps.
+[hints.lookahead]
+enabled = false
+policy = "action_types"
+action_types = ["end_turn", "trade_with", "cancel"]
+stop_after = ["end_turn"]           # read the acting seat's next turn, whichever action was tried
+max_steps = 3
+others = "reference"                # other seats' decisions during the lookahead
+max_other_steps = 200
+fields = ["resource.held", "seat[0].points", "seat.points"]   # own cards, own points (seat 0 = the acting seat), all points
+game_over = true
+only_when = ["end_turn"]            # the acting seat's main-phase decisions (not setup, answers or trade choices)
+max_actions = 64
+
 [model]
 d_model = 128
 n_layers = 3
@@ -57,7 +80,6 @@ entropy_coef = 0.01
 steps_per_update = 16384
 epochs = 2
 minibatch = 4096
-max_staleness = 4                   # a game spans several updates: keep its early steps
 checkpoint_every = 25
 
 # Self-play (PRD S1, S2): one network for every seat. In each training game one seat is the current policy;
@@ -76,3 +98,11 @@ games = 600
 envs = 64
 every = 10
 max_steps = 2000                    # random 4-seat games end by about 900 decisions (round cap)
+opponents = ["reference", "random"] # background evaluator: one seat against two reference bots, then two random players
+
+# Rating league (S4): `alphaarena league configs/hextrade.toml --players RUN reference random`: every table of
+# three among the run's checkpoints and the baselines, 20 seeds in each of the three seat rotations.
+[league]
+games = 60
+per_run = 8
+anchor = "reference"

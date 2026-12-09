@@ -40,6 +40,7 @@ src/alphaarena/
     compare.py       `alphaarena compare`
     background.py    Background evaluator during training (E4)
     sweep.py         `alphaarena sweep` (T5)
+    league.py        `alphaarena league`: round-robin tables, Elo by maximum likelihood with bootstrap intervals (S4)
   hints/
     lookahead.py     Generic lookahead hints (H2)
   loop/

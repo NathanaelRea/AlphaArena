@@ -12,7 +12,8 @@ from the simulator's schema; the config only overrides defaults (C2). The loader
   converted or checked when the file is loaded.
 - Every command that takes a config also takes `--set KEY=VALUE` (repeatable) to override one key by its
   dotted name, for example `--set train.lr=1e-4 --set simulator.frames=json`. The value is read as JSON
-  when it parses (numbers, `true`, lists, quoted strings) and as a plain string otherwise. In Python:
+  when it parses (numbers, `true`, lists, quoted strings) and as a plain string otherwise. A number picks
+  an entry of an array of tables: `--set reward.shaping.0.weight=0.02`. In Python:
   `config.load(path, {"train.lr": 1e-4})` or `cfg.with_overrides({...})`.
 
 ## Minimal example
@@ -66,13 +67,17 @@ disable_groups = ["previews"]
 [hints.lookahead]
 enabled = true
 policy = "action_types"
-action_types = ["end_turn"]
-max_steps = 1
-fields = ["player.hp", "enemy.hp"]
+action_types = ["end_turn", "select_card"]
+stop_after = ["end_turn"]
+max_steps = 3
+fields = ["player.hp", "enemy.hp", "enemy[0].block"]
 entities_removed = ["enemy"]
 game_over = true
-only_when = ["play_card"]
+only_when = ["end_turn"]
 max_actions = 32
+others = "reference"
+max_other_steps = 200
+scratch_envs = 0
 
 [model]
 d_model = 128
@@ -108,6 +113,7 @@ steps_per_update = 16384
 epochs = 2
 minibatch = 4096
 max_staleness = 2
+segment_steps = 32
 target_kl = 0.0
 max_game_steps = 10000
 ema_decay = 0.99
@@ -115,6 +121,8 @@ total_updates = 0
 time_limit_minutes = 0.0
 checkpoint_every = 25
 seed = 0
+learner_threads = 0
+actor_threads = 0
 [train.bridge]
 enabled = false
 bind = "0.0.0.0"
@@ -137,6 +145,11 @@ games = 200
 device = "cpu"
 envs = 64
 max_steps = 10000
+opponents = ["reference", "random"]
+background_device = "cpu"
+background_threads = 2
+background_nice = 19
+best_keep = 3
 
 [sprt]
 delta = 0.03
@@ -155,6 +168,13 @@ eval_games = 300
 "train.lr" = { log_uniform = [1e-4, 1e-3] }
 "train.entropy_coef" = [0.003, 0.01, 0.03]
 "train.gamma" = { uniform = [0.99, 0.999] }
+"reward.shaping.0.weight" = [0.0, 0.01]
+
+[league]
+games = 30
+per_run = 0
+anchor = "auto"
+bootstrap = 200
 
 [loop]
 plateau_margin = 0.01
@@ -289,25 +309,94 @@ the behaviour policy's value estimates; the value after the last step is 0.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `disable_groups` | list of strings | `[]` | `hint_group` tags (H1) whose fields are removed from the model's inputs, to compare with and without them. |
+| `disable_groups` | list of strings | `[]` | `hint_group` tags (H1) whose fields are removed from the model's inputs, to compare with and without them. `"lookahead"` switches off the lookahead hints below (they are then not computed at all). |
 | `lookahead` | table | | Generic lookahead hints, below. |
 
 ### `[hints.lookahead]`: generic lookahead hints (H2)
 
-For simulators with `snapshot_restore`: for each legal action, snapshot, take the action, play a short
-default continuation, read what changed, restore. Results become extra action fields named `la_*`.
+For simulators with `snapshot_restore` (`alphaarena.hints.lookahead`). For each legal action of a frame (a
+**lookahead**): snapshot the game, restore it into a spare env of the same simulator, take the action, play
+a short default continuation, and compare the frame it ends on with the frame it started from. The results
+become extra action fields named `la_*` that the network reads like the schema's own. The game itself is
+only snapshotted, never stepped, so it plays exactly as it would without hints.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `enabled` | bool | `false` | Compute lookahead hints. |
-| `policy` | string | `"action_types"` | The continuation after the candidate action: `action_types` (below), `reference` (the simulator's reference bot), or `first` (always the first legal action). |
-| `action_types` | list of strings | `[]` | For `policy = "action_types"`: take the first legal action of these types, in this order of priority (such as `["end_turn"]`). |
-| `max_steps` | int | `1` | Continuation steps after the candidate action. |
-| `fields` | list of strings | `[]` | `"type.field"` entries whose change (summed over entities) becomes the action field `la_delta_<type>_<field>`. |
-| `entities_removed` | list of strings | `[]` | Entity types whose drop in count becomes `la_removed_<type>`. |
-| `game_over` | bool | `true` | Add `la_win` and `la_loss` (the game ended in a win or loss during the lookahead). |
-| `only_when` | list of strings | `[]` | Compute only for frames that contain an action of one of these types (empty = every frame). |
+| `policy` | string | `"action_types"` | How the acting seat continues after the candidate action: `action_types` (below), `reference` (the simulator's reference bot, needs `reference_bot`), or `first` (always the first legal action). |
+| `action_types` | list of strings | `[]` | For `policy = "action_types"`: take the first legal action of the first of these types that has one (such as `["end_turn"]`). When none is legal, the lookahead stops there. |
+| `max_steps` | int | `1` | At most this many continuation steps of the acting seat after the candidate action (`0`: read the state right after it). |
+| `stop_after` | list of strings | `[]` | Action types that end the lookahead: once the acting seat has taken one (the candidate action included), it stops at the seat's next decision, so "end the turn" reads the start of the next turn whichever action was tried. In multiplayer games it stops at the seat's next decision at which one of these types is legal (its next turn); the seat's decisions before that, such as answering another seat's offer, are played by the `others` rule. |
+| `fields` | list of strings | `[]` | `"type.field"`: the change of that field summed over the entities of the type becomes `la_delta_<type>_<field>`. `"type[i].field"`: entity i's field (0 when there is no entity i) becomes `la_delta_<type><i>_<field>`; in multiplayer games entity 0 of a per-seat type is the acting seat by convention, so `"seat[0].points"` is its own points. Float and bool fields only, not privileged ones; the delta keeps the field's input transform (`[model.fields."actions.la_..."]` overrides it). |
+| `entities_removed` | list of strings | `[]` | Entity types whose drop in count becomes `la_removed_<type>` (negative when entities were added). |
+| `game_over` | bool | `true` | Add `la_win` and `la_loss`: when the game ended during the lookahead, the acting seat's score (1 win, a share for a tie) and 1 minus it; otherwise 0. |
+| `only_when` | list of strings | `[]` | Compute only for frames that contain an action of one of these types (empty = every frame). Other frames get zeros. |
 | `max_actions` | int | `0` | Skip frames with more legal actions than this (0 = no limit). |
+| `others` | string | `"reference"` | Multiplayer: how the other seats play when the continuation reaches their decisions: `reference` (their reference bot), `policy` (the same rule as the acting seat), `first`, or `stop` (the lookahead ends there). Ignored in single-player games. |
+| `max_other_steps` | int | `200` | Multiplayer: at most this many steps of other seats per lookahead; the lookahead stops when they run out. |
+| `scratch_envs` | int | `0` | Lookaheads run side by side: the spare simulator envs created next to the game envs. `0` = `max_actions` (32 without a limit) per game env, at most 1024; more lookaheads than this are streamed through them. |
+
+Every lookahead adds `la_error`: 1 when the simulator failed during it (a game-level error in the spare env,
+or a failed call); the action's other hint fields are then 0. Errors never stop training or evaluation and
+are counted. Fields come in this order: the `fields` deltas, the `entities_removed` counts, `la_win` and
+`la_loss`, `la_error`. All have `hint_group = "lookahead"`. Checkpoints match them by name like any input
+(M3): switching them on for a checkpoint trained without them starts their weights at zero, so its outputs
+do not change until training uses them.
+
+**How a lookahead reads the game.** Frames are encoded from the acting seat's perspective (protocol P8), so
+deltas are read only from the acting seat's own frames: the last frame of the acting seat reached during
+the lookahead, compared with the frame being hinted. When the game ends, the frames before the end count
+(a finished game has no frame) and `la_win` / `la_loss` say how it ended; when no frame of the acting seat
+followed the candidate action (another seat's turn ran out of `max_other_steps`, or `others = "stop"`), the
+deltas are 0. A lookahead stops at the first of: the game ends; `stop_after` as above; `max_steps`; the
+policy has no action; `others = "stop"` or `max_other_steps` at another seat's decision.
+
+**Batching and cost.** One `compute` call takes every frame an actor or evaluator is about to run through
+its network: each game is snapshotted once, and every round restores waiting lookaheads into free spare
+envs, steps all running lookaheads together (one `step_observe`) and asks the reference bot for all that
+need it (one call). Spare envs are created by `make_sim(cfg, n_envs, scratch=hints.scratch_envs(cfg, n_envs))`
+(actors and `alphaarena eval` do this); they do not count in the simulator's game statistics. The provider
+counts its cost (`stats()`: seconds, decisions, lookaheads, simulator steps, errors; `hints.cost_summary`
+turns them into figures per decision), training metrics carry the actors' seconds in hints
+(`actor_s.hints` in `metrics.jsonl`), and `alphaarena bench CONFIG --hints` measures the cost per decision
+with random play. On 64 envs and one CPU thread (`--seconds 3`): deckbuilder 0.009 ms and 5.5 simulator
+steps per decision, solitaire 0.03 ms and 16 steps, hextrade 0.47 ms and 155 steps (the other seats' turns;
+0.04 ms and 10 steps with `max_steps = 0, others = "stop"`), toy 0.07 ms and toy_mp 0.33 ms (pure Python).
+
+**Hidden information.** A lookahead plays the real game forward from a snapshot that includes the RNG, so
+chance (draws, dice, the enemies' next moves) comes out as it will in the game, and other seats' moves depend
+on their hidden hands. Lookahead hints can carry information the acting seat could not see; whether they
+help is for a hint trial (L4) to decide, and evaluation computes them the same way.
+
+Example (`configs/deckbuilder.toml`): for each action in a fight, take it, end the turn, and read the start of
+the next turn.
+
+```toml
+[hints.lookahead]
+enabled = true
+policy = "action_types"
+action_types = ["end_turn", "select_card"]  # a card's own choice (rummage, ...) takes the first card
+stop_after = ["end_turn"]
+max_steps = 3
+fields = ["player.hp", "enemy.hp"]           # la_delta_player_hp, la_delta_enemy_hp
+entities_removed = ["enemy"]                 # la_removed_enemy
+only_when = ["end_turn"]                     # fight decisions only
+```
+
+In a multiplayer game (`configs/hextrade.toml`), the acting seat ends its turn, the other seats play theirs
+with the reference bot, and the lookahead reads the acting seat's next turn from its own perspective:
+
+```toml
+[hints.lookahead]
+enabled = true
+action_types = ["end_turn", "trade_with", "cancel"]
+stop_after = ["end_turn"]
+max_steps = 3
+others = "reference"
+fields = ["resource.held", "seat[0].points", "seat.points"]
+only_when = ["end_turn"]
+max_actions = 64
+```
 
 ## `[model]`: the network
 
@@ -357,7 +446,8 @@ because they contain a dot.
 | `steps_per_update` | int | `16384` | Decision steps collected per PPO update. |
 | `epochs` | int | `2` | Passes over each update's data. |
 | `minibatch` | int | `4096` | Steps per minibatch. |
-| `max_staleness` | int | `2` | Drop steps collected by a policy more than this many versions old (see below). |
+| `max_staleness` | int | `2` | Leave out of learning the steps chosen by a policy more than this many versions old (see below). |
+| `segment_steps` | int | `32` | Send each seat's trajectory to the learner in segments of at most this many of its decisions while the game goes on, so long games' early steps are not stale by the time the game ends (see below); `0` = only whole games. |
 | `target_kl` | float | `0.0` | Stop an update's remaining epochs when an epoch's mean approximate KL exceeds 1.5 × this; `0` = off. |
 | `max_game_steps` | int | `10000` | A training game with more decisions (all seats together) than this is cut off and discarded (counted as `truncated`); `0` = no limit. |
 | `ema_decay` | float | `0.99` | Exponential moving average of the weights, used for evaluation; `0` = off. It warms up: after version v the decay is min(`ema_decay`, (1 + v) / (10 + v)), so a short run's EMA is not mostly its random initialization. |
@@ -365,26 +455,59 @@ because they contain a dot.
 | `time_limit_minutes` | float | `0.0` | Stop after this long (wall-clock time of this session); `0` = no limit. |
 | `checkpoint_every` | int | `25` | Save a checkpoint every N updates (and on stop). |
 | `seed` | int | `0` | Seed for the trainer's own randomness (minibatch order, actors' sampling and seat assignment, which settings a training seed gets). |
+| `learner_threads` | int | `0` | PyTorch intra-op threads of the learner process; `0` = half the CPUs, at most 8. |
+| `actor_threads` | int | `0` | PyTorch intra-op threads of each actor process; `0` = 1 when actors run the model on the GPU, otherwise half the CPUs shared among the actors, at most 4 each. |
 | `bridge` | table | | Remote actors, below. |
 
 **How an update works** (`alphaarena.train`, adapted from AlphaDefect's learner). Actors play
 `n_actors × envs_per_actor` games. Every step, each game is at a decision of one seat; the actor runs each
 network once on the games whose acting seat it plays (the current policy, and in multiplayer games each
 snapshot in use; `[selfplay]`), asks the simulator for the reference bot's moves, and steps every game
-together. It sends finished games as one trajectory per seat the current policy played, with each step's
+together. It sends one trajectory per seat the current policy played, with each step's
 behaviour log-probability, value estimate and the version of the weights that chose it, and the seat's
 score and outcome scalars. Each game gets the next unused training seed (`seeds.train_start` up, disjoint
-across actors and continuing after a resume) and settings sampled from `[settings.train]`. Games that end
-in a simulator error are discarded whole (every seat) and counted (P7), as are games cut off by
-`max_game_steps`. The learner collects games until `steps_per_update` fresh steps are in. A step is fresh
+across actors and continuing after a resume) and settings sampled from `[settings.train]`. Long games are
+sent in segments (`segment_steps`): when a seat makes a decision with `segment_steps` of its decisions not
+sent yet, those go out as a segment that carries this decision's value estimate and frame, and the game's
+end sends each seat's rest with its score. Rewards per step are the same as for the whole trajectory, and
+GAE at a segment's end bootstraps from that value (the advantage is cut there, as if the trajectory ended
+with the value estimate). Games that end in a simulator error are discarded (every seat) and counted (P7),
+as are games cut off by `max_game_steps`; segments of them already sent stay (real transitions; the
+forged ending is never sent). The learner takes what arrives, in order and in whole segments, until
+`steps_per_update` fresh steps are in (a game's last pieces, one per seat, stay together), and keeps the
+rest for the next update, so each update trains on `steps_per_update` steps plus at most a segment per
+seat of one game, however many games end together. A step is fresh
 when its version is at most `max_staleness` behind the learner's; stale steps are left out of the policy
-and value losses but stay in their trajectory, so rewards and GAE run over whole trajectories, and a
-trajectory without fresh steps is dropped from learning but still counted in the statistics. Advantages are
+and value losses but stay in their trajectory, so rewards and GAE run over whole segments, and a
+segment without fresh steps is dropped from learning but still counted in the statistics. Advantages are
 normalized over the fresh steps; each of `epochs` passes splits them into minibatches of about `minibatch`
 steps: clipped ratio to the behaviour policy, value MSE, entropy bonus, gradient norm clip, and a
 minibatch whose gradients are not finite is skipped and counted. After each update the version goes up by
 one, the EMA is updated, and weights and EMA (and the snapshot pool's versions) are published (atomically)
 for the actors.
+
+**Segments and staleness.** A step waits for at most `segment_steps` decisions of its seat before it is
+sent (a seat's first segment in a game is cut after a random 1 to `segment_steps` decisions, so games that
+start together do not send together). Keep `segment_steps` × (games running at once × seats per game the
+current policy plays) at most about `steps_per_update`: then a segment fills within about one update and
+nearly every step reaches the learner within `max_staleness = 2` versions, whatever the game's length.
+The shipped configs do (the deckbuilder, with 3 × 256 games, uses 16); in smoke runs of hextrade,
+solitaire and the deckbuilder the stale fraction went from up to half of an update with whole games to
+under 1%. Fewer, longer segments cut fewer
+advantages (more of each return is measured rather than estimated); `0` sends only whole games, fine for
+games much shorter than an update. `metrics.jsonl` reports `stale_steps` per update.
+
+**Collection on the GPU.** Each actor step runs every network once on its own games (the current policy,
+and in multiplayer games each snapshot in use, typically 2 or 3 at a time), and on the GPU a call on 256
+games costs only 1.5 to 2.5 times one on 64 (hextrade on the RX 9070 XT: 3.5 ms for a snapshot's call
+with 64 games), so more games per actor collect more per second (one hextrade actor: about 3,000 env
+steps/s with 64 games, 6,000 with 256). Two things limit what that buys: in the smoke runs the learner
+was the bottleneck (PPO about 2.5 s per 8,192 hextrade steps, with actors waiting to send), and more
+games per actor means each game makes fewer decisions per update, so `segment_steps` must shrink to
+match (2 actors × 256 hextrade games: 20 to 45% stale with 32-step segments, about 1% with 8). Start from `n_actors` = 2 to 4 with 64 to 256
+games each, raise games per actor while `t_collect` is a large part of `update_s`, and lower
+`segment_steps` with them. `learner_threads` and `actor_threads` rarely need setting; set them when other
+work shares the machine's CPUs.
 
 **Run directory** (`uv run alphaarena train CONFIG [--run-dir DIR] [--resume DIR|CKPT]`, default
 `runs/<config>-<time>`): `run.json` (config, schema hash, git commit and dirty flag, seeds, argv, host,
@@ -392,8 +515,9 @@ Python, PyTorch and NumPy versions, device; one entry per session), `metrics.jso
 version, env steps, steps/s, losses, approx KL, clip fraction, entropy, explained variance, games, the
 current policy's win rate and mean score overall, by settings, and in multiplayer games by what played the
 other seats (`score_by_opponent`, each with the fair share 1/seats) and by seat count, mean outcome
-scalars, errors, stale steps, dropped trajectories, gradient norm, skipped minibatches, version lag, the
-snapshot pool, timing split), `errors.jsonl` (each simulator error: seed, settings, step, message),
+scalars, errors, the update's size (`steps`, `fresh_steps`, `stale_steps`; `segments`: cut segments in it;
+`carried_steps`: steps waiting for the next update), dropped trajectories, gradient norm, skipped
+minibatches, version lag, the snapshot pool, timing split), `errors.jsonl` (each simulator error: seed, settings, step, message),
 `weights.pt` (latest weights and EMA), `pool/vNNNNNN.pt` (multiplayer: the snapshot pool),
 `checkpoints/vNNNNNN.pt` (weights, EMA, counters) and `checkpoints/latest.pt` (also the optimizer state and
 the snapshot pool), `summary.json`. `--resume DIR` continues the run from `DIR/checkpoints/latest.pt`:
@@ -444,12 +568,17 @@ fair share.
 |---|---|---|---|
 | `greedy` | bool | `true` | Play the most likely action (otherwise sample). |
 | `use_ema` | bool | `true` | Evaluate the EMA weights. |
-| `background` | bool | `true` | Run the background evaluator during training (E4). |
-| `every` | int | `10` | Evaluate a new checkpoint every N updates. |
+| `background` | bool | `true` | Run the background evaluator during training (E4, below). |
+| `every` | int | `10` | Background evaluator: evaluate the published weights at every multiple of N updates (when it falls behind, the newest version past the next multiple). |
 | `games` | int | `200` | Background evaluator: play the first N held-out seeds. |
-| `device` | string | `"cpu"` | Device for evaluation. |
+| `device` | string | `"cpu"` | Device for evaluation (`alphaarena eval`, `compare`, `league`, sweep trials). |
 | `envs` | int | `64` | Games stepped together. |
 | `max_steps` | int | `10000` | Steps per game before it is cut off, to stop runaway games (also `alphaarena check`'s default). |
+| `opponents` | list of strings | `["reference", "random"]` | Multiplayer: the fixed opponents (S3) the background evaluator plays against, each in turn; the first one ranks (best checkpoints, sweep trials). `reference`, `random` or a checkpoint path; `reference` is left out when the simulator has no reference bot. |
+| `background_device` | string | `"cpu"` | Background evaluator: device. The CPU by default, so it uses idle cores, not the learner's GPU. |
+| `background_threads` | int | `2` | Background evaluator: PyTorch CPU threads. |
+| `background_nice` | int | `19` | Background evaluator: niceness added to its process (and the simulator processes it starts), so it runs on CPU time training leaves; `0` = the training's priority. |
+| `best_keep` | int | `3` | Background evaluator: keep the best N evaluated versions as checkpoints in `run_dir/best/`; `0` = none. |
 
 `uv run alphaarena eval CONFIG --player CKPT|RUN_DIR|random|reference [--opponent CKPT|RUN_DIR|random|reference]
 [--seat N] [--seeds held-out|N|FILE] [--settings k=v ...] [--csv OUT] [--json OUT] [--sample] [--no-ema]
@@ -464,15 +593,59 @@ every other seat; `score` is the evaluated seat's score, `score_s` every seat's,
 the evaluated seat's. The summary gives the win rate, the mean score with a 95% interval next to the fair
 share, and the split by seat.
 
+**Background evaluator** (E4, `eval/background.py`, adapted from AlphaDefect's evaluator). With `background
+= true`, `alphaarena train` starts it in its own process and stops it with the run. It watches the weights
+the learner publishes (`run_dir/weights.pt`) and evaluates version `every`, `2 every`, ... (when it falls
+behind it skips to the newest version), so it never takes the learner's time: greedy (`greedy`) with the EMA
+weights (`use_ema`) on the first `games` held-out seeds with `[settings.eval]`, in multiplayer games against
+each of `opponents` (seat rotating with the seed). It runs on `background_device` with `background_threads`
+threads at `background_nice` added niceness; a failure is written to `eval_errors.txt` and never stops
+training. In the run directory: `eval.jsonl` (one line per evaluation: `version`, `env_steps` and
+`train_elapsed_s` at that version, `time` and `eval_s`, `games`, `win_rate` with its 95% interval `ci95`,
+mean `score` with `score_ci95` and `fair_share`, `errors`, `mean_steps`, outcome `scalars`, `by_settings`
+when the settings vary, `by_seat`, and in multiplayer games `opponent` (the first, which the top-level
+numbers are against) and `by_opponent` (the same for every opponent); `csv`: its per-seed files),
+`eval/vNNNNNN[-opponent].csv` (per-seed results, E3), `best/` (the best `best_keep` versions by mean score,
+then win rate, then the newer, as checkpoints with raw and EMA weights; `best.pt` is a copy of the top one,
+`index.json` the ranking; only evaluations on the same seeds, settings and opponent are ranked together) and
+`eval_status.json` (pid, niceness, threads, device, what it is doing). A resumed run skips versions already
+in `eval.jsonl`.
+
 ## `[sprt]`: paired comparison (E2)
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `delta` | float | `0.03` | The difference in win rate the alternative hypothesis asks for. |
+| `delta` | float | `0.03` | The difference in win rate (multiplayer: in mean score) the alternative hypothesis asks for. |
 | `alpha` | float | `0.05` | False positive rate. |
 | `beta` | float | `0.05` | False negative rate. |
 | `batch` | int | `200` | Seeds per round between tests. |
-| `max_games` | int | `2000` | Stop undecided after this many games. |
+| `max_games` | int | `2000` | Stop undecided after this many pairs (seeds). |
+
+`uv run alphaarena compare CONFIG --a PLAYER --b PLAYER [--config-b OTHER.toml] [--set k=v] [--set-a k=v]
+[--set-b k=v] [--seeds held-out|N|FILE] [--settings k=v ...] [--opponent P] [--seat N] [--out DIR]
+[--device D]` asks whether A is better than B (`eval/compare.py`, `eval/sprt.py`). A player is a checkpoint
+or run directory, `random`, `reference`, or a per-seed CSV from `alphaarena eval --csv` (recorded results;
+the other side plays its seeds, settings and seats). A uses CONFIG with `--set` and `--set-a`, B uses
+`--config-b` (default CONFIG) with `--set` and `--set-b`, each building its player from its own config, so
+configs compare too: `--a RUN --b RUN --set-b 'hints.disable_groups=["previews"]'` is the same network with
+and without a hint group. Both play the same held-out seeds with the same settings (CONFIG's), in
+multiplayer games in the same seat (`seed % players`) against the same opponents (`--opponent`, default
+the reference bot; loaded with CONFIG on each side's simulator). Seeds are played `batch` at a time, and
+after every batch the test runs on all pairs so far; it stops at H1, H0, `max_games` pairs, or when the
+seeds run out. Output (`--out`, default `runs/compare-<time>`): `a.csv`, `b.csv` (per seed, E3) and
+`summary.json` (players, configs and the keys where they differ, the test after every batch, the verdict,
+why it stopped, both sides' summaries).
+
+The test (AlphaDefect's `tools/sprt.py`, generalized from wins to scores). Each seed gives a pair of scores
+(a, b): single-player 1 for a win and 0 otherwise, multiplayer each side's score in its seat (1 win, 0 loss,
+a share for a tie); an error scores 0. With x = sum of max(a - b, 0) and y = sum of max(b - a, 0) over the
+n pairs (for wins: the seeds only A, or only B, won), the discordance d = max(0.1, (x + y) / n) and
+q1 = min(0.95, 1/2 + `delta` / (2 d)), the log-likelihood ratio of H1 (A's mean is higher by `delta`)
+against H0 (no difference) is LLR = x ln(2 q1) + y ln(2 (1 - q1)); H1 is accepted when
+LLR >= ln((1 - `beta`) / `alpha`), H0 when LLR <= ln(`beta` / (1 - `alpha`)). d is estimated from the
+games so far, as in AlphaDefect; fractional scores count in proportion, which is conservative. The report
+also gives both sides' mean scores and wins, the mean difference with a 95% interval, q1, the LLR and the
+bounds. H0 means "A is not better by `delta`": it is also where a clearly worse A ends.
 
 ## `[sweep]`: settings sweep (T5)
 
@@ -483,7 +656,50 @@ share, and the split by seat.
 | `updates` | int | `30` | Updates per short training. |
 | `time_limit_minutes` | float | `0.0` | Time limit per short training; `0` = none. |
 | `eval_games` | int | `300` | Evaluation games to rank each trial. |
-| `space` | table | `{}` | Dotted config key → a list of values, `{ log_uniform = [lo, hi] }` or `{ uniform = [lo, hi] }`. Quote the keys: `"train.lr" = [1e-4, 3e-4]`. |
+| `space` | table | `{}` | Dotted config key → a list of values, `{ log_uniform = [lo, hi] }` or `{ uniform = [lo, hi] }`. Quote the keys: `"train.lr" = [1e-4, 3e-4]`; a shaping weight is `"reward.shaping.0.weight"`. |
+
+`uv run alphaarena sweep CONFIG [--mode grid|random] [--trials N] [--parallel N] [--out DIR] [--set k=v ...]`
+(`eval/sweep.py`). `grid` runs every combination of the value lists (ranges are refused); `random` draws
+`trials` points, uniformly (log-uniformly for `log_uniform`) and rounded to 3 significant digits, or to
+integers for integer keys, seeded by `train.seed`. Each trial trains CONFIG with the command's `--set`
+overrides and its point (`alphaarena train` in a child process, the background evaluator off) for
+`updates` updates and/or `time_limit_minutes`, from the same `train.seed`; then `alphaarena eval` scores
+its final checkpoint on the first `eval_games` held-out seeds (greedy, EMA weights; multiplayer: against
+the first of `[eval] opponents`, seat rotating). Trials are ranked by mean score (single-player: the win
+rate), then win rate. They run one at a time; `--parallel N` runs N together (each with its own actors;
+PyTorch's CPU threads are split among them unless `train.learner_threads` / `actor_threads` are set).
+Output (`--out`, default `runs/sweep-<config>-<time>`): `results.csv` (the ranked table: rank, trial,
+status, score and 95% interval, win rate, the swept keys, version reached, env steps, seconds), `sweep.json`
+(everything, with each trial's last training metrics), `best.toml` (the winning config for the long run:
+CONFIG's own keys with the `--set` overrides and the winner's values; comments are not kept) and
+`trial_NNN/` (each trial's run directory with `train.log`, `eval.json`, `eval.csv`).
+
+## `[league]`: ratings (S4)
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `games` | int | `30` | Games per table, rounded up to whole seat rotations (single-player: seeds each player plays). |
+| `per_run` | int | `0` | A run directory adds this many of its checkpoints, evenly spaced with the last one included; `0` = all. |
+| `anchor` | string | `"auto"` | The player rated 0: `auto` (the reference bot, else random play), `mean` (the ratings average 0) or a player's label. |
+| `bootstrap` | int | `200` | Resamples of the games for the rating intervals; `0` = none. |
+
+`uv run alphaarena league CONFIG --players P1 P2 ... [--games N] [--per-run K] [--anchor NAME]
+[--settings k=v ...] [--out DIR]` (`eval/league.py`). A player is `reference`, `random`, a checkpoint, or a
+run directory (its `checkpoints/vNNNNNN.pt`, labelled `<run>/v<version>`), so a league over a run's
+checkpoints shows progress after win rates against fixed opponents saturate. Multiplayer games: every table
+of P players (P from `[settings.eval]`, which must be one seat count; every combination of different players,
+or mixes when there are fewer players than seats) plays the first ceil(`games` / P) held-out seeds in each of
+the P seat rotations. Single-player games: every player plays the first `games` held-out seeds and the
+players on one seed are compared (a ranking by score on common seeds). Ratings are Elo fitted by maximum
+likelihood (Bradley-Terry) over every pairwise outcome: in each game, each two seats of different players
+give a win to the higher score or a draw (half a win each) when equal; one virtual draw between every two
+players that met keeps the ratings finite. The intervals come from refitting on `bootstrap` resamples of the
+games, which accounts for the outcomes of one game being correlated. Online Elo and TrueSkill update game by
+game, so their results depend on the order of the games; for a fixed batch the joint fit is order-free and
+uses every outcome. Output (`--out`, default `runs/league-<time>`): `ratings.csv` (rank, player, Elo,
+standard error, 95% interval, games, mean score, fair share, pairwise wins / draws / losses), `pairwise.csv`
+(score of each player against each other, and the score the ratings predict), `games.csv` (every game:
+table, rotation, seed, who sat where, every seat's score), `league.json`.
 
 ## `[loop]`: improvement loop (L1–L4)
 

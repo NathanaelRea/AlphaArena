@@ -35,7 +35,8 @@ def roundtrip(obj):
 
 
 def test_codec_round_trips_actor_messages():
-    cfg = load(TOY, {"train.envs_per_actor": 4})
+    """Including segments: their bootstrap values and next frames."""
+    cfg = load(TOY, {"train.envs_per_actor": 4, "train.segment_steps": 2})
     torch.manual_seed(0)
     sim, _, spec, net = build_actor(cfg, "cpu", 4)
     core = ActorCore(cfg, sim, net, spec, SeedSource.counter(7))
@@ -43,14 +44,15 @@ def test_codec_round_trips_actor_messages():
         core.step()
     batch, info = core.take()
     sim.close()
+    assert batch.n_cut > 0 and batch.ended.any()
     msg = ["traj", 101, {"batch": batch, "info": info, "t_send": 1.5}]
     back = roundtrip(msg)
     assert back[0] == "traj" and back[1] == 101 and back[2]["info"] == info and back[2]["t_send"] == 1.5
     b = back[2]["batch"]
     b.check()
-    assert b.frames.equals(batch.frames) and b.settings == batch.settings
+    assert b.frames.equals(batch.frames) and b.next_frames.equals(batch.next_frames) and b.settings == batch.settings
     for k in ("ep_len", "action", "logp", "value", "version", "score", "scalars", "seed", "seat", "players", "opp",
-              "game", "rank"):
+              "game", "rank", "t0", "ended", "boot"):
         assert np.array_equal(getattr(b, k), getattr(batch, k)) and getattr(b, k).dtype == getattr(batch, k).dtype, k
 
 
@@ -95,7 +97,7 @@ def test_remote_actors_feed_a_learner_on_localhost(tmp_path):
         with pytest.raises(ConnectionError):
             hello("127.0.0.1", port, load_token(wrong))
         cfg = load(TOY_MP, {"train.envs_per_actor": 16, "selfplay.snapshot_every": 1, "selfplay.snapshot": 1.0,
-                            "selfplay.current": 0.2, "selfplay.reference": 0.2})
+                            "selfplay.current": 0.2, "selfplay.reference": 0.2, "train.segment_steps": 4})
         stop = threading.Event()
         timer = threading.Timer(150, stop.set)
         timer.start()
@@ -110,6 +112,7 @@ def test_remote_actors_feed_a_learner_on_localhost(tmp_path):
     m = [json.loads(x) for x in (run / "metrics.jsonl").read_text().splitlines()]
     assert [x["version"] for x in m] == [1, 2, 3, 4]
     assert all(x["remote_messages"] == x["messages"] > 0 for x in m)
+    assert all(x["segments"] > 0 and 512 <= x["fresh_steps"] < 512 + 4 * 4 for x in m)     # segments over the bridge
     assert sum(x["bridge"]["msgs"] for x in m) >= sum(x["messages"] for x in m)
     assert m[0]["bridge"]["auth_failed"] == 1
     # the remote actor played snapshots it could only have fetched over the bridge
@@ -138,6 +141,24 @@ def test_server_validates_frames_and_sends_any_new_weights_version(tmp_path):
     batch, info = core.take()
     sim.close()
     check_message(roundtrip(["traj", 3, {"batch": batch, "info": info}]))
+    # segments: a cut without its next frame, or a non-finite bootstrap value, is refused
+    seg_cfg = load(TOY_MP, {"train.envs_per_actor": 4, "train.segment_steps": 2})
+    sim, _, spec, net = build_actor(seg_cfg, "cpu", 4)
+    core = ActorCore(seg_cfg, sim, net, spec, SeedSource.counter(7))
+    while len(core.done) < 2:
+        core.step()
+    seg, seg_info = core.take()
+    sim.close()
+    assert seg.n_cut > 0
+    check_message(roundtrip(["traj", 3, {"batch": seg, "info": seg_info}]))
+    nf = seg.next_frames
+    seg.next_frames = None
+    with pytest.raises(ValueError, match="next frames"):
+        check_message(roundtrip(["traj", 3, {"batch": seg, "info": seg_info}]))
+    seg.next_frames = nf
+    seg.boot[np.flatnonzero(~seg.ended)[0]] = np.nan
+    with pytest.raises(ValueError, match="boot"):
+        check_message(roundtrip(["traj", 3, {"batch": seg, "info": seg_info}]))
     batch.score[0] = 2.0
     with pytest.raises(ValueError, match="scores"):
         check_message(roundtrip(["traj", 3, {"batch": batch, "info": info}]))

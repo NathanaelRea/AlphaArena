@@ -43,6 +43,29 @@ field = "player.hp"
 weight = 0.003
 kind = "delta"
 
+# Hint groups the simulator writes (H1): threat (incoming and unblocked damage on the player), previews (action
+# fields: damage, block, poison, kills, heal).
+[hints]
+disable_groups = []
+
+# Lookahead hints (H2, docs/config.md): for each legal action in a fight, take it, end the turn, and read the
+# start of the next turn (after the enemies acted): the change in the player's and the enemies' HP, enemies
+# killed, and whether the run ended. Action fields la_delta_player_hp, la_delta_enemy_hp, la_removed_enemy,
+# la_win, la_loss, la_error. About 3.5 lookaheads and 6 simulator steps per decision, 0.01 ms on one CPU
+# thread (`alphaarena bench configs/deckbuilder.toml --hints`). Off until a trial against the baseline (L4)
+# shows it helps.
+[hints.lookahead]
+enabled = false
+policy = "action_types"
+action_types = ["end_turn", "select_card"]  # end the turn; a card's choice (rummage, cull, recall) takes the first card
+stop_after = ["end_turn"]           # stop at the next turn whichever action was tried, so every action is read alike
+max_steps = 3                       # at most: a card's choice, then end_turn
+fields = ["player.hp", "enemy.hp"]
+entities_removed = ["enemy"]
+game_over = true
+only_when = ["end_turn"]            # fight decisions only: card rewards, paths and rest sites get zeros
+max_actions = 0
+
 [model]
 d_model = 128
 n_layers = 3
@@ -65,9 +88,9 @@ entropy_coef = 0.01
 value_coef = 0.5
 max_grad_norm = 1.0
 steps_per_update = 16384
+segment_steps = 16                  # 3 x 256 games make an update in about 20 steps of each game
 epochs = 2
 minibatch = 4096
-max_staleness = 3
 ema_decay = 0.99
 checkpoint_every = 25
 time_limit_minutes = 60.0
@@ -75,5 +98,22 @@ time_limit_minutes = 60.0
 [eval]
 device = "auto"
 envs = 250
-games = 500
+games = 500                         # background evaluator: about 1.5 updates/s on the GPU, so one evaluation
+every = 50                          # every 50 updates; it runs on the CPU (background_device) at nice 19
 max_steps = 2000
+
+# Settings sweep (T5): `alphaarena sweep configs/deckbuilder.toml`. 8 trials of 300 updates (about 3 minutes
+# each on the RX 9070 XT; the M3 run's training win rate was 0.70 at 300 updates, against the reference bot's
+# 0.32), scored on 300 held-out seeds.
+# reward.shaping.0 is the floor bonus, reward.shaping.1 the potential-based HP term.
+[sweep]
+mode = "random"
+trials = 8
+updates = 300
+eval_games = 300
+[sweep.space]
+"train.lr" = { log_uniform = [1e-4, 1e-3] }
+"train.entropy_coef" = [0.003, 0.01, 0.03]
+"train.gamma" = [0.99, 0.997, 0.999]
+"reward.shaping.0.weight" = [0.0, 0.03, 0.1]
+"reward.shaping.1.weight" = [0.0, 0.003, 0.01]
