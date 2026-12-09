@@ -17,6 +17,8 @@ alphaarena = "alphaarena.cli:main"
 dev = [
     "pytest>=8",
     "aa-deckbuilder",
+    "aa-solitaire",
+    "aa-hextrade",
 ]
 
 [build-system]
@@ -24,12 +26,14 @@ requires = ["uv_build>=0.9,<0.20"]
 build-backend = "uv_build"
 
 [tool.uv.workspace]
-members = ["games/deckbuilder"]
+members = ["games/deckbuilder", "games/solitaire", "games/hextrade"]
 
 [tool.uv.sources]
 torch = [{ index = "pytorch-rocm" }]
 triton-rocm = [{ index = "pytorch-rocm" }]
 aa-deckbuilder = { workspace = true }
+aa-solitaire = { workspace = true }
+aa-hextrade = { workspace = true }
 
 [[tool.uv.index]]
 name = "pytorch-rocm"

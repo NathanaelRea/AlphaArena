@@ -1,0 +1,16 @@
+[project]
+name = "aa-solitaire"
+version = "0.1.0"
+description = "AlphaArena example game: Klondike solitaire (draw 1 or 3) in Rust, loaded in-process through PyO3."
+requires-python = ">=3.12"
+dependencies = ["numpy>=2.1"]
+
+[build-system]
+requires = ["maturin>=1.9.4,<2"]
+build-backend = "maturin"
+
+[tool.maturin]
+bindings = "pyo3"
+python-source = "python"
+module-name = "aa_solitaire._native"
+features = ["python"]

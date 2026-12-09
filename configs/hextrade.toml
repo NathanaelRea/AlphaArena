@@ -1,0 +1,64 @@
+# Hextrade (games/hextrade): an original hex trading game for 3 or 4 seats in Rust, loaded in-process
+# through PyO3; the test bed for multiplayer self-play (one network plays every seat). Rules, schema and
+# balance: games/hextrade/README.md.
+# Against random play in the other seats the reference bot wins every game; with the bot in every seat
+# each seat scores near its fair share (1/3, 1/4). Bot games take about 130 decisions at 3 seats and 170
+# at 4; random games about 400 and 570 (at most ~900).
+# After changing its Rust code: uv sync --reinstall-package aa-hextrade
+# See docs/config.md for every key. The model, train and eval sections are rough defaults: this game has
+# not been trained yet, and self-play (opponent pool, PRD S2) has no config keys yet.
+
+[simulator]
+kind = "pyo3"
+module = "aa_hextrade"
+# The same library through its C interface (protocol section 5.3):
+#   kind = "capi"
+#   library = "aa_hextrade._native"
+# Out of process (protocol section 6), through `alphaarena serve` or the game's native server
+# (cargo build --release -p aa-hextrade --bin hextrade-server):
+#   kind = "pipe"
+#   command = ["{python}", "-m", "alphaarena", "serve", "{config}", "--set", "simulator.kind=pyo3", "--stdio"]
+
+[settings.train]
+players = [3, 4]                    # seats per game, sampled uniformly per game
+
+[settings.eval]
+players = 3                         # PRD section 8: one trained seat against reference bots, fair share 1/3
+
+[seeds]
+train_start = 100000
+eval_start = 0
+eval_count = 1000
+
+[reward]
+win = 1.0                           # a seat's reward is its own score: 1 win, 0 loss, a share for a tie
+loss = 0.0
+
+[hints]
+disable_groups = []                 # hint groups: production, race, plans, previews
+
+[model]
+d_model = 128
+n_layers = 3
+n_heads = 4
+ff_mult = 2
+cat_dim = 16
+head_hidden = 256
+
+[train]
+n_actors = 4
+envs_per_actor = 64
+lr = 3e-4
+gamma = 0.998                       # games last 130-170 decisions for good play, a seat makes about 40
+gae_lambda = 0.95
+entropy_coef = 0.01
+steps_per_update = 16384
+epochs = 2
+minibatch = 4096
+checkpoint_every = 25
+
+[eval]
+games = 600
+envs = 64
+every = 10
+max_steps = 2000                    # random 4-seat games end by about 900 decisions (round cap)

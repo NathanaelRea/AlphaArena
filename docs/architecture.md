@@ -44,7 +44,10 @@ src/alphaarena/
     plateau.py       Plateau detection (L1)
     report.py        Mistake report and readable replays (L2, L3)
     trial.py         Hint trials (L4)
-games/deckbuilder/   The example game: Rust crate, PyO3 module `aa_deckbuilder`, C ABI, native P4 server
+crates/aa-sim/       Shared Rust crate for writing simulators: Game trait, frame writer, batched Sim, PyO3/C ABI macros, P4 server
+games/deckbuilder/   Example game: single-player deckbuilder run (module `aa_deckbuilder`)
+games/solitaire/     Example game: Klondike solitaire, draw 1 or 3 (module `aa_solitaire`)
+games/hextrade/      Example game: original hex trading game for 3-4 seats, self-play (module `aa_hextrade`)
 configs/             One TOML config per game
 tests/               pytest
 third_party/alphadefect/   AlphaDefect sources at 51b6ccb, unchanged, for reference (see NOTICE.md)

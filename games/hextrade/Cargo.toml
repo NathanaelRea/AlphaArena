@@ -1,0 +1,23 @@
+[package]
+name = "aa-hextrade"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "aa_hextrade"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "hextrade-server"
+path = "src/bin/hextrade-server.rs"
+
+[features]
+default = []
+# The Python extension module (PyO3). maturin turns this on (see pyproject.toml); `cargo test` and the
+# server binary build without it, so they need no Python.
+python = ["aa-sim/python"]
+
+[dependencies]
+aa-sim = { path = "../../crates/aa-sim" }
+serde_json = "1"
