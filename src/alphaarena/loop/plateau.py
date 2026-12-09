@@ -119,8 +119,10 @@ def detect(records: Sequence[dict], margin: float, window: int) -> dict:
     prev = [r for r in recs if v - 2 * window < int(r["version"]) <= v - window]
     if not prev:
         out["recent"] = _window(recent)
-        out["reason"] = (f"no evaluation in the {window} updates before the last {window} (versions "
-                         f"{max(0, v - 2 * window + 1)}..{v - window})")
+        lo_v, hi_v = max(0, v - 2 * window + 1), v - window
+        out["reason"] = (f"no evaluation in the {window} updates before the last {window} "
+                         + (f"(versions {lo_v}..{hi_v})" if hi_v >= lo_v else f"(the run is at version {v}, "
+                            f"so they start before version 0)"))
         return out
     a, b = _window(recent), _window(prev)
     d = a["mean"] - b["mean"]

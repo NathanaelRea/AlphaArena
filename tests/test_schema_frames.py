@@ -103,7 +103,6 @@ def test_multiplayer_schema_and_to_play():
     f["to_play"] = 3
     json_into(s, f, b, 0)
     assert validate_row(s, b, 0) == []
-    c = allocate_buffers(s, 1)
     v, _ = frame_views(s, encode_frame(s, b, 0))
     assert v["to_play"] == 3
     f["to_play"] = 4

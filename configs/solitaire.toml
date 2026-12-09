@@ -72,6 +72,7 @@ steps_per_update = 16384
 epochs = 2
 minibatch = 4096
 checkpoint_every = 25
+time_limit_minutes = 60.0
 
 [eval]
 device = "auto"

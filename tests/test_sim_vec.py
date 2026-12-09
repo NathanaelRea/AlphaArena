@@ -8,8 +8,8 @@ from alphaarena.config import Config, SimulatorConfig
 from alphaarena.frames import encode_frame, validate_row
 from alphaarena.schema import Schema, allocate_buffers
 from alphaarena.sim import (CapabilityError, SettingsError, SimulatorError, StepResult, VecSim, load_schema, make_sim,
-                            players_of, random_actions, sample_settings, sample_settings_batch, validate_settings)
-from alphaarena.sim import toy, toy_mp
+                            random_actions, sample_settings, sample_settings_batch, validate_settings)
+from alphaarena.sim import toy
 from alphaarena.sim.backend import ModuleBackend
 
 

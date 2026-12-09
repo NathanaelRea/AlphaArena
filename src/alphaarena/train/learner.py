@@ -139,12 +139,20 @@ def guarded_step(net: torch.nn.Module, opt: torch.optim.Optimizer, max_norm: flo
 
 def restore_optimizer(opt: torch.optim.Optimizer, state: dict, lr: float) -> None:
     """Load a saved optimizer state but keep this run's learning rate and kernel choice (fused / foreach):
-    a resumed run may change `train.lr` or move between CPU and GPU."""
+    a resumed run may change `train.lr` or move between CPU and GPU. Adam's step counters go where this
+    optimizer's kernel wants them: on the parameter's device for fused (or capturable) Adam, on the CPU
+    otherwise (`load_state_dict` places them by the saved run's kernel, so a state saved by a CPU learner
+    would leave them on the CPU, which fused Adam on the GPU refuses)."""
     keep = {k: opt.defaults.get(k) for k in ("fused", "foreach")}
     opt.load_state_dict(state)
     for g in opt.param_groups:
         g["lr"] = lr
         g.update(keep)
+        on_device = bool(g.get("fused") or g.get("capturable"))
+        for p in g["params"]:
+            st = opt.state.get(p, {}).get("step")
+            if torch.is_tensor(st):
+                opt.state[p]["step"] = st.to(device=p.device if on_device else "cpu", dtype=torch.float32)
 
 
 def ema_decay_at(decay: float, version: int) -> float:

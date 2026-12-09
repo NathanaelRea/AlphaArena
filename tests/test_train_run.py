@@ -175,3 +175,39 @@ def test_resumed_optimizer_takes_this_runs_learning_rate():
     b = make_optimizer(lin, 5e-4, torch.device("cpu"))
     restore_optimizer(b, a.state_dict(), 5e-4)
     assert b.param_groups[0]["lr"] == 5e-4 and b.state[lin.weight]["step"] == 1
+
+
+def test_optimizer_state_moves_between_cpu_and_fused_gpu_adam():
+    """A run trained on the CPU (plain Adam: step counters on the CPU) resumed on the GPU (fused Adam wants them
+    on the GPU), and back. Before restore_optimizer placed the counters, the fused step raised."""
+    import io
+    import torch
+    from alphaarena.train.learner import guarded_step, make_optimizer, restore_optimizer
+    if not torch.cuda.is_available():
+        pytest.skip("needs a GPU (fused Adam)")
+    gpu, cpu = torch.device("cuda"), torch.device("cpu")
+    torch.manual_seed(0)
+    x = torch.randn(4, 3)
+
+    def trained(device):
+        lin = torch.nn.Linear(3, 2).to(device)
+        opt = make_optimizer(lin, 1e-3, device)
+        lin(x.to(device)).sum().backward()
+        guarded_step(lin, opt, 1.0)
+        return lin, opt
+
+    for src, dst in ((cpu, gpu), (gpu, cpu)):
+        lin, opt = trained(src)
+        buf = io.BytesIO()                  # as a checkpoint: saved, then read back onto the CPU
+        torch.save(opt.state_dict(), buf)
+        buf.seek(0)
+        state = torch.load(buf, map_location="cpu", weights_only=True)
+        moved = torch.nn.Linear(3, 2).to(dst)
+        moved.load_state_dict(lin.state_dict())
+        opt2 = make_optimizer(moved, 1e-3, dst)
+        restore_optimizer(opt2, state, 1e-3)
+        moved(x.to(dst)).sum().backward()
+        bad, _ = guarded_step(moved, opt2, 1.0)
+        st = opt2.state[moved.weight]
+        assert bad.item() == 0.0 and float(st["step"]) == 2 and st["exp_avg"].device.type == dst.type
+        assert st["step"].device.type == (dst.type if opt2.defaults.get("fused") else "cpu")

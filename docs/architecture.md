@@ -128,4 +128,5 @@ Evaluation (S3) seats the evaluated player in seat `seed % players` and a fixed 
 - A run directory records the config, schema hash, git commit and seeds (`run.json`).
 - Files adapted from AlphaDefect carry this header line:
   `# Adapted from AlphaDefect (https://github.com/hmty-CHEN/AlphaDefect-Public, MIT, (c) 2026 Qiyue Chen), <file> at 51b6ccb.`
-- Tests: `uv run pytest`. After changing Rust code: `uv sync --reinstall-package aa-deckbuilder`.
+- Tests: `uv run pytest` (`-m "not slow"` skips the longer training tests). After changing a game's Rust code:
+  `uv sync --reinstall-package aa-deckbuilder` (or `aa-solitaire`, `aa-hextrade`).

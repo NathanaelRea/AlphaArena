@@ -647,8 +647,13 @@ def run_actor(rank: int, cfg: Config, weights_path: str, out_q, seed_q, stop_eve
     """Process entry point. Sends ("traj", rank, {"batch": TrajBatch | None, "info": {...}}) messages, or
     ("error", rank, traceback) before exiting on an exception."""
     signal.signal(signal.SIGINT, signal.SIG_IGN)        # the parent handles Ctrl-C and sets stop_event
-    stop = stop_event.is_set
     parent_pid = parent_pid or os.getppid()
+
+    def stop() -> bool:
+        """The learner asked to stop, or is gone (killed without setting the event: then a blocked put to its
+        full queue, or a wait for weights or seeds, would otherwise keep this process alive forever)."""
+        return stop_event.is_set() or os.getppid() != parent_pid
+
     sim = None
     try:
         from ..model.device import configure_backend, pick_device
@@ -685,8 +690,6 @@ def run_actor(rank: int, cfg: Config, weights_path: str, out_q, seed_q, stop_eve
                     break
                 core.info["t_send"] += time.perf_counter() - t0
                 last = time.time()
-            if n % 64 == 0 and os.getppid() != parent_pid:     # the learner is gone
-                break
     except BaseException:
         if stop():
             return

@@ -1,7 +1,7 @@
-# The example game (games/deckbuilder): a small deckbuilder in Rust, loaded in-process through PyO3.
+# The single-player example game (games/deckbuilder): a small deckbuilder in Rust, loaded in-process through PyO3.
 # After changing its Rust code: uv sync --reinstall-package aa-deckbuilder
 # See docs/config.md for every key. The model, train and eval sections are rough defaults for the GPU (not
-# tuned yet); hint sections come later (M5).
+# tuned yet: the settings sweep, M4, tunes them); the lookahead hints (M5) are off until a trial keeps them.
 
 [simulator]
 kind = "pyo3"

@@ -63,6 +63,9 @@ def test_declining_insufficient_and_comparable_evaluations():
     short = history([0.5, 0.6, 0.7])                     # versions 10..30: no previous window yet
     r = detect(short, 0.05, 50)
     assert r["status"] == "insufficient" and r["previous"] is None and r["recent"]["evaluations"] == 3
+    assert "before version 0" in r["reason"] and "..-" not in r["reason"]       # not "versions 0..-20"
+    r = detect([ev(10, 0.5), ev(200, 0.6)], 0.05, 50)                           # nothing in versions 101..150
+    assert r["status"] == "insufficient" and r["reason"].endswith("(versions 101..150)")
     assert detect([], 0.05, 50)["status"] == "insufficient"
     # a resumed run that changed [eval]: only evaluations like the newest one count
     mixed = [ev(10, 0.9, games=50), *history([0.6] * 12)]

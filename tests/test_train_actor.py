@@ -2,6 +2,7 @@
 behaviour log-probs match the network, trajectories sent in segments reassemble into the whole games,
 errored and cut-off games are discarded and counted, seeds and settings, weights pick-up, and the
 hint-provider hook."""
+import os
 from pathlib import Path
 
 import numpy as np
@@ -134,6 +135,58 @@ def test_weights_watcher_loads_new_versions(tmp_path):
     ema = {k: v + 0 for k, v in other.state_dict().items()}
     publish_weights(path, 6, other.state_dict(), ema)
     assert w.poll() and w.version == 6 and torch.equal(net.step_token, other.step_token)
+
+
+_DYING_LEARNER = """
+import multiprocessing as mp, os, sys, time
+from alphaarena.config import load
+from alphaarena.train.actor import build_actor, publish_weights, run_actor
+
+if __name__ == "__main__":
+    toy, tmp = sys.argv[1], sys.argv[2]
+    cfg = load(toy, {"train.envs_per_actor": 8, "train.steps_per_update": 64, "train.n_actors": 1})
+    sim, _, spec, net = build_actor(cfg, "cpu", 1)
+    sim.close()
+    weights = os.path.join(tmp, "weights.pt")
+    publish_weights(weights, 0, net.state_dict())
+    ctx = mp.get_context("spawn")
+    out_q, seed_q, stop = ctx.Queue(maxsize=1), ctx.Queue(), ctx.Event()
+    for k in range(64):
+        seed_q.put((1000 + 64 * k, 64))
+    p = ctx.Process(target=run_actor, args=(0, cfg, weights, out_q, seed_q, stop, os.getpid()), daemon=True)
+    p.start()
+    with open(os.path.join(tmp, "actor.pid"), "w") as f:
+        f.write(str(p.pid))
+    time.sleep(float(sys.argv[3]))      # the actor fills the queue nobody reads, then waits to put more
+    os._exit(0)                         # killed: no stop event, no cleanup (as a SIGKILL or an OOM kill)
+"""
+
+
+def _alive(pid: int) -> bool:
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().split(")")[-1].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+def test_actors_exit_when_the_learner_dies_without_stopping_them(tmp_path):
+    """A learner killed while an actor waits to put into its full queue: the actor notices and exits (before,
+    it kept waiting forever, holding its simulator, model and GPU memory)."""
+    import subprocess
+    import sys
+    import time
+    script = tmp_path / "dying_learner.py"
+    script.write_text(_DYING_LEARNER)
+    subprocess.run([sys.executable, str(script), str(TOY), str(tmp_path), "8"], check=True, timeout=120)
+    pid = int((tmp_path / "actor.pid").read_text())
+    try:
+        t_end = time.time() + 20
+        while _alive(pid) and time.time() < t_end:
+            time.sleep(0.2)
+        assert not _alive(pid), "the actor outlived its learner"
+    finally:
+        if _alive(pid):
+            os.kill(pid, 9)
 
 
 class FakeHints:

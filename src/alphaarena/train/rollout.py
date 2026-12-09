@@ -259,10 +259,6 @@ class RewardFn:
                 raise ValueError(f"{where}: kind {s.kind!r} not in (delta, value)")
             self.fields.append(_FieldTerm(s.field, ti, col, float(s.weight), s.kind))
 
-    @property
-    def shaped(self) -> bool:
-        return bool(self.fields or self.scalars)
-
     def result_reward(self, score: np.ndarray) -> np.ndarray:
         """[E] loss + (win - loss) * score: `win` for a win, `loss` for a loss, in proportion for a shared win."""
         return self.loss + (self.win - self.loss) * np.asarray(score, np.float64)

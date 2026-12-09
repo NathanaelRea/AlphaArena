@@ -78,9 +78,11 @@ gamma = 0.998                       # games last 130-170 decisions for good play
 gae_lambda = 0.95
 entropy_coef = 0.01
 steps_per_update = 16384
+segment_steps = 24                  # ~576 current-policy trajectories x 24 steps fits one update
 epochs = 2
 minibatch = 4096
 checkpoint_every = 25
+time_limit_minutes = 60.0
 
 # Self-play (PRD S1, S2): one network for every seat. In each training game one seat is the current policy;
 # each other seat is the current policy, a past snapshot or the reference bot with these weights. The

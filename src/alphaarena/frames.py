@@ -1,3 +1,4 @@
+# Adapted from AlphaDefect (https://github.com/hmty-CHEN/AlphaDefect-Public, MIT, (c) 2026 Qiyue Chen), python/sts2env/protocol.py at 51b6ccb.
 """Frame codecs (protocol P2 binary, P5 JSON) and frame validation.
 
 A *row* is one env's frame inside the buffers from `schema.allocate_buffers`. The binary codec reads

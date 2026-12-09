@@ -27,7 +27,6 @@ loaded, so outputs do not change until training uses them. See checkpoint.py.
 from __future__ import annotations
 
 import contextlib
-import dataclasses
 import re
 import warnings
 import weakref
@@ -502,8 +501,3 @@ def sample(logits: torch.Tensor, b: Batch, temperature: float = 1.0, greedy: boo
     u = torch.rand(x.shape, device=x.device, generator=generator).clamp_(1e-12, 1 - 1e-7)
     choice = segment_argmax(xs - torch.log(-torch.log(u)), b)
     return choice, log_prob(log_softmax(xs, b), b, choice)
-
-
-def build_net(spec: InputSpec, cfg: ModelConfig | None = None, device: torch.device | str | None = None) -> PolicyValueNet:
-    net = PolicyValueNet(spec, dataclasses.replace(cfg) if cfg is not None else None)
-    return net.to(device) if device is not None else net

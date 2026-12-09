@@ -89,13 +89,13 @@ def test_tables_and_players(tmp_path):
 
 @pytest.fixture(scope="module")
 def mp_players(tmp_path_factory):
-    """toy_mp: an untrained network (version 0) and a run of 16 updates (about 10 s on the CPU)."""
+    """toy_mp: an untrained network (version 0) and a run of 32 updates (about 20 s on the CPU)."""
     d = tmp_path_factory.mktemp("league")
     cfg = load(TOY_MP)
     spec = InputSpec.build(load_schema(cfg), cfg)
     torch.manual_seed(3)
     save_checkpoint(d / "untrained" / "checkpoints" / "v000000.pt", PolicyValueNet(spec, cfg.model), spec, {"version": 0})
-    train(load(TOY_MP, {"train.total_updates": 16, "train.checkpoint_every": 8, "eval.background": False}),
+    train(load(TOY_MP, {"train.total_updates": 32, "train.checkpoint_every": 16, "eval.background": False}),
           d / "trained", log=QUIET)
     return d
 
