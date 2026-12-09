@@ -48,6 +48,7 @@ import numpy as np
 import torch
 
 from ..config import Config
+from ..hints.lookahead import STAT_KEYS as HINT_STAT_KEYS
 from ..model.batch import PackedFrames, concat, pack_rows, select
 from ..model.inputs import InputSpec
 from ..model.net import PolicyValueNet, sample
@@ -252,7 +253,9 @@ class ActorCore:
     `step()` advances every game by one decision. `take()` returns the trajectory pieces ready so far (the
     segments cut since the last call and the rest of every game finished since) as a `TrajBatch`, plus an
     info dict with counters since the previous `take()` (steps, games, segments, errors, discarded games,
-    timing). `pool` (multiplayer) holds the snapshot networks."""
+    timing, and with a hint provider its cost: the differences of `provider.stats()` under the same names,
+    `hint_seconds`, `hint_calls`, `hint_decisions`, `hint_frames`, `hint_skipped`, `hint_lookaheads`,
+    `hint_sim_steps`, `hint_rounds`, `hint_errors`). `pool` (multiplayer) holds the snapshot networks."""
 
     def __init__(self, cfg: Config, sim: VecSim, net: PolicyValueNet, spec: InputSpec, seeds: SeedSource, *,
                  rank: int = 0, device: torch.device | str = "cpu", provider=None, version: int = 0,
@@ -292,6 +295,7 @@ class ActorCore:
         self.done: list[_Done] = []                          # games finished since the last take()
         self.cuts: list[_Cut] = []                           # segments cut since the last take()
         self.pending_steps = 0                               # steps in `done` and `cuts`
+        self._hint_prev = dict(provider.stats()) if provider is not None else None   # provider counters at the last take()
         self._zero_info()
         if pool is not None and sync is not None:
             pool.sync(sync)
@@ -486,6 +490,11 @@ class ActorCore:
         info["games"] = len(self.done)
         info["segments"] = len(self.cuts)
         info["v_send"] = int(self.version)
+        if self._hint_prev is not None:      # the hint provider's cost since the last take() (same names as stats())
+            cur = dict(self.provider.stats())
+            for k in HINT_STAT_KEYS:
+                info[k] = cur.get(k, 0) - self._hint_prev.get(k, 0)
+            self._hint_prev = cur
         self._zero_info()
         if not self.done and not self.cuts:
             return None, info

@@ -43,10 +43,11 @@ src/alphaarena/
     league.py        `alphaarena league`: round-robin tables, Elo by maximum likelihood with bootstrap intervals (S4)
   hints/
     lookahead.py     Generic lookahead hints (H2)
-  loop/
-    plateau.py       Plateau detection (L1)
-    report.py        Mistake report and readable replays (L2, L3)
-    trial.py         Hint trials (L4)
+  loop/              The improvement loop; docs/improvement-loop.md
+    plateau.py       `alphaarena plateau`: plateau detection over eval.jsonl (L1); training marks it as it goes
+    report.py        `alphaarena report`: mistake report from four sources, with readable replays (L2, L3)
+    render.py        States and actions as text and JSON from the schema alone (L3)
+    trial.py         `alphaarena trial`: hint trials, two branches from a checkpoint, compared with E2 (L4, L5)
 crates/aa-sim/       Shared Rust crate for writing simulators: Game trait, frame writer, batched Sim, PyO3/C ABI macros, P4 server
 games/deckbuilder/   Example game: single-player deckbuilder run (module `aa_deckbuilder`)
 games/solitaire/     Example game: Klondike solitaire, draw 1 or 3 (module `aa_solitaire`)
@@ -71,14 +72,19 @@ third_party/alphadefect/   AlphaDefect sources at 51b6ccb, unchanged, for refere
    (and accepts remote actors through the bridge). Each actor steps `train.envs_per_actor` games in one
    `VecSim`; every step it groups the games by who plays the acting seat, runs each network once on its
    group (`make_batch` + `PolicyValueNet`), samples, and steps all games together. It keeps the current
-   policy's decisions (packed frames, actions, behaviour log-probs, values, policy version) and sends
-   finished games as a `TrajBatch` of per-seat trajectories with each seat's score and outcome scalars.
+   policy's decisions (packed frames, actions, behaviour log-probs, values, policy version) and sends them as
+   a `TrajBatch` of per-seat trajectories in segments of at most `train.segment_steps` decisions while the
+   game goes on, each cut segment bootstrapped from the value estimate (and frame) of the seat's next
+   decision; the game's end sends each seat's rest with its score and outcome scalars.
    The learner computes rewards and GAE per trajectory, runs PPO on the fresh steps, and publishes the new
    weights (a file actors poll between steps, so collection never waits for the learner); every
    `checkpoint_every` updates it saves a checkpoint.
 6. Evaluation (`alphaarena eval`, `eval/play.py`), sweeps, hint trials and the mistake report are all built
    on `VecSim` + `PolicyValueNet`; `play()` takes any `Player` (checkpoint, random, reference) for the
-   evaluated seat and another for the other seats.
+   evaluated seat and another for the other seats. The mistake report plays its own games so it can record
+   every decision, snapshot it, and play alternatives out (the lookahead hints' continuation engine for
+   per-action values, full rollouts for the reference bot's choices); a hint trial runs `alphaarena train`
+   twice from one checkpoint in child processes and `compare()` on the results.
 
 ```
  learner (run.py)                                   actor processes (actor.py), local or remote (bridge.py)

@@ -76,3 +76,12 @@ opponents = ["reference", "random"]
 games = 30
 per_run = 6
 anchor = "auto"
+
+# Improvement loop (docs/improvement-loop.md). Plateau: 300 games every 5 updates resolve about 0.036 of mean
+# score over a 25-update window. The report plays one seat against the reference bot.
+[loop]
+plateau_margin = 0.05
+plateau_window = 25
+report_games = 50
+report_top = 20
+trial_updates = 20

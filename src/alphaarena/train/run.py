@@ -5,8 +5,8 @@ actors through the bridge when `[train.bridge] enabled` (bridge.py). Each update
 until `train.steps_per_update` fresh steps are in, run PPO (learner.py), publish weights with the new
 version, append one JSON line to `run_dir/metrics.jsonl`, and every `train.checkpoint_every` updates save
 `run_dir/checkpoints/vNNNNNN.pt` and `latest.pt`. Training stops on SIGINT/SIGTERM, when the version
-reaches `train.total_updates`, or after `train.time_limit_minutes` of this session, always with a final
-checkpoint.
+reaches `train.total_updates`, after `train.time_limit_minutes` of this session, or on a plateau when
+`[loop] plateau_stop` is set, always with a final checkpoint.
 
 Run directory:
     run.json             config, schema hash, git commit (+ dirty flag), seeds, argv, host, versions, device;
@@ -21,6 +21,8 @@ Run directory:
     eval.jsonl, eval/, best/, eval_status.json
                          the background evaluator (`[eval] background`, eval/background.py): one line per
                          evaluation, per-seed CSVs, the best checkpoints so far
+    plateau.json         plateau detection (L1, loop/plateau.py) over eval.jsonl, rewritten when it changes; every
+                         metrics line carries its status (`plateau`), and `[loop] plateau_stop` stops the run on one
 
 Multiplayer games (PRD S1, S2): actors assign the seats of every training game to the current policy, a
 past snapshot or the reference bot (`[selfplay]`), and send one trajectory per seat the current policy
@@ -55,6 +57,8 @@ import numpy as np
 import torch
 
 from ..config import Config
+from ..loop.plateau import PlateauWatch
+from ..loop.plateau import describe as describe_plateau
 from .actor import run_actor
 from .rollout import TrajBatch, opponent_label
 from .selfplay import SnapshotPool, check_selfplay, pool_enabled
@@ -179,12 +183,15 @@ class Stats:
         self.w: dict[str, Any] = {"env_steps": 0, "policy_steps": 0, "games": 0, "wins": 0, "errors": 0,
                                   "truncated": 0, "discarded_steps": 0, "messages": 0, "remote_messages": 0,
                                   "t_model": 0.0, "t_sim": 0.0, "t_pack": 0.0, "t_hints": 0.0, "t_send": 0.0,
-                                  "t_weights": 0.0, "t_opponents": 0.0, "error_messages": []}
+                                  "t_weights": 0.0, "t_opponents": 0.0, "error_messages": [], "hints": {}}
 
     def add_info(self, rank: int, info: dict) -> None:
         w = self.w
         for k in ("errors", "truncated", "discarded_steps"):
             w[k] += int(info.get(k, 0))
+        for k, v in info.items():            # the actors' hint provider cost (hint_seconds, hint_lookaheads, ...)
+            if k.startswith("hint_") and isinstance(v, (int, float)):
+                w["hints"][k] = w["hints"].get(k, 0) + v
         w["env_steps"] += int(info.get("steps", 0))
         w["policy_steps"] += int(info.get("policy_steps", info.get("steps", 0)))
         for k in ("t_model", "t_sim", "t_pack", "t_hints", "t_send", "t_weights", "t_opponents"):
@@ -260,7 +267,7 @@ def _resolve_resume(resume: str) -> Path:
 def train(cfg: Config, run_dir: str | Path | None = None, resume: str | None = None, argv: list[str] | None = None,
           stop: threading.Event | None = None, log: Callable[[str], None] | None = None) -> dict:
     """Train until stopped; returns the summary (also written to run_dir/summary.json)."""
-    from ..hints import hint_fields, make_hint_provider
+    from ..hints import cost_summary, hint_fields, make_hint_provider
     from ..model.checkpoint import load_into, read_checkpoint, remap_state, save_checkpoint
     from ..model.device import configure_backend, pick_device
     from ..model.inputs import InputSpec
@@ -367,6 +374,7 @@ def train(cfg: Config, run_dir: str | Path | None = None, resume: str | None = N
     stop_reason = None
     last_print = 0.0
     t_last = time.time()
+    plateau = PlateauWatch(run_dir, cfg.loop.plateau_margin, cfg.loop.plateau_window)   # L1, from eval.jsonl
 
     def checkpoint(final: bool = False) -> float:
         t0 = time.perf_counter()
@@ -492,6 +500,12 @@ def train(cfg: Config, run_dir: str | Path | None = None, resume: str | None = N
                    "actor_s": {k[2:]: round(w[k], 2) for k in ("t_model", "t_sim", "t_pack", "t_hints", "t_opponents",
                                                               "t_send", "t_weights")},
                    "lr": tc.lr, "seed_range": [int(batch.seed.min()), int(batch.seed.max())], "next_seed": allocator.next}
+            if provider is not None:     # hint cost in the actors this window: per decision, lookaheads, errors
+                rec["hints"] = cost_summary(w["hints"])
+            changed = plateau.poll()     # the background evaluator's newest evaluations (L1)
+            if changed is not None:
+                log(describe_plateau(changed))
+            rec["plateau"] = plateau.status
             if pool is not None:
                 rec["pool"] = pool.versions
             if device.type == "cuda":
@@ -504,6 +518,9 @@ def train(cfg: Config, run_dir: str | Path | None = None, resume: str | None = N
             if now - last_print >= PRINT_EVERY or learner.version == 1:
                 last_print = now
                 log(progress_line(learner.version, tot, rec, g, m, t_collect))
+            if cfg.loop.plateau_stop and plateau.status == "plateau":
+                stop_reason = "plateau"
+                break
             if time.time() >= deadline:
                 stop_reason = "time_limit"
                 break
@@ -534,7 +551,9 @@ def train(cfg: Config, run_dir: str | Path | None = None, resume: str | None = N
                "session_seconds": round(t_end - t_start, 1), "totals": tot,
                "win_rate_total": tot["wins"] / tot["traj"] if tot["traj"] else None,
                "score_total": tot["score_sum"] / tot["traj"] if tot["traj"] else None,
-               "discarded_games": tot["errors"] + tot["truncated"], "next_seed": allocator.next}
+               "discarded_games": tot["errors"] + tot["truncated"], "next_seed": allocator.next,
+               "plateau": None if plateau.result is None else
+               {k: plateau.result.get(k) for k in ("status", "since", "version", "improvement", "improvement_ci95")}}
     (run_dir / "summary.json").write_text(json.dumps(summary, indent=1))
     log(f"stopped ({stop_reason}) at version {learner.version}: {tot['env_steps']} env steps, {tot['games']} games, "
         f"{tot['errors']} simulator errors and {tot['truncated']} cut-off games discarded; checkpoint in "
@@ -579,4 +598,4 @@ def main(argv: list[str] | None = None) -> int:
     except TrainingError as e:
         print(f"alphaarena train: {e}", file=sys.stderr)
         return 1
-    return 0 if summary["stop_reason"] in ("signal", "total_updates", "time_limit") else 1
+    return 0 if summary["stop_reason"] in ("signal", "total_updates", "time_limit", "plateau") else 1

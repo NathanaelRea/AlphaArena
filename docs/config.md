@@ -179,10 +179,13 @@ bootstrap = 200
 [loop]
 plateau_margin = 0.01
 plateau_window = 50
+plateau_stop = false
 report_games = 50
 report_top = 20
 value_drop = 0.25
+lookahead_margin = 0.1
 confident_win = 0.7
+report_rollouts = 4
 trial_updates = 50
 log = "hints/decisions.jsonl"
 ```
@@ -357,9 +360,11 @@ envs, steps all running lookaheads together (one `step_observe`) and asks the re
 need it (one call). Spare envs are created by `make_sim(cfg, n_envs, scratch=hints.scratch_envs(cfg, n_envs))`
 (actors and `alphaarena eval` do this); they do not count in the simulator's game statistics. The provider
 counts its cost (`stats()`: seconds, decisions, lookaheads, simulator steps, errors; `hints.cost_summary`
-turns them into figures per decision), training metrics carry the actors' seconds in hints
-(`actor_s.hints` in `metrics.jsonl`), and `alphaarena bench CONFIG --hints` measures the cost per decision
-with random play. On 64 envs and one CPU thread (`--seconds 3`): deckbuilder 0.009 ms and 5.5 simulator
+turns them into figures per decision), training metrics carry the actors' cost per update (`hints` in
+`metrics.jsonl`: decisions, lookaheads, simulator steps, skipped frames, errors, seconds, and per decision;
+`actor_s.hints` is the seconds alone), `alphaarena eval` reports it with the player (`hints` in its JSON, a
+`hints:` line in its summary), and `alphaarena bench CONFIG --hints` measures the cost per decision with
+random play. On 64 envs and one CPU thread (`--seconds 3`): deckbuilder 0.009 ms and 5.5 simulator
 steps per decision, solitaire 0.03 ms and 16 steps, hextrade 0.47 ms and 155 steps (the other seats' turns;
 0.04 ms and 10 steps with `max_steps = 0, others = "stop"`), toy 0.07 ms and toy_mp 0.33 ms (pure Python).
 
@@ -517,7 +522,10 @@ current policy's win rate and mean score overall, by settings, and in multiplaye
 other seats (`score_by_opponent`, each with the fair share 1/seats) and by seat count, mean outcome
 scalars, errors, the update's size (`steps`, `fresh_steps`, `stale_steps`; `segments`: cut segments in it;
 `carried_steps`: steps waiting for the next update), dropped trajectories, gradient norm, skipped
-minibatches, version lag, the snapshot pool, timing split), `errors.jsonl` (each simulator error: seed, settings, step, message),
+minibatches, version lag, the snapshot pool, timing split; `hints`: the actors' hint cost when hints are on;
+`plateau`: the plateau status, L1, of the newest evaluation in `eval.jsonl`, or null), `plateau.json` (the
+plateau analysis, `alphaarena plateau`'s JSON, rewritten when `eval.jsonl` grows), `errors.jsonl` (each
+simulator error: seed, settings, step, message),
 `weights.pt` (latest weights and EMA), `pool/vNNNNNN.pt` (multiplayer: the snapshot pool),
 `checkpoints/vNNNNNN.pt` (weights, EMA, counters) and `checkpoints/latest.pt` (also the optimizer state and
 the snapshot pool), `summary.json`. `--resume DIR` continues the run from `DIR/checkpoints/latest.pt`:
@@ -591,7 +599,7 @@ player gets the same settings on the same seed. A checkpoint plays greedily with
 (rotating through the seats) or `--seat N`, and `--opponent` (default the reference bot, else random) plays
 every other seat; `score` is the evaluated seat's score, `score_s` every seat's, and the outcome scalars are
 the evaluated seat's. The summary gives the win rate, the mean score with a 95% interval next to the fair
-share, and the split by seat.
+share, the split by seat, and with hints on their cost per decision.
 
 **Background evaluator** (E4, `eval/background.py`, adapted from AlphaDefect's evaluator). With `background
 = true`, `alphaarena train` starts it in its own process and stops it with the run. It watches the weights
@@ -604,7 +612,8 @@ training. In the run directory: `eval.jsonl` (one line per evaluation: `version`
 `train_elapsed_s` at that version, `time` and `eval_s`, `games`, `win_rate` with its 95% interval `ci95`,
 mean `score` with `score_ci95` and `fair_share`, `errors`, `mean_steps`, outcome `scalars`, `by_settings`
 when the settings vary, `by_seat`, and in multiplayer games `opponent` (the first, which the top-level
-numbers are against) and `by_opponent` (the same for every opponent); `csv`: its per-seed files),
+numbers are against) and `by_opponent` (the same for every opponent); `csv`: its per-seed files;
+`plateau`: the plateau status with this evaluation included, `[loop]` L1),
 `eval/vNNNNNN[-opponent].csv` (per-seed results, E3), `best/` (the best `best_keep` versions by mean score,
 then win rate, then the newer, as checkpoints with raw and EMA weights; `best.pt` is a copy of the top one,
 `index.json` the ranking; only evaluations on the same seeds, settings and opponent are ranked together) and
@@ -701,15 +710,58 @@ standard error, 95% interval, games, mean score, fair share, pairwise wins / dra
 (score of each player against each other, and the score the ratings predict), `games.csv` (every game:
 table, rotation, seed, who sat where, every seat's score), `league.json`.
 
-## `[loop]`: improvement loop (L1–L4)
+## `[loop]`: improvement loop (L1–L5)
+
+The commands `alphaarena plateau`, `report` and `trial` (`src/alphaarena/loop/`); docs/improvement-loop.md
+says how an agent runs them end to end. Report scores and thresholds are in result units: 1 is a win minus a
+loss (`reward.win - reward.loss`).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `plateau_margin` | float | `0.01` | L1: an improvement smaller than this ... |
-| `plateau_window` | int | `50` | ... over this many updates is a plateau. |
-| `report_games` | int | `50` | L2: games played for a mistake report. |
-| `report_top` | int | `20` | L2: decisions listed in the report. |
-| `value_drop` | float | `0.25` | L2: flag a choice when the value estimate falls by more than this right after it. |
-| `confident_win` | float | `0.7` | L2: flag games the model rated above this, then lost. |
+| `plateau_margin` | float | `0.01` | L1: a plateau is when the improvement over `plateau_window` updates is below this with 95% confidence (below). |
+| `plateau_window` | int | `50` | L1: the window, in updates. |
+| `plateau_stop` | bool | `false` | L1: stop training (stop reason `plateau`) when a plateau is detected; otherwise training only marks it. |
+| `report_games` | int | `50` | L2: held-out games the mistake report plays. |
+| `report_top` | int | `20` | L2: decisions listed in the report (each source's best `ceil(report_top / 4)` always among them). |
+| `value_drop` | float | `0.25` | L2: flag a choice when the value estimate falls by more than this right after it (the TD error, so shaping rewards count). |
+| `lookahead_margin` | float | `0.1` | L2: flag a choice when the lookahead values another legal action more than this above it. |
+| `confident_win` | float | `0.7` | L2: flag games whose implied win chance reached this, then lost. |
+| `report_rollouts` | int | `4` | L2: rollouts per branch of the reference-bot comparison when the play after the decision is random (sampled play or a random opponent); 1 otherwise. |
 | `trial_updates` | int | `50` | L4: training updates per branch of a hint trial. |
-| `log` | string | `"hints/decisions.jsonl"` | L4: where trial results and decisions are appended. |
+| `log` | string | `"hints/decisions.jsonl"` | L4: the decision log (JSON lines), relative to the current directory; a readable entry goes to the same path with `.md`. |
+
+**Plateau** (L1, `uv run alphaarena plateau RUN_DIR [--json OUT] [--margin M] [--window W]`). From the run's
+`eval.jsonl`: d = the mean score of the evaluations in the last `plateau_window` updates minus that of the
+window before, with a 95% interval from each evaluation's own interval. `plateau` when the whole interval is
+below `plateau_margin`, `improving` when it is above, `unclear` when it contains the margin (too noisy to
+tell), `insufficient` without evaluations in both windows. So a lucky or unlucky evaluation neither signals
+a plateau nor hides one. The interval's half-width is about 1.96 sqrt(2 p (1 - p) / (games k)) for scores
+near p with k evaluations of `games` games per window (0.044 for p = 0.5, 200 games, k = 5): a smaller
+margin can only come out `unclear`, so set it with `[eval] games` and `every` in mind. Training marks the
+status as it goes (`plateau` in `metrics.jsonl` and `eval.jsonl`, `plateau.json`, a log line when it
+changes) and stops on it with `plateau_stop`.
+
+**Mistake report** (L2, L3, `uv run alphaarena report CONFIG --checkpoint CKPT [--games N] [--top K] [--out DIR]
+[--opponent reference|random|CKPT|self] [--follow N] [--rollouts K] [--device D]`). The checkpoint plays
+`report_games` held-out games (multiplayer: one seat rotating with the seed against the reference bot by
+default, or `--opponent self` for self-play) and every one of its decisions is recorded. Four sources flag
+likely mistakes: `value_drop` (the TD error after the choice), `lookahead` (every legal action played from a
+snapshot through `[hints.lookahead]`'s continuation and valued by the model's value of where it ends; needs
+`snapshot_restore`), `confident_win` (the implied win chance reached `confident_win`, then the game was lost:
+the decision where it turned), `reference_bot` (where the bot chooses differently, both choices are played to
+the end from a snapshot, each continued by the model; needs `reference_bot` and `snapshot_restore`). An
+item's score is the sum of its sources' scores. Each item has a readable replay: the state (the simulator's
+`describe` text, and a rendering from the schema for any game), every legal action with the model's
+probability and lookahead value, the action taken, the bot's choice and the next decisions. Output (default
+`<run dir>/report-vNNNNNN`): `report.json`, `report.md` (the same as text), `decisions.jsonl` (every decision).
+Details: `src/alphaarena/loop/report.py`.
+
+**Hint trial** (L4, L5, `uv run alphaarena trial CONFIG --checkpoint CKPT --name NAME (--set KEY=VALUE ... |
+--config-with OTHER.toml) [--set-both KEY=VALUE ...] [--updates N] [--out DIR]`). `--set` / `--config-with`
+is the proposal (a lookahead hint switched on, a hint group off or on, a new simulator or config); the
+baseline is CONFIG. Both branches train on from the checkpoint for `trial_updates` updates with the same seeds
+(the optimizer state is dropped in both when the proposal changes the network's inputs), then `alphaarena
+compare` (E2) decides: `keep` (H1), `reject` (H0) or `undecided`. The record is appended to `log`; a kept
+proposal is written as `patch.toml` and marked as needing approval: no config is ever edited. Output (default
+`runs/trials/<NAME>`): `trial.json`, `proposal/`, `baseline/`, `compare/`, `decision.md`, `patch.toml`.
+Running the same command again resumes it. Details: `src/alphaarena/loop/trial.py`.

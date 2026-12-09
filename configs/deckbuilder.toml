@@ -117,3 +117,14 @@ eval_games = 300
 "train.gamma" = [0.99, 0.997, 0.999]
 "reward.shaping.0.weight" = [0.0, 0.03, 0.1]
 "reward.shaping.1.weight" = [0.0, 0.003, 0.01]
+
+# Improvement loop (docs/improvement-loop.md). Plateau: 500 games every 50 updates give 4 evaluations per
+# 200-update window, which resolve about 0.031 of win rate. A hint trial trains each branch 300 updates (as a
+# sweep trial: about 3 to 4 minutes on the RX 9070 XT); its comparison needs more than the 500 held-out seeds
+# above to decide delta = 0.03, so trials pass --set-both seeds.eval_count=2000 (docs/improvement-loop.md).
+[loop]
+plateau_margin = 0.04
+plateau_window = 200
+report_games = 50
+report_top = 20
+trial_updates = 300

@@ -79,3 +79,12 @@ games = 500
 envs = 64
 every = 10
 max_steps = 400                     # every game ends by 300 decisions
+
+# Improvement loop (docs/improvement-loop.md). Plateau: 500 games every 10 updates resolve about 0.028 of win
+# rate over a 50-update window.
+[loop]
+plateau_margin = 0.03
+plateau_window = 50
+report_games = 50
+report_top = 20
+trial_updates = 300

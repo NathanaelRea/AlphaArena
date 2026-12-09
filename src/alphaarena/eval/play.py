@@ -294,7 +294,11 @@ class ModelPlayer(Player):
         return choice.to("cpu", torch.int32).numpy()
 
     def describe(self):
-        return {"player": "model", "greedy": self.greedy, "temperature": None if self.greedy else self.temperature, **self.info}
+        d = {"player": "model", "greedy": self.greedy, "temperature": None if self.greedy else self.temperature, **self.info}
+        if self.provider is not None:       # the hints' cost so far (hints.cost_summary of provider.stats())
+            from ..hints import cost_summary
+            d["hints"] = cost_summary(self.provider.stats())
+        return d
 
     @property
     def label(self) -> str:
@@ -538,6 +542,11 @@ def summary_line(rec: dict, summ: dict) -> str:
                  f"against {rec['opponent']['label']}")
     line += (f", errors {summ['errors']}, mean steps {summ['mean_steps'] or 0:.1f}"
              + "".join(f", {k} {v:.2f}" for k, v in summ["scalars"].items()))
+    h = rec.get("hints")
+    if h:
+        line += (f"\n  hints: {h['ms_per_decision']:.3f} ms, {h['lookaheads_per_decision']:.2f} lookaheads and "
+                 f"{h['sim_steps_per_decision']:.2f} simulator steps per decision ({h['decisions']} decisions, "
+                 f"{h['skipped']} frames skipped, {h['errors']} errors)")
     for title in ("by_settings", "by_seat"):
         if title in summ:
             line += "\n  " + "\n  ".join(f"{k}: {v['wins']}/{v['games']} wins = {v['win_rate']:.3f}, score {v['score']:.3f}"

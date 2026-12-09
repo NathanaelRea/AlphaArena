@@ -13,7 +13,8 @@ the seed. Results:
                         was evaluated and how long it took, games, win rate (95% Wilson interval), mean score
                         (95% interval) and the fair share, errors, mean steps, outcome scalars, the split by
                         settings and by seat, and in multiplayer games the same against every opponent
-                        (`by_opponent`; the top-level numbers are against the first)
+                        (`by_opponent`; the top-level numbers are against the first); `plateau`: the plateau
+                        status (L1, loop/plateau.py) with this evaluation included
     eval/vNNNNNN.csv    per-seed results (E3); multiplayer: vNNNNNN-<opponent>.csv
     best/               the best `[eval] best_keep` versions by mean score (then win rate, then the newer) as
                         checkpoints (raw weights and EMA: `alphaarena eval --player run/best/best.pt` plays
@@ -345,6 +346,12 @@ class Evaluator:
             rec["by_opponent"] = {k: {**_core(x), **({"by_seat": x["by_seat"]} if "by_seat" in x else {})}
                                   for k, x in per.items()}
         rec["csv"] = files
+        try:                                    # plateau detection (L1) with this evaluation included
+            from ..loop.plateau import detect
+            rec["plateau"] = detect(read_eval_log(self.run_dir) + [rec], cfg.loop.plateau_margin,
+                                    cfg.loop.plateau_window)["status"]
+        except Exception:                       # never lose an evaluation over it
+            rec["plateau"] = None
         with open(self.run_dir / "eval.jsonl", "a") as f:
             f.write(json.dumps(rec, default=float) + "\n")
         self.evaluations += 1

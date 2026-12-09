@@ -67,6 +67,12 @@ def test_evaluations_follow_training(toy_run):
         rows = list(csv.DictReader(open(run / e["csv"][0])))
         assert [int(r["seed"]) for r in rows] == list(range(120))
         assert sum(r["win"] == "1" for r in rows) == e["wins"]
+    # plateau detection (L1) as it happens: each line has the status with itself included, and the training
+    # metrics carry the status of the newest evaluation seen so far
+    from alphaarena.loop.plateau import detect
+    for i, e in enumerate(ev):
+        assert e["plateau"] == detect(ev[:i + 1], cfg.loop.plateau_margin, cfg.loop.plateau_window)["status"]
+    assert {x.get("plateau") for x in m.values()} <= {None, "plateau", "improving", "unclear", "insufficient"}
 
 
 def test_best_checkpoints_are_kept(toy_run):

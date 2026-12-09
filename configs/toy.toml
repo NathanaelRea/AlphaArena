@@ -74,3 +74,12 @@ eval_games = 200
 [sweep.space]
 "train.lr" = { log_uniform = [3e-4, 3e-3] }
 "train.entropy_coef" = [0.003, 0.01, 0.03]
+
+# Improvement loop (docs/improvement-loop.md). Plateau: the background evaluator's 200 games every 5 updates
+# give 5 evaluations per 25-update window, which resolve a change of about 0.044, so the margin is above that.
+[loop]
+plateau_margin = 0.06
+plateau_window = 25
+report_games = 50
+report_top = 20
+trial_updates = 20

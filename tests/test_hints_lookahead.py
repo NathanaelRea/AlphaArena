@@ -541,6 +541,18 @@ def test_actor_computes_hints_and_the_learner_trains_on_them():
     la = af[:, G:]
     assert (la[:, 0] != 0).any() and (la[:, 1] != 0).any() and not la[:, -1].any()
     assert prov.stats()["hint_decisions"] >= batch.n_steps
+    # the info dict carries the provider's cost since the last take(), under its own names
+    s1 = prov.stats()
+    for k in ("hint_seconds", "hint_calls", "hint_frames", "hint_skipped", "hint_lookaheads", "hint_sim_steps",
+              "hint_errors", "hint_decisions"):
+        assert info[k] == s1[k], k
+    assert info["hint_lookaheads"] > info["hint_decisions"] > 0
+    for _ in range(5):
+        core.step()
+    _, info2 = core.take()
+    s2 = prov.stats()
+    assert info2["hint_decisions"] == s2["hint_decisions"] - s1["hint_decisions"] == 5 * 8
+    assert info2["hint_lookaheads"] == s2["hint_lookaheads"] - s1["hint_lookaheads"]
     learner = Learner(cfg, sim.schema, spec, "cpu")
     m = learner.update(batch)
     assert learner.version == 1 and m["fresh_steps"] == batch.n_steps
@@ -553,6 +565,16 @@ def test_short_toy_training_with_lookahead_runs(tmp_path):
             "train.steps_per_update": 256, "train.minibatch": 128, "eval.background": False}
     s = train(load(TOY, over), tmp_path / "run", log=lambda _: None)
     assert s["version"] == 2 and s["totals"]["errors"] == 0
+    import json
+    m = [json.loads(x) for x in (tmp_path / "run" / "metrics.jsonl").read_text().splitlines()]
+    for x in m:              # the actors' hint cost per update window (hints.cost_summary)
+        h = x["hints"]
+        assert h["decisions"] > 0 and h["lookaheads"] > h["decisions"] and h["sim_steps"] >= h["lookaheads"]
+        assert h["errors"] == 0 and h["skipped"] == 0 and h["ms_per_decision"] > 0
+        assert h["sim_steps_per_decision"] == pytest.approx(h["sim_steps"] / h["decisions"], abs=1e-3)
+    off = train(load(TOY, {k: v for k, v in over.items() if k not in ON}), tmp_path / "off", log=lambda _: None)
+    assert off["version"] == 2
+    assert all("hints" not in json.loads(x) for x in (tmp_path / "off" / "metrics.jsonl").read_text().splitlines())
 
 
 def test_toy_mp_actor_with_lookahead():
@@ -583,6 +605,30 @@ def test_eval_play_with_a_hinted_model_player():
     res = play(cfg, player, list(range(6)), envs=3)
     assert len(res) == 6 and all(r.result in (0, 1) for r in res)
     assert prov.stats()["hint_decisions"] == sum(r.steps for r in res)
+    h = player.describe()["hints"]           # the provider's cost, as `alphaarena eval` reports it
+    assert h["decisions"] == sum(r.steps for r in res) and h["lookaheads"] > h["decisions"]
+
+
+def test_eval_command_prints_the_hint_cost(tmp_path, capsys):
+    import json
+    from alphaarena import cli
+    from alphaarena.model.checkpoint import save_checkpoint
+    cfg = load(TOY)
+    sim = make_sim(cfg, 1)
+    spec = InputSpec.build(sim.schema, cfg)
+    sim.close()
+    torch.manual_seed(1)
+    save_checkpoint(tmp_path / "ck.pt", PolicyValueNet(spec, cfg.model), spec, {"version": 1})
+    rc = cli.main(["eval", str(TOY), "--player", str(tmp_path / "ck.pt"), "--seeds", "6", "--set",
+                   "hints.lookahead.enabled=true", "--json", str(tmp_path / "e.json"), "--quiet"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    rec = json.loads((tmp_path / "e.json").read_text())
+    h = rec["hints"]
+    assert h["decisions"] == sum(g["steps"] for g in rec["games_detail"]) and h["errors"] == 0
+    assert f"hints: {h['ms_per_decision']:.3f} ms" in out and "simulator steps per decision" in out
+    rc = cli.main(["eval", str(TOY), "--player", str(tmp_path / "ck.pt"), "--seeds", "6", "--quiet"])
+    assert rc == 0 and "hints:" not in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("game", ["deckbuilder", "solitaire", "hextrade"])

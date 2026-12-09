@@ -195,12 +195,16 @@ class LeagueConfig:
 
 @dataclass
 class LoopConfig:
+    """The improvement loop (PRD L1-L5): `alphaarena plateau`, `report`, `trial`; see docs/improvement-loop.md."""
     plateau_margin: float = 0.01            # L1: improvement smaller than this ...
     plateau_window: int = 50                # ... over this many updates is a plateau
+    plateau_stop: bool = False              # L1: training stops when it detects a plateau (otherwise it only marks it)
     report_games: int = 50
     report_top: int = 20
     value_drop: float = 0.25                # L2: flag a choice when the value falls by more than this right after it
+    lookahead_margin: float = 0.1           # L2: flag a choice when a short lookahead values another action this much higher
     confident_win: float = 0.7              # L2: games rated above this, then lost
+    report_rollouts: int = 4                # L2: rollouts per branch of the reference-bot comparison when play is random
     trial_updates: int = 50                 # L4: updates per branch
     log: str = "hints/decisions.jsonl"      # L4 decision log
 
