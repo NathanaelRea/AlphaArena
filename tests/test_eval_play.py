@@ -11,7 +11,7 @@ import torch
 from alphaarena import cli
 from alphaarena.config import load
 from alphaarena.eval.play import (GameResult, Player, RandomPlayer, ReferencePlayer, csv_columns, heldout_seeds,
-                                  load_model_player, load_player, load_seed_file, play, read_csv, summarize, wilson,
+                                  load_model_player, load_player, load_seed_file, play, read_csv, seeds_arg, summarize, wilson,
                                   write_csv)
 from alphaarena.model.checkpoint import save_checkpoint
 from alphaarena.model.inputs import InputSpec
@@ -116,6 +116,54 @@ def test_heldout_seeds_and_seed_files(cfg, tmp_path):
     assert load_seed_file(tmp_path / "s.json") == load_seed_file(tmp_path / "s.txt") == [7, 9, 11]
     c = load(TOY, {"seeds.eval_file": str(tmp_path / "s.json")})
     assert heldout_seeds(c) == [7, 9, 11] and heldout_seeds(c, 2) == [7, 9]
+
+
+def test_reserved_test_seeds_are_explicit_and_disjoint(tmp_path):
+    overrides = {"seeds.eval_count": 4, "seeds.test_start": 6, "seeds.test_count": 3}
+    cfg = load(TOY, overrides)
+    assert seeds_arg(cfg, "held-out") == [0, 1, 2, 3]
+    assert seeds_arg(cfg, "6") == list(range(6))
+    assert seeds_arg(cfg, "test") == [6, 7, 8]
+    with pytest.raises(ValueError, match="reserved test seed range"):
+        seeds_arg(cfg, "7")
+    with pytest.raises(ValueError, match="disabled"):
+        seeds_arg(load(TOY, {"seeds.test_count": 0}), "test")
+    with pytest.raises(ValueError, match="training range"):
+        seeds_arg(load(TOY, {**overrides, "seeds.train_start": 8}), "test")
+    with pytest.raises(ValueError, match="validation seeds"):
+        seeds_arg(load(TOY, {**overrides, "seeds.eval_count": 7}), "test")
+
+    seed_file = tmp_path / "seeds.json"
+    seed_file.write_text("[1, 9]")
+    assert seeds_arg(cfg, str(seed_file)) == [1, 9]
+    seed_file.write_text("[1, 6]")
+    with pytest.raises(ValueError, match="reserved test seed range"):
+        seeds_arg(cfg, str(seed_file))
+    with pytest.raises(ValueError, match="validation seeds"):
+        heldout_seeds(load(TOY, {**overrides, "seeds.eval_file": str(seed_file)}), 1)
+    seed_file.write_text("[1, 100000]")
+    with pytest.raises(ValueError, match="training range"):
+        seeds_arg(cfg, str(seed_file))
+
+
+def test_eval_and_compare_report_reserved_split(tmp_path, capsys):
+    overrides = ["--set", "seeds.test_start=1000", "--set", "seeds.test_count=3"]
+    eval_out = tmp_path / "eval.json"
+    assert cli.main(["eval", TOY, *overrides, "--player", "random", "--seeds", "test", "--json", str(eval_out),
+                     "--quiet"]) == 0
+    result = json.loads(eval_out.read_text())
+    assert result["seed_split"] == "test"
+    assert [game["seed"] for game in result["games_detail"]] == [1000, 1001, 1002]
+
+    compare_out = tmp_path / "compare"
+    args = ["compare", TOY, *overrides, "--a", "random", "--b", "reference", "--seeds", "test",
+            "--out", str(compare_out), "--quiet"]
+    assert cli.main(args) == 0
+    result = json.loads((compare_out / "summary.json").read_text())
+    assert result["seeds"]["split"] == "test"
+    assert result["seeds"]["first"] == 1000 and result["seeds"]["planned"] == 3
+    assert cli.main([*args, "--set-b", "seeds.test_count=4"]) == 1
+    assert "matching reserved test seed ranges" in capsys.readouterr().err
 
 
 def test_checkpoint_player_uses_ema_by_default(cfg, ckpt):

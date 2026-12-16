@@ -1,7 +1,7 @@
 """`alphaarena compare`: paired comparison of two players or two configs with a sequential test (PRD E2, S3).
 
     uv run alphaarena compare CONFIG --a PLAYER --b PLAYER [--config-b OTHER.toml] [--set k=v] [--set-a k=v]
-        [--set-b k=v] [--seeds held-out|N|FILE] [--settings k=v] [--opponent P] [--seat N] [--out DIR]
+        [--set-b k=v] [--seeds held-out|N|test|FILE] [--settings k=v] [--opponent P] [--seat N] [--out DIR]
 
 A player is a checkpoint file or run directory, `random`, `reference`, or a per-seed CSV written earlier by
 `alphaarena eval --csv` or `compare` (E3: recorded results; the other side then plays the seeds, settings
@@ -37,7 +37,8 @@ from typing import Any, Callable, Mapping, Sequence
 
 from ..config import Config
 from .play import (GameResult, Player, RandomPlayer, ReferencePlayer, _parse_settings, load_model_player, load_opponent,
-                   play, read_csv, seats_for, seeds_arg, settings_for, summarize, write_csv)
+                   check_non_test_seeds, play, read_csv, seats_for, seed_split, seeds_arg, settings_for,
+                   summarize, write_csv)
 from .sprt import VERDICTS, describe, pair_scores, sprt
 
 
@@ -98,7 +99,7 @@ def _write_json(path: Path, obj: dict) -> None:
 
 
 def compare(cfg_a: Config, a: str | Player, cfg_b: Config | None, b: str | Player, *,
-            seeds: Sequence[int] | None = None, settings: Mapping[str, Any] | None = None,
+            seeds: Sequence[int] | str | None = None, settings: Mapping[str, Any] | None = None,
             opponent: str | None = None, seats: int | None = None, out: str | os.PathLike | None = None,
             device: str | None = None, envs: int | None = None, max_steps: int | None = None,
             log: Callable[[str], None] | None = None) -> dict:
@@ -121,7 +122,18 @@ def compare(cfg_a: Config, a: str | Player, cfg_b: Config | None, b: str | Playe
     if not multi and (opponent is not None or seats not in (None, 0)):
         raise ValueError(f"{schema_a.game!r} is single-player: opponent and seat do not apply")
 
-    seeds = [int(s) for s in (seeds if seeds is not None else seeds_arg(cfg_a, None))]
+    if seeds is None or isinstance(seeds, str):
+        split = seed_split(seeds)
+        seeds = seeds_arg(cfg_a, seeds)
+    else:
+        split = "custom"
+        seeds = [int(s) for s in seeds]
+        check_non_test_seeds(cfg_a, seeds)
+    if split == "test":
+        if cfg_b is not cfg_a and seeds != seeds_arg(cfg_b, "test"):
+            raise ValueError("compare --seeds test requires matching reserved test seed ranges")
+    elif cfg_b is not cfg_a:
+        check_non_test_seeds(cfg_b, seeds)
     rec = [s for s in (side_a, side_b) if s.recorded is not None]
     for s in rec:
         seeds = [x for x in seeds if x in s.recorded]
@@ -181,7 +193,7 @@ def compare(cfg_a: Config, a: str | Player, cfg_b: Config | None, b: str | Playe
             "game": schema_a.game, "a": side_a.describe(), "b": side_b.describe(),
             "config_diff": {k: {"a": va, "b": vb} for k, (va, vb) in diff.items()},
             "opponent": opp_name, "settings": dict(settings) if settings is not None else cfg_a.settings.get("eval", {}),
-            "seeds": {"planned": len(seeds), "played": i, "first": seeds[0], "last": seeds[i - 1]},
+            "seeds": {"split": split, "planned": len(seeds), "played": i, "first": seeds[0], "last": seeds[i - 1]},
             "sprt": {"delta": pr.delta, "alpha": pr.alpha, "beta": pr.beta, "batch": pr.batch, "max_games": pr.max_games},
             "verdict": r["verdict"], "meaning": VERDICTS[r["verdict"]], "stopped": stopped, "result": r,
             "rounds": rounds, "summary_a": summarize(res_a), "summary_b": summarize(res_b),
@@ -220,7 +232,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--config-b", metavar="CONFIG", help="B's config (default CONFIG)")
     ap.add_argument("--set-a", action="append", default=[], metavar="KEY=VALUE", help="override a key for A only")
     ap.add_argument("--set-b", action="append", default=[], metavar="KEY=VALUE", help="override a key for B only")
-    ap.add_argument("--seeds", default="held-out", help="`held-out`, N (the first N held-out seeds) or a file")
+    ap.add_argument("--seeds", default="held-out", help="`held-out`, N (the first N held-out seeds), `test` (reserved final evaluation seeds), or a file")
     ap.add_argument("--settings", action="append", default=[], metavar="KEY=VALUE",
                     help="override CONFIG's [settings.eval] (repeatable); a JSON list is sampled per seed")
     ap.add_argument("--opponent", help="multiplayer: who plays the other seats (default the reference bot, else random)")
@@ -244,7 +256,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         extra = _parse_settings(args.settings)
         settings = {**cfg_a.settings.get("eval", {}), **extra} if extra else None
-        s = compare(cfg_a, args.a, cfg_b, args.b, seeds=seeds_arg(cfg_a, args.seeds), settings=settings,
+        s = compare(cfg_a, args.a, cfg_b, args.b, seeds=args.seeds, settings=settings,
                     opponent=args.opponent, seats=args.seat, out=out, device=args.device, envs=args.envs,
                     max_steps=args.max_steps, log=log)
     except (OSError, ValueError) as e:

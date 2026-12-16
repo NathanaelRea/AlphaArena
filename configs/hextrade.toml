@@ -29,6 +29,8 @@ players = 3                         # PRD section 8: one trained seat against re
 train_start = 100000
 eval_start = 0
 eval_count = 1000
+test_start = 90000
+test_count = 2400                   # reserved for final scoring with --seeds test
 
 [reward]
 win = 1.0                           # a seat's reward is its own score: 1 win, 0 loss, a share for a tie

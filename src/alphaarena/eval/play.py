@@ -165,21 +165,65 @@ def read_csv(path: str | os.PathLike) -> list[GameResult]:
 
 # ---- seeds and settings -------------------------------------------------------------------------
 
-def heldout_seeds(cfg: Config, n: int | None = None) -> list[int]:
-    """The held-out evaluation seeds from `[seeds]` (eval_file, else eval_start .. eval_start+eval_count-1);
-    the first `n` of them when given. Refuses seeds that overlap the training range (seeds >= train_start)."""
+def _validation_pool(cfg: Config) -> Sequence[int]:
     s = cfg.seeds
     if s.eval_file:
-        seeds = load_seed_file(_resolve(cfg, s.eval_file))
+        return load_seed_file(_resolve(cfg, s.eval_file))
+    return range(s.eval_start, s.eval_start + s.eval_count)
+
+
+def _check_training_range(cfg: Config, seeds: Sequence[int]) -> None:
+    last = seeds[-1] if isinstance(seeds, range) and seeds else max(seeds, default=None)
+    if last is not None and last >= cfg.seeds.train_start:
+        raise ValueError(f"evaluation seeds overlap the training range (>= seeds.train_start = "
+                         f"{cfg.seeds.train_start})")
+
+
+def _check_test_range(seeds: Sequence[int], reserved: range, label: str) -> None:
+    if not seeds or not reserved:
+        return
+    if isinstance(seeds, range) and seeds.step == 1:
+        overlap = seeds.start < reserved.stop and reserved.start < seeds.stop
     else:
-        seeds = list(range(s.eval_start, s.eval_start + (n if n is not None else s.eval_count)))
-    if n is not None:
-        seeds = seeds[:n]
-    bad = [x for x in seeds if x >= s.train_start]
-    if bad:
-        raise ValueError(f"{len(bad)} evaluation seed(s) are in the training range (>= seeds.train_start = "
-                         f"{s.train_start}), e.g. {bad[:3]}")
-    return seeds
+        overlap = any(seed in reserved for seed in seeds)
+    if overlap:
+        raise ValueError(f"{label} overlap the reserved test seed range")
+
+
+def reserved_test_range(cfg: Config, validation: Sequence[int] | None = None) -> range:
+    s = cfg.seeds
+    if s.test_count < 0:
+        raise ValueError("seeds.test_count must be nonnegative")
+    reserved = range(s.test_start, s.test_start + s.test_count)
+    if reserved:
+        if reserved[-1] >= s.train_start:
+            raise ValueError("reserved test seeds overlap the training range")
+        if validation is None:
+            validation = _validation_pool(cfg)
+        _check_test_range(validation, reserved, "validation seeds")
+    return reserved
+
+
+def heldout_seeds(cfg: Config, n: int | None = None) -> list[int]:
+    """Return the configured validation seeds, limited to the first n when given."""
+    seeds = _validation_pool(cfg)
+    reserved = reserved_test_range(cfg, seeds)
+    _check_training_range(cfg, seeds)
+    if n is None:
+        return list(seeds)
+    if n < 0:
+        raise ValueError("requested held-out seed count must be nonnegative")
+    if isinstance(seeds, range):
+        requested = range(seeds.start, seeds.start + n)
+        _check_training_range(cfg, requested)
+        _check_test_range(requested, reserved, "requested validation seeds")
+        return list(requested)
+    return list(seeds[:n])
+
+
+def check_non_test_seeds(cfg: Config, seeds: Sequence[int]) -> None:
+    _check_training_range(cfg, seeds)
+    _check_test_range(seeds, reserved_test_range(cfg), "evaluation seeds")
 
 
 def _resolve(cfg: Config, path: str) -> str:
@@ -380,14 +424,27 @@ def fixed_opponents(cfg: Config, schema: Schema, names: Sequence[str] | None = N
     return out or [RandomPlayer(salt=1)]
 
 
+def seed_split(text: str | int | None) -> str:
+    if text == "test":
+        return "test"
+    if text is None or text == "held-out" or isinstance(text, int) or str(text).isdigit():
+        return "validation"
+    return "custom"
+
+
 def seeds_arg(cfg: Config, text: str | int | None) -> list[int]:
-    """Seeds from a command-line value: `held-out` (or None: `[seeds]`), N (the first N held-out seeds), or a
-    file (a JSON list or one seed per line)."""
-    if text is None or text == "held-out":
-        return heldout_seeds(cfg)
-    if isinstance(text, int) or str(text).isdigit():
-        return heldout_seeds(cfg, int(text))
-    return load_seed_file(text)
+    """Resolve a validation subset, the reserved test split, or a custom seed file."""
+    split = seed_split(text)
+    if split == "test":
+        reserved = reserved_test_range(cfg)
+        if not reserved:
+            raise ValueError("reserved test seeds are disabled (seeds.test_count = 0)")
+        return list(reserved)
+    if split == "validation":
+        return heldout_seeds(cfg, None if text in (None, "held-out") else int(text))
+    seeds = load_seed_file(text)
+    check_non_test_seeds(cfg, seeds)
+    return seeds
 
 
 # ---- playing ------------------------------------------------------------------------------------
@@ -565,7 +622,7 @@ def main(argv: list[str] | None = None) -> int:
                                              "seed %% players, rotating through the seats)")
     ap.add_argument("--seeds", default="held-out",
                     help="`held-out` ([seeds]: eval_file or eval_start/eval_count), N (the first N held-out seeds), "
-                         "or a file (JSON list or one seed per line)")
+                         "`test` (reserved final evaluation seeds), or a file (JSON list or one seed per line)")
     ap.add_argument("--settings", action="append", default=[], metavar="KEY=VALUE",
                     help="override [settings.eval] (repeatable); a JSON list is sampled per seed, e.g. players=[3,4]")
     ap.add_argument("--csv", help="write per-seed results here")
@@ -613,7 +670,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     summ = summarize(results)
     rec = {"config": cfg.path, "game": schema.game, "schema_hash": schema.hash, **player.describe(),
-           "settings": settings, "seeds": args.seeds, "elapsed_s": round(time.time() - t0, 2), **summ}
+           "settings": settings, "seeds": args.seeds, "seed_split": seed_split(args.seeds), "elapsed_s": round(time.time() - t0, 2), **summ}
     if opponent is not None:
         rec["opponent"] = {"label": opponent.label, **opponent.describe()}
     if args.csv:

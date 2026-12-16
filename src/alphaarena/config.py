@@ -35,6 +35,8 @@ class SeedsConfig:
     eval_start: int = 0                     # held-out evaluation seeds: eval_start .. eval_start+eval_count-1
     eval_count: int = 500
     eval_file: str | None = None            # optional JSON list of seeds, overrides start/count
+    test_start: int = 90_000
+    test_count: int = 0                     # zero disables the reserved final evaluation split
 
 
 @dataclass

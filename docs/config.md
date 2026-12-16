@@ -49,6 +49,8 @@ ascension = 10
 train_start = 100000
 eval_start = 0
 eval_count = 500
+test_start = 90000
+test_count = 2400
 # eval_file = "seeds/R1.json"
 
 [reward]
@@ -254,14 +256,20 @@ accepts `players` equal to that count even if it does not declare the setting.
 
 ## `[seeds]`: which games train and which evaluate
 
-Training and evaluation use disjoint seed ranges (PRD E1).
+Training, validation and final testing use disjoint seeds (PRD E1). Background evaluation, sweeps,
+leagues, reports and hint trials use validation seeds. Only request `--seeds test` after choosing the
+checkpoint and settings. For paired tests, both configs must reserve the same range.
+Numeric seed requests can extend beyond `eval_count`. Both numeric requests and custom files
+must stay clear of the training and reserved test ranges.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `train_start` | int | `100000` | Training games use seeds `train_start`, `train_start + 1`, ... |
 | `eval_start` | int | `0` | Held-out evaluation seeds are `eval_start .. eval_start + eval_count - 1`. |
-| `eval_count` | int | `500` | Number of evaluation seeds. |
+| `eval_count` | int | `500` | Default number of validation seeds. |
 | `eval_file` | string | — | A JSON file holding a list of seeds; overrides `eval_start` and `eval_count`. |
+| `test_start` | int | `90000` | First seed reserved for final scoring. |
+| `test_count` | int | `0` | Number of consecutive test seeds. Zero disables the split. Shipped configs set this to 2400. |
 
 ## `[reward]`: reward
 
@@ -589,11 +597,12 @@ fair share.
 | `best_keep` | int | `3` | Background evaluator: keep the best N evaluated versions as checkpoints in `run_dir/best/`; `0` = none. |
 
 `uv run alphaarena eval CONFIG --player CKPT|RUN_DIR|random|reference [--opponent CKPT|RUN_DIR|random|reference]
-[--seat N] [--seeds held-out|N|FILE] [--settings k=v ...] [--csv OUT] [--json OUT] [--sample] [--no-ema]
+[--seat N] [--seeds held-out|test|N|FILE] [--settings k=v ...] [--csv OUT] [--json OUT] [--sample] [--no-ema]
 [--device D]` plays one game per seed (E1) and writes one CSV row per seed (E3): `seed, settings, seat,
 players, opponent, win, result, score, steps, score_0 .. score_{P-1}, <outcome scalars>, error`.
-`held-out` is the `[seeds]` evaluation list; `N` its first N seeds; `FILE` a JSON list or one seed per
-line. `--settings` overrides `[settings.eval]`; a list value is sampled per seed from the seed, so every
+`held-out` uses the validation list. `test` uses the reserved test range. `N` requests N seeds starting
+at `eval_start` or up to N entries from `eval_file`. `FILE` accepts a JSON list or one seed per line.
+`--settings` overrides `[settings.eval]`. The seed determines which value is sampled from a list, so every
 player gets the same settings on the same seed. A checkpoint plays greedily with its EMA weights by default
 (`greedy`, `use_ema`). In multiplayer games (S3) the evaluated player sits in seat `seed % players`
 (rotating through the seats) or `--seat N`, and `--opponent` (default the reference bot, else random) plays
@@ -631,7 +640,7 @@ in `eval.jsonl`.
 | `max_games` | int | `2000` | Stop undecided after this many pairs (seeds). |
 
 `uv run alphaarena compare CONFIG --a PLAYER --b PLAYER [--config-b OTHER.toml] [--set k=v] [--set-a k=v]
-[--set-b k=v] [--seeds held-out|N|FILE] [--settings k=v ...] [--opponent P] [--seat N] [--out DIR]
+[--set-b k=v] [--seeds held-out|test|N|FILE] [--settings k=v ...] [--opponent P] [--seat N] [--out DIR]
 [--device D]` asks whether A is better than B (`eval/compare.py`, `eval/sprt.py`). A player is a checkpoint
 or run directory, `random`, `reference`, or a per-seed CSV from `alphaarena eval --csv` (recorded results;
 the other side plays its seeds, settings and seats). A uses CONFIG with `--set` and `--set-a`, B uses

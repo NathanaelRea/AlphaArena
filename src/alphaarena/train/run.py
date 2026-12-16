@@ -151,6 +151,7 @@ def write_run_json(run_dir: Path, cfg: Config, schema, session: dict) -> None:
                "python": session["python"], "torch": session["torch"], "device": session["learner"],
                "seeds": {"train_start": cfg.seeds.train_start, "eval_start": cfg.seeds.eval_start,
                          "eval_count": cfg.seeds.eval_count, "eval_file": cfg.seeds.eval_file,
+                         "test_start": cfg.seeds.test_start, "test_count": cfg.seeds.test_count,
                          "train_seed": cfg.train.seed},
                "created": session["started"], "sessions": []}
     rec["sessions"].append(session)
@@ -267,6 +268,7 @@ def _resolve_resume(resume: str) -> Path:
 def train(cfg: Config, run_dir: str | Path | None = None, resume: str | None = None, argv: list[str] | None = None,
           stop: threading.Event | None = None, log: Callable[[str], None] | None = None) -> dict:
     """Train until stopped; returns the summary (also written to run_dir/summary.json)."""
+    from ..eval.play import reserved_test_range
     from ..hints import cost_summary, hint_fields, make_hint_provider
     from ..model.checkpoint import load_into, read_checkpoint, remap_state, save_checkpoint
     from ..model.device import configure_backend, pick_device
@@ -275,6 +277,7 @@ def train(cfg: Config, run_dir: str | Path | None = None, resume: str | None = N
     from .learner import Learner, UpdateBuffer, learner_threads, params_finite, restore_optimizer
 
     log = log or (lambda s: print(s, flush=True))
+    reserved_test_range(cfg)
     tc = cfg.train
     if tc.bridge.enabled and not tc.bridge.token_file:
         raise SystemExit("train.bridge.enabled needs train.bridge.token_file (a file holding a shared secret)")

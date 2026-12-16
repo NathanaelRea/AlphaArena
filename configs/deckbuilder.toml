@@ -26,6 +26,8 @@ ascension = 0
 train_start = 100000
 eval_start = 0
 eval_count = 500
+test_start = 90000
+test_count = 2400                   # reserved for final scoring with --seeds test
 
 # Random play wins 0% of runs (the reference bot 32% at ascension 0), so a win alone is too sparse a signal
 # at the start. Two shaping terms:

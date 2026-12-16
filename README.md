@@ -97,6 +97,20 @@ uv run alphaarena league configs/toy_mp.toml --players runs/toy_mp reference ran
 
 The example games train on the GPU with the same commands (`configs/deckbuilder.toml` and the others).
 
+### Final scoring
+
+Use the default validation seeds to choose settings, hints and checkpoints. Once those choices are
+fixed, score the chosen checkpoint on the reserved test seeds. Each shipped config reserves 90,000
+through 92,399, giving equal turns to each seat in three- and four-player games with fixed player counts.
+
+```bash
+uv run alphaarena eval configs/toy.toml --player runs/toy/checkpoints/latest.pt --seeds test --json runs/toy/final.json
+uv run alphaarena compare configs/toy.toml --a runs/toy/checkpoints/latest.pt --b reference --seeds test --out runs/toy/final-vs-reference
+```
+
+Use `eval` for the full test score. The paired comparison can stop early. If you tune the model using
+these results, reserve a fresh range for the next final score.
+
 ## Plugging in a new game
 
 A simulator is a shared library (or, as a fallback, a process) that returns its schema and steps many games

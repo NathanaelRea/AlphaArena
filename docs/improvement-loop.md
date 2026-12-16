@@ -65,6 +65,10 @@ winning where the model's lost. A proposal is one of:
 
 ## 4. Hint trial (L4)
 
+Keep every trial on validation seeds. After all decisions and approvals, use the
+[final scoring commands](../README.md#final-scoring) with the selected config and checkpoint.
+Using test scores to choose a hint would bias the reported result.
+
 ```
 uv run alphaarena trial CONFIG --checkpoint RUN/checkpoints/latest.pt --name NAME --set KEY=VALUE ...
 ```

@@ -18,6 +18,8 @@ players = 3
 train_start = 100000
 eval_start = 0
 eval_count = 300
+test_start = 90000
+test_count = 2400                   # reserved for final scoring with --seeds test
 
 [reward]
 win = 1.0
