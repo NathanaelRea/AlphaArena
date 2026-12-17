@@ -1,0 +1,82 @@
+# Cross-game validation harness configuration (Issue #25).
+# Exercises the full workflow across the example suite, comparing the optimizer against
+# equal-budget PPO, separating direct-policy and online planning results, screening teachers
+# before expensive distillation, testing transfer to a held-out game, and verifying baseline retention.
+
+schema_version = 1
+harness_version = "1.0.0"
+suite_manifest = "benchmarks/suite.toml"
+cli = "./alphaarena"
+
+# Development games used to screen and compare strategies; held-out games are never used
+# to tune strategy choices and only evaluate frozen transfer recipes.
+development_cases = ["toy", "toy_mp", "solitaire_draw1", "solitaire_draw3", "deckbuilder"]
+held_out_cases = ["hextrade"]
+external_optional_cases = ["sts2"]
+
+[teacher_screening]
+# Screen candidate teacher against the PPO baseline on paired seeds before paying for distillation.
+min_paired_gain = 0.05
+require_positive_ci = true
+candidate_teacher = "reference"
+solitaire_teacher = "solitaire_search"
+
+[optimizer]
+# Optimizer CLI contract (native Mojo ./alphaarena optimize ... -> decision.json).
+subcommand = "optimize"
+decision_file = "decision.json"
+# Default strategy pool before teacher screening decides whether to unlock "teacher" distillation.
+base_strategies = ["size", "ppo"]
+distill_strategy = "teacher"
+# Baseline-retention check runs with a high minimum threshold or control-only check to verify
+# that the optimizer can retain the baseline rather than adopting noise.
+retention_check_case = "toy"
+retention_strategies = ["ppo"]
+retention_minimum = 0.99
+
+[profiles.quick]
+description = "Fast deterministic CI validation across the example suite and held-out transfer game."
+train_seeds = [0, 1]
+eval_games = 12
+screening_games = 12
+optimizer_budget_hours = 0.05
+optimizer_updates = 1
+optimizer_games = 6
+optimizer_replicas = 2
+optimizer_sizes = "tiny"
+# Keep CPU quick runs fast across all 6 games while exercising identical equal-budget settings.
+equal_budget_updates = 1
+equal_budget_steps_per_update = 32
+equal_budget_minibatch = 16
+equal_budget_epochs = 1
+equal_budget_n_actors = 1
+equal_budget_envs_per_actor = 1
+planning_eval_games = 6
+planning_worlds = 4
+planning_sim_steps = 24
+planning_depth = 2
+solitaire_planning_games = 4
+solitaire_planning_worlds = 4
+
+[profiles.full]
+description = "Opt-in full cross-game validation across the example suite and held-out transfer game."
+train_seeds = [0, 1, 2]
+eval_games = 200
+screening_games = 100
+optimizer_budget_hours = 1.0
+optimizer_updates = 20
+optimizer_games = 64
+optimizer_replicas = 3
+optimizer_sizes = "tiny,small"
+equal_budget_updates = 20
+equal_budget_steps_per_update = 4096
+equal_budget_minibatch = 512
+equal_budget_epochs = 2
+equal_budget_n_actors = 2
+equal_budget_envs_per_actor = 32
+planning_eval_games = 64
+planning_worlds = 16
+planning_sim_steps = 256
+planning_depth = 8
+solitaire_planning_games = 32
+solitaire_planning_worlds = 8

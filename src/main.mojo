@@ -1,7 +1,7 @@
 """AlphaArena command-line entry point."""
 from std.sys import argv
 from std.ffi import external_call
-from alphaarena.data import Args, Json, read_text
+from alphaarena.data import Args, Json, read_text, write_text
 from alphaarena.config import load_config
 from alphaarena.sim import Sim
 from alphaarena.sim.commands import sim_command
@@ -9,6 +9,7 @@ from alphaarena.eval.commands import eval_command
 from alphaarena.model import Net, check_gpu
 from alphaarena.hints import model_schema
 from alphaarena.train import train
+from alphaarena.teacher.commands import teacher_command, teacher_options, teacher_usage
 from alphaarena.train.bridge import actor_command
 from alphaarena.train.process import child_main
 from alphaarena.train.run import resolve_checkpoint
@@ -16,6 +17,7 @@ from alphaarena.train.run import resolve_checkpoint
 
 comptime USAGE = """usage: alphaarena COMMAND [arguments]
 
+optimize CONFIG     Run budgeted experiments via the ./alphaarena launcher
 schema CONFIG       Validate and summarize a simulator schema
 check CONFIG        Verify legal frames, outcomes, determinism and snapshots
 bench CONFIG        Measure simulator throughput and optional lookahead cost
@@ -37,7 +39,7 @@ Use alphaarena COMMAND --help for options. CONFIG is a TOML file."""
 
 def options(command: String) -> String:
     if command == "schema":
-        return "--raw FILE --json FILE"
+        return "--raw FILE --json FILE --resolved FILE"
     if command == "check":
         return (
             "--games N --envs N --seed N --max-steps N --snapshot-tests N"
@@ -57,7 +59,7 @@ def options(command: String) -> String:
         return "--checkpoint FILE [--reset-optimizer --out FILE]"
     if command == "eval":
         return (
-            "--player PLAYER --opponent PLAYER --seat N --seeds SPLIT"
+            "--player CKPT|RUN_DIR|random|reference|rollout|beam|mcts[:CONTINUATION] --opponent PLAYER --seat N --seeds SPLIT"
             " --settings KEY=VALUE --sample --temperature T --no-ema --device"
             " DEVICE --envs N --max-steps N --csv FILE --json FILE --quiet"
         )
@@ -87,7 +89,7 @@ def options(command: String) -> String:
             "--checkpoint FILE --name NAME --set KEY=VALUE --config-with FILE"
             " --set-both KEY=VALUE --updates N --out DIR --quiet"
         )
-    return ""
+    return teacher_options(command)
 
 
 def parse_args(words: List[String], allowed: String) raises -> Args:
@@ -141,6 +143,7 @@ def run(words: List[String]) raises -> Int:
         or words[1] == "help"
     ):
         print(USAGE)
+        print(teacher_usage())
         return 0 if len(words) > 1 else 2
     var command = words[1].copy()
     if command == "_worker" or command == "_score":
@@ -172,6 +175,10 @@ def run(words: List[String]) raises -> Int:
     var cfg = load_config(
         args.pos[0], args.all("--set-both" if command == "trial" else "--set")
     )
+    if teacher_options(command):
+        return teacher_command(command, args, cfg)
+    if command == "schema" and args.has("--resolved"):
+        write_text(args.get("--resolved"), cfg.dump())
     if command == "train":
         _ = train(cfg, args.get("--run-dir"), args.get("--resume"))
         return 0

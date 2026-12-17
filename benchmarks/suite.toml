@@ -1,0 +1,57 @@
+# AlphaArena versioned benchmark suite manifest (Issue #7).
+# Defines the public benchmark contract, case registry, CI (quick) and opt-in (full) profiles,
+# explicit policy separation (greedy vs sampled vs fair planning), and per-game regression reporting.
+
+schema_version = 1
+suite_version = "1.0.0"
+cli = "./alphaarena"
+
+cases = [
+  "cases/toy.toml",
+  "cases/toy_mp.toml",
+  "cases/solitaire_draw1.toml",
+  "cases/solitaire_draw3.toml",
+  "cases/deckbuilder.toml",
+  "cases/hextrade.toml",
+  "cases/sts2.toml",
+]
+
+[policies.greedy]
+kind = "direct"
+description = "Deterministic argmax EMA policy (eval.greedy=true, eval.use_ema=true)."
+cli_flags = []
+single_pass = true
+
+[policies.sampled]
+kind = "direct"
+description = "Seeded stochastic sampling from EMA policy logits (--sample --temperature 1.0)."
+cli_flags = ["--sample", "--temperature", "1.0"]
+single_pass = true
+
+[policies.planning]
+kind = "planning"
+description = "Fair online planning via `--player rollout:CHECKPOINT` when `sample_hidden` + `snapshot_restore` are declared (never exact-snapshot lookahead); reported separately from direct policies."
+single_pass = false
+forbid_exact_snapshot_lookahead = true
+required_capabilities = ["sample_hidden", "snapshot_restore"]
+
+[profiles.quick]
+description = "Fast deterministic CI profile running all active games on small CPU budgets."
+include_external_placeholders = false
+run_baselines = ["random", "reference"]
+run_trained_policies = ["greedy", "sampled", "planning"]
+report_regressions_separately = true
+
+[profiles.full]
+description = "Opt-in full validation suite using full validation seed splits and training budgets."
+include_external_placeholders = false
+run_baselines = ["random", "reference"]
+run_trained_policies = ["greedy", "sampled", "planning"]
+report_regressions_separately = true
+
+[regression]
+# Regressions are always evaluated and reported per game, per policy, and per opponent separately.
+aggregate_hiding_forbidden = true
+default_score_drop_tolerance = 0.03
+require_zero_errors = true
+check_schema_hash = true

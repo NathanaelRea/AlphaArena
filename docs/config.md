@@ -122,6 +122,7 @@ target_kl = 0.0
 max_game_steps = 10000
 ema_decay = 0.99
 total_updates = 0
+total_env_steps = 0
 time_limit_minutes = 0.0
 checkpoint_every = 25
 seed = 0
@@ -138,8 +139,14 @@ wait_seconds = 600.0
 current = 0.8
 snapshot = 0.2
 reference = 0.0
+random = 0.0
+frozen = 0.0
+frozen_paths = []
 snapshot_every = 10
 pool_size = 8
+snapshot_sampling = "uniform"
+snapshot_power = 1.0
+curriculum = []
 
 [eval]
 greedy = true
@@ -284,6 +291,7 @@ single-player game has one seat.
 | `win` | float | `1.0` | Reward at the end of a won game (score 1). |
 | `loss` | float | `0.0` | Reward at the end of a lost game (score 0). Games that end in a simulator error (status -1) are discarded, not rewarded (P7). |
 | `shaping` | array of tables | `[]` | Shaping terms, below. |
+| `win_only` | bool | `false` | Reward only full wins: the outcome term becomes `win` for score ≥ 1 and `loss` otherwise, so ties and partial scores earn `loss`. Scalar and field terms still apply; use `shaping = []` for a purely sparse reward. Evaluation always reports the game's own scores. |
 
 Each `[[reward.shaping]]` term has exactly one of `field` or `scalar`:
 
@@ -292,7 +300,7 @@ Each `[[reward.shaping]]` term has exactly one of `field` or `scalar`:
 | `field` | string | — | `"type.field"`: an entity field, summed over the entities of that type in each frame. |
 | `scalar` | string | — | An outcome scalar name (the schema's `outcome.scalars`), the seat's own value; applied at the end of the game only. |
 | `weight` | float | `0.0` | Multiplier. |
-| `kind` | string | `"delta"` | For `field` terms: `delta` (potential-based on the change between frames, consistent with `gamma`) or `value` (the value itself, every step). |
+| `kind` | string | `"delta"` | For `field` terms: `delta` or its alias `potential` (potential-based on the change between frames, consistent with `gamma`), or `value` (the value itself, every step). |
 
 **Formulas.** The learner computes rewards from the frames it trains on, so actors need no reward
 settings. Rewards are per **trajectory**: one seat's decisions in one game, in
@@ -317,11 +325,18 @@ Russell, 1999). Note that F(s_T) = 0 also takes back the potential at the end of
 objective. Advantages then use GAE(`train.gae_lambda`) with `train.gamma` (per decision of the seat) and
 the behaviour policy's value estimates; the value after the last step is 0.
 
+**Cut games.** With `train.truncation = "bootstrap"`, a game cut at `train.max_game_steps` keeps its
+decisions. It has no outcome, so the terminal and `scalar` terms are 0, field terms assume the
+potential did not change after the last decision (F(s_T) = F(s_{T-1})), and GAE starts from a bootstrap
+value instead of 0: the model's value of the cut position for the seat to act there, otherwise the
+seat's last decision's value. Training statistics count these games as `bootstrapped` and their
+trajectories as `bootstrapped_trajectories`; `win_rate` and `score` count them as score 0.
+
 ## `[hints]`: hints
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `disable_groups` | list of strings | `[]` | `hint_group` tags (H1) whose fields are removed from the model's inputs, to compare with and without them. `"lookahead"` switches off the lookahead hints below (they are then not computed at all). |
+| `disable_groups` | list of strings | `[]` | `hint_group` tags (H1) whose fields are removed from the model's inputs, to compare with and without them. `"lookahead"` switches off the lookahead hints below (they are then not computed at all); `"public_history"` switches off `[history]`. |
 | `lookahead` | table | | Generic lookahead hints, below. |
 
 ### `[hints.lookahead]`: generic lookahead hints (H2)
@@ -404,6 +419,23 @@ only_when = ["end_turn"]
 max_actions = 64
 ```
 
+## `[history]`: native public action history
+
+A bounded per-seat record that AlphaArena keeps itself, for any game (see
+[assistance.md](assistance.md)). Each seat keeps its own last `length` decisions: a public key of the
+observation it acted on (a hash of every non-privileged value of the raw frame and its legal actions)
+and the action it took. It resets at every game reset and is copied with a simulator snapshot.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | bool | `false` | Add the entity type `aa_history` (one row per remembered decision, newest first: `age`, `action_type`, `same_key`, `revisit`) after all simulator entity types. |
+| `length` | int | `8` | Decisions remembered per seat, 1 to 64. |
+| `repeat_field` | bool | `true` | Also add the action field `aa_repeats`, last: how often this seat took the same action from the same public key within the window. `eval.repeat_penalty` uses it when history is on. |
+
+This is separate from game-provided memory such as Solitaire's `memory` setting and its `history` hint
+group. A checkpoint trained with history needs it at evaluation too; `eval` reports the difference in
+`assistance_mismatches`.
+
 ## `[model]`: the network
 
 The model is built from the schema (M1, M2). These keys set its size and override per-field defaults.
@@ -419,6 +451,7 @@ The model is built from the schema (M1, M2). These keys set its size and overrid
 | `dropout` | float | `0.0` | In [0, 1). PPO requires zero so actor and learner probabilities match. |
 | `head_hidden` | int | `256` | Hidden width of the policy and value heads. |
 | `fields` | table | `{}` | Per-field overrides, below. |
+| `privileged_critic` | bool | `true` | Give the value head the schema's privileged fields. `false` drops them, for an ablation of the private critic. The policy never sees them either way. |
 | `attention`, `compile`, `bf16` | | `"auto"`, `false`, `false` | Accepted so older configs load; the native model ignores them (one attention implementation, float32, no compilation step). |
 
 The network uses float32. CPU arithmetic uses SIMD. On GPU, dense projections and their gradients
@@ -455,7 +488,8 @@ hint fields that may be off).
 | `clip` | float | `0.2` | PPO ratio clip, in [0, 1). |
 | `entropy_coef` | float | `0.01` | Initial entropy bonus weight. |
 | `entropy_coef_final` | float | omitted | Final entropy bonus weight, from zero through `entropy_coef`. Omit for a constant weight. |
-| `entropy_decay_start` | int | `1` | Global PPO update that uses the initial weight and starts linear decay. |
+| `entropy_decay_start` | int | `1` | Global PPO update that uses the initial weight and starts the decay. |
+| `entropy_schedule` | string | `"linear"` | Shape of the decay from `entropy_coef` to `entropy_coef_final`: `linear`, `cosine` (slow, fast, slow) or `exponential` (geometric; both weights must be positive). |
 | `entropy_decay_end` | int | omitted | Global PPO update that first uses the final weight. Required with `entropy_coef_final` and must be greater than `entropy_decay_start`. |
 | `value_coef` | float | `0.5` | Value loss weight. |
 | `max_grad_norm` | float | `1.0` | Gradient norm clip. |
@@ -466,8 +500,10 @@ hint fields that may be off).
 | `segment_steps` | int | `32` | Cut the GAE trace every this many decisions of a seat's trajectory (see below); `0` = no cuts. |
 | `target_kl` | float | `0.0` | Stop an update's remaining epochs when an epoch's mean approximate KL exceeds 1.5 × this; `0` = off. |
 | `max_game_steps` | int | `10000` | A training game with more decisions (all seats together) than this is cut off and discarded (counted as `truncated`); `0` = no limit. |
+| `truncation` | string | `"discard"` | What happens to a cut game: `discard` it, or `bootstrap`: keep its decisions and bootstrap their returns from the value of the cut position (see Cut games under `[reward]`). |
 | `ema_decay` | float | `0.99` | Exponential moving average of the weights, used for evaluation; `0` = off. It warms up: after version v the decay is min(`ema_decay`, (1 + v) / (10 + v)), so a short run's EMA is not mostly its random initialization. |
 | `total_updates` | int | `0` | Stop when the version reaches this (a resumed run counts the updates before it); `0` = run until stopped or the time limit. |
+| `total_env_steps` | int | `0` | Absolute environment step target including prior sessions. Stop after the first complete update reaching it. Zero disables this limit. |
 | `time_limit_minutes` | float | `0.0` | Stop after this long (wall-clock time of this session); `0` = no limit. |
 | `checkpoint_every` | int | `25` | Save a checkpoint every N updates (and on stop). |
 | `seed` | int | `0` | Seed for the trainer's own randomness (minibatch order, actors' sampling and seat assignment). |
@@ -476,7 +512,8 @@ hint fields that may be off).
 
 **How an update works** (adapted from AlphaDefect's learner and actor). Training proceeds in versions, and
 collection is synchronous: for each version the learner publishes its weights and hands out **actor
-jobs**, each naming the weights' version, at most one snapshot from the pool (`[selfplay]`), a first
+jobs**, each naming the weights' version, at most one pool member (a snapshot or a frozen checkpoint)
+with the stage's opponent weights and settings (`[selfplay]`), a first
 training seed, a seed stride and a number of decisions to collect. Local and remote actors run the same
 jobs. An actor loads exactly that version (a mismatch is an error), starts games on its envs until enough
 decisions are in flight, and plays every game it started to the end, so a job returns only complete
@@ -513,7 +550,8 @@ update onward. Each `metrics.jsonl` entry records the applied weight as `entropy
 `skipped` ones, `epochs` and `early_stop`, `entropy_coef`, `lr`, the update's size (`steps`,
 `fresh_steps`, `stale_steps`, `segments`, `dropped_games`), `lag_mean`, games, errors and hint cost),
 `errors.jsonl` (simulator errors), `checkpoints/vNNNNNN.aa` and `checkpoints/latest.aa`,
-`pool/vNNNNNN.aa` (multiplayer: the snapshot pool), `summary.json` (why and where it stopped), and the
+`pool/vNNNNNN.aa`, `pool/frozen/` and `pool/index.json` (multiplayer: the opponent pool and its
+provenance, `[selfplay]`), `summary.json` (why and where it stopped), and the
 background evaluator's files (`[eval]`). A run directory that already has a checkpoint is refused without
 `--resume`.
 A checkpoint holds the weights, the EMA, the Adam moments, the step counter, the trainer's RNG state and
@@ -540,29 +578,111 @@ reads each one's batch back. The schema must match on both sides. Messages carry
 and protocol frames). The learner checks their size and validates received trajectories.
 Authentication does not encrypt the connection. Use a trusted network or a secure tunnel.
 
-## `[selfplay]`: multiplayer self-play (S1, S2)
+## `[selfplay]`: opponent pool, mixtures and curriculum (S1, S2)
 
 One network plays every seat of a multiplayer game. For each training game, one seat, chosen uniformly, is
-always the current policy (the learner's latest weights); every other seat is drawn independently with
-these weights: the current policy, a past snapshot, or the simulator's reference bot. All snapshot seats of
-a job's games play the same snapshot, the one the learner names in the actor job, so an actor runs at most
-two networks however large the pool is. Only the current policy's seats produce training data; the others
-are part of the environment. The learner adds its weights to the pool at version 0 and every
-`snapshot_every` updates, and keeps the newest `pool_size`. Single-player games ignore this section (their
-one seat is always the current policy).
+always the current policy (the learner's latest weights). Every other seat draws its player independently
+with the weights below. Only the current policy's seats produce training data; the others are part of the
+environment. Single-player games ignore this section (their one seat is always the current policy).
+
+| Opponent | Key | What plays the seat |
+|---|---|---|
+| Current policy | `current` | The learner's latest weights. These seats train too. |
+| Historical snapshot | `snapshot` | A past version of this run from `RUN/pool/`. The learner adds its weights at version 0 and every `snapshot_every` updates, and keeps the newest `pool_size`. |
+| Frozen opponent | `frozen` | A checkpoint named in `frozen_paths`, linked into `RUN/pool/frozen/` when the run starts. It is never evicted and never changes, even if its source run trains on. |
+| Scripted player | `reference`, `random` | The simulator's reference bot (needs the `reference_bot` capability), or a uniformly random legal action. |
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `current` | float | `0.8` | Weight of the current policy for each seat after the first. |
-| `snapshot` | float | `0.2` | Weight of a past snapshot. A job without a snapshot leaves it out of the draw; `0` = no pool. |
-| `reference` | float | `0.0` | Weight of the simulator's reference bot (needs the `reference_bot` capability). |
+| `snapshot` | float | `0.2` | Weight of a historical snapshot. `0` here and in every curriculum stage = no pool. |
+| `reference` | float | `0.0` | Weight of the simulator's reference bot. |
+| `random` | float | `0.0` | Weight of random play. |
+| `frozen` | float | `0.0` | Weight of a frozen checkpoint. Needs `frozen_paths`. |
+| `frozen_paths` | list of strings | `[]` | Checkpoint files or run directories (their `checkpoints/latest.aa`). None of them may appear in `[eval] opponents`. |
 | `snapshot_every` | int | `10` | Add the current weights to the pool every N updates (and at version 0). |
 | `pool_size` | int | `8` | Snapshots kept; the oldest is dropped. |
+| `snapshot_sampling` | string | `"uniform"` | Which pool member a job gets, among snapshots and among frozen checkpoints: `uniform`; `recent` (weight rank ^ `snapshot_power`, the newest ranked highest); or `hard` (weight (1 - s) ^ `snapshot_power`, where s is the current policy's recent mean score against the member, 0.5 until it has 32 games). |
+| `snapshot_power` | float | `1.0` | Sharpness of `recent` and `hard`. `0` = uniform. |
+| `curriculum` | list of tables | `[]` | Stages that replace the weights and settings from a given version on (below). |
 
-With `current = 0.5, snapshot = 0.25, reference = 0.25` in a 3-seat game, one seat is current and each of
-the other two is current half the time, so the current policy plays 2 of the 3 seats on average. Training
-metrics report the current policy's score against each mix of opponents (`score_by_opponent`), next to the
-fair share.
+The weights need not sum to one. With `current = 0.5, snapshot = 0.25, reference = 0.25` in a 3-seat game,
+one seat is current and each of the other two is current half the time, so the current policy plays 2 of
+the 3 seats on average.
+
+**One checkpoint opponent per job.** An actor job names at most one pool member, a snapshot or a frozen
+checkpoint, so an actor runs at most two networks however large the pool is. The learner picks a member
+for each actor at each update: the kind in proportion `snapshot : frozen`, then the member by
+`snapshot_sampling`. In that job's games the seat weight `snapshot + frozen` goes to that member. The
+split between snapshots and frozen checkpoints is therefore exact only on average over actors and updates.
+A job without a member (an empty pool) leaves both out of the draw.
+
+**Curriculum.** Each stage is a table with `from` (the first version, that is the update count, it applies
+to; stages are listed in increasing `from`), any of the five weights (a weight left out keeps its
+`[selfplay]` value), an optional `ramp` (updates over which the weights move linearly from the previous
+stage's weights, or from the `[selfplay]` weights for the first stage) and optional `settings` (merged
+over `[settings.train]` while the stage is in force, for example to start on two seats). Before the first
+stage the `[selfplay]` weights apply. The schedule depends only on the version, so a resumed run continues
+the same stage.
+
+```toml
+[[selfplay.curriculum]]             # versions 0 to 19: two seats, against the reference bot
+from = 0
+current = 0.0
+snapshot = 0.0
+reference = 1.0
+settings = { players = 2 }
+
+[[selfplay.curriculum]]             # from version 20: over 10 updates, move to the [selfplay] mixture
+from = 20
+ramp = 10
+```
+
+The same on the command line:
+`--set 'selfplay.curriculum=[{"from":0,"current":0,"snapshot":0,"reference":1,"settings":{"players":2}},{"from":20,"ramp":10}]'`.
+
+**What is tracked.** Each line of `metrics.jsonl` reports the current policy's seats, as
+`{n, score, win_rate, fair}` (`fair` is the mean fair share, 1 / players):
+
+- `score_by_opponent`: by the kinds in the other seats, such as `current+reference` or `random+frozen`.
+- `score_by_seat`: by seat and seat count, such as `seat 2 of 3`.
+- `score_by_member`: by the pool member met, such as `snapshot:v000010` or `frozen:RUN-v000050`.
+- `selfplay`: the stage in force (`stage`, -1 before the first), its `mix` and `settings`, and the
+  `members` handed to the actors.
+- `forgetting`: the largest fall, over pool members, of the current policy's edge from its peak. A
+  member's edge is the recent mean score against it minus the fair share, averaged over about the last 128
+  games; the peak counts once the member has 32 games. Zero means the policy does at least as well
+  against every member as it ever did. The average is noisy, so read small values as zero.
+
+**Pool provenance.** `RUN/pool/index.json` lists every member: `id`, `kind` (`snapshot` or `frozen`),
+`version` and `env_steps` at capture (snapshots), `file`, `source` (the path it was linked from),
+`origin` (the run directory that first captured it), `captured` (time), and the results above (`games`,
+`score`, `fair`, `edge`, `peak`, `forgetting`). The same list is in the checkpoint metadata, so `--resume`
+restores the members with their results; resuming into another `--run-dir` links the files there and
+records where they came from. Keep `pool/` with a run's checkpoints.
+
+**Reproduce on `toy_mp`, then `hextrade`.** Check a mixture on the small game first (about a minute on a
+CPU), including a resume, before spending GPU time on the hex game:
+
+```bash
+uv run alphaarena train configs/toy_mp.toml --run-dir runs/base --set train.total_updates=20
+uv run alphaarena train configs/toy_mp.toml --run-dir runs/mix --set train.total_updates=20 \
+    --set selfplay.random=0.1 --set selfplay.frozen=0.2 --set 'selfplay.frozen_paths=["runs/base"]' \
+    --set selfplay.snapshot_sampling=hard \
+    --set 'selfplay.curriculum=[{"from":0,"current":0,"snapshot":0,"frozen":0,"reference":1,"settings":{"players":2}},{"from":10,"ramp":5}]'
+uv run alphaarena train configs/toy_mp.toml --resume runs/mix --set train.total_updates=40 \
+    --set selfplay.random=0.1 --set selfplay.frozen=0.2 --set 'selfplay.frozen_paths=["runs/base"]' \
+    --set selfplay.snapshot_sampling=hard \
+    --set 'selfplay.curriculum=[{"from":0,"current":0,"snapshot":0,"frozen":0,"reference":1,"settings":{"players":2}},{"from":10,"ramp":5}]'
+jq -c '{version, stage: .selfplay.stage, mix: .selfplay.mix, forgetting}' runs/mix/metrics.jsonl
+jq '.members[] | {id, kind, games, edge, source}' runs/mix/pool/index.json
+jq -c '{version, score, exploitability, forgetting: .forgetting.max}' runs/mix/eval.jsonl
+uv run alphaarena league configs/toy_mp.toml --players runs/mix runs/mix/pool runs/base reference random \
+    --per-run 3 --out runs/mix-league
+```
+
+After the resume, `pool/index.json` must still list `frozen:base-latest` with more games than before, and
+the snapshots must carry their `origin`. Then use the same `--set` options with `configs/hextrade.toml`.
 
 ## `[eval]`: evaluation (E1, E4)
 
@@ -575,7 +695,7 @@ fair share.
 | `every` | int | `10` | Schedule a background evaluation every N updates. Skip that version if the previous evaluation is still running. |
 | `games` | int | `200` | Background evaluator: play the first N held-out seeds. |
 | `max_steps` | int | `10000` | Steps per game before it is cut off (and counted as an error), to stop runaway games. |
-| `opponents` | list of strings | `["reference", "random"]` | Multiplayer: the fixed opponents (S3) the background evaluator plays against, each in turn; the first one ranks (best checkpoints). `reference`, `random` or a checkpoint path; `reference` is left out when the simulator has no reference bot. |
+| `opponents` | list of strings | `["reference", "random"]` | Multiplayer: the fixed opponents (S3) the background evaluator plays against, each in turn; the first one ranks (best checkpoints). `reference`, `random`, a checkpoint or a run directory; `reference` is left out when the simulator has no reference bot. This panel is held out: it is never filled from the pool, and a checkpoint in `[selfplay] frozen_paths` is rejected here. |
 | `best_keep` | int | `3` | Background evaluator: keep the best N evaluated versions as checkpoints in `run_dir/best/`; `0` = none. |
 | `device`, `envs` | | `"cpu"`, `64` | Model device and maximum active environments for `eval`. Games advance round-robin with one random stream per seed. |
 | `background_nice` | int | `19` | Background evaluator: niceness added to its process, so it runs on CPU time training leaves; `0` = the training's priority. |
@@ -597,7 +717,10 @@ the evaluated seat's score, `score_s` every seat's, and the outcome scalars are 
 JSON summary (`--json -` prints it) gives games, wins, the win rate with its Wilson 95% interval (`ci95`),
 the mean score with `score_ci95` and the `fair_share`, errors, mean steps and outcome scalars,
 `by_settings` when settings vary, `by_seat` in multiplayer games, and the players; `games_detail` has
-every row.
+every row. Cost fields describe the evaluated player only: `parameters` (scalar weights, `null` for
+`random` and `reference`), and the wall time of each `act` call (frame, hints, inference and any search)
+at `latency_batch` 1 as `latency_ms` (mean) and `p95_ms` (nearest-rank 95th percentile) over
+`latency_samples` decisions; both are `null`, not zero, when the player made no decisions.
 
 **Background evaluator** (E4, `eval/background.mojo`, adapted from AlphaDefect's evaluator). With
 `background = true` training evaluates its versions in a separate child process at `background_nice`
@@ -607,13 +730,38 @@ the EMA weights (`use_ema`) on the first `games` held-out seeds with `[settings.
 games against each of `opponents` (seat rotating with the seed). In the run directory: `eval.jsonl` (one
 line per evaluation: the summary fields above against the first opponent, `version`, `env_steps` and
 `train_elapsed_s` at that version (from `metrics.jsonl`), `time` and `eval_s`, `greedy`, `weights` (`ema`
-or `raw`), `seeds` (first and last), `csv` (its per-seed files), in multiplayer games `opponent` and
-`by_opponent` (the summary against every opponent), and `plateau`: the plateau status with this
+or `raw`), `seeds` (first and last), `csv` (its per-seed files), in multiplayer games `opponent`,
+`by_opponent` (the summary against every opponent, with `by_seat`, `gap` = fair share minus score, and
+`in_training` = true for a scripted opponent the run also trains against), `exploitability` (the panel
+opponent that leaves the player furthest below its fair share: `opponent` and `gap`, and the worst
+opponent and seat: `seat` and `seat_gap`; a proxy that bounds exploitability from below by the best
+response found in the panel), `forgetting` (per opponent, `drop` = the best score of an earlier
+evaluation of this run minus this one, with `best` and `best_version`; `max` is the largest drop), and
+`plateau`: the plateau status with this
 evaluation included, `[loop]` L1), `eval/vNNNNNN[-opponent].csv` (per-seed results, E3), `best/` (the best
 `best_keep` versions by mean score, then win rate, then the newer, as checkpoints `vNNNNNN.aa`; `best.aa`
 is the top one and `index.json` the ranking; only evaluations on the same seeds, settings, opponent and
 evaluation settings are ranked together), `eval_status.json` (what it is doing) and `eval_errors.txt`
 (failures, which never stop training).
+
+## `[plan]`: search players and teachers
+
+Limits of the planners `rollout`, `beam` and `mcts` (`eval --player rollout`, planner teachers). They
+search sampled worlds only and need the simulator's `sample_hidden` capability;
+[planning.md](planning.md) explains each key, the hard step cap and what `worlds` means for `mcts`.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `worlds` | int | `8` | Sampled worlds per decision (for every planner, `mcts` included). |
+| `holdout_worlds` | int | `0` | Extra worlds on which a teacher label's chosen action is checked against a baseline; outside the search budget. |
+| `depth` | int | `0` | Decisions played after the first action before an estimate replaces the rest; levels for `beam` (4 when 0). `0`: to the end of the game. |
+| `sim_steps` | int | `0` | Hard cap on simulator steps per decision. `0`: none. |
+| `seconds` | float | `0.0` | Time limit per decision. `0`: none. |
+| `beam_width` | int | `4` | Lines kept per level by `beam`. |
+| `c_puct` | float | `1.5` | Exploration constant of `mcts`. |
+| `leaf` | string | `"rollout"` | `mcts` leaf evaluation: `"rollout"` or `"value"` (needs `heuristic_value`). |
+| `proof_every` | int | `8` | Ask the simulator for a terminal proof every N rollout steps; `0`: never. |
+| `diagnostic_true_deal` | bool | `false` | Search the true hidden state. Diagnostic only: such a planner cannot play or teach. |
 
 ## `[sprt]`: paired comparison (E2)
 
@@ -685,11 +833,13 @@ CONFIG's own keys with the `--set` overrides and the winner's values; comments a
 | `per_run` | int | `0` | Numbered checkpoints per run. Zero selects all, one selects the newest and larger values sample evenly across versions. |
 | `anchor` | string | `"auto"` | The player rated 0: `auto` (the reference bot, else random play), `mean` (the ratings average 0) or a player's label. |
 | `bootstrap` | int | `200` | Resamples of the games for the rating intervals; `0` = none. |
+| `mixture_power` | float | `1.0` | Sharpness of the suggested opponent mixtures (below). `0` = equal weights. |
 
 `./alphaarena league CONFIG --players P1 P2 ... [--games N] [--per-run N] [--anchor NAME] [--bootstrap N]
 [--settings k=v ...] [--out DIR]` (`eval/league.mojo`). A player is `reference`, `random`, a checkpoint
 (such as `RUN/checkpoints/v000100.aa`, so a league over a run's checkpoints shows progress after win rates
-against fixed opponents saturate), or a run directory (expanded using `per_run`). Multiplayer games: every table
+against fixed opponents saturate), a run directory (expanded using `per_run`), or a folder of numbered
+checkpoints such as a run's `RUN/pool` (also expanded, labelled `RUN/pool/vN`). Multiplayer games: every table
 of P players (P from `[settings.eval]`, which must be one seat count; every combination of different players,
 or mixes when there are fewer players than seats) plays the first ceil(`games` / P) held-out seeds in each of
 the P seat rotations. Single-player games: every player plays the first `games` held-out seeds and the
@@ -701,9 +851,60 @@ games, which accounts for the outcomes of one game being correlated. Online Elo 
 game, so their results depend on the order of the games; for a fixed batch the joint fit is order-free and
 uses every outcome. Output (`--out`, default `runs/league-<time>`): `league.json` (game, seats, tables,
 games, errors, settings, the anchor, and per player its rating with the bootstrap interval),
-`ratings.csv` (fitted ratings), `pairwise.csv` (head-to-head results) and
+`ratings.csv` (fitted ratings), `pairwise.csv` (head-to-head results), `seats.csv` (multiplayer: each
+player's mean score in each seat) and
 `games.csv` (every game: table, rotation, seed, settings, who sat where, every seat's score, steps,
 error).
+
+In multiplayer leagues `league.json` also has, per player, `by_seat` (games and mean score in each seat;
+every table plays every rotation, so the seats are balanced) and `exploitability` (the opponent it scores
+least against in pairwise results: `worst_opponent`, `score`, `games`; a proxy, the best response found
+in the league). `forgetting` lists, for the newest checkpoint of each run, every league player against
+which an earlier checkpoint of the same run scored higher (`earlier`, `opponent`, `earlier_score`,
+`latest_score`, `drop`), and every earlier checkpoint that the newest scores below 0.5 against (then
+`opponent` is that checkpoint and `earlier_score` is 0.5). With few games these are noisy; compare `drop`
+with the rating intervals. `mixtures` gives, for each checkpoint as the candidate, a weight for every
+player it met: (1 - pairwise score) ^ `mixture_power`, normalized, so the players it does worst against
+weigh most. The heaviest checkpoints (their `spec`) are the candidates for `[selfplay] frozen_paths` of
+its next run. Example: `uv run alphaarena league configs/toy_mp.toml --players runs/mix runs/mix/pool
+reference random --set league.mixture_power=2`.
+
+## `[teacher]`: teacher selection
+
+These keys control teacher queries, ranking and label selection. [teachers.md](teachers.md) describes the
+commands and the demonstration format.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `information` | string | `"any"` | `"public"` skips privileged teachers and rejects demonstration files with privileged labels. |
+| `games` | int | `100` | Paired validation games per teacher in `teacher-rank`. |
+| `local_states` | int | `32` | Teacher disagreements branched from snapshots per teacher. |
+| `min_gain` | float | `0.0` | Minimum worthwhile full-game gain. A teacher whose mean gain is at or below it is `weak`. |
+| `max_query_ms` | float | `0.0` | Latency limit per query. `0` means no limit. |
+| `budget_seconds` | float | `0.0` | Skip a teacher whose projected time for `label_budget` labels exceeds this. `0` means no limit. |
+| `label_budget` | int | `256` | Labels on the student's own states for `teacher-select`, `teacher-collect --student` and the `selective` arm. |
+| `candidate_games` | int | `16` | Training games the student plays to produce candidates. |
+| `select` | string | `"uniform"` | Strategy: `uniform`, `uncertainty`, `margin`, `mistakes` or `critical`. |
+| `temperature` | float | `1.0` | Softmax temperature for checkpoint and planner distributions. |
+| `planner_rollouts` | int | `4` | Sampled worlds for a `planner` teacher without `:N`. |
+| `planner_policy` | string | `"reference"` | Continuation policy inside sampled worlds: `reference` or `random`. |
+| `seed` | int | `0` | Seed for planner world samples and label selection. |
+
+## `[distill]`: behavior cloning and hybrid PPO
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `data` | array | `[]` | Demonstration files. Relative paths fall back to the config's directory. |
+| `weight` | float | `0.0` | Imitation weight at update 0. `0` gives exactly plain PPO. A positive weight requires `data`. |
+| `weight_final` | float | `0.0` | Weight after `decay_updates` updates. |
+| `decay_updates` | int | `0` | Updates over which the weight decays linearly. `0` keeps it constant. |
+| `labels_per_minibatch` | int | `64` | Demonstrations sampled into each PPO minibatch. |
+| `targets` | string | `"soft"` | `soft` uses teacher distributions when present. `hard` uses one-hot labels. |
+| `value_coef` | float | `0.0` | Weight of a value loss on teacher values. |
+| `pretrain_epochs` | int | `0` | Epochs for `clone`. |
+| `pretrain_minibatch` | int | `256` | Minibatch size for `clone`. |
+| `pretrain_lr` | float | `0.0` | Learning rate for `clone`. `0` uses `train.lr`. |
+| `seed` | int | `0` | Seed for imitation sampling and clone shuffling. |
 
 ## `[loop]`: improvement loop (L1–L5)
 

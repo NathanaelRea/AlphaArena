@@ -1,0 +1,116 @@
+# Versioned benchmark case: solitaire_draw3 (Klondike Solitaire, Draw 3)
+schema_version = 1
+case_id = "solitaire_draw3"
+case_version = "1.0.0"
+status = "active"
+enabled = true
+held_out_transfer = false
+
+[simulator]
+game = "klondike"
+game_version = "1.0"
+config = "configs/solitaire.toml"
+kind = "capi"
+library = "target/release/libaa_solitaire.so"
+
+[rules]
+summary = "Standard Klondike Solitaire, Draw 3, unlimited passes with finite progress/idle/decision limits."
+draw_mode = "draw_3"
+hidden_information = "Face-down tableau cards and unseen stock cards use true_suit/true_rank privileged fields (critic only)."
+termination = "Win at 52 foundation cards (auto-complete when all face-up & stock/waste empty); loss at stuck, 75 idle moves, or 300 decisions."
+
+[settings.train]
+draw = 3
+
+[settings.eval]
+draw = 3
+
+[seeds]
+train_start = 100000
+validation_start = 0
+validation_count = 1000
+test_start = 90000
+test_count = 2400
+
+[seating]
+players_min = 1
+players_max = 1
+eval_players = 1
+rotation = "none"
+fair_share = 1.0
+
+[opponents]
+list = []
+primary = ""
+
+[baselines.random]
+player = "random"
+expected_score_approx = 0.002
+notes = "Random legal play wins ~0.2% on Draw 3 (4,000-seed reference)."
+
+[baselines.reference]
+player = "reference"
+expected_score_approx = 0.171
+notes = "Priority-rule reference bot wins ~17.1% on Draw 3 (4,000-seed reference)."
+
+[policies.greedy]
+enabled = true
+cli_flags = []
+set_overrides = ["eval.greedy=true", "eval.use_ema=true"]
+
+[policies.sampled]
+enabled = true
+cli_flags = ["--sample", "--temperature", "1.0"]
+set_overrides = ["eval.use_ema=true"]
+
+[policies.planning]
+enabled = true
+method = "rollout_planner"
+planner = "rollout"
+required_capabilities = ["sample_hidden", "snapshot_restore"]
+forbid_exact_snapshot_lookahead = true
+fallback_tool = "target/release/solitaire-search-report"
+search_binary = "target/release/solitaire-search"
+draw = 3
+set_overrides = ["hints.lookahead.enabled=false", "eval.greedy=true", "eval.use_ema=true"]
+notes = "Fair public-information sampled-deal rollout planner (`--player rollout:CHECKPOINT` with `sample_hidden`, or `solitaire-search-report` fallback); exact-snapshot lookahead is forbidden."
+
+[budgets.quick]
+eval_games = 24
+max_steps = 400
+envs = 8
+train_updates = 1
+steps_per_update = 32
+minibatch = 16
+epochs = 1
+n_actors = 1
+envs_per_actor = 1
+wall_budget_hours = 0.05
+model_overrides = ["model.d_model=32", "model.n_layers=1", "model.n_heads=2", "model.cat_dim=8", "model.head_hidden=64"]
+planning_games = 4
+planning_worlds = 4
+planning_sim_steps = 24
+planning_depth = 2
+
+[budgets.full]
+eval_games = 500
+max_steps = 400
+envs = 64
+train_updates = 100
+steps_per_update = 16384
+minibatch = 4096
+epochs = 2
+n_actors = 4
+envs_per_actor = 64
+wall_budget_hours = 1.0
+model_overrides = []
+planning_games = 100
+planning_worlds = 8
+planning_sim_steps = 256
+planning_depth = 8
+
+[metrics]
+primary = "win_rate"
+secondary = ["score", "ci95", "score_ci95", "mean_steps", "errors"]
+outcome_scalars = ["foundation_cards", "revealed", "moves", "passes", "end_reason"]
+regression_tolerance = 0.03

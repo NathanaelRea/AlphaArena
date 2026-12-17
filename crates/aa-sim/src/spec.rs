@@ -12,8 +12,24 @@ use serde_json::{Map, Value};
 
 use crate::{Game, PROTOCOL_VERSION};
 
-pub const KNOWN_CAPABILITIES: [&str; 5] =
+/// The capabilities every game on this crate can declare without writing more code.
+pub const BASE_CAPABILITIES: [&str; 5] =
     ["deterministic_seed", "snapshot_restore", "reference_bot", "json_frames", "describe"];
+/// The optional planning capabilities of protocol section 5.4; a game declares the ones it implements.
+pub const PLANNING_CAPABILITIES: [&str; 5] =
+    ["sample_hidden", "state_key", "observation_key", "terminal_proof", "heuristic_value"];
+pub const KNOWN_CAPABILITIES: [&str; 10] = [
+    "deterministic_seed",
+    "snapshot_restore",
+    "reference_bot",
+    "json_frames",
+    "describe",
+    "sample_hidden",
+    "state_key",
+    "observation_key",
+    "terminal_proof",
+    "heuristic_value",
+];
 /// The setting that picks the number of seats in a multiplayer game.
 pub const PLAYERS_SETTING: &str = "players";
 

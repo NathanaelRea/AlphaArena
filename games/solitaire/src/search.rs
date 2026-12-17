@@ -30,26 +30,9 @@ pub struct Comparison {
     pub paired_wins: Option<Vec<(u32, u32)>>,
 }
 
+/// A deal consistent with what the player has seen: the protocol's `sample_hidden` (`plan::redeal`).
 fn sample(g: &Solitaire, rng: &mut Rng) -> Solitaire {
-    // Derive identities from the seen set, without reading the actual hidden tableau assignments.
-    let mut unseen: Vec<u8> = (0..N_CARDS as u8).filter(|&c| g.seen & bit(c) == 0).collect();
-    rng.shuffle(&mut unseen);
-    let mut unseen = unseen.into_iter();
-    let mut world = g.clone();
-    // Before the first turnover the entire stock is unseen. After turnover its order is public.
-    if g.passes == 0 {
-        world.stock = Stack::from_slice(&unseen.by_ref().take(g.stock.len()).collect::<Vec<_>>());
-    }
-    for (j, pile) in g.tab.iter().enumerate() {
-        let down = g.down[j] as usize;
-        world.tab[j] = Stack::from_slice(
-            &unseen.by_ref().take(down).chain(pile.as_slice()[down..].iter().copied()).collect::<Vec<_>>(),
-        );
-    }
-    assert!(unseen.next().is_none(), "expected a complete Klondike deal");
-    // Preserve counters and undo history from actual play, and recompute the public action fields.
-    world.refresh_actions();
-    world
+    crate::plan::redeal(g, Some(rng))
 }
 
 /// Evaluates all legal actions on the same sampled worlds. The continuation sees only the

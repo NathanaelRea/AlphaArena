@@ -210,6 +210,7 @@ pub fn schema() -> Value {
     ]);
     Schema::new(GAME, GAME_VERSION)
         .all_capabilities()
+        .planning(&aa_sim::spec::PLANNING_CAPABILITIES)
         .name_list("card", card_names())
         .name_list("pile", pile_names())
         .name_list("location", LOCATION_NAMES)

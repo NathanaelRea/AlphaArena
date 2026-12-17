@@ -80,6 +80,22 @@ def frame_bytes(mut sim: Sim, env: Int) raises -> List[UInt8]:
     return data^
 
 
+struct Distribution(Copyable, Movable):
+    var bins: Dict[Int, Int]
+
+    def __init__(out self):
+        self.bins = Dict[Int, Int]()
+
+    def add(mut self, value: Int):
+        self.bins[value] = self.bins.get(value, 0) + 1
+
+    def histogram(self) raises -> Json:
+        var result = Json.obj()
+        for key in self.bins.keys():
+            result.set(String(key), Json(self.bins[key]))
+        return result^
+
+
 struct CheckCounts(Copyable, Movable):
     var frames: Int
     var json_frames: Int
@@ -87,6 +103,10 @@ struct CheckCounts(Copyable, Movable):
     var replay_steps: Int
     var snapshots: Int
     var snapshot_steps: Int
+    var snapshot_seconds: Float64
+    var actions: Distribution
+    var sizes: Distribution
+    var lengths: Distribution
 
     def __init__(out self):
         self.frames = 0
@@ -95,6 +115,22 @@ struct CheckCounts(Copyable, Movable):
         self.replay_steps = 0
         self.snapshots = 0
         self.snapshot_steps = 0
+        self.snapshot_seconds = 0
+        self.actions = Distribution()
+        self.sizes = Distribution()
+        self.lengths = Distribution()
+
+    def profile(self) raises -> Json:
+        var result = Json.obj()
+        result.set("actions", self.actions.histogram())
+        result.set("frame_bytes", self.sizes.histogram())
+        result.set("episode_steps", self.lengths.histogram())
+        result.set("snapshot_count", Json(self.snapshots))
+        result.set(
+            "snapshot_seconds",
+            Json(self.snapshot_seconds) if self.snapshots else Json(),
+        )
+        return result^
 
 
 def game_players(schema: Json, settings: Json) -> Int:
@@ -166,6 +202,8 @@ def check_game(
         counts.frames += 1
         var binary = List[UInt8]()
         encode_frame(sim.schema, frame, binary)
+        counts.actions.add(len(frame.action_type))
+        counts.sizes.add(len(binary))
         if frame_bytes(sim, env) != binary:
             raise Error("binary frames: observations differ")
         if sim.has("json_frames"):
@@ -179,7 +217,9 @@ def check_game(
                 raise Error("json_frames: JSON and binary frames differ")
             counts.json_frames += 1
         if snapshot and step == 2:
+            var before_snapshot = now()
             handle = sim.snapshot(env)
+            counts.snapshot_seconds += now() - before_snapshot
         if sim.has("describe") and step == 0 and sim.describe(env) == "":
             raise Error("describe returned empty text")
         var action = rng.rand(len(frame.action_type))
@@ -195,6 +235,7 @@ def check_game(
         actions.append(action)
         outcomes.append(outcome.copy())
         if outcome.done:
+            counts.lengths.add(step + 1)
             validate_frame(sim.schema, sim.binary_frame(env), True, players)
             if sim.has("deterministic_seed"):
                 sim.reset(env, seed, settings)
@@ -256,6 +297,7 @@ def check(args: Args, cfg: Json) raises -> Int:
     var versus_scores = ScoreGroups()
     var random_counts = CheckCounts()
     var bot_counts = CheckCounts()
+    var versus_counts = CheckCounts()
     var reference_games = min(games, 100) if sim.has("reference_bot") else 0
     var versus_games = (
         reference_games if sim.schema.path("players.max").i(1) > 1 else 0
@@ -305,7 +347,7 @@ def check(args: Args, cfg: Json) raises -> Int:
                     max_steps,
                     False,
                     hero,
-                    bot_counts,
+                    versus_counts,
                 )
                 versus_finished += 1
                 versus_wins += Float64(outcome.scores[hero])
@@ -356,6 +398,11 @@ def check(args: Args, cfg: Json) raises -> Int:
         random_play.set("wins", Json(Int(random_wins)))
         random_play.set("losses", Json(games_finished - Int(random_wins)))
     output.set("random_play", random_play)
+    output.set("random_profile", random_counts.profile())
+    if reference_games:
+        output.set("reference_profile", bot_counts.profile())
+    if versus_games:
+        output.set("versus_profile", versus_counts.profile())
     if sim.has("deterministic_seed"):
         var determinism = Json.obj()
         determinism.set("games", Json(random_counts.replay_games))

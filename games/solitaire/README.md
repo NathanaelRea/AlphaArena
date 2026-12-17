@@ -82,6 +82,13 @@ pile, so entity order shows nothing either, and no action or action field depend
 tests check this directly: dealing the unseen cards differently leaves every non-privileged value of the
 frame unchanged.
 
+The same boundary drives planning (`src/plan.rs`, [docs/planning.md](../../docs/planning.md)): the game
+declares all five planning capabilities. `sample_hidden` deals the unseen cards again from a seed and
+keeps every card the player has seen where it is; `observation_key` hashes exactly what the player
+knows, `state_key` the true layout; `terminal_proof` reports a loss only when it is certain from the
+visible cards (a dead position, or a closed stock with no progress left), and says "unknown"
+otherwise; `heuristic_value` is a quick estimate from foundation progress and face-down cards.
+
 ## Reference bot
 
 `reference_actions` follows common priority rules, one decision at a time, from what the player sees:
@@ -152,7 +159,7 @@ Action fields: cards_moved; **reveals**, **empties** (hint group `reveal`); **sa
 **progress** (hint `progress`: the action counts as progress for the limits). `max_actions` is 32 (at most
 23 can be legal at once). Single-player: `to_play` is always 0, `scores[:, 0]` is 1 for a win and 0
 otherwise, and the outcome scalars `scalars[:, 0, :]` are foundation_cards, revealed, moves, passes,
-end_reason. Capabilities: all five; `describe` draws the table as text, unseen cards as `##`.
+end_reason. Capabilities: all ten (five base, five planning); `describe` draws the table as text, unseen cards as `##`.
 
 ## Bindings
 

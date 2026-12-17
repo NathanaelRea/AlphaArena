@@ -5,27 +5,69 @@ from alphaarena.data import Json, Rng
 from alphaarena.sim import Sim
 from alphaarena.model import Net
 from alphaarena.hints import LookaheadHints, model_schema, lookahead_on
+from alphaarena.features.history import HistorySpec, GameHistory
 from alphaarena.eval.play import players_of, sample_settings
 from .rollout import Batch, Trajectory, Step, log_probs, sample
 
 comptime CURRENT = 0
 comptime SNAPSHOT = 1
 comptime REFERENCE = 2
+comptime RANDOM = 3
+comptime FROZEN = 4
+
+
+struct Table(Copyable, Movable):
+    """How a job fills its tables: the opponent weights, the settings to sample and its one checkpoint opponent.
+    """
+
+    var mix: Json
+    var settings: Json
+    var past: Int
+    """SNAPSHOT or FROZEN, or -1 when the job has no checkpoint opponent."""
+    var tag: Int
+    """The checkpoint opponent's pool slot plus one, above the kind bits of `Trajectory.opponents`."""
+
+    def __init__(out self, cfg: Json, job: Json):
+        self.mix = job["mix"] if job.has("mix") else cfg["selfplay"]
+        self.settings = cfg.path("settings.train")
+        if self.settings.kind() != "object":
+            self.settings = Json.obj()
+        var stage = job["settings"]
+        for key in stage.keys():
+            self.settings.set(key, stage[key])
+        self.past = -1
+        self.tag = 0
+        if job["snapshot"].s():
+            self.past = job.path("opponent.kind").i(SNAPSHOT)
+            self.tag = (job.path("opponent.slot").i(-1) + 1) << 8
 
 
 def assign_seats(
-    players: Int, sp: Json, mut rng: Rng, snapshots: Bool
+    players: Int, mix: Json, mut rng: Rng, past: Int
 ) -> List[Int]:
+    """One seat, chosen uniformly, is the current policy. Every other seat draws a kind. The weights of
+    snapshots and frozen checkpoints both go to the job's one checkpoint opponent.
+    """
     var seats = List[Int](length=players, fill=CURRENT)
     var lead = rng.rand(players)
-    var current = sp["current"].f()
-    var past = sp["snapshot"].f() if snapshots else Float64(0)
-    var total = current + past + sp["reference"].f()
+    var weights = List[Float64](length=5, fill=0.0)
+    weights[CURRENT] = mix["current"].f()
+    weights[REFERENCE] = mix["reference"].f()
+    weights[RANDOM] = mix["random"].f()
+    if past >= 0:
+        weights[past] = mix["snapshot"].f() + mix["frozen"].f()
+    var total = Float64(0)
+    for w in weights:
+        total += w
     for i in range(players):
         if i != lead and total > 0:
             var r = rng.uniform() * total
-            if r >= current:
-                seats[i] = SNAPSHOT if r < current + past else REFERENCE
+            for kind in range(5):
+                if weights[kind] > 0:
+                    seats[i] = kind
+                    if r < weights[kind]:
+                        break
+                    r -= weights[kind]
     return seats^
 
 
@@ -35,6 +77,7 @@ struct Game(Movable):
     var count: Int
     var rng: Rng
     var active: Bool
+    var history: GameHistory
 
     def __init__(out self):
         self.seats = []
@@ -42,6 +85,7 @@ struct Game(Movable):
         self.count = 0
         self.rng = Rng(0)
         self.active = False
+        self.history = GameHistory()
 
     def start(
         mut self,
@@ -49,24 +93,25 @@ struct Game(Movable):
         env: Int,
         seed: Int,
         cfg: Json,
-        have_snapshot: Bool,
+        table: Table,
     ) raises:
-        var settings = sample_settings(cfg.path("settings.train"), seed)
+        var settings = sample_settings(table.settings, seed)
         var players = players_of(sim.schema, settings)
         sim.reset(env, seed, settings)
         self.rng = Rng(seed ^ cfg.path("train.seed").i() ^ 0xAE318)
-        self.seats = assign_seats(
-            players, cfg["selfplay"], self.rng, have_snapshot
-        )
+        self.seats = assign_seats(players, table.mix, self.rng, table.past)
         self.trajectories = []
         for s in range(players):
             var traj = Trajectory(s, players, seed, settings)
             for i in range(players):
                 if i != s:
                     traj.opponents |= 1 << self.seats[i]
+                    if self.seats[i] == table.past:
+                        traj.opponents |= table.tag
             self.trajectories.append(traj^)
         self.count = 0
         self.active = True
+        self.history = GameHistory(cfg.path("history.length").i(8), players)
 
 
 struct Worker(Movable):
@@ -76,6 +121,7 @@ struct Worker(Movable):
     var policy: Net
     var past: Optional[Net]
     var hints: Optional[LookaheadHints]
+    var history: HistorySpec
 
     def __init__(out self, cfg: Json) raises:
         self.cfg = cfg.copy()
@@ -86,6 +132,40 @@ struct Worker(Movable):
         )
         self.past = None
         self.hints = None
+        self.history = HistorySpec(cfg, self.sim.schema)
+
+    def bootstrap_cut(mut self, env: Int, mut game: Game, mut batch: Batch) raises:
+        """train.truncation = "bootstrap": keep a game cut at train.max_game_steps.
+
+        The seat to act next is valued on the frame where the game was cut. Other seats
+        bootstrap from their last decision's value.
+        """
+        var cut = self.sim.frame(env)
+        var width = len(self.schema.path("outcome.scalars"))
+        for i in range(len(game.seats)):
+            if game.seats[i] != CURRENT or not len(game.trajectories[i].steps):
+                continue
+            ref t = game.trajectories[i]
+            t.truncated = True
+            t.score = 0
+            t.scalars = List[Float32](length=width, fill=0)
+            t.bootstrap = t.steps[len(t.steps) - 1].value
+            if cut.to_play == i and len(cut.action_type):
+                var input = cut.copy()
+                if self.hints:
+                    self.hints.value().add(self.sim, env, input)
+                game.history.augment(self.history, input)
+                var value = Float64(self.policy.predict(input)[1])
+                if isfinite(value):
+                    t.bootstrap = value
+            batch.steps += len(t.steps)
+        game.trajectories.reverse()
+        for i in range(len(game.seats)):
+            var t = game.trajectories.pop()
+            if game.seats[i] == CURRENT and len(t.steps):
+                batch.trajectories.append(t^)
+        batch.bootstrapped += 1
+        game.active = False
 
     def advance(
         mut self,
@@ -104,14 +184,22 @@ struct Worker(Movable):
         var count = 0
         if kind == REFERENCE:
             action = self.sim.reference(env)
+            game.history.record(self.history, frame, action)
+        elif kind == RANDOM:
+            if not len(frame.action_id):
+                raise Error("no legal actions")
+            action = game.rng.rand(len(frame.action_id))
+            game.history.record(self.history, frame, action)
         else:
             if self.hints:
                 self.hints.value().add(self.sim, env, frame)
+            game.history.augment(self.history, frame)
             var output = self.policy.predict(
                 frame
             ) if kind == CURRENT else self.past.value().predict(frame)
             var lp = log_probs(output[0])
             action = sample(lp, game.rng)
+            game.history.record(self.history, frame, action)
             if kind == CURRENT:
                 if not isfinite(output[1]):
                     raise Error("non-finite behavior value")
@@ -131,9 +219,14 @@ struct Worker(Movable):
         var outcome = self.sim.step(env, action)
         batch.env_steps += 1
         game.count += 1
-        if outcome.status < 0 or (
-            not outcome.done and limit > 0 and game.count >= limit
+        var cut = not outcome.done and limit > 0 and game.count >= limit
+        if (
+            cut
+            and outcome.status >= 0
+            and self.cfg.path("train.truncation").s() == "bootstrap"
         ):
+            self.bootstrap_cut(env, game, batch)
+        elif outcome.status < 0 or cut:
             if outcome.status < 0:
                 batch.errors += 1
                 batch.messages.append(
@@ -189,6 +282,7 @@ struct Worker(Movable):
         if target <= 0 or stride <= 0:
             raise Error("invalid actor job")
         var batch = Batch()
+        var table = Table(self.cfg, job)
         if lookahead_on(self.cfg):
             self.hints = LookaheadHints(self.cfg, self.sim.schema)
         # Stop starting games as soon as enough decisions are in flight.
@@ -204,7 +298,7 @@ struct Worker(Movable):
                 if not game.active:
                     if collected >= target:
                         continue
-                    game.start(self.sim, env, seed, self.cfg, Bool(snapshot))
+                    game.start(self.sim, env, seed, self.cfg, table)
                     batch.next_seed = seed + 1
                     seed += stride
                     live += 1

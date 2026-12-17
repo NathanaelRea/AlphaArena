@@ -1,5 +1,6 @@
 from alphaarena.data import Args, Json, now, read_text
 from alphaarena.schema import schema_hash
+from alphaarena.features import assistance_manifest
 from alphaarena.config import (
     defaults,
     load_config,
@@ -178,7 +179,19 @@ def eval_command(command: String, args: Args, cfg: Json) raises -> Int:
     summary.set("seeds", Json(spec))
     summary.set("seed_split", Json(seed_split(spec)))
     summary.set("elapsed_s", Json(now() - start))
+    summary.set("parameters", player.parameters())
+    var latency = player.latency()
+    for key in latency.keys():
+        summary.set(key, latency[key])
     var player_info = player.describe()
+    var assistance = assistance_manifest(cfg, sim.schema)
+    if player.planner:
+        var search = assistance["search"]
+        search.set("enabled", Json(True))
+        search.set("planner", player_info["player"])
+        search.set("continuation", player_info["continuation"])
+        assistance.set("search", search)
+    summary.set("assistance", assistance)
     for key in player_info.keys():
         summary.set(key, player_info[key])
     if opponent:

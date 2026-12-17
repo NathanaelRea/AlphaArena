@@ -19,7 +19,7 @@ use serde_json::Value;
 
 use crate::frame::{Frame, RawBuffers};
 use crate::spec::{Spec, try_spec};
-use crate::{Game, Outcome};
+use crate::{Game, Outcome, Rng};
 
 pub type CallResult<T> = Result<T, String>;
 
@@ -137,6 +137,35 @@ impl<G: Game> Env<G> {
             }
         }
     }
+}
+
+/// Whether two frames show the acting seat the same thing: everything but `privileged` fields.
+fn same_observation(a: &Frame, b: &Frame) -> bool {
+    let spec = a.spec();
+    if a.to_play() != b.to_play() || a.n_actions() != b.n_actions() {
+        return false;
+    }
+    for (t, ty) in spec.entity_types.iter().enumerate() {
+        if a.ids(t) != b.ids(t) {
+            return false;
+        }
+        let width = ty.fields.len();
+        for (i, (x, y)) in a.fields(t).iter().zip(b.fields(t)).enumerate() {
+            if !ty.fields[i % width].privileged && x.to_bits() != y.to_bits() {
+                return false;
+            }
+        }
+    }
+    (0..a.n_actions()).all(|i| {
+        a.action_type(i) == b.action_type(i)
+            && a.action_id(i) == b.action_id(i)
+            && a.action_slots(i) == b.action_slots(i)
+            && a.action_fields(i)
+                .iter()
+                .zip(b.action_fields(i))
+                .zip(&spec.action_fields)
+                .all(|((x, y), f)| f.privileged || x.to_bits() == y.to_bits())
+    })
 }
 
 /// A pointer that may cross the threads of one call; every thread touches disjoint elements.
@@ -499,5 +528,125 @@ impl<G: Game> Sim<G> {
             s.push_str(&format!("ERROR (the game ended here): {e}\n"));
         }
         Ok(s)
+    }
+
+    // ---- planning capabilities (protocol section 5.4) --------------------------------------------
+
+    fn need(&self, capability: &str) -> CallResult<()> {
+        if !self.spec.has(capability) {
+            return Err(format!("{} does not declare capability {capability}", self.spec.game));
+        }
+        Ok(())
+    }
+
+    /// Replaces each env's game with a world its acting seat cannot tell from the current one, drawn
+    /// with `seeds[i]`. `sampled[i]` is 1 when that happened and 0 when the env was left exactly as it
+    /// was: the env is not running, the game declined, or the sample failed the check that the acting
+    /// seat's frame (all but privileged fields) is unchanged. The real hidden state is never passed
+    /// off as a sample.
+    pub fn sample_many(&mut self, env_ids: &[i32], seeds: &[u64], sampled: &mut [u8]) -> CallResult<()> {
+        self.need("sample_hidden")?;
+        self.check_ids(env_ids)?;
+        Self::check_unique(env_ids)?;
+        Self::check_len("seeds", seeds.len(), env_ids.len())?;
+        Self::check_len("sampled", sampled.len(), env_ids.len())?;
+        let (envs, out, validate) = (SyncPtr::new(&mut self.envs), SyncPtr::new(sampled), self.validate);
+        let spec = self.spec;
+        chunked(env_ids.len(), self.threads, |lo, hi| {
+            for i in lo..hi {
+                // SAFETY: ids are in range and unique; sampled[i] belongs to this thread.
+                let (env, out) = unsafe { (envs.at(env_ids[i] as usize), out.at(i)) };
+                *out = 0;
+                if env.state != EnvState::Running {
+                    continue;
+                }
+                let game = env.game.as_ref().unwrap();
+                let world = catch_unwind(AssertUnwindSafe(|| game.sample_hidden(&mut Rng::new(seeds[i]))));
+                let Ok(Some(world)) = world else { continue };
+                let mut trial = Env {
+                    game: Some(world),
+                    state: EnvState::Running,
+                    error: None,
+                    n_players: env.n_players,
+                    frame: Frame::new(spec),
+                };
+                trial.settle(validate);
+                if trial.state == EnvState::Running && same_observation(&env.frame, &trial.frame) {
+                    *env = trial;
+                    *out = 1;
+                }
+            }
+        });
+        Ok(())
+    }
+
+    fn keys(&self, capability: &str, env_ids: &[i32], out: &mut [u64], f: impl Fn(&G) -> u64) -> CallResult<()> {
+        self.need(capability)?;
+        self.check_ids(env_ids)?;
+        Self::check_len("keys", out.len(), env_ids.len())?;
+        for (&e, k) in env_ids.iter().zip(out.iter_mut()) {
+            let env = &self.envs[e as usize];
+            *k = match (&env.game, env.state) {
+                (Some(g), EnvState::Running) => catch_unwind(AssertUnwindSafe(|| f(g)))
+                    .map_err(|p| format!("error in {capability}: {}", panic_message(&*p)))?,
+                _ => 0,
+            };
+        }
+        Ok(())
+    }
+
+    /// A hash of each env's full state (0 for an env that is not running).
+    pub fn state_keys(&self, env_ids: &[i32], out: &mut [u64]) -> CallResult<()> {
+        self.keys("state_key", env_ids, out, G::state_key)
+    }
+
+    /// A hash of what each env's acting seat knows (0 for an env that is not running).
+    pub fn observation_keys(&self, env_ids: &[i32], out: &mut [u64]) -> CallResult<()> {
+        self.keys("observation_key", env_ids, out, G::observation_key)
+    }
+
+    /// `proven[i]` is 1 when the env's final scores are already certain from what its acting seat
+    /// knows; `scores` (`[n, P]`) then holds them. 0 means unknown (scores 0).
+    pub fn proof_many(&self, env_ids: &[i32], proven: &mut [u8], scores: &mut [f32]) -> CallResult<()> {
+        self.need("terminal_proof")?;
+        let (n, p, k) = (env_ids.len(), self.spec.max_players, self.spec.n_scalars());
+        self.check_ids(env_ids)?;
+        Self::check_len("proven", proven.len(), n)?;
+        Self::check_len("scores", scores.len(), n * p)?;
+        scores.fill(0.0);
+        let mut scalars = vec![0f32; p * k];
+        for (i, &e) in env_ids.iter().enumerate() {
+            let env = &self.envs[e as usize];
+            proven[i] = 0;
+            let (Some(game), EnvState::Running) = (&env.game, env.state) else { continue };
+            let row = &mut scores[i * p..(i + 1) * p];
+            let r = catch_unwind(AssertUnwindSafe(|| game.proof(&mut Outcome::new(row, &mut scalars, env.n_players))));
+            match r {
+                Ok(true) if row.iter().all(|s| (0.0..=1.0).contains(s)) => proven[i] = 1,
+                Ok(_) => row.fill(0.0),
+                Err(p) => return Err(format!("error in terminal_proof: {}", panic_message(&*p))),
+            }
+        }
+        Ok(())
+    }
+
+    /// Each seat's estimated final score in `[0, 1]` (`values`: `[n, P]`; 0 for an env not running).
+    pub fn heuristic_values(&self, env_ids: &[i32], values: &mut [f32]) -> CallResult<()> {
+        self.need("heuristic_value")?;
+        let (n, p) = (env_ids.len(), self.spec.max_players);
+        self.check_ids(env_ids)?;
+        Self::check_len("values", values.len(), n * p)?;
+        values.fill(0.0);
+        for (i, &e) in env_ids.iter().enumerate() {
+            let env = &self.envs[e as usize];
+            let (Some(game), EnvState::Running) = (&env.game, env.state) else { continue };
+            let row = &mut values[i * p..i * p + env.n_players];
+            catch_unwind(AssertUnwindSafe(|| game.heuristic(row)))
+                .map_err(|p| format!("error in heuristic_value: {}", panic_message(&*p)))?;
+            if let Some(v) = row.iter().find(|v| !(0.0..=1.0).contains(*v)) {
+                return Err(format!("heuristic_value {v} is outside [0, 1]"));
+            }
+        }
+        Ok(())
     }
 }

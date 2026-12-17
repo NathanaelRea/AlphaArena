@@ -12,6 +12,7 @@ mod dead;
 pub mod describe;
 pub mod encode;
 pub mod game;
+pub mod plan;
 pub mod schema;
 pub mod search;
 
@@ -58,6 +59,27 @@ impl aa_sim::Game for Solitaire {
 
     fn describe(&self) -> String {
         describe::describe(self)
+    }
+
+    fn sample_hidden(&self, rng: &mut aa_sim::Rng) -> Option<Self> {
+        Some(plan::redeal(self, Some(rng)))
+    }
+
+    fn state_key(&self) -> u64 {
+        plan::state_key(self)
+    }
+
+    fn observation_key(&self) -> u64 {
+        plan::observation_key(self)
+    }
+
+    /// A proved loss scores 0 (the only proof Klondike offers).
+    fn proof(&self, _out: &mut aa_sim::Outcome) -> bool {
+        plan::proven_lost(self)
+    }
+
+    fn heuristic(&self, scores: &mut [f32]) {
+        scores[0] = plan::heuristic(self);
     }
 }
 

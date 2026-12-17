@@ -304,6 +304,70 @@ pub unsafe fn describe<G: Game>(sim: *mut c_void, env_id: i32, out: *mut c_char,
     unsafe { with_sim::<G, _>(sim, -1, |s| Ok(write_out(s.describe(env_id)?.as_bytes(), out as *mut u8, cap))) }
 }
 
+pub unsafe fn sample_many<G: Game>(
+    sim: *mut c_void,
+    n: i32,
+    env_ids: *const i32,
+    seeds: *const u64,
+    sampled: *mut u8,
+) -> i32 {
+    unsafe {
+        with_sim::<G, _>(sim, 1, |s| {
+            let n = count(n)?;
+            s.sample_many(arr(env_ids, n)?, arr(seeds, n)?, arr_mut(sampled, n)?)?;
+            Ok(0)
+        })
+    }
+}
+
+pub unsafe fn state_keys<G: Game>(sim: *mut c_void, n: i32, env_ids: *const i32, keys: *mut u64) -> i32 {
+    unsafe {
+        with_sim::<G, _>(sim, 1, |s| {
+            let n = count(n)?;
+            s.state_keys(arr(env_ids, n)?, arr_mut(keys, n)?)?;
+            Ok(0)
+        })
+    }
+}
+
+pub unsafe fn observation_keys<G: Game>(sim: *mut c_void, n: i32, env_ids: *const i32, keys: *mut u64) -> i32 {
+    unsafe {
+        with_sim::<G, _>(sim, 1, |s| {
+            let n = count(n)?;
+            s.observation_keys(arr(env_ids, n)?, arr_mut(keys, n)?)?;
+            Ok(0)
+        })
+    }
+}
+
+pub unsafe fn proof_many<G: Game>(
+    sim: *mut c_void,
+    n: i32,
+    env_ids: *const i32,
+    proven: *mut u8,
+    scores: *mut f32,
+) -> i32 {
+    unsafe {
+        with_sim::<G, _>(sim, 1, |s| {
+            let n = count(n)?;
+            let p = s.spec().max_players;
+            s.proof_many(arr(env_ids, n)?, arr_mut(proven, n)?, arr_mut(scores, n * p)?)?;
+            Ok(0)
+        })
+    }
+}
+
+pub unsafe fn heuristic_values<G: Game>(sim: *mut c_void, n: i32, env_ids: *const i32, values: *mut f32) -> i32 {
+    unsafe {
+        with_sim::<G, _>(sim, 1, |s| {
+            let n = count(n)?;
+            let p = s.spec().max_players;
+            s.heuristic_values(arr(env_ids, n)?, arr_mut(values, n * p)?)?;
+            Ok(0)
+        })
+    }
+}
+
 /// Exports the C interface of protocol section 5.3 for game type `$game` from the crate that invokes
 /// it (once per shared library).
 #[macro_export]
@@ -425,6 +489,53 @@ macro_rules! export_c_abi {
             cap: i64,
         ) -> i64 {
             unsafe { $crate::capi::describe::<$game>(sim, env_id, out, cap) }
+        }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn aa_sample_many(
+            sim: *mut ::std::ffi::c_void,
+            n: i32,
+            env_ids: *const i32,
+            seeds: *const u64,
+            sampled: *mut u8,
+        ) -> i32 {
+            unsafe { $crate::capi::sample_many::<$game>(sim, n, env_ids, seeds, sampled) }
+        }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn aa_state_keys(
+            sim: *mut ::std::ffi::c_void,
+            n: i32,
+            env_ids: *const i32,
+            keys: *mut u64,
+        ) -> i32 {
+            unsafe { $crate::capi::state_keys::<$game>(sim, n, env_ids, keys) }
+        }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn aa_observation_keys(
+            sim: *mut ::std::ffi::c_void,
+            n: i32,
+            env_ids: *const i32,
+            keys: *mut u64,
+        ) -> i32 {
+            unsafe { $crate::capi::observation_keys::<$game>(sim, n, env_ids, keys) }
+        }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn aa_proof_many(
+            sim: *mut ::std::ffi::c_void,
+            n: i32,
+            env_ids: *const i32,
+            proven: *mut u8,
+            scores: *mut f32,
+        ) -> i32 {
+            unsafe { $crate::capi::proof_many::<$game>(sim, n, env_ids, proven, scores) }
+        }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn aa_heuristic_values(
+            sim: *mut ::std::ffi::c_void,
+            n: i32,
+            env_ids: *const i32,
+            values: *mut f32,
+        ) -> i32 {
+            unsafe { $crate::capi::heuristic_values::<$game>(sim, n, env_ids, values) }
         }
     };
 }

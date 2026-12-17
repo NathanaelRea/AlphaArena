@@ -140,6 +140,7 @@ pub fn schema() -> Value {
     let card = |name: &str| ActionType::new(name).slot("card", "card");
     Schema::new(GAME, GAME_VERSION)
         .all_capabilities()
+        .planning(&["sample_hidden", "state_key", "observation_key", "heuristic_value"])
         .name_list("card", CARDS.iter().map(|c| c.name))
         .name_list("enemy", ENEMIES.iter().map(|e| e.name))
         .name_list("power", POWER_NAMES)

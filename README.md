@@ -5,7 +5,7 @@ A simulator describes its entities, fields and legal actions in a schema. AlphaA
 from that schema, trains it with PPO, evaluates it on fixed seeds and tests proposed improvements in
 paired games. In multiplayer, one policy can play every seat through self-play.
 
-The CLI, policy and value network, reverse-mode differentiation, optimizer, training, evaluation,
+The native CLI, policy and value network, reverse-mode differentiation, PPO optimizer, training, evaluation,
 simulator clients and game tools are written in **Mojo**. The three example games and their shared
 simulator library are written in Rust. A small Rust library handles JSON, TOML and operating system
 calls. The executable does not require a Python interpreter or PyTorch.
@@ -52,6 +52,21 @@ version, or add `--run-dir` to continue in a separate directory.
 ./alphaarena train configs/toy_mp.toml --run-dir runs/market --set train.total_updates=3
 ./alphaarena league configs/toy_mp.toml --players runs/market reference random --games 12
 ```
+
+## Optimize within a budget
+
+After `make setup build`, use the Python standard-library experiment driver with the native CLI.
+
+```bash
+uv run alphaarena optimize configs/toy.toml --budget-hours 0.1 --objective win-rate \
+  --inference-budget-ms 10 --out runs/toy-opt --updates 2 --games 12
+```
+
+The [optimizer guide](docs/optimizer.md) covers screening, independent confirmation,
+resuming, deployment and explicitly reviewing a proposed config patch.
+See [planning](docs/planning.md), [teacher supervision](docs/teachers.md),
+[assistance](docs/assistance.md) and [cross-game validation](docs/cross-game-validation.md)
+for the individual experiments and their limits.
 
 ## Final scoring
 
@@ -100,6 +115,7 @@ Use `./alphaarena COMMAND --help` for options and `--set KEY=VALUE` for config o
 | `train`, `actor`, `checkpoint` | Train, connect remote workers or copy a model with a fresh optimizer |
 | `eval`, `compare`, `league` | Score a player, run a paired sequential test or fit round-robin ratings |
 | `sweep`, `plateau`, `report`, `trial` | Search settings, detect stalled training, review mistakes and test a proposed change |
+| `teacher-collect`, `teacher-check`, `teacher-rank`, `teacher-select`, `clone`, `distill-compare` | Label demonstrations, rank teachers, choose states to label and train students with [teachers](docs/teachers.md) |
 
 To add a game, start with the [simulator protocol](docs/protocol.md) and the
 [Rust game interface](crates/aa-sim/README.md). Copy a shipped config and run

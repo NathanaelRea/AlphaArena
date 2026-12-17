@@ -41,6 +41,15 @@ def encode_batch(schema: Json, batch: Batch) -> List[UInt8]:
     header.set("env_steps", Json(batch.env_steps))
     header.set("games", Json(batch.games))
     header.set("truncated", Json(batch.truncated))
+    header.set("bootstrapped", Json(batch.bootstrapped))
+    var cuts = Json.array()
+    for i in range(len(batch.trajectories)):
+        if batch.trajectories[i].truncated:
+            var cut = Json.array()
+            cut.push(Json(i))
+            cut.push(Json(batch.trajectories[i].bootstrap))
+            cuts.push(cut)
+    header.set("cuts", cuts)
     header.set("errors", Json(batch.errors))
     header.set("discarded", Json(batch.discarded))
     header.set("next_seed", Json(batch.next_seed))
@@ -81,6 +90,7 @@ def decode_batch(
     batch.env_steps = h["env_steps"].i()
     batch.games = h["games"].i()
     batch.truncated = h["truncated"].i()
+    batch.bootstrapped = h["bootstrapped"].i()
     batch.errors = h["errors"].i()
     batch.discarded = h["discarded"].i()
     batch.next_seed = h["next_seed"].i()
@@ -132,4 +142,12 @@ def decode_batch(
         batch.trajectories.append(t^)
     if pos != len(buf) or batch.steps <= 0 or batch.steps > batch.env_steps:
         raise Error("inconsistent actor batch")
+    var cuts = h["cuts"]
+    for i in range(len(cuts)):
+        var index = cuts[i][0].i(-1)
+        var value = cuts[i][1].f()
+        if index < 0 or index >= len(batch.trajectories) or not isfinite(value):
+            raise Error("invalid actor bootstrap")
+        batch.trajectories[index].truncated = True
+        batch.trajectories[index].bootstrap = value
     return batch^

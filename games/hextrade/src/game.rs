@@ -195,6 +195,12 @@ pub enum Act {
 pub struct Seat {
     /// Resource cards (hidden from the other seats; the total is public).
     pub hand: Cost,
+    /// The cards of `hand`'s history no other seat saw: the catch-up card and the provisions.
+    pub secret: Cost,
+    /// What public play has shown about `secret`: at least `least[r]` and at most `most[r]` cards of
+    /// resource `r` (a payment shows cards, a proposal nobody had to ask this seat about shows a lack).
+    pub least: Cost,
+    pub most: Cost,
     pub points: u8,
     pub posts: u8,
     pub workshops: u8,
@@ -254,6 +260,117 @@ pub struct Hextrade {
     pub acts: Vec<Act>,
 }
 
+// ---- planning capabilities (docs/protocol.md section 5.4) --------------------------------------
+
+const _: () = assert!(CATCH_UP == 1, "redeal lists one catch-up card per seat");
+
+impl Hextrade {
+    /// Seat `s` just showed everyone at least `n` cards of resource `r`.
+    fn shows_at_least(&mut self, s: usize, r: usize, n: u8) {
+        let seat = &mut self.seats[s];
+        let open = seat.hand[r] as i16 - seat.secret[r] as i16;
+        seat.least[r] = seat.least[r].max((n as i16 - open).clamp(0, u8::MAX as i16) as u8);
+    }
+
+    /// Seat `s` just showed everyone it holds fewer than `n` cards of resource `r`.
+    fn shows_fewer_than(&mut self, s: usize, r: usize, n: u8) {
+        let seat = &mut self.seats[s];
+        let open = seat.hand[r] as i16 - seat.secret[r] as i16;
+        seat.most[r] = seat.most[r].min((n as i16 - 1 - open).clamp(0, u8::MAX as i16) as u8);
+    }
+
+    fn shows_cost(&mut self, s: usize, cost: &Cost) {
+        for (r, &n) in cost.iter().enumerate() {
+            self.shows_at_least(s, r, n);
+        }
+    }
+
+    /// Every set of secret cards seat `s` may hold given public history, once per way of getting it
+    /// (a uniform catch-up card, any provisions). Uses public facts only: the seat's place in turn
+    /// order, whether it has picked provisions, its open balance and the bounds play has shown.
+    fn possible_secrets(&self, s: usize) -> Vec<Cost> {
+        let seat = &self.seats[s];
+        let catch_up = s > 0;
+        let picked = seat.secret.iter().sum::<u8>() > u8::from(catch_up);
+        let mut out = Vec::new();
+        for c in 0..if catch_up { N_RES } else { 1 } {
+            for p in 0..if picked { N_PROVISIONS } else { 1 } {
+                let mut secret = [0u8; N_RES];
+                if catch_up {
+                    secret[c] += 1;
+                }
+                if picked {
+                    let (a, b) = provisions(p as u8);
+                    secret[a] += 1;
+                    secret[b] += 1;
+                }
+                let fits = (0..N_RES).all(|r| {
+                    let open = seat.hand[r] as i16 - seat.secret[r] as i16;
+                    secret[r] >= seat.least[r] && secret[r] <= seat.most[r] && open + secret[r] as i16 >= 0
+                });
+                if fits {
+                    out.push(secret);
+                }
+            }
+        }
+        out
+    }
+
+    /// The same game as the seat to play knows it, with the rest drawn again from `rng`: every other
+    /// seat's secret cards (so its hand, within what public play has shown), the order of the contract
+    /// deck and the dice to come. `None` when public history leaves a seat no possible hand (never in a
+    /// game played by the rules): the caller gets no world rather than the real one.
+    pub fn redeal(&self, rng: &mut Rng) -> Option<Hextrade> {
+        let mut w = self.clone();
+        for s in (0..self.n).filter(|&s| s != self.to_play) {
+            let options = self.possible_secrets(s);
+            if options.is_empty() {
+                return None;
+            }
+            let secret = options[rng.below(options.len() as u32) as usize];
+            let seat = &mut w.seats[s];
+            for r in 0..N_RES {
+                seat.hand[r] = (seat.hand[r] as i16 - seat.secret[r] as i16 + secret[r] as i16) as u8;
+            }
+            seat.secret = secret;
+        }
+        w.deck.sort_unstable();
+        rng.shuffle(&mut w.deck);
+        w.dice = Rng::new(rng.next_u64());
+        Some(w)
+    }
+
+    pub fn state_key(&self) -> u64 {
+        aa_sim::Key::new().debug(self).finish()
+    }
+
+    /// Hashes what the seat to play knows: the public state, its own cards, and for every other seat
+    /// the open balance of each resource (cards minus secret cards) in place of the cards.
+    pub fn observation_key(&self) -> u64 {
+        let mut w = self.clone();
+        let mut key = aa_sim::Key::new();
+        for s in (0..self.n).filter(|&s| s != self.to_play) {
+            let seat = &mut w.seats[s];
+            for r in 0..N_RES {
+                key = key.i64(seat.hand[r] as i64 - seat.secret[r] as i64);
+            }
+            key = key.u64(seat.secret.iter().sum::<u8>() as u64);
+            (seat.hand, seat.secret) = ([0; N_RES], [0; N_RES]);
+        }
+        w.deck.sort_unstable();
+        w.dice = Rng::new(0);
+        key.debug(&w).finish()
+    }
+
+    /// A crude public estimate of each seat's share of the win: its points, plus one.
+    pub fn heuristic(&self, scores: &mut [f32]) {
+        let total: f32 = self.seats[..self.n].iter().map(|s| s.points as f32 + 1.0).sum();
+        for (v, s) in scores.iter_mut().zip(&self.seats[..self.n]) {
+            *v = (s.points as f32 + 1.0) / total;
+        }
+    }
+}
+
 impl Hextrade {
     pub fn new(seed: u64, players: usize) -> Hextrade {
         assert!((MIN_SEATS..=MAX_SEATS).contains(&players), "players = {players}");
@@ -269,8 +386,11 @@ impl Hextrade {
         let mut deal = Rng::stream(seed, 4);
         for (k, s) in seats.iter_mut().take(players).enumerate() {
             s.hand = START_HAND;
+            s.most = [u8::MAX; N_RES];
             for _ in 0..if k > 0 { CATCH_UP } else { 0 } {
-                s.hand[deal.below(N_RES as u32) as usize] += 1;
+                let r = deal.below(N_RES as u32) as usize;
+                s.hand[r] += 1;
+                s.secret[r] += 1;
             }
         }
         let mut g = Hextrade {
@@ -476,10 +596,12 @@ impl Hextrade {
         while self.answer_rel < self.n {
             let s = self.seat_after(self.cur, self.answer_rel);
             if self.seats[s].hand[x.get] >= x.get_n {
+                self.shows_at_least(s, x.get, x.get_n);
                 self.answers[s] = ANSWER_ASKED;
                 self.to_play = s;
                 return true;
             }
+            self.shows_fewer_than(s, x.get, x.get_n);
             self.answers[s] = ANSWER_REFUSED;
             self.answer_rel += 1;
         }
@@ -601,6 +723,7 @@ impl Hextrade {
         match act {
             Act::Post(s) => {
                 if !setup {
+                    self.shows_cost(me, &POST_COST);
                     pay(&mut self.seats[me].hand, &POST_COST);
                 }
                 self.site_owner[s as usize] = me as i8;
@@ -615,6 +738,7 @@ impl Hextrade {
             }
             Act::Trail(e) => {
                 if !setup {
+                    self.shows_cost(me, &TRAIL_COST);
                     pay(&mut self.seats[me].hand, &TRAIL_COST);
                 }
                 self.edge_owner[e as usize] = me as i8;
@@ -632,6 +756,7 @@ impl Hextrade {
                 }
             }
             Act::Workshop(h) => {
+                self.shows_cost(me, &WORKSHOP_COST);
                 pay(&mut self.seats[me].hand, &WORKSHOP_COST);
                 self.workshop[h as usize] = me as i8;
                 self.seats[me].workshops += 1;
@@ -639,6 +764,7 @@ impl Hextrade {
             }
             Act::Fulfil(k) => {
                 let c = &contracts()[self.face_up[k as usize] as usize];
+                self.shows_cost(me, &c.cost);
                 pay(&mut self.seats[me].hand, &c.cost);
                 self.seats[me].contracts += 1;
                 self.face_up[k as usize] = self.deck.pop().unwrap_or(NO_CONTRACT);
@@ -646,6 +772,7 @@ impl Hextrade {
             }
             Act::Market { buy, pay } => {
                 let (buy, pay) = (buy as usize, pay as usize);
+                self.shows_at_least(me, pay, self.price[buy]);
                 let seat = &mut self.seats[me];
                 seat.hand[pay] -= self.price[buy];
                 seat.hand[buy] += 1;
@@ -654,6 +781,8 @@ impl Hextrade {
             }
             Act::Propose(o) => {
                 self.proposals += 1;
+                let x = offer(o);
+                self.shows_at_least(me, x.give, x.give_n);
                 self.offer = o;
                 self.answers = [ANSWER_NONE; MAX_SEATS];
                 self.answer_rel = 1;
@@ -679,6 +808,8 @@ impl Hextrade {
                 let (a, b) = provisions(p);
                 self.seats[me].hand[a] += 1;
                 self.seats[me].hand[b] += 1;
+                self.seats[me].secret[a] += 1;
+                self.seats[me].secret[b] += 1;
                 if me + 1 == self.n {
                     self.cur = 0;
                     self.round = 1;

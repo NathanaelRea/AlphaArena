@@ -1,0 +1,292 @@
+{
+  "version": 1,
+  "game": "klondike",
+  "schema_hash": "8110ca693af7164245d00fc2a7aa99c6319ec63cd992ac2131ceee7b9d425b82",
+  "request": {
+    "automatic": true,
+    "checkpoint": null,
+    "config": "configs/solitaire.toml",
+    "config_sha256": "d88d9a385dd6e4c46e9ef95a432d78d8557acf6754d1a75c1cc771b95b6273e6",
+    "finalists": 2,
+    "games": 32,
+    "grace": 1,
+    "history": null,
+    "inference_budget_ms": 10.0,
+    "memory_mb": null,
+    "minimum": 0.01,
+    "no_history": false,
+    "objective": "strongest",
+    "potential": null,
+    "potential_weight": 0.005,
+    "replicas": 3,
+    "reserve": 0.4,
+    "seconds": null,
+    "set": [
+      "settings.eval.draw=3"
+    ],
+    "sizes": [
+      "tiny"
+    ],
+    "start": "scratch",
+    "steps": null,
+    "strategies": [
+      "ppo",
+      "memory",
+      "hints",
+      "search"
+    ],
+    "teacher": null,
+    "updates": 4
+  },
+  "parent": {},
+  "limits": {
+    "hours": 12.0,
+    "inference_ms": 10.0,
+    "memory_mb": null,
+    "seconds": null,
+    "steps": null,
+    "updates": null
+  },
+  "deals": {
+    "confirmation": [
+      968,
+      969,
+      970,
+      971,
+      972,
+      973,
+      974,
+      975,
+      976,
+      977,
+      978,
+      979,
+      980,
+      981,
+      982,
+      983,
+      984,
+      985,
+      986,
+      987,
+      988,
+      989,
+      990,
+      991,
+      992,
+      993,
+      994,
+      995,
+      996,
+      997,
+      998,
+      999
+    ],
+    "selection": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31
+    ]
+  },
+  "control": {
+    "name": "control",
+    "overrides": {},
+    "reason": "Unchanged PPO control",
+    "strategy": "control"
+  },
+  "recipes": [
+    {
+      "name": "credit",
+      "overrides": {
+        "train.gamma": 1.0
+      },
+      "reason": "Test sensitivity to delayed outcomes",
+      "strategy": "ppo"
+    },
+    {
+      "name": "history",
+      "overrides": {
+        "history.enabled": true
+      },
+      "reason": "Ablate bounded acting-seat history",
+      "strategy": "memory"
+    },
+    {
+      "name": "hint-0",
+      "overrides": {
+        "hints.disable_groups": [
+          "foundation",
+          "history",
+          "stock_access"
+        ]
+      },
+      "reason": "Ablate public group foundation",
+      "strategy": "hints"
+    },
+    {
+      "name": "hint-1",
+      "overrides": {
+        "hints.disable_groups": [
+          "stock_access"
+        ]
+      },
+      "reason": "Ablate public group history",
+      "strategy": "hints"
+    },
+    {
+      "name": "hint-2",
+      "overrides": {
+        "hints.disable_groups": [
+          "history",
+          "playable",
+          "stock_access"
+        ]
+      },
+      "reason": "Ablate public group playable",
+      "strategy": "hints"
+    },
+    {
+      "name": "hint-3",
+      "overrides": {
+        "hints.disable_groups": [
+          "history",
+          "progress",
+          "stock_access"
+        ]
+      },
+      "reason": "Ablate public group progress",
+      "strategy": "hints"
+    },
+    {
+      "name": "hint-4",
+      "overrides": {
+        "hints.disable_groups": [
+          "history",
+          "reveal",
+          "stock_access"
+        ]
+      },
+      "reason": "Ablate public group reveal",
+      "strategy": "hints"
+    },
+    {
+      "name": "hint-5",
+      "overrides": {
+        "hints.disable_groups": [
+          "history",
+          "stock",
+          "stock_access"
+        ]
+      },
+      "reason": "Ablate public group stock",
+      "strategy": "hints"
+    },
+    {
+      "name": "hint-6",
+      "overrides": {
+        "hints.disable_groups": [
+          "history"
+        ]
+      },
+      "reason": "Ablate public group stock_access",
+      "strategy": "hints"
+    },
+    {
+      "name": "rollout",
+      "overrides": {
+        "plan.depth": 2,
+        "plan.seconds": 0.01,
+        "plan.sim_steps": 128
+      },
+      "planner": "rollout",
+      "reason": "Measure online planning with the same checkpoint",
+      "strategy": "search"
+    },
+    {
+      "name": "beam",
+      "overrides": {
+        "plan.depth": 2,
+        "plan.seconds": 0.01,
+        "plan.sim_steps": 128
+      },
+      "planner": "beam",
+      "reason": "Measure online planning with the same checkpoint",
+      "strategy": "search"
+    },
+    {
+      "name": "mcts",
+      "overrides": {
+        "plan.depth": 2,
+        "plan.seconds": 0.01,
+        "plan.sim_steps": 128
+      },
+      "planner": "mcts",
+      "reason": "Measure online planning with the same checkpoint",
+      "strategy": "search"
+    },
+    {
+      "name": "gae",
+      "overrides": {
+        "train.gae_lambda": 0.99
+      },
+      "reason": "Test longer advantage traces",
+      "strategy": "ppo"
+    },
+    {
+      "name": "segments",
+      "overrides": {
+        "train.segment_steps": 64
+      },
+      "reason": "Change bootstrap frequency",
+      "strategy": "ppo"
+    },
+    {
+      "name": "bootstrap",
+      "overrides": {
+        "train.truncation": "bootstrap"
+      },
+      "reason": "Bootstrap cut games instead of discarding them",
+      "strategy": "ppo"
+    }
+  ],
+  "teacher_screen": [],
+  "skipped": {
+    "architecture": "excluded by strategy filter",
+    "critic": "excluded by strategy filter",
+    "exploration": "excluded by strategy filter",
+    "longer": "excluded by strategy filter",
+    "potential": "no --potential field specified",
+    "reward": "excluded by strategy filter",
+    "selfplay": "excluded by strategy filter",
+    "size": "excluded by strategy filter"
+  }
+}

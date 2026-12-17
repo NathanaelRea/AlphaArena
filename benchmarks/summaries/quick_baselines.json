@@ -1,0 +1,2391 @@
+{
+  "baselines_only": false,
+  "cases": {
+    "deckbuilder": {
+      "baselines": {
+        "random": {
+          "assistance": {
+            "hints_enabled": false,
+            "lookahead": false,
+            "planning": false
+          },
+          "by_seat": null,
+          "ci95": [
+            0.0,
+            0.13798057582897535
+          ],
+          "command": "./alphaarena eval configs/deckbuilder.toml --player random --seeds 24 --envs 8 --max-steps 2000 --quiet --settings ascension=0 --json -",
+          "errors": 0,
+          "fair_share": 1.0,
+          "games": 24,
+          "mean_steps": 40.583333333333336,
+          "policy_kind": "baseline",
+          "scalars": {
+            "decisions": 40.583333333333336,
+            "elites_won": 0.0,
+            "fights_won": 1.2916666666666665,
+            "floor": 1.2916666666666665,
+            "hp_left": 0.0
+          },
+          "score": 0.0,
+          "score_ci95": [
+            0.0,
+            0.0
+          ],
+          "seed_split": "validation",
+          "seeds": "24",
+          "settings": {
+            "ascension": 0
+          },
+          "status": "ok",
+          "wall_s": 0.0107,
+          "win_rate": 0.0,
+          "wins": 0
+        },
+        "reference": {
+          "assistance": {
+            "hints_enabled": false,
+            "lookahead": false,
+            "planning": false
+          },
+          "by_seat": null,
+          "ci95": [
+            0.21159133433631458,
+            0.5729038096209293
+          ],
+          "command": "./alphaarena eval configs/deckbuilder.toml --player reference --seeds 24 --envs 8 --max-steps 2000 --quiet --settings ascension=0 --json -",
+          "errors": 0,
+          "fair_share": 1.0,
+          "games": 24,
+          "mean_steps": 99.49999999999999,
+          "policy_kind": "baseline",
+          "scalars": {
+            "decisions": 99.49999999999999,
+            "elites_won": 0.0,
+            "fights_won": 6.291666666666667,
+            "floor": 8.25,
+            "hp_left": 3.083333333333333
+          },
+          "score": 0.375,
+          "score_ci95": [
+            0.1771446509936242,
+            0.5728553490063758
+          ],
+          "seed_split": "validation",
+          "seeds": "24",
+          "settings": {
+            "ascension": 0
+          },
+          "status": "ok",
+          "wall_s": 0.0102,
+          "win_rate": 0.375,
+          "wins": 9
+        }
+      },
+      "budget": {
+        "envs": 8,
+        "envs_per_actor": 4,
+        "epochs": 1,
+        "eval_games": 24,
+        "max_steps": 2000,
+        "minibatch": 16,
+        "model_overrides": [
+          "model.d_model=32",
+          "model.n_layers=1",
+          "model.n_heads=2",
+          "model.cat_dim=8",
+          "model.head_hidden=64"
+        ],
+        "n_actors": 1,
+        "planning_depth": 2,
+        "planning_games": 6,
+        "planning_sim_steps": 24,
+        "planning_worlds": 4,
+        "steps_per_update": 32,
+        "train_updates": 1,
+        "wall_budget_hours": 0.05
+      },
+      "case_id": "deckbuilder",
+      "case_version": "1.0.0",
+      "config": "configs/deckbuilder.toml",
+      "game": "deckbuilder",
+      "game_version": "2.0",
+      "opponents": {
+        "list": [],
+        "primary": ""
+      },
+      "policies": {
+        "greedy": {
+          "assistance": {
+            "hints_enabled": false,
+            "lookahead": false,
+            "planning": false
+          },
+          "by_seat": null,
+          "ci95": [
+            0.0,
+            0.13798057582897535
+          ],
+          "command": "./alphaarena eval configs/deckbuilder.toml --player /tmp/aa-bench-e5hkho_d/deckbuilder/ppo/checkpoints/latest.aa --seeds 24 --envs 8 --max-steps 2000 --quiet --settings ascension=0 --set eval.greedy=true --set eval.use_ema=true --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64 --json -",
+          "errors": 0,
+          "fair_share": 1.0,
+          "games": 24,
+          "mean_steps": 103.41666666666667,
+          "policy_kind": "direct_greedy",
+          "scalars": {
+            "decisions": 103.41666666666667,
+            "elites_won": 0.0,
+            "fights_won": 0.7916666666666665,
+            "floor": 0.7916666666666665,
+            "hp_left": 0.0
+          },
+          "score": 0.0,
+          "score_ci95": [
+            0.0,
+            0.0
+          ],
+          "seed_split": "validation",
+          "seeds": "24",
+          "settings": {
+            "ascension": 0
+          },
+          "status": "ok",
+          "wall_s": 0.2367,
+          "win_rate": 0.0,
+          "wins": 0
+        },
+        "planning": {
+          "assistance": {
+            "depth": 2,
+            "forbid_exact_snapshot_lookahead": true,
+            "lookahead": false,
+            "planner": "rollout",
+            "requires_capabilities": [
+              "sample_hidden",
+              "snapshot_restore"
+            ],
+            "search": true,
+            "sim_steps": 24,
+            "worlds": 4
+          },
+          "by_seat": null,
+          "ci95": [
+            0.0,
+            0.3903430336530645
+          ],
+          "command": "./alphaarena eval configs/deckbuilder.toml --player rollout:/tmp/aa-bench-e5hkho_d/deckbuilder/ppo/checkpoints/latest.aa --seeds 6 --envs 6 --max-steps 2000 --quiet --settings ascension=0 --set hints.lookahead.enabled=false --set eval.greedy=true --set eval.use_ema=true --set plan.worlds=4 --set plan.sim_steps=24 --set plan.depth=2 --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64 --json -",
+          "errors": 0,
+          "fair_share": 1.0,
+          "games": 6,
+          "mean_steps": 134.66666666666666,
+          "method": "rollout_planner",
+          "plan_stats": null,
+          "planner": "rollout",
+          "policy_kind": "planning",
+          "scalars": {
+            "decisions": 134.66666666666666,
+            "elites_won": 0.0,
+            "fights_won": 2.0,
+            "floor": 2.0,
+            "hp_left": 0.0
+          },
+          "score": 0.0,
+          "score_ci95": [
+            0.0,
+            0.0
+          ],
+          "status": "ok",
+          "wall_s": 1.1321,
+          "win_rate": 0.0,
+          "wins": 0
+        },
+        "sampled": {
+          "assistance": {
+            "hints_enabled": false,
+            "lookahead": false,
+            "planning": false
+          },
+          "by_seat": null,
+          "ci95": [
+            0.0,
+            0.13798057582897535
+          ],
+          "command": "./alphaarena eval configs/deckbuilder.toml --player /tmp/aa-bench-e5hkho_d/deckbuilder/ppo/checkpoints/latest.aa --seeds 24 --envs 8 --max-steps 2000 --quiet --settings ascension=0 --sample --temperature 1.0 --set eval.use_ema=true --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64 --json -",
+          "errors": 0,
+          "fair_share": 1.0,
+          "games": 24,
+          "mean_steps": 42.291666666666664,
+          "policy_kind": "direct_sampled",
+          "scalars": {
+            "decisions": 42.291666666666664,
+            "elites_won": 0.0,
+            "fights_won": 1.3749999999999998,
+            "floor": 1.3749999999999998,
+            "hp_left": 0.0
+          },
+          "score": 0.0,
+          "score_ci95": [
+            0.0,
+            0.0
+          ],
+          "seed_split": "validation",
+          "seeds": "24",
+          "settings": {
+            "ascension": 0
+          },
+          "status": "ok",
+          "wall_s": 0.0935,
+          "win_rate": 0.0,
+          "wins": 0
+        }
+      },
+      "primary_metric": "win_rate",
+      "regression_tolerance": 0.04,
+      "rules": {
+        "draw_mode": "none",
+        "hidden_information": "Draw pile order (card.draw_position) and enemy next_intent are privileged (critic only).",
+        "summary": "9-floor single-player roguelike deckbuilder (34 cards, 13 enemies, elites, rests, boss); evaluation fixed at ascension 0.",
+        "termination": "Win by defeating floor-8 boss; loss at 0 HP or turn 40 in combat."
+      },
+      "schema_hash": "1adcb60e846c7a3ddb281dc6acf96f5b91990c07915dca8ed141c043773aa2a9",
+      "seating": {
+        "eval_players": 1,
+        "fair_share": 1.0,
+        "players_max": 1,
+        "players_min": 1,
+        "rotation": "none"
+      },
+      "seeds": {
+        "test_count": 2400,
+        "test_start": 90000,
+        "train_start": 100000,
+        "validation_count": 500,
+        "validation_start": 0
+      },
+      "settings_eval": {
+        "ascension": 0
+      },
+      "status": "active",
+      "training": {
+        "checkpoint_persisted_in_git": false,
+        "command": "./alphaarena train configs/deckbuilder.toml --run-dir /tmp/aa-bench-e5hkho_d/deckbuilder/ppo --set train.device=cpu --set train.actor_device=cpu --set train.n_actors=1 --set train.envs_per_actor=4 --set train.steps_per_update=32 --set train.minibatch=16 --set train.epochs=1 --set train.total_updates=1 --set train.checkpoint_every=1 --set train.seed=0 --set eval.background=false --set 'settings.train.ascension=[0,0,0,1,2,3,4,5]' --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64",
+        "env_steps": 143,
+        "errors_total": 0,
+        "games_total": 2,
+        "model_overrides": [
+          "model.d_model=32",
+          "model.n_layers=1",
+          "model.n_heads=2",
+          "model.cat_dim=8",
+          "model.head_hidden=64"
+        ],
+        "skipped_total": 0,
+        "stop_reason": "total_updates",
+        "version": 1,
+        "wall_s": 0.0804
+      }
+    },
+    "hextrade": {
+      "baselines": {
+        "random_vs_random": {
+          "assistance": {
+            "hints_enabled": false,
+            "lookahead": false,
+            "planning": false
+          },
+          "by_seat": {
+            "seat 0 of 3": {
+              "games": 4,
+              "score": 0.0833333358168602,
+              "win_rate": 0.0,
+              "wins": 0
+            },
+            "seat 1 of 3": {
+              "games": 4,
+              "score": 0.5,
+              "win_rate": 0.5,
+              "wins": 2
+            },
+            "seat 2 of 3": {
+              "games": 4,
+              "score": 0.25,
+              "win_rate": 0.25,
+              "wins": 1
+            }
+          },
+          "ci95": [
+            0.08894003962896138,
+            0.53231033912066
+          ],
+          "command": "./alphaarena eval configs/hextrade.toml --player random --seeds 12 --envs 4 --max-steps 2000 --quiet --opponent random --settings players=3 --json -",
+          "errors": 0,
+          "fair_share": 0.3333333333333333,
+          "games": 12,
+          "mean_steps": 415.66666666666663,
+          "policy_kind": "baseline",
+          "scalars": {
+            "contracts": 0.75,
+            "decisions": 134.99999999999997,
+            "market_buys": 10.166666666666666,
+            "points": 5.416666666666667,
+            "posts": 3.333333333333333,
+            "produced": 50.916666666666664,
+            "rounds": 22.833333333333332,
+            "trades": 19.166666666666668,
+            "trails": 9.666666666666666,
+            "workshops": 1.2500000000000002
+          },
+          "score": 0.2777777786056201,
+          "score_ci95": [
+            0.025596275131830493,
+            0.5299592820794097
+          ],
+          "seed_split": "validation",
+          "seeds": "12",
+          "settings": {
+            "players": 3
+          },
+          "status": "ok",
+          "wall_s": 0.0731,
+          "win_rate": 0.25,
+          "wins": 3
+        },
+        "random_vs_reference": {
+          "assistance": {
+            "hints_enabled": false,
+            "lookahead": false,
+            "planning": false
+          },
+          "by_seat": {
+            "seat 0 of 3": {
+              "games": 4,
+              "score": 0.0,
+              "win_rate": 0.0,
+              "wins": 0
+            },
+            "seat 1 of 3": {
+              "games": 4,
+              "score": 0.0,
+              "win_rate": 0.0,
+              "wins": 0
+            },
+            "seat 2 of 3": {
+              "games": 4,
+              "score": 0.0,
+              "win_rate": 0.0,
+              "wins": 0
+            }
+          },
+          "ci95": [
+            0.0,
+            0.2425007574992425
+          ],
+          "command": "./alphaarena eval configs/hextrade.toml --player random --seeds 12 --envs 4 --max-steps 2000 --quiet --opponent reference --settings players=3 --json -",
+          "errors": 0,
+          "fair_share": 0.3333333333333333,
+          "games": 12,
+          "mean_steps": 135.75,
+          "policy_kind": "baseline",
+          "scalars": {
+            "contracts": 0.16666666666666669,
+            "decisions": 40.58333333333333,
+            "market_buys": 4.166666666666666,
+            "points": 2.916666666666667,
+            "posts": 2.2500000000000004,
+            "produced": 14.833333333333334,
+            "rounds": 8.333333333333332,
+            "trades": 5.916666666666668,
+            "trails": 4.333333333333333,
+            "workshops": 0.5000000000000001
+          },
+          "score": 0.0,
+          "score_ci95": [
+            0.0,
+            0.0
+          ],
+          "seed_split": "validation",
+          "seeds": "12",
+          "settings": {
+            "players": 3
+          },
+          "status": "ok",
+          "wall_s": 0.0244,
+          "win_rate": 0.0,
+          "wins": 0
+        },
+        "reference_vs_random": {
+          "assistance": {
+            "hints_enabled": false,
+            "lookahead": false,
+            "planning": false
+          },
+          "by_seat": {
+            "seat 0 of 3": {
+              "games": 4,
+              "score": 1.0,
+              "win_rate": 1.0,
+              "wins": 4
+            },
+            "seat 1 of 3": {
+              "games": 4,
+              "score": 1.0,
+              "win_rate": 1.0,
+              "wins": 4
+            },
+            "seat 2 of 3": {
+              "games": 4,
+              "score": 1.0,
+              "win_rate": 1.0,
+              "wins": 4
+            }
+          },
+          "ci95": [
+            0.7574992425007574,
+            1.0
+          ],
+          "command": "./alphaarena eval configs/hextrade.toml --player reference --seeds 12 --envs 4 --max-steps 2000 --quiet --opponent random --settings players=3 --json -",
+          "errors": 0,
+          "fair_share": 0.3333333333333333,
+          "games": 12,
+          "mean_steps": 125.91666666666669,
+          "policy_kind": "baseline",
+          "scalars": {
+            "contracts": 2.666666666666667,
+            "decisions": 46.08333333333334,
+            "market_buys": 1.25,
+            "points": 10.0,
+            "posts": 5.0,
+            "produced": 37.333333333333336,
+            "rounds": 6.916666666666666,
+            "trades": 5.333333333333333,
+            "trails": 5.833333333333334,
+            "workshops": 1.25
+          },
+          "score": 1.0,
+          "score_ci95": [
+            1.0,
+            1.0
+          ],
+          "seed_split": "validation",
+          "seeds": "12",
+          "settings": {
+            "players": 3
+          },
+          "status": "ok",
+          "wall_s": 0.0272,
+          "win_rate": 1.0,
+          "wins": 12
+        },
+        "reference_vs_reference": {
+          "assistance": {
+            "hints_enabled": false,
+            "lookahead": false,
+            "planning": false
+          },
+          "by_seat": {
+            "seat 0 of 3": {
+              "games": 4,
+              "score": 0.0,
+              "win_rate": 0.0,
+              "wins": 0
+            },
+            "seat 1 of 3": {
+              "games": 4,
+              "score": 0.5,
+              "win_rate": 0.5,
+              "wins": 2
+            },
+            "seat 2 of 3": {
+              "games": 4,
+              "score": 0.5,
+              "win_rate": 0.5,
+              "wins": 2
+            }
+          },
+          "ci95": [
+            0.13811783989736134,
+            0.609382412602386
+          ],
+          "command": "./alphaarena eval configs/hextrade.toml --player reference --seeds 12 --envs 4 --max-steps 2000 --quiet --opponent reference --settings players=3 --json -",
+          "errors": 0,
+          "fair_share": 0.3333333333333333,
+          "games": 12,
+          "mean_steps": 125.41666666666667,
+          "policy_kind": "baseline",
+          "scalars": {
+            "contracts": 2.0833333333333335,
+            "decisions": 43.0,
+            "market_buys": 2.25,
+            "points": 8.083333333333334,
+            "posts": 3.833333333333333,
+            "produced": 35.25,
+            "rounds": 8.083333333333334,
+            "trades": 3.9166666666666665,
+            "trails": 6.0,
+            "workshops": 1.1666666666666667
+          },
+          "score": 0.33333333333333337,
+          "score_ci95": [
+            0.05475106396200241,
+            0.6119156027046644
+          ],
+          "seed_split": "validation",
+          "seeds": "12",
+          "settings": {
+            "players": 3
+          },
+          "status": "ok",
+          "wall_s": 0.0216,
+          "win_rate": 0.3333333333333333,
+          "wins": 4
+        }
+      },
+      "budget": {
+        "envs": 4,
+        "envs_per_actor": 1,
+        "epochs": 1,
+        "eval_games": 12,
+        "extra_train_overrides": [
+          "selfplay.snapshot_every=1",
+          "selfplay.pool_size=2"
+        ],
+        "max_steps": 2000,
+        "minibatch": 16,
+        "model_overrides": [
+          "model.d_model=32",
+          "model.n_layers=1",
+          "model.n_heads=2",
+          "model.cat_dim=8",
+          "model.head_hidden=64"
+        ],
+        "n_actors": 1,
+        "planning_depth": 2,
+        "planning_games": 6,
+        "planning_sim_steps": 24,
+        "planning_worlds": 4,
+        "steps_per_update": 32,
+        "train_updates": 1,
+        "wall_budget_hours": 0.05
+      },
+      "case_id": "hextrade",
+      "case_version": "1.0.0",
+      "config": "configs/hextrade.toml",
+      "game": "hextrade",
+      "game_version": "1.0",
+      "opponents": {
+        "list": [
+          "reference",
+          "random"
+        ],
+        "primary": "reference"
+      },
+      "policies": {
+        "greedy_vs_random": {
+          "assistance": {
+            "hints_enabled": false,
+            "lookahead": false,
+            "planning": false
+          },
+          "by_seat": {
+            "seat 0 of 3": {
+              "games": 4,
+              "score": 1.0,
+              "win_rate": 1.0,
+              "wins": 4
+            },
+            "seat 1 of 3": {
+              "games": 4,
+              "score": 0.75,
+              "win_rate": 0.75,
+              "wins": 3
+            },
+            "seat 2 of 3": {
+              "games": 4,
+              "score": 0.625,
+              "win_rate": 0.5,
+              "wins": 2
+            }
+          },
+          "ci95": [
+            0.46768966087934005,
+            0.9110599603710386
+          ],
+          "command": "./alphaarena eval configs/hextrade.toml --player /tmp/aa-bench-e5hkho_d/hextrade/ppo/checkpoints/latest.aa --seeds 12 --envs 4 --max-steps 2000 --quiet --opponent random --settings players=3 --set eval.greedy=true --set eval.use_ema=true --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64 --json -",
+          "errors": 0,
+          "fair_share": 0.3333333333333333,
+          "games": 12,
+          "mean_steps": 349.91666666666663,
+          "policy_kind": "direct_greedy",
+          "scalars": {
+            "contracts": 3.166666666666666,
+            "decisions": 116.58333333333333,
+            "market_buys": 3.25,
+            "points": 9.25,
+            "posts": 2.916666666666667,
+            "produced": 49.833333333333336,
+            "rounds": 17.666666666666668,
+            "trades": 20.0,
+            "trails": 3.9166666666666665,
+            "workshops": 1.6666666666666665
+          },
+          "score": 0.7916666666666667,
+          "score_ci95": [
+            0.5673365752857067,
+            1.0
+          ],
+          "seed_split": "validation",
+          "seeds": "12",
+          "settings": {
+            "players": 3
+          },
+          "status": "ok",
+          "wall_s": 1.9651,
+          "win_rate": 0.75,
+          "wins": 9
+        },
+        "greedy_vs_reference": {
+          "assistance": {
+            "hints_enabled": false,
+            "lookahead": false,
+            "planning": false
+          },
+          "by_seat": {
+            "seat 0 of 3": {
+              "games": 4,
+              "score": 0.0,
+              "win_rate": 0.0,
+              "wins": 0
+            },
+            "seat 1 of 3": {
+              "games": 4,
+              "score": 0.0,
+              "win_rate": 0.0,
+              "wins": 0
+            },
+            "seat 2 of 3": {
+              "games": 4,
+              "score": 0.0,
+              "win_rate": 0.0,
+              "wins": 0
+            }
+          },
+          "ci95": [
+            0.0,
+            0.2425007574992425
+          ],
+          "command": "./alphaarena eval configs/hextrade.toml --player /tmp/aa-bench-e5hkho_d/hextrade/ppo/checkpoints/latest.aa --seeds 12 --envs 4 --max-steps 2000 --quiet --opponent reference --settings players=3 --set eval.greedy=true --set eval.use_ema=true --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64 --json -",
+          "errors": 0,
+          "fair_share": 0.3333333333333333,
+          "games": 12,
+          "mean_steps": 144.08333333333334,
+          "policy_kind": "direct_greedy",
+          "scalars": {
+            "contracts": 1.3333333333333333,
+            "decisions": 41.583333333333336,
+            "market_buys": 0.6666666666666667,
+            "points": 4.416666666666666,
+            "posts": 2.3333333333333335,
+            "produced": 20.083333333333332,
+            "rounds": 8.416666666666668,
+            "trades": 8.833333333333334,
+            "trails": 3.5833333333333335,
+            "workshops": 0.16666666666666666
+          },
+          "score": 0.0,
+          "score_ci95": [
+            0.0,
+            0.0
+          ],
+          "seed_split": "validation",
+          "seeds": "12",
+          "settings": {
+            "players": 3
+          },
+          "status": "ok",
+          "wall_s": 0.7005,
+          "win_rate": 0.0,
+          "wins": 0
+        },
+        "planning_vs_reference": {
+          "assistance": {
+            "depth": 2,
+            "forbid_exact_snapshot_lookahead": true,
+            "lookahead": false,
+            "planner": "rollout",
+            "requires_capabilities": [
+              "sample_hidden",
+              "snapshot_restore"
+            ],
+            "search": true,
+            "sim_steps": 24,
+            "worlds": 4
+          },
+          "by_seat": {
+            "seat 0 of 3": {
+              "games": 2,
+              "score": 0.0,
+              "win_rate": 0.0,
+              "wins": 0
+            },
+            "seat 1 of 3": {
+              "games": 2,
+              "score": 0.0,
+              "win_rate": 0.0,
+              "wins": 0
+            },
+            "seat 2 of 3": {
+              "games": 2,
+              "score": 0.0,
+              "win_rate": 0.0,
+              "wins": 0
+            }
+          },
+          "ci95": [
+            0.0,
+            0.3903430336530645
+          ],
+          "command": "./alphaarena eval configs/hextrade.toml --player rollout:/tmp/aa-bench-e5hkho_d/hextrade/ppo/checkpoints/latest.aa --seeds 6 --envs 4 --max-steps 2000 --quiet --opponent reference --settings players=3 --set hints.lookahead.enabled=false --set eval.greedy=true --set eval.use_ema=true --set plan.worlds=4 --set plan.sim_steps=24 --set plan.depth=2 --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64 --json -",
+          "errors": 0,
+          "fair_share": 0.3333333333333333,
+          "games": 6,
+          "mean_steps": 144.5,
+          "method": "rollout_planner",
+          "plan_stats": null,
+          "planner": "rollout",
+          "policy_kind": "planning",
+          "scalars": {
+            "contracts": 1.0,
+            "decisions": 40.66666666666667,
+            "market_buys": 1.6666666666666667,
+            "points": 4.166666666666666,
+            "posts": 2.6666666666666665,
+            "produced": 19.166666666666664,
+            "rounds": 8.5,
+            "trades": 7.999999999999999,
+            "trails": 4.666666666666666,
+            "workshops": 0.33333333333333337
+          },
+          "score": 0.0,
+          "score_ci95": [
+            0.0,
+            0.0
+          ],
+          "status": "ok",
+          "wall_s": 3.5387,
+          "win_rate": 0.0,
+          "wins": 0
+        },
+        "sampled_vs_random": {
+          "assistance": {
+            "hints_enabled": false,
+            "lookahead": false,
+            "planning": false
+          },
+          "by_seat": {
+            "seat 0 of 3": {
+              "games": 4,
+              "score": 0.5,
+              "win_rate": 0.5,
+              "wins": 2
+            },
+            "seat 1 of 3": {
+              "games": 4,
+              "score": 0.0,
+              "win_rate": 0.0,
+              "wins": 0
+            },
+            "seat 2 of 3": {
+              "games": 4,
+              "score": 0.25,
+              "win_rate": 0.25,
+              "wins": 1
+            }
+          },
+          "ci95": [
+            0.08894003962896138,
+            0.53231033912066
+          ],
+          "command": "./alphaarena eval configs/hextrade.toml --player /tmp/aa-bench-e5hkho_d/hextrade/ppo/checkpoints/latest.aa --seeds 12 --envs 4 --max-steps 2000 --quiet --opponent random --settings players=3 --sample --temperature 1.0 --set eval.use_ema=true --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64 --json -",
+          "errors": 0,
+          "fair_share": 0.3333333333333333,
+          "games": 12,
+          "mean_steps": 382.41666666666663,
+          "policy_kind": "direct_sampled",
+          "scalars": {
+            "contracts": 0.8333333333333334,
+            "decisions": 118.0,
+            "market_buys": 10.833333333333332,
+            "points": 5.083333333333334,
+            "posts": 2.5833333333333335,
+            "produced": 50.58333333333333,
+            "rounds": 22.333333333333336,
+            "trades": 15.5,
+            "trails": 8.416666666666666,
+            "workshops": 1.5
+          },
+          "score": 0.25,
+          "score_ci95": [
+            0.0,
+            0.5058941542548758
+          ],
+          "seed_split": "validation",
+          "seeds": "12",
+          "settings": {
+            "players": 3
+          },
+          "status": "ok",
+          "wall_s": 1.985,
+          "win_rate": 0.25,
+          "wins": 3
+        },
+        "sampled_vs_reference": {
+          "assistance": {
+            "hints_enabled": false,
+            "lookahead": false,
+            "planning": false
+          },
+          "by_seat": {
+            "seat 0 of 3": {
+              "games": 4,
+              "score": 0.0,
+              "win_rate": 0.0,
+              "wins": 0
+            },
+            "seat 1 of 3": {
+              "games": 4,
+              "score": 0.0,
+              "win_rate": 0.0,
+              "wins": 0
+            },
+            "seat 2 of 3": {
+              "games": 4,
+              "score": 0.0,
+              "win_rate": 0.0,
+              "wins": 0
+            }
+          },
+          "ci95": [
+            0.0,
+            0.2425007574992425
+          ],
+          "command": "./alphaarena eval configs/hextrade.toml --player /tmp/aa-bench-e5hkho_d/hextrade/ppo/checkpoints/latest.aa --seeds 12 --envs 4 --max-steps 2000 --quiet --opponent reference --settings players=3 --sample --temperature 1.0 --set eval.use_ema=true --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64 --json -",
+          "errors": 0,
+          "fair_share": 0.3333333333333333,
+          "games": 12,
+          "mean_steps": 128.66666666666666,
+          "policy_kind": "direct_sampled",
+          "scalars": {
+            "contracts": 0.0,
+            "decisions": 38.74999999999999,
+            "market_buys": 4.166666666666666,
+            "points": 2.833333333333333,
+            "posts": 2.416666666666667,
+            "produced": 14.666666666666666,
+            "rounds": 7.916666666666667,
+            "trades": 5.666666666666666,
+            "trails": 4.666666666666666,
+            "workshops": 0.41666666666666663
+          },
+          "score": 0.0,
+          "score_ci95": [
+            0.0,
+            0.0
+          ],
+          "seed_split": "validation",
+          "seeds": "12",
+          "settings": {
+            "players": 3
+          },
+          "status": "ok",
+          "wall_s": 0.6606,
+          "win_rate": 0.0,
+          "wins": 0
+        }
+      },
+      "primary_metric": "score",
+      "regression_tolerance": 0.04,
+      "rules": {
+        "draw_mode": "none",
+        "hidden_information": "Other seats' reed/salt/copper/silk hands are privileged (critic only); secret provisions and catch-up cards.",
+        "summary": "3-4 player hex resource & trading game (20 hexes, 58 sites, 77 edges, contracts, dynamic market); evaluation fixed at 3 seats.",
+        "termination": "First seat to 10 points wins immediately; round-25 cap shares win among highest point totals."
+      },
+      "schema_hash": "6388fd3bc7e4bab6c7c7b5049c22fb94b95dcd95451eb580f1acc008c069d64a",
+      "seating": {
+        "eval_players": 3,
+        "fair_share": 0.3333333333333333,
+        "players_max": 4,
+        "players_min": 3,
+        "rotation": "seed_mod_players"
+      },
+      "seeds": {
+        "test_count": 2400,
+        "test_start": 90000,
+        "train_start": 100000,
+        "validation_count": 1000,
+        "validation_start": 0
+      },
+      "settings_eval": {
+        "players": 3
+      },
+      "status": "active",
+      "training": {
+        "checkpoint_persisted_in_git": false,
+        "command": "./alphaarena train configs/hextrade.toml --run-dir /tmp/aa-bench-e5hkho_d/hextrade/ppo --set train.device=cpu --set train.actor_device=cpu --set train.n_actors=1 --set train.envs_per_actor=1 --set train.steps_per_update=32 --set train.minibatch=16 --set train.epochs=1 --set train.total_updates=1 --set train.checkpoint_every=1 --set train.seed=0 --set eval.background=false --set 'settings.train.players=[3,4]' --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64 --set selfplay.snapshot_every=1 --set selfplay.pool_size=2",
+        "env_steps": 650,
+        "errors_total": 0,
+        "games_total": 1,
+        "model_overrides": [
+          "model.d_model=32",
+          "model.n_layers=1",
+          "model.n_heads=2",
+          "model.cat_dim=8",
+          "model.head_hidden=64"
+        ],
+        "skipped_total": 0,
+        "stop_reason": "total_updates",
+        "version": 1,
+        "wall_s": 2.1849
+      }
+    },
+    "solitaire_draw1": {
+      "baselines": {
+        "random": {
+          "assistance": {
+            "hints_enabled": false,
+            "lookahead": false,
+            "planning": false
+          },
+          "by_seat": null,
+          "ci95": [
+            0.0,
+            0.13798057582897535
+          ],
+          "command": "./alphaarena eval configs/solitaire.toml --player random --seeds 24 --envs 8 --max-steps 400 --quiet --settings draw=1 --json -",
+          "errors": 0,
+          "fair_share": 1.0,
+          "games": 24,
+          "mean_steps": 279.25000000000006,
+          "policy_kind": "baseline",
+          "scalars": {
+            "end_reason": 2.6666666666666665,
+            "foundation_cards": 6.541666666666666,
+            "moves": 279.25000000000006,
+            "passes": 4.749999999999999,
+            "revealed": 12.666666666666664
+          },
+          "score": 0.0,
+          "score_ci95": [
+            0.0,
+            0.0
+          ],
+          "seed_split": "validation",
+          "seeds": "24",
+          "settings": {
+            "draw": 1
+          },
+          "status": "ok",
+          "wall_s": 0.0445,
+          "win_rate": 0.0,
+          "wins": 0
+        },
+        "reference": {
+          "assistance": {
+            "hints_enabled": false,
+            "lookahead": false,
+            "planning": false
+          },
+          "by_seat": null,
+          "ci95": [
+            0.31427131627763083,
+            0.6857286837223692
+          ],
+          "command": "./alphaarena eval configs/solitaire.toml --player reference --seeds 24 --envs 8 --max-steps 400 --quiet --settings draw=1 --json -",
+          "errors": 0,
+          "fair_share": 1.0,
+          "games": 24,
+          "mean_steps": 146.95833333333334,
+          "policy_kind": "baseline",
+          "scalars": {
+            "end_reason": 1.0000000000000002,
+            "foundation_cards": 31.416666666666668,
+            "moves": 146.95833333333334,
+            "passes": 5.416666666666667,
+            "revealed": 16.249999999999996
+          },
+          "score": 0.5,
+          "score_ci95": [
+            0.2956558742240667,
+            0.7043441257759333
+          ],
+          "seed_split": "validation",
+          "seeds": "24",
+          "settings": {
+            "draw": 1
+          },
+          "status": "ok",
+          "wall_s": 0.0165,
+          "win_rate": 0.5,
+          "wins": 12
+        }
+      },
+      "budget": {
+        "envs": 8,
+        "envs_per_actor": 1,
+        "epochs": 1,
+        "eval_games": 24,
+        "max_steps": 400,
+        "minibatch": 16,
+        "model_overrides": [
+          "model.d_model=32",
+          "model.n_layers=1",
+          "model.n_heads=2",
+          "model.cat_dim=8",
+          "model.head_hidden=64"
+        ],
+        "n_actors": 1,
+        "planning_depth": 2,
+        "planning_games": 4,
+        "planning_sim_steps": 24,
+        "planning_worlds": 4,
+        "steps_per_update": 32,
+        "train_updates": 1,
+        "wall_budget_hours": 0.05
+      },
+      "case_id": "solitaire_draw1",
+      "case_version": "1.0.0",
+      "config": "configs/solitaire.toml",
+      "game": "klondike",
+      "game_version": "1.0",
+      "opponents": {
+        "list": [],
+        "primary": ""
+      },
+      "policies": {
+        "greedy": {
+          "assistance": {
+            "hints_enabled": false,
+            "lookahead": false,
+            "planning": false
+          },
+          "by_seat": null,
+          "ci95": [
+            0.0,
+            0.13798057582897535
+          ],
+          "command": "./alphaarena eval configs/solitaire.toml --player /tmp/aa-bench-e5hkho_d/solitaire_draw1/ppo/checkpoints/latest.aa --seeds 24 --envs 8 --max-steps 400 --quiet --settings draw=1 --set eval.greedy=true --set eval.use_ema=true --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64 --json -",
+          "errors": 0,
+          "fair_share": 1.0,
+          "games": 24,
+          "mean_steps": 150.16666666666666,
+          "policy_kind": "direct_greedy",
+          "scalars": {
+            "end_reason": 2.0,
+            "foundation_cards": 1.2083333333333335,
+            "moves": 150.16666666666666,
+            "passes": 2.4583333333333344,
+            "revealed": 4.833333333333333
+          },
+          "score": 0.0,
+          "score_ci95": [
+            0.0,
+            0.0
+          ],
+          "seed_split": "validation",
+          "seeds": "24",
+          "settings": {
+            "draw": 1
+          },
+          "status": "ok",
+          "wall_s": 1.5099,
+          "win_rate": 0.0,
+          "wins": 0
+        },
+        "planning": {
+          "assistance": {
+            "depth": 2,
+            "forbid_exact_snapshot_lookahead": true,
+            "lookahead": false,
+            "planner": "rollout",
+            "requires_capabilities": [
+              "sample_hidden",
+              "snapshot_restore"
+            ],
+            "search": true,
+            "sim_steps": 24,
+            "worlds": 4
+          },
+          "by_seat": null,
+          "ci95": [
+            0.0,
+            0.48990002040399916
+          ],
+          "command": "./alphaarena eval configs/solitaire.toml --player rollout:/tmp/aa-bench-e5hkho_d/solitaire_draw1/ppo/checkpoints/latest.aa --seeds 4 --envs 4 --max-steps 400 --quiet --settings draw=1 --set hints.lookahead.enabled=false --set eval.greedy=true --set eval.use_ema=true --set plan.worlds=4 --set plan.sim_steps=24 --set plan.depth=2 --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64 --json -",
+          "errors": 0,
+          "fair_share": 1.0,
+          "games": 4,
+          "mean_steps": 249.0,
+          "method": "rollout_planner",
+          "plan_stats": null,
+          "planner": "rollout",
+          "policy_kind": "planning",
+          "scalars": {
+            "end_reason": 2.5,
+            "foundation_cards": 8.75,
+            "moves": 249.0,
+            "passes": 1.25,
+            "revealed": 11.75
+          },
+          "score": 0.0,
+          "score_ci95": [
+            0.0,
+            0.0
+          ],
+          "status": "ok",
+          "wall_s": 6.5802,
+          "win_rate": 0.0,
+          "wins": 0
+        },
+        "sampled": {
+          "assistance": {
+            "hints_enabled": false,
+            "lookahead": false,
+            "planning": false
+          },
+          "by_seat": null,
+          "ci95": [
+            0.007393265354805126,
+            0.20242226248842232
+          ],
+          "command": "./alphaarena eval configs/solitaire.toml --player /tmp/aa-bench-e5hkho_d/solitaire_draw1/ppo/checkpoints/latest.aa --seeds 24 --envs 8 --max-steps 400 --quiet --settings draw=1 --sample --temperature 1.0 --set eval.use_ema=true --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64 --json -",
+          "errors": 0,
+          "fair_share": 1.0,
+          "games": 24,
+          "mean_steps": 271.54166666666663,
+          "policy_kind": "direct_sampled",
+          "scalars": {
+            "end_reason": 2.625,
+            "foundation_cards": 6.916666666666668,
+            "moves": 271.54166666666663,
+            "passes": 4.083333333333334,
+            "revealed": 11.416666666666668
+          },
+          "score": 0.04166666666666666,
+          "score_ci95": [
+            0.0,
+            0.12333333333333332
+          ],
+          "seed_split": "validation",
+          "seeds": "24",
+          "settings": {
+            "draw": 1
+          },
+          "status": "ok",
+          "wall_s": 2.7467,
+          "win_rate": 0.041666666666666664,
+          "wins": 1
+        }
+      },
+      "primary_metric": "win_rate",
+      "regression_tolerance": 0.04,
+      "rules": {
+        "draw_mode": "draw_1",
+        "hidden_information": "Face-down tableau cards and unseen stock cards use true_suit/true_rank privileged fields (critic only).",
+        "summary": "Standard Klondike Solitaire, Draw 1, unlimited passes with finite progress/idle/decision limits.",
+        "termination": "Win at 52 foundation cards (auto-complete when all face-up & stock/waste empty); loss at stuck, 75 idle moves, or 300 decisions."
+      },
+      "schema_hash": "8110ca693af7164245d00fc2a7aa99c6319ec63cd992ac2131ceee7b9d425b82",
+      "seating": {
+        "eval_players": 1,
+        "fair_share": 1.0,
+        "players_max": 1,
+        "players_min": 1,
+        "rotation": "none"
+      },
+      "seeds": {
+        "test_count": 2400,
+        "test_start": 90000,
+        "train_start": 100000,
+        "validation_count": 1000,
+        "validation_start": 0
+      },
+      "settings_eval": {
+        "draw": 1
+      },
+      "status": "active",
+      "training": {
+        "checkpoint_persisted_in_git": false,
+        "command": "./alphaarena train configs/solitaire.toml --run-dir /tmp/aa-bench-e5hkho_d/solitaire_draw1/ppo --set train.device=cpu --set train.actor_device=cpu --set train.n_actors=1 --set train.envs_per_actor=1 --set train.steps_per_update=32 --set train.minibatch=16 --set train.epochs=1 --set train.total_updates=1 --set train.checkpoint_every=1 --set train.seed=0 --set eval.background=false --set settings.train.draw=1 --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64",
+        "env_steps": 198,
+        "errors_total": 0,
+        "games_total": 1,
+        "model_overrides": [
+          "model.d_model=32",
+          "model.n_layers=1",
+          "model.n_heads=2",
+          "model.cat_dim=8",
+          "model.head_hidden=64"
+        ],
+        "skipped_total": 0,
+        "stop_reason": "total_updates",
+        "version": 1,
+        "wall_s": 0.4176
+      }
+    },
+    "solitaire_draw3": {
+      "baselines": {
+        "random": {
+          "assistance": {
+            "hints_enabled": false,
+            "lookahead": false,
+            "planning": false
+          },
+          "by_seat": null,
+          "ci95": [
+            0.0,
+            0.13798057582897535
+          ],
+          "command": "./alphaarena eval configs/solitaire.toml --player random --seeds 24 --envs 8 --max-steps 400 --quiet --settings draw=3 --json -",
+          "errors": 0,
+          "fair_share": 1.0,
+          "games": 24,
+          "mean_steps": 175.24999999999997,
+          "policy_kind": "baseline",
+          "scalars": {
+            "end_reason": 2.125,
+            "foundation_cards": 4.125000000000001,
+            "moves": 175.24999999999997,
+            "passes": 6.208333333333333,
+            "revealed": 7.374999999999999
+          },
+          "score": 0.0,
+          "score_ci95": [
+            0.0,
+            0.0
+          ],
+          "seed_split": "validation",
+          "seeds": "24",
+          "settings": {
+            "draw": 3
+          },
+          "status": "ok",
+          "wall_s": 0.0301,
+          "win_rate": 0.0,
+          "wins": 0
+        },
+        "reference": {
+          "assistance": {
+            "hints_enabled": false,
+            "lookahead": false,
+            "planning": false
+          },
+          "by_seat": null,
+          "ci95": [
+            0.06678568000728924,
+            0.3585347038786943
+          ],
+          "command": "./alphaarena eval configs/solitaire.toml --player reference --seeds 24 --envs 8 --max-steps 400 --quiet --settings draw=3 --json -",
+          "errors": 0,
+          "fair_share": 1.0,
+          "games": 24,
+          "mean_steps": 108.45833333333333,
+          "policy_kind": "baseline",
+          "scalars": {
+            "end_reason": 1.6249999999999998,
+            "foundation_cards": 12.5,
+            "moves": 108.45833333333333,
+            "passes": 4.333333333333334,
+            "revealed": 9.5
+          },
+          "score": 0.16666666666666663,
+          "score_ci95": [
+            0.014357547987415398,
+            0.31897578534591786
+          ],
+          "seed_split": "validation",
+          "seeds": "24",
+          "settings": {
+            "draw": 3
+          },
+          "status": "ok",
+          "wall_s": 0.0126,
+          "win_rate": 0.16666666666666666,
+          "wins": 4
+        }
+      },
+      "budget": {
+        "envs": 8,
+        "envs_per_actor": 1,
+        "epochs": 1,
+        "eval_games": 24,
+        "max_steps": 400,
+        "minibatch": 16,
+        "model_overrides": [
+          "model.d_model=32",
+          "model.n_layers=1",
+          "model.n_heads=2",
+          "model.cat_dim=8",
+          "model.head_hidden=64"
+        ],
+        "n_actors": 1,
+        "planning_depth": 2,
+        "planning_games": 4,
+        "planning_sim_steps": 24,
+        "planning_worlds": 4,
+        "steps_per_update": 32,
+        "train_updates": 1,
+        "wall_budget_hours": 0.05
+      },
+      "case_id": "solitaire_draw3",
+      "case_version": "1.0.0",
+      "config": "configs/solitaire.toml",
+      "game": "klondike",
+      "game_version": "1.0",
+      "opponents": {
+        "list": [],
+        "primary": ""
+      },
+      "policies": {
+        "greedy": {
+          "assistance": {
+            "hints_enabled": false,
+            "lookahead": false,
+            "planning": false
+          },
+          "by_seat": null,
+          "ci95": [
+            0.0,
+            0.13798057582897535
+          ],
+          "command": "./alphaarena eval configs/solitaire.toml --player /tmp/aa-bench-e5hkho_d/solitaire_draw3/ppo/checkpoints/latest.aa --seeds 24 --envs 8 --max-steps 400 --quiet --settings draw=3 --set eval.greedy=true --set eval.use_ema=true --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64 --json -",
+          "errors": 0,
+          "fair_share": 1.0,
+          "games": 24,
+          "mean_steps": 134.08333333333331,
+          "policy_kind": "direct_greedy",
+          "scalars": {
+            "end_reason": 1.5833333333333335,
+            "foundation_cards": 0.9166666666666664,
+            "moves": 134.08333333333331,
+            "passes": 9.916666666666666,
+            "revealed": 2.7500000000000004
+          },
+          "score": 0.0,
+          "score_ci95": [
+            0.0,
+            0.0
+          ],
+          "seed_split": "validation",
+          "seeds": "24",
+          "settings": {
+            "draw": 3
+          },
+          "status": "ok",
+          "wall_s": 1.358,
+          "win_rate": 0.0,
+          "wins": 0
+        },
+        "planning": {
+          "assistance": {
+            "depth": 2,
+            "forbid_exact_snapshot_lookahead": true,
+            "lookahead": false,
+            "planner": "rollout",
+            "requires_capabilities": [
+              "sample_hidden",
+              "snapshot_restore"
+            ],
+            "search": true,
+            "sim_steps": 24,
+            "worlds": 4
+          },
+          "by_seat": null,
+          "ci95": [
+            0.0,
+            0.48990002040399916
+          ],
+          "command": "./alphaarena eval configs/solitaire.toml --player rollout:/tmp/aa-bench-e5hkho_d/solitaire_draw3/ppo/checkpoints/latest.aa --seeds 4 --envs 4 --max-steps 400 --quiet --settings draw=3 --set hints.lookahead.enabled=false --set eval.greedy=true --set eval.use_ema=true --set plan.worlds=4 --set plan.sim_steps=24 --set plan.depth=2 --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64 --json -",
+          "errors": 0,
+          "fair_share": 1.0,
+          "games": 4,
+          "mean_steps": 93.0,
+          "method": "rollout_planner",
+          "plan_stats": null,
+          "planner": "rollout",
+          "policy_kind": "planning",
+          "scalars": {
+            "end_reason": 1.5,
+            "foundation_cards": 3.0,
+            "moves": 93.0,
+            "passes": 5.75,
+            "revealed": 3.75
+          },
+          "score": 0.0,
+          "score_ci95": [
+            0.0,
+            0.0
+          ],
+          "status": "ok",
+          "wall_s": 1.5134,
+          "win_rate": 0.0,
+          "wins": 0
+        },
+        "sampled": {
+          "assistance": {
+            "hints_enabled": false,
+            "lookahead": false,
+            "planning": false
+          },
+          "by_seat": null,
+          "ci95": [
+            0.0,
+            0.13798057582897535
+          ],
+          "command": "./alphaarena eval configs/solitaire.toml --player /tmp/aa-bench-e5hkho_d/solitaire_draw3/ppo/checkpoints/latest.aa --seeds 24 --envs 8 --max-steps 400 --quiet --settings draw=3 --sample --temperature 1.0 --set eval.use_ema=true --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64 --json -",
+          "errors": 0,
+          "fair_share": 1.0,
+          "games": 24,
+          "mean_steps": 179.58333333333334,
+          "policy_kind": "direct_sampled",
+          "scalars": {
+            "end_reason": 2.0416666666666665,
+            "foundation_cards": 2.9166666666666665,
+            "moves": 179.58333333333334,
+            "passes": 6.499999999999999,
+            "revealed": 6.874999999999999
+          },
+          "score": 0.0,
+          "score_ci95": [
+            0.0,
+            0.0
+          ],
+          "seed_split": "validation",
+          "seeds": "24",
+          "settings": {
+            "draw": 3
+          },
+          "status": "ok",
+          "wall_s": 1.8085,
+          "win_rate": 0.0,
+          "wins": 0
+        }
+      },
+      "primary_metric": "win_rate",
+      "regression_tolerance": 0.03,
+      "rules": {
+        "draw_mode": "draw_3",
+        "hidden_information": "Face-down tableau cards and unseen stock cards use true_suit/true_rank privileged fields (critic only).",
+        "summary": "Standard Klondike Solitaire, Draw 3, unlimited passes with finite progress/idle/decision limits.",
+        "termination": "Win at 52 foundation cards (auto-complete when all face-up & stock/waste empty); loss at stuck, 75 idle moves, or 300 decisions."
+      },
+      "schema_hash": "8110ca693af7164245d00fc2a7aa99c6319ec63cd992ac2131ceee7b9d425b82",
+      "seating": {
+        "eval_players": 1,
+        "fair_share": 1.0,
+        "players_max": 1,
+        "players_min": 1,
+        "rotation": "none"
+      },
+      "seeds": {
+        "test_count": 2400,
+        "test_start": 90000,
+        "train_start": 100000,
+        "validation_count": 1000,
+        "validation_start": 0
+      },
+      "settings_eval": {
+        "draw": 3
+      },
+      "status": "active",
+      "training": {
+        "checkpoint_persisted_in_git": false,
+        "command": "./alphaarena train configs/solitaire.toml --run-dir /tmp/aa-bench-e5hkho_d/solitaire_draw3/ppo --set train.device=cpu --set train.actor_device=cpu --set train.n_actors=1 --set train.envs_per_actor=1 --set train.steps_per_update=32 --set train.minibatch=16 --set train.epochs=1 --set train.total_updates=1 --set train.checkpoint_every=1 --set train.seed=0 --set eval.background=false --set settings.train.draw=3 --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64",
+        "env_steps": 143,
+        "errors_total": 0,
+        "games_total": 1,
+        "model_overrides": [
+          "model.d_model=32",
+          "model.n_layers=1",
+          "model.n_heads=2",
+          "model.cat_dim=8",
+          "model.head_hidden=64"
+        ],
+        "skipped_total": 0,
+        "stop_reason": "total_updates",
+        "version": 1,
+        "wall_s": 0.3065
+      }
+    },
+    "sts2": {
+      "case_id": "sts2",
+      "case_version": "0.1.0-placeholder",
+      "enabled": false,
+      "notes": "External adapter placeholder (not required to run or pass core benchmark suite).",
+      "rules": {
+        "draw_mode": "none",
+        "hidden_information": "Draw pile order, upcoming card rewards, map/relic rolls, and enemy RNG must be omitted or marked privileged.",
+        "summary": "Future external single-player roguelike deckbuilder adapter (Slay the Spire 2). Not bundled in this repository.",
+        "termination": "Run victory or defeat as reported by external adapter; simulator errors report status=-1."
+      },
+      "seeds": {
+        "test_count": 2400,
+        "test_start": 90000,
+        "train_start": 100000,
+        "validation_count": 500,
+        "validation_start": 0
+      },
+      "simulator": {
+        "adapter_contract": "docs/simulator-onboarding.md",
+        "config": "",
+        "game": "sts2",
+        "game_version": "external",
+        "kind": "pipe",
+        "notes": "Requires an external user-supplied StS2 simulator/mod implementing AlphaArena protocol v1 over pipe or Unix socket."
+      },
+      "status": "external_placeholder"
+    },
+    "toy": {
+      "baselines": {
+        "random": {
+          "assistance": {
+            "hints_enabled": false,
+            "lookahead": false,
+            "planning": false
+          },
+          "by_seat": null,
+          "ci95": [
+            0.0924468910478809,
+            0.40470844485235474
+          ],
+          "command": "./alphaarena eval configs/toy.toml --player random --seeds 24 --envs 8 --max-steps 200 --quiet --settings difficulty=1 --json -",
+          "errors": 0,
+          "fair_share": 1.0,
+          "games": 24,
+          "mean_steps": 7.791666666666669,
+          "policy_kind": "baseline",
+          "scalars": {
+            "hp_left": 1.708333333333333,
+            "turns": 4.416666666666667
+          },
+          "score": 0.20833333333333337,
+          "score_ci95": [
+            0.04235831920768354,
+            0.3743083474589832
+          ],
+          "seed_split": "validation",
+          "seeds": "24",
+          "settings": {
+            "difficulty": 1
+          },
+          "status": "ok",
+          "wall_s": 0.0077,
+          "win_rate": 0.20833333333333334,
+          "wins": 5
+        },
+        "reference": {
+          "assistance": {
+            "hints_enabled": false,
+            "lookahead": false,
+            "planning": false
+          },
+          "by_seat": null,
+          "ci95": [
+            0.5510017468789357,
+            0.8800079652065766
+          ],
+          "command": "./alphaarena eval configs/toy.toml --player reference --seeds 24 --envs 8 --max-steps 200 --quiet --settings difficulty=1 --json -",
+          "errors": 0,
+          "fair_share": 1.0,
+          "games": 24,
+          "mean_steps": 11.791666666666666,
+          "policy_kind": "baseline",
+          "scalars": {
+            "hp_left": 9.291666666666666,
+            "turns": 5.416666666666667
+          },
+          "score": 0.75,
+          "score_ci95": [
+            0.5730327959639193,
+            0.9269672040360807
+          ],
+          "seed_split": "validation",
+          "seeds": "24",
+          "settings": {
+            "difficulty": 1
+          },
+          "status": "ok",
+          "wall_s": 0.0075,
+          "win_rate": 0.75,
+          "wins": 18
+        }
+      },
+      "budget": {
+        "envs": 8,
+        "envs_per_actor": 4,
+        "epochs": 1,
+        "eval_games": 24,
+        "max_steps": 200,
+        "minibatch": 16,
+        "model_overrides": [],
+        "n_actors": 1,
+        "planning_depth": 2,
+        "planning_games": 12,
+        "planning_sim_steps": 24,
+        "planning_worlds": 4,
+        "steps_per_update": 32,
+        "train_updates": 2,
+        "wall_budget_hours": 0.05
+      },
+      "case_id": "toy",
+      "case_version": "1.0.0",
+      "config": "configs/toy.toml",
+      "game": "toy_duel",
+      "game_version": "1",
+      "opponents": {
+        "list": [],
+        "primary": ""
+      },
+      "policies": {
+        "greedy": {
+          "assistance": {
+            "hints_enabled": false,
+            "lookahead": false,
+            "planning": false
+          },
+          "by_seat": null,
+          "ci95": [
+            0.2789105835168143,
+            0.6492544644689336
+          ],
+          "command": "./alphaarena eval configs/toy.toml --player /tmp/aa-bench-e5hkho_d/toy/ppo/checkpoints/latest.aa --seeds 24 --envs 8 --max-steps 200 --quiet --settings difficulty=1 --set eval.greedy=true --set eval.use_ema=true --json -",
+          "errors": 0,
+          "fair_share": 1.0,
+          "games": 24,
+          "mean_steps": 6.416666666666666,
+          "policy_kind": "direct_greedy",
+          "scalars": {
+            "hp_left": 3.8750000000000004,
+            "turns": 3.5833333333333335
+          },
+          "score": 0.4583333333333333,
+          "score_ci95": [
+            0.2546999718875236,
+            0.661966694779143
+          ],
+          "seed_split": "validation",
+          "seeds": "24",
+          "settings": {
+            "difficulty": 1
+          },
+          "status": "ok",
+          "wall_s": 0.022,
+          "win_rate": 0.4583333333333333,
+          "wins": 11
+        },
+        "planning": {
+          "assistance": {
+            "depth": 2,
+            "forbid_exact_snapshot_lookahead": true,
+            "lookahead": false,
+            "planner": "rollout",
+            "requires_capabilities": [
+              "sample_hidden",
+              "snapshot_restore"
+            ],
+            "search": true,
+            "sim_steps": 24,
+            "worlds": 4
+          },
+          "by_seat": null,
+          "ci95": [
+            0.6461140782014047,
+            0.9851352905492264
+          ],
+          "command": "./alphaarena eval configs/toy.toml --player rollout:/tmp/aa-bench-e5hkho_d/toy/ppo/checkpoints/latest.aa --seeds 12 --envs 8 --max-steps 200 --quiet --settings difficulty=1 --set hints.lookahead.enabled=false --set eval.greedy=true --set eval.use_ema=true --set plan.worlds=4 --set plan.sim_steps=24 --set plan.depth=2 --json -",
+          "errors": 0,
+          "fair_share": 1.0,
+          "games": 12,
+          "mean_steps": 10.750000000000002,
+          "method": "rollout_planner",
+          "plan_stats": null,
+          "planner": "rollout",
+          "policy_kind": "planning",
+          "scalars": {
+            "hp_left": 9.416666666666668,
+            "turns": 4.833333333333334
+          },
+          "score": 0.9166666666666666,
+          "score_ci95": [
+            0.7533333333333333,
+            1.0
+          ],
+          "status": "ok",
+          "wall_s": 0.1622,
+          "win_rate": 0.9166666666666666,
+          "wins": 11
+        },
+        "sampled": {
+          "assistance": {
+            "hints_enabled": false,
+            "lookahead": false,
+            "planning": false
+          },
+          "by_seat": null,
+          "ci95": [
+            0.0924468910478809,
+            0.40470844485235474
+          ],
+          "command": "./alphaarena eval configs/toy.toml --player /tmp/aa-bench-e5hkho_d/toy/ppo/checkpoints/latest.aa --seeds 24 --envs 8 --max-steps 200 --quiet --settings difficulty=1 --sample --temperature 1.0 --set eval.use_ema=true --json -",
+          "errors": 0,
+          "fair_share": 1.0,
+          "games": 24,
+          "mean_steps": 7.916666666666667,
+          "policy_kind": "direct_sampled",
+          "scalars": {
+            "hp_left": 1.125,
+            "turns": 4.375
+          },
+          "score": 0.20833333333333331,
+          "score_ci95": [
+            0.04235831920768349,
+            0.3743083474589831
+          ],
+          "seed_split": "validation",
+          "seeds": "24",
+          "settings": {
+            "difficulty": 1
+          },
+          "status": "ok",
+          "wall_s": 0.0246,
+          "win_rate": 0.20833333333333334,
+          "wins": 5
+        }
+      },
+      "primary_metric": "win_rate",
+      "regression_tolerance": 0.05,
+      "rules": {
+        "draw_mode": "none",
+        "hidden_information": "Enemy next_intent is privileged (critic only).",
+        "summary": "Small single-player Mojo card duel across difficulties 0..2; evaluation fixed at difficulty 1.",
+        "termination": "Win when enemies are defeated; loss at 0 HP or max_steps=200."
+      },
+      "schema_hash": "b2de4868850571450afd0975465b16093f09fd1d9b32adb189796d4c8345e8ff",
+      "seating": {
+        "eval_players": 1,
+        "fair_share": 1.0,
+        "players_max": 1,
+        "players_min": 1,
+        "rotation": "none"
+      },
+      "seeds": {
+        "test_count": 2400,
+        "test_start": 90000,
+        "train_start": 100000,
+        "validation_count": 200,
+        "validation_start": 0
+      },
+      "settings_eval": {
+        "difficulty": 1
+      },
+      "status": "active",
+      "training": {
+        "checkpoint_persisted_in_git": false,
+        "command": "./alphaarena train configs/toy.toml --run-dir /tmp/aa-bench-e5hkho_d/toy/ppo --set train.device=cpu --set train.actor_device=cpu --set train.n_actors=1 --set train.envs_per_actor=4 --set train.steps_per_update=32 --set train.minibatch=16 --set train.epochs=1 --set train.total_updates=2 --set train.checkpoint_every=2 --set train.seed=0 --set eval.background=false --set 'settings.train.difficulty=[0,1,2]'",
+        "env_steps": 115,
+        "errors_total": 0,
+        "games_total": 12,
+        "model_overrides": [],
+        "skipped_total": 0,
+        "stop_reason": "total_updates",
+        "version": 2,
+        "wall_s": 0.0693
+      }
+    },
+    "toy_mp": {
+      "baselines": {
+        "random_vs_random": {
+          "assistance": {
+            "hints_enabled": false,
+            "lookahead": false,
+            "planning": false
+          },
+          "by_seat": {
+            "seat 0 of 3": {
+              "games": 8,
+              "score": 0.25,
+              "win_rate": 0.25,
+              "wins": 2
+            },
+            "seat 1 of 3": {
+              "games": 8,
+              "score": 0.375,
+              "win_rate": 0.375,
+              "wins": 3
+            },
+            "seat 2 of 3": {
+              "games": 8,
+              "score": 0.5,
+              "win_rate": 0.5,
+              "wins": 4
+            }
+          },
+          "ci95": [
+            0.21159133433631458,
+            0.5729038096209293
+          ],
+          "command": "./alphaarena eval configs/toy_mp.toml --player random --seeds 24 --envs 8 --max-steps 400 --quiet --opponent random --settings players=3 --json -",
+          "errors": 0,
+          "fair_share": 0.3333333333333333,
+          "games": 24,
+          "mean_steps": 56.083333333333336,
+          "policy_kind": "baseline",
+          "scalars": {
+            "points": 35.66666666666667,
+            "stolen": 1.8749999999999998
+          },
+          "score": 0.375,
+          "score_ci95": [
+            0.1771446509936242,
+            0.5728553490063758
+          ],
+          "seed_split": "validation",
+          "seeds": "24",
+          "settings": {
+            "players": 3
+          },
+          "status": "ok",
+          "wall_s": 0.0099,
+          "win_rate": 0.375,
+          "wins": 9
+        },
+        "random_vs_reference": {
+          "assistance": {
+            "hints_enabled": false,
+            "lookahead": false,
+            "planning": false
+          },
+          "by_seat": {
+            "seat 0 of 3": {
+              "games": 8,
+              "score": 0.1875,
+              "win_rate": 0.125,
+              "wins": 1
+            },
+            "seat 1 of 3": {
+              "games": 8,
+              "score": 0.25000000000000006,
+              "win_rate": 0.25,
+              "wins": 2
+            },
+            "seat 2 of 3": {
+              "games": 8,
+              "score": 0.375,
+              "win_rate": 0.375,
+              "wins": 3
+            }
+          },
+          "ci95": [
+            0.1199920347934233,
+            0.4489982531210644
+          ],
+          "command": "./alphaarena eval configs/toy_mp.toml --player random --seeds 24 --envs 8 --max-steps 400 --quiet --opponent reference --settings players=3 --json -",
+          "errors": 0,
+          "fair_share": 0.3333333333333333,
+          "games": 24,
+          "mean_steps": 41.833333333333336,
+          "policy_kind": "baseline",
+          "scalars": {
+            "points": 37.375,
+            "stolen": 1.9583333333333335
+          },
+          "score": 0.27083333333333337,
+          "score_ci95": [
+            0.09407107111937782,
+            0.4475955955472889
+          ],
+          "seed_split": "validation",
+          "seeds": "24",
+          "settings": {
+            "players": 3
+          },
+          "status": "ok",
+          "wall_s": 0.0091,
+          "win_rate": 0.25,
+          "wins": 6
+        },
+        "reference_vs_random": {
+          "assistance": {
+            "hints_enabled": false,
+            "lookahead": false,
+            "planning": false
+          },
+          "by_seat": {
+            "seat 0 of 3": {
+              "games": 8,
+              "score": 0.25,
+              "win_rate": 0.25,
+              "wins": 2
+            },
+            "seat 1 of 3": {
+              "games": 8,
+              "score": 0.625,
+              "win_rate": 0.625,
+              "wins": 5
+            },
+            "seat 2 of 3": {
+              "games": 8,
+              "score": 0.75,
+              "win_rate": 0.75,
+              "wins": 6
+            }
+          },
+          "ci95": [
+            0.35074553553106635,
+            0.7210894164831857
+          ],
+          "command": "./alphaarena eval configs/toy_mp.toml --player reference --seeds 24 --envs 8 --max-steps 400 --quiet --opponent random --settings players=3 --json -",
+          "errors": 0,
+          "fair_share": 0.3333333333333333,
+          "games": 24,
+          "mean_steps": 48.66666666666667,
+          "policy_kind": "baseline",
+          "scalars": {
+            "points": 42.66666666666667,
+            "stolen": 1.4583333333333333
+          },
+          "score": 0.5416666666666667,
+          "score_ci95": [
+            0.33803330522085695,
+            0.7453000281124765
+          ],
+          "seed_split": "validation",
+          "seeds": "24",
+          "settings": {
+            "players": 3
+          },
+          "status": "ok",
+          "wall_s": 0.0093,
+          "win_rate": 0.5416666666666666,
+          "wins": 13
+        },
+        "reference_vs_reference": {
+          "assistance": {
+            "hints_enabled": false,
+            "lookahead": false,
+            "planning": false
+          },
+          "by_seat": {
+            "seat 0 of 3": {
+              "games": 8,
+              "score": 0.4375,
+              "win_rate": 0.375,
+              "wins": 3
+            },
+            "seat 1 of 3": {
+              "games": 8,
+              "score": 0.625,
+              "win_rate": 0.5,
+              "wins": 4
+            },
+            "seat 2 of 3": {
+              "games": 8,
+              "score": 0.5,
+              "win_rate": 0.5,
+              "wins": 4
+            }
+          },
+          "ci95": [
+            0.2789105835168143,
+            0.6492544644689336
+          ],
+          "command": "./alphaarena eval configs/toy_mp.toml --player reference --seeds 24 --envs 8 --max-steps 400 --quiet --opponent reference --settings players=3 --json -",
+          "errors": 0,
+          "fair_share": 0.3333333333333333,
+          "games": 24,
+          "mean_steps": 34.666666666666664,
+          "policy_kind": "baseline",
+          "scalars": {
+            "points": 43.50000000000001,
+            "stolen": 1.5416666666666667
+          },
+          "score": 0.5208333333333334,
+          "score_ci95": [
+            0.3298766299673963,
+            0.7117900366992704
+          ],
+          "seed_split": "validation",
+          "seeds": "24",
+          "settings": {
+            "players": 3
+          },
+          "status": "ok",
+          "wall_s": 0.0085,
+          "win_rate": 0.4583333333333333,
+          "wins": 11
+        }
+      },
+      "budget": {
+        "envs": 8,
+        "envs_per_actor": 4,
+        "epochs": 1,
+        "eval_games": 24,
+        "extra_train_overrides": [
+          "selfplay.snapshot_every=1",
+          "selfplay.pool_size=2"
+        ],
+        "max_steps": 400,
+        "minibatch": 16,
+        "model_overrides": [],
+        "n_actors": 1,
+        "planning_depth": 2,
+        "planning_games": 12,
+        "planning_sim_steps": 24,
+        "planning_worlds": 4,
+        "steps_per_update": 32,
+        "train_updates": 2,
+        "wall_budget_hours": 0.05
+      },
+      "case_id": "toy_mp",
+      "case_version": "1.0.0",
+      "config": "configs/toy_mp.toml",
+      "game": "toy_market",
+      "game_version": "1",
+      "opponents": {
+        "list": [
+          "reference",
+          "random"
+        ],
+        "primary": "reference"
+      },
+      "policies": {
+        "greedy_vs_random": {
+          "assistance": {
+            "hints_enabled": false,
+            "lookahead": false,
+            "planning": false
+          },
+          "by_seat": {
+            "seat 0 of 3": {
+              "games": 8,
+              "score": 0.25000000000000006,
+              "win_rate": 0.25,
+              "wins": 2
+            },
+            "seat 1 of 3": {
+              "games": 8,
+              "score": 0.625,
+              "win_rate": 0.625,
+              "wins": 5
+            },
+            "seat 2 of 3": {
+              "games": 8,
+              "score": 0.375,
+              "win_rate": 0.375,
+              "wins": 3
+            }
+          },
+          "ci95": [
+            0.24467347246538232,
+            0.6116566235061137
+          ],
+          "command": "./alphaarena eval configs/toy_mp.toml --player /tmp/aa-bench-e5hkho_d/toy_mp/ppo/checkpoints/latest.aa --seeds 24 --envs 8 --max-steps 400 --quiet --opponent random --settings players=3 --set eval.greedy=true --set eval.use_ema=true --json -",
+          "errors": 0,
+          "fair_share": 0.3333333333333333,
+          "games": 24,
+          "mean_steps": 44.416666666666664,
+          "policy_kind": "direct_greedy",
+          "scalars": {
+            "points": 36.125,
+            "stolen": 1.7083333333333335
+          },
+          "score": 0.41666666666666674,
+          "score_ci95": [
+            0.21518064145030608,
+            0.6181526918830273
+          ],
+          "seed_split": "validation",
+          "seeds": "24",
+          "settings": {
+            "players": 3
+          },
+          "status": "ok",
+          "wall_s": 0.0403,
+          "win_rate": 0.4166666666666667,
+          "wins": 10
+        },
+        "greedy_vs_reference": {
+          "assistance": {
+            "hints_enabled": false,
+            "lookahead": false,
+            "planning": false
+          },
+          "by_seat": {
+            "seat 0 of 3": {
+              "games": 8,
+              "score": 0.25000000000000006,
+              "win_rate": 0.25,
+              "wins": 2
+            },
+            "seat 1 of 3": {
+              "games": 8,
+              "score": 0.25000000000000006,
+              "win_rate": 0.25,
+              "wins": 2
+            },
+            "seat 2 of 3": {
+              "games": 8,
+              "score": 0.375,
+              "win_rate": 0.375,
+              "wins": 3
+            }
+          },
+          "ci95": [
+            0.14914460334164278,
+            0.49168063658709704
+          ],
+          "command": "./alphaarena eval configs/toy_mp.toml --player /tmp/aa-bench-e5hkho_d/toy_mp/ppo/checkpoints/latest.aa --seeds 24 --envs 8 --max-steps 400 --quiet --opponent reference --settings players=3 --set eval.greedy=true --set eval.use_ema=true --json -",
+          "errors": 0,
+          "fair_share": 0.3333333333333333,
+          "games": 24,
+          "mean_steps": 30.750000000000004,
+          "policy_kind": "direct_greedy",
+          "scalars": {
+            "points": 36.125,
+            "stolen": 1.7083333333333335
+          },
+          "score": 0.29166666666666663,
+          "score_ci95": [
+            0.10590572996611936,
+            0.4774276033672139
+          ],
+          "seed_split": "validation",
+          "seeds": "24",
+          "settings": {
+            "players": 3
+          },
+          "status": "ok",
+          "wall_s": 0.0321,
+          "win_rate": 0.2916666666666667,
+          "wins": 7
+        },
+        "planning_vs_reference": {
+          "assistance": {
+            "depth": 2,
+            "forbid_exact_snapshot_lookahead": true,
+            "lookahead": false,
+            "planner": "rollout",
+            "requires_capabilities": [
+              "sample_hidden",
+              "snapshot_restore"
+            ],
+            "search": true,
+            "sim_steps": 24,
+            "worlds": 4
+          },
+          "by_seat": {
+            "seat 0 of 3": {
+              "games": 4,
+              "score": 0.25,
+              "win_rate": 0.25,
+              "wins": 1
+            },
+            "seat 1 of 3": {
+              "games": 4,
+              "score": 0.0,
+              "win_rate": 0.0,
+              "wins": 0
+            },
+            "seat 2 of 3": {
+              "games": 4,
+              "score": 0.25,
+              "win_rate": 0.25,
+              "wins": 1
+            }
+          },
+          "ci95": [
+            0.04696414761482223,
+            0.44803635738467273
+          ],
+          "command": "./alphaarena eval configs/toy_mp.toml --player rollout:/tmp/aa-bench-e5hkho_d/toy_mp/ppo/checkpoints/latest.aa --seeds 12 --envs 8 --max-steps 400 --quiet --opponent reference --settings players=3 --set hints.lookahead.enabled=false --set eval.greedy=true --set eval.use_ema=true --set plan.worlds=4 --set plan.sim_steps=24 --set plan.depth=2 --json -",
+          "errors": 0,
+          "fair_share": 0.3333333333333333,
+          "games": 12,
+          "mean_steps": 38.50000000000001,
+          "method": "rollout_planner",
+          "plan_stats": null,
+          "planner": "rollout",
+          "policy_kind": "planning",
+          "scalars": {
+            "points": 31.666666666666668,
+            "stolen": 0.9166666666666666
+          },
+          "score": 0.16666666666666666,
+          "score_ci95": [
+            0.0,
+            0.38690528840465904
+          ],
+          "status": "ok",
+          "wall_s": 0.1994,
+          "win_rate": 0.16666666666666666,
+          "wins": 2
+        },
+        "sampled_vs_random": {
+          "assistance": {
+            "hints_enabled": false,
+            "lookahead": false,
+            "planning": false
+          },
+          "by_seat": {
+            "seat 0 of 3": {
+              "games": 8,
+              "score": 0.0,
+              "win_rate": 0.0,
+              "wins": 0
+            },
+            "seat 1 of 3": {
+              "games": 8,
+              "score": 0.875,
+              "win_rate": 0.875,
+              "wins": 7
+            },
+            "seat 2 of 3": {
+              "games": 8,
+              "score": 0.5,
+              "win_rate": 0.5,
+              "wins": 4
+            }
+          },
+          "ci95": [
+            0.2789105835168143,
+            0.6492544644689336
+          ],
+          "command": "./alphaarena eval configs/toy_mp.toml --player /tmp/aa-bench-e5hkho_d/toy_mp/ppo/checkpoints/latest.aa --seeds 24 --envs 8 --max-steps 400 --quiet --opponent random --settings players=3 --sample --temperature 1.0 --set eval.use_ema=true --json -",
+          "errors": 0,
+          "fair_share": 0.3333333333333333,
+          "games": 24,
+          "mean_steps": 54.583333333333336,
+          "policy_kind": "direct_sampled",
+          "scalars": {
+            "points": 30.541666666666664,
+            "stolen": 1.8749999999999998
+          },
+          "score": 0.4583333333333333,
+          "score_ci95": [
+            0.2546999718875236,
+            0.661966694779143
+          ],
+          "seed_split": "validation",
+          "seeds": "24",
+          "settings": {
+            "players": 3
+          },
+          "status": "ok",
+          "wall_s": 0.0548,
+          "win_rate": 0.4583333333333333,
+          "wins": 11
+        },
+        "sampled_vs_reference": {
+          "assistance": {
+            "hints_enabled": false,
+            "lookahead": false,
+            "planning": false
+          },
+          "by_seat": {
+            "seat 0 of 3": {
+              "games": 8,
+              "score": 0.0,
+              "win_rate": 0.0,
+              "wins": 0
+            },
+            "seat 1 of 3": {
+              "games": 8,
+              "score": 0.25000000000000006,
+              "win_rate": 0.25,
+              "wins": 2
+            },
+            "seat 2 of 3": {
+              "games": 8,
+              "score": 0.25,
+              "win_rate": 0.25,
+              "wins": 2
+            }
+          },
+          "ci95": [
+            0.06678568000728924,
+            0.3585347038786943
+          ],
+          "command": "./alphaarena eval configs/toy_mp.toml --player /tmp/aa-bench-e5hkho_d/toy_mp/ppo/checkpoints/latest.aa --seeds 24 --envs 8 --max-steps 400 --quiet --opponent reference --settings players=3 --sample --temperature 1.0 --set eval.use_ema=true --json -",
+          "errors": 0,
+          "fair_share": 0.3333333333333333,
+          "games": 24,
+          "mean_steps": 39.91666666666666,
+          "policy_kind": "direct_sampled",
+          "scalars": {
+            "points": 32.00000000000001,
+            "stolen": 1.791666666666667
+          },
+          "score": 0.16666666666666663,
+          "score_ci95": [
+            0.01435754798741537,
+            0.31897578534591786
+          ],
+          "seed_split": "validation",
+          "seeds": "24",
+          "settings": {
+            "players": 3
+          },
+          "status": "ok",
+          "wall_s": 0.0424,
+          "win_rate": 0.16666666666666666,
+          "wins": 4
+        }
+      },
+      "primary_metric": "score",
+      "regression_tolerance": 0.05,
+      "rules": {
+        "draw_mode": "none",
+        "hidden_information": "Other seats' amber/jade/onyx holdings are privileged (critic only).",
+        "summary": "Small multiplayer Mojo gem-trading market (2..4 seats, hidden hands, offers); evaluation fixed at 3 seats.",
+        "termination": "Fixed rounds; score is 1 for solo win, 0 for loss, equal share for ties; max_steps=400."
+      },
+      "schema_hash": "5220da3a206ac0b7bc19d7c2ddeebd56ab4bb608c9c12154d305706d6b54f5e3",
+      "seating": {
+        "eval_players": 3,
+        "fair_share": 0.3333333333333333,
+        "players_max": 4,
+        "players_min": 2,
+        "rotation": "seed_mod_players"
+      },
+      "seeds": {
+        "test_count": 2400,
+        "test_start": 90000,
+        "train_start": 100000,
+        "validation_count": 300,
+        "validation_start": 0
+      },
+      "settings_eval": {
+        "players": 3
+      },
+      "status": "active",
+      "training": {
+        "checkpoint_persisted_in_git": false,
+        "command": "./alphaarena train configs/toy_mp.toml --run-dir /tmp/aa-bench-e5hkho_d/toy_mp/ppo --set train.device=cpu --set train.actor_device=cpu --set train.n_actors=1 --set train.envs_per_actor=4 --set train.steps_per_update=32 --set train.minibatch=16 --set train.epochs=1 --set train.total_updates=2 --set train.checkpoint_every=2 --set train.seed=0 --set eval.background=false --set 'settings.train.players=[2,3,4]' --set selfplay.snapshot_every=1 --set selfplay.pool_size=2",
+        "env_steps": 278,
+        "errors_total": 0,
+        "games_total": 5,
+        "model_overrides": [],
+        "skipped_total": 0,
+        "stop_reason": "total_updates",
+        "version": 2,
+        "wall_s": 0.1193
+      }
+    }
+  },
+  "cli": "./alphaarena",
+  "generated_at": "2026-12-17T16:13:08Z",
+  "git_revision": "93b99e7-dirty",
+  "profile": "quick",
+  "reproduce_command": "python3 benchmarks/run_benchmarks.py run --profile quick --out-json benchmarks/summaries/quick_baselines.json --out-md benchmarks/summaries/quick_baselines.md",
+  "schema_version": 1,
+  "suite_version": "1.0.0"
+}

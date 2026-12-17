@@ -13,8 +13,8 @@ BUILD = $(MOJO) build $(MOJOFLAGS) -I src -Xlinker $(AA_LIB)
 all: build
 
 setup:
-	uv venv --allow-existing --python 3.12 .venv
-	uv pip install --python .venv/bin/python mojo==1.2.0 max-core==26.7.0 max-mojo-libs==26.7.0
+	uv sync --locked --python 3.12
+	ln -sf ../../alphaarena .venv/bin/alphaarena
 
 rust:
 	cargo build --locked --workspace --release
@@ -26,7 +26,7 @@ target/release/.arena-rust: Cargo.lock Cargo.toml $(RUST_SOURCES)
 build: target/release/alphaarena
 
 target/release/alphaarena: src/main.mojo $(SOURCES) target/release/.arena-rust
-	$(BUILD) $< -o $@
+	@set -e; bin=$@.$$$$; trap 'rm -f "$$bin"' EXIT; $(BUILD) $< -o "$$bin"; mv -f "$$bin" $@
 
 tools: $(TOOLS)
 
@@ -44,9 +44,12 @@ target/tests/%: tests/%.mojo $(SOURCES) target/release/.arena-rust
 	$(BUILD) $< -o $@
 
 test: build $(TESTS) tools
+	uv run python -m unittest discover -s tests -p "test_*.py"
+	uv run python -m unittest optimizer.test_budget
 	cargo test --locked --workspace
 	@set -e; for test in $(TESTS); do echo "Running $$test"; "$$test"; done
 	bash tests/cli.sh
+	bash tests/teacher.sh
 	bash tests/tools.sh
 
 .PHONY: test-learning test-gpu

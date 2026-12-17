@@ -1,0 +1,128 @@
+{
+  "version": 1,
+  "game": "toy_duel",
+  "schema_hash": "b2de4868850571450afd0975465b16093f09fd1d9b32adb189796d4c8345e8ff",
+  "request": {
+    "automatic": false,
+    "checkpoint": null,
+    "config": "configs/toy.toml",
+    "config_sha256": "3b237d6041fedde6e276e5067f6dd81d0ee331fd60c5e46b122cf167786ae3d8",
+    "finalists": 2,
+    "games": 6,
+    "grace": 1,
+    "history": null,
+    "inference_budget_ms": null,
+    "memory_mb": null,
+    "minimum": 0.01,
+    "no_history": false,
+    "objective": "win-rate",
+    "potential": null,
+    "potential_weight": 0.005,
+    "replicas": 3,
+    "reserve": 0.4,
+    "seconds": null,
+    "set": [],
+    "sizes": [
+      "tiny"
+    ],
+    "start": "scratch",
+    "steps": null,
+    "strategies": [
+      "size",
+      "ppo"
+    ],
+    "teacher": null,
+    "updates": 1
+  },
+  "parent": {},
+  "limits": {
+    "hours": 0.05,
+    "inference_ms": null,
+    "memory_mb": null,
+    "seconds": null,
+    "steps": null,
+    "updates": 1
+  },
+  "deals": {
+    "confirmation": [
+      194,
+      195,
+      196,
+      197,
+      198,
+      199
+    ],
+    "selection": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5
+    ]
+  },
+  "control": {
+    "name": "control",
+    "overrides": {},
+    "reason": "Unchanged PPO control",
+    "strategy": "control"
+  },
+  "recipes": [
+    {
+      "name": "tiny",
+      "overrides": {
+        "model.d_model": 80,
+        "model.head_hidden": 160,
+        "model.n_heads": 4,
+        "model.n_layers": 2
+      },
+      "reason": "Measure capacity at width 80, depth 2",
+      "strategy": "size"
+    },
+    {
+      "name": "credit",
+      "overrides": {
+        "train.gamma": 1.0
+      },
+      "reason": "Test sensitivity to delayed outcomes",
+      "strategy": "ppo"
+    },
+    {
+      "name": "gae",
+      "overrides": {
+        "train.gae_lambda": 0.99
+      },
+      "reason": "Test longer advantage traces",
+      "strategy": "ppo"
+    },
+    {
+      "name": "segments",
+      "overrides": {
+        "train.segment_steps": 64
+      },
+      "reason": "Change bootstrap frequency",
+      "strategy": "ppo"
+    },
+    {
+      "name": "bootstrap",
+      "overrides": {
+        "train.truncation": "bootstrap"
+      },
+      "reason": "Bootstrap cut games instead of discarding them",
+      "strategy": "ppo"
+    }
+  ],
+  "teacher_screen": [],
+  "skipped": {
+    "architecture": "excluded by strategy filter",
+    "critic": "excluded by strategy filter",
+    "exploration": "excluded by strategy filter",
+    "hints": "excluded by strategy filter",
+    "longer": "excluded by strategy filter",
+    "memory": "excluded by strategy filter",
+    "potential": "no --potential field specified",
+    "reward": "excluded by strategy filter",
+    "search": "excluded by strategy filter",
+    "selfplay": "excluded by strategy filter"
+  }
+}

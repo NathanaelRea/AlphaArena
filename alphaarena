@@ -1,4 +1,9 @@
 #!/bin/sh
 set -eu
-root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+root=$(dirname "$(readlink -f "$0")")
+if [ "${1-}" = optimize ]; then
+    shift
+    export PYTHONPATH="$root${PYTHONPATH:+:$PYTHONPATH}"
+    exec "${PYTHON:-python3}" -m optimizer "$@"
+fi
 exec "$root/target/release/alphaarena" "$@"

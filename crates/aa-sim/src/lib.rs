@@ -11,6 +11,8 @@
 //!   game errors (`catch_unwind`, invalid actions, finished or never-reset envs) and optional threads.
 //! - Bindings: [`export_c_abi!`] (the C interface of
 //!   section 5.3) and [`server::main`] (the socket / stdio server of section 6).
+//! - Planning capabilities (protocol section 5.4): the optional `Game` methods `sample_hidden`,
+//!   `state_key`, `observation_key`, `proof` and `heuristic`, bound by `Sim` to all three transports.
 //! - [`Rng`]: a small seeded generator whose state is part of the game (so snapshots restore it).
 //!
 //! See README.md for writing a new simulator.
@@ -77,6 +79,101 @@ pub trait Game: Clone + Send + Sync + 'static {
     /// A human-readable text of the state (capability `describe`), showing what the acting seat sees.
     fn describe(&self) -> String {
         String::new()
+    }
+
+    // ---- planning capabilities (protocol section 5.4); every one is optional ----------------------
+
+    /// Capability `sample_hidden`: a world the acting seat cannot tell from this one, with everything
+    /// that seat has not observed drawn again from `rng`, future chance included. The result must be a
+    /// function of the acting seat's information and `rng` alone: it may read hidden state only to
+    /// keep what that seat already knows. `None` declines (this state cannot be sampled fairly); the
+    /// caller then gets no world at all, never the real one.
+    fn sample_hidden(&self, _rng: &mut Rng) -> Option<Self> {
+        None
+    }
+
+    /// Capability `state_key`: a hash of the full state, hidden parts included. Equal states (same
+    /// frames and outcomes for every continuation) have equal keys. See [`Key`].
+    fn state_key(&self) -> u64 {
+        0
+    }
+
+    /// Capability `observation_key`: a hash of what the acting seat knows (its information set). Two
+    /// states that seat cannot tell apart have equal keys, whatever the hidden cards are.
+    fn observation_key(&self) -> u64 {
+        0
+    }
+
+    /// Capability `terminal_proof`: when the final result is already certain in every world the acting
+    /// seat considers possible, writes it (as `outcome` would at the end) and returns true. False
+    /// means unknown, never "probably lost".
+    fn proof(&self, _out: &mut Outcome) -> bool {
+        false
+    }
+
+    /// Capability `heuristic_value`: each seat's estimated final score in `[0, 1]`, from what the
+    /// acting seat knows only (`scores` has one entry per seat of this game, all 0 on entry).
+    fn heuristic(&self, _scores: &mut [f32]) {}
+}
+
+/// A small, stable 64-bit hash for `state_key` and `observation_key` (FNV-1a with a final mix). Feed
+/// it every part of the state in a fixed order; keys compare only within one game version.
+#[derive(Clone, Copy, Debug)]
+pub struct Key(u64);
+
+impl Default for Key {
+    fn default() -> Key {
+        Key::new()
+    }
+}
+
+impl std::fmt::Write for Key {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        for &b in s.as_bytes() {
+            self.0 = (self.0 ^ b as u64).wrapping_mul(0x0000_0100_0000_01B3);
+        }
+        Ok(())
+    }
+}
+
+impl Key {
+    pub fn new() -> Key {
+        Key(0xCBF2_9CE4_8422_2325)
+    }
+
+    pub fn bytes(mut self, bytes: &[u8]) -> Key {
+        for &b in bytes {
+            self.0 = (self.0 ^ b as u64).wrapping_mul(0x0000_0100_0000_01B3);
+        }
+        // A length marker keeps adjacent variable-length parts apart.
+        self.u64(bytes.len() as u64 ^ 0xA5A5)
+    }
+
+    pub fn u64(mut self, v: u64) -> Key {
+        for b in v.to_le_bytes() {
+            self.0 = (self.0 ^ b as u64).wrapping_mul(0x0000_0100_0000_01B3);
+        }
+        self
+    }
+
+    pub fn i64(self, v: i64) -> Key {
+        self.u64(v as u64)
+    }
+
+    /// Hashes a value's `Debug` text: the simplest complete key for a game whose state derives `Debug`
+    /// (every field is covered, also ones added later). Do not use it on hash maps or pointers.
+    pub fn debug(mut self, value: &impl std::fmt::Debug) -> Key {
+        use std::fmt::Write;
+        let _ = write!(self, "{value:?}");
+        self.u64(0x5A5A)
+    }
+
+    /// The key: never 0 for a running game, so 0 can mean "no key".
+    pub fn finish(self) -> u64 {
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        (z ^ (z >> 31)).max(1)
     }
 }
 

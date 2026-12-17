@@ -1,0 +1,114 @@
+# Future external adapter benchmark case: Slay the Spire 2 (StS2)
+# Kept as an explicit external placeholder; never required to run or pass the core suite.
+schema_version = 1
+case_id = "sts2"
+case_version = "0.1.0-placeholder"
+status = "external_placeholder"
+enabled = false
+held_out_transfer = true
+
+[simulator]
+game = "sts2"
+game_version = "external"
+config = ""
+kind = "pipe"
+adapter_contract = "docs/simulator-onboarding.md"
+notes = "Requires an external user-supplied StS2 simulator/mod implementing AlphaArena protocol v1 over pipe or Unix socket."
+
+[rules]
+summary = "Future external single-player roguelike deckbuilder adapter (Slay the Spire 2). Not bundled in this repository."
+draw_mode = "none"
+hidden_information = "Draw pile order, upcoming card rewards, map/relic rolls, and enemy RNG must be omitted or marked privileged."
+termination = "Run victory or defeat as reported by external adapter; simulator errors report status=-1."
+
+[settings.train]
+character = ["ironclad"]
+ascension = 0
+
+[settings.eval]
+character = "ironclad"
+ascension = 0
+
+[seeds]
+train_start = 100000
+validation_start = 0
+validation_count = 500
+test_start = 90000
+test_count = 2400
+
+[seating]
+players_min = 1
+players_max = 1
+eval_players = 1
+rotation = "none"
+fair_share = 1.0
+
+[opponents]
+list = []
+primary = ""
+
+[baselines.random]
+player = "random"
+notes = "Random legal play baseline once external adapter is connected."
+
+[baselines.reference]
+player = "reference"
+notes = "Optional scripted baseline if adapter advertises reference_bot capability."
+
+[policies.greedy]
+enabled = true
+cli_flags = []
+set_overrides = ["eval.greedy=true", "eval.use_ema=true"]
+
+[policies.sampled]
+enabled = true
+cli_flags = ["--sample", "--temperature", "1.0"]
+set_overrides = ["eval.use_ema=true"]
+
+[policies.planning]
+enabled = false
+method = "rollout_planner"
+planner = "rollout"
+required_capabilities = ["sample_hidden", "snapshot_restore"]
+forbid_exact_snapshot_lookahead = true
+notes = "Requires fair `sample_hidden` + `snapshot_restore` adapter capabilities; exact-snapshot lookahead is forbidden."
+
+[budgets.quick]
+eval_games = 12
+max_steps = 4000
+envs = 4
+train_updates = 1
+steps_per_update = 32
+minibatch = 16
+epochs = 1
+n_actors = 1
+envs_per_actor = 1
+wall_budget_hours = 0.1
+model_overrides = []
+planning_games = 0
+planning_worlds = 4
+planning_sim_steps = 24
+planning_depth = 2
+
+[budgets.full]
+eval_games = 500
+max_steps = 4000
+envs = 32
+train_updates = 200
+steps_per_update = 16384
+minibatch = 4096
+epochs = 2
+n_actors = 4
+envs_per_actor = 32
+wall_budget_hours = 4.0
+model_overrides = []
+planning_games = 50
+planning_worlds = 8
+planning_sim_steps = 256
+planning_depth = 8
+
+[metrics]
+primary = "win_rate"
+secondary = ["score", "ci95", "score_ci95", "mean_steps", "errors"]
+outcome_scalars = ["floor", "act", "hp_left"]
+regression_tolerance = 0.04
