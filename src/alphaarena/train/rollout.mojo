@@ -1,0 +1,209 @@
+# Adapted from AlphaDefect (https://github.com/hmty-CHEN/AlphaDefect-Public, MIT, (c) 2026 Qiyue Chen), python/sts2rl/train.py at 51b6ccb.
+"""One trajectory per learning seat. Its consecutive states can span other seats' turns."""
+from std.math import exp, log, isfinite
+from alphaarena.data import Json, Frame, Rng
+from alphaarena.schema import find_name
+
+
+@fieldwise_init
+struct Step(Copyable, Movable):
+    var frame: Frame
+    var action: Int
+    var logp: Float64
+    var value: Float64
+    var version: Int
+    var reward: Float64
+    var advantage: Float64
+    var target: Float64
+
+
+struct Trajectory(Copyable, Movable):
+    var steps: List[Step]
+    var score: Float64
+    var scalars: List[Float32]
+    var seat: Int
+    var players: Int
+    var opponents: Int
+    var seed: Int
+    var settings: Json
+
+    def __init__(out self, seat: Int, players: Int, seed: Int, settings: Json):
+        self.steps = []
+        self.score = 0
+        self.scalars = []
+        self.seat = seat
+        self.players = players
+        self.opponents = 0
+        self.seed = seed
+        self.settings = settings.copy()
+
+
+struct Batch(Copyable, Movable):
+    var trajectories: List[Trajectory]
+    var steps: Int
+    var env_steps: Int
+    var games: Int
+    var truncated: Int
+    var errors: Int
+    var discarded: Int
+    var messages: List[String]
+    var next_seed: Int
+    var hints: Json
+
+    def __init__(out self):
+        self.trajectories = []
+        self.steps = 0
+        self.env_steps = 0
+        self.games = 0
+        self.truncated = 0
+        self.errors = 0
+        self.discarded = 0
+        self.messages = []
+        self.next_seed = 0
+        self.hints = Json.obj()
+
+    def add(mut self, var other: Self):
+        self.steps += other.steps
+        self.env_steps += other.env_steps
+        self.games += other.games
+        self.truncated += other.truncated
+        self.errors += other.errors
+        self.discarded += other.discarded
+        self.next_seed = max(self.next_seed, other.next_seed)
+        for key in other.hints.keys():
+            if key == "hint_seconds":
+                self.hints.set(
+                    key, Json(self.hints[key].f() + other.hints[key].f())
+                )
+            else:
+                self.hints.set(
+                    key, Json(self.hints[key].i() + other.hints[key].i())
+                )
+        for message in other.messages:
+            self.messages.append(message.copy())
+        other.trajectories.reverse()
+        while len(other.trajectories):
+            self.trajectories.append(other.trajectories.pop())
+
+
+def log_probs(logits: List[Float32]) raises -> List[Float64]:
+    if len(logits) == 0:
+        raise Error("no legal actions")
+    var peak = logits[0]
+    for x in logits:
+        if not isfinite(x):
+            raise Error("non-finite action logit")
+        peak = max(peak, x)
+    var lp = List[Float64]()
+    var z = Float64(0)
+    for x in logits:
+        var centered = Float64(x) - Float64(peak)
+        z += exp(centered)
+        lp.append(centered)
+    var normalizer = log(z)
+    for i in range(len(lp)):
+        lp[i] -= normalizer
+    return lp^
+
+
+def sample(logp: List[Float64], mut rng: Rng) -> Int:
+    var remaining = rng.uniform()
+    for i in range(len(logp)):
+        remaining -= exp(logp[i])
+        if remaining < 0:
+            return i
+    return len(logp) - 1
+
+
+@fieldwise_init
+struct FieldTerm(Copyable, Movable):
+    var entity: Int
+    var width: Int
+    var column: Int
+    var weight: Float64
+    var delta: Bool
+
+    def total(self, frame: Frame) -> Float64:
+        var total = Float64(0)
+        for i in range(len(frame.entities[self.entity].ids)):
+            total += Float64(
+                frame.entities[self.entity].fields[i * self.width + self.column]
+            )
+        return total
+
+
+struct Reward(Copyable, Movable):
+    var win: Float64
+    var loss: Float64
+    var scalar_weights: List[Float64]
+    var fields: List[FieldTerm]
+
+    def __init__(out self, schema: Json, cfg: Json) raises:
+        var rc = cfg["reward"]
+        self.win = rc["win"].f(1)
+        self.loss = rc["loss"].f()
+        var scalars = schema.path("outcome.scalars")
+        self.scalar_weights = List[Float64](length=len(scalars), fill=0)
+        self.fields = []
+        var terms = rc["shaping"]
+        for i in range(len(terms)):
+            var t = terms[i]
+            var w = t["weight"].f()
+            if t.has("scalar"):
+                self.scalar_weights[find_name(scalars, t["scalar"].s())] += w
+                continue
+            var key = t["field"].s()
+            var parts = key.split(".")
+            if len(parts) != 2:
+                raise Error("shaping expects type.field")
+            var ti = find_name(schema["entity_types"], String(parts[0]))
+            var fields = schema["entity_types"][ti]["fields"]
+            var col = find_name(fields, String(parts[1]))
+            var kind = fields[col]["kind"].s()
+            if kind != "float" and kind != "bool":
+                raise Error("reward field must be float or bool")
+            self.fields.append(
+                FieldTerm(
+                    ti, len(fields), col, w, t["kind"].s("delta") == "delta"
+                )
+            )
+
+    def apply(self, mut traj: Trajectory, gamma: Float64) raises:
+        if len(traj.scalars) != len(self.scalar_weights):
+            raise Error("trajectory outcome does not match schema")
+        var terminal = self.loss + (self.win - self.loss) * traj.score
+        for j in range(len(traj.scalars)):
+            terminal += self.scalar_weights[j] * Float64(traj.scalars[j])
+        for i in range(len(traj.steps)):
+            traj.steps[i].reward = terminal if i + 1 == len(traj.steps) else 0
+        for term in self.fields:
+            var after = Float64(0)
+            for i in range(len(traj.steps) - 1, -1, -1):
+                var before = term.total(traj.steps[i].frame)
+                traj.steps[i].reward += term.weight * (
+                    gamma * after - before if term.delta else after
+                )
+                after = before
+
+
+def gae(
+    mut steps: List[Step],
+    gamma: Float64,
+    lam: Float64,
+    segment: Int,
+    bootstrap: Float64 = 0,
+):
+    """A segment boundary resets the trace, keeping the next seat value for TD.
+    """
+    var next_value = bootstrap
+    var trace = Float64(0)
+    for i in range(len(steps) - 1, -1, -1):
+        if segment > 0 and (i + 1) % segment == 0:
+            trace = 0
+        var value = steps[i].value
+        trace = (
+            steps[i].reward + gamma * next_value - value + gamma * lam * trace
+        )
+        steps[i].advantage = trace
+        steps[i].target = value + trace
+        next_value = value

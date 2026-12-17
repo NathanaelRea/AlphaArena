@@ -3,7 +3,7 @@
 //!
 //! - `game`, `bot`: the rules (with the rules that keep every game finite) and the scripted reference bot.
 //! - `schema`, `encode`, `describe`: the schema, the frame of a decision point and readable text.
-//! - Bindings (all from `aa_sim`): the PyO3 module `aa_solitaire._native` (feature `python`), the C
+//! - Bindings (all from `aa_sim`): the C
 //!   interface exported from the same library, and `src/bin/solitaire-server.rs`.
 
 pub mod access;
@@ -62,9 +62,6 @@ impl aa_sim::Game for Solitaire {
 }
 
 aa_sim::export_c_abi!(Solitaire);
-
-#[cfg(feature = "python")]
-aa_sim::python_module!(Solitaire, _native);
 
 #[cfg(test)]
 mod tests {

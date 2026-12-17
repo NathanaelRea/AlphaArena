@@ -1,10 +1,10 @@
-# toy_duel: the tiny pure-Python card duel in src/alphaarena/sim/toy.py. Small and fast, for tests and
+# toy_duel: the tiny Mojo card duel in src/alphaarena/sim/toy.mojo. Small and fast, for tests and
 # quick CPU experiments. Random play wins about 17% over the three difficulties, the reference bot about 70%.
 # See docs/config.md for every key.
 
 [simulator]
-kind = "pyo3"                       # any module with schema() and Simulator, PyO3 or pure Python
-module = "alphaarena.sim.toy"
+kind = "mojo"
+module = "toy"
 
 [settings.train]
 difficulty = [0, 1, 2]              # sampled uniformly per game

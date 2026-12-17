@@ -9,7 +9,7 @@
 //!   frames, so the three agree by construction.
 //! - [`sim::Sim`]: many games side by side with the batched calls of section 5: snapshot handles, P7
 //!   game errors (`catch_unwind`, invalid actions, finished or never-reset envs) and optional threads.
-//! - Bindings: [`python_module!`] (PyO3, feature `python`), [`export_c_abi!`] (the C interface of
+//! - Bindings: [`export_c_abi!`] (the C interface of
 //!   section 5.3) and [`server::main`] (the socket / stdio server of section 6).
 //! - [`Rng`]: a small seeded generator whose state is part of the game (so snapshots restore it).
 //!
@@ -17,8 +17,6 @@
 
 pub mod capi;
 pub mod frame;
-#[cfg(feature = "python")]
-pub mod python;
 pub mod rng;
 pub mod schema;
 pub mod server;

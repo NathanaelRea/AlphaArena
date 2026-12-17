@@ -1,0 +1,459 @@
+from std.collections import Dict
+from alphaarena.schema import validate_schema
+from std.memory import bitcast
+from .transport import Stream, open_pipe, open_socket, append_bytes, id_payload
+from alphaarena.data import Frame, Json, Outcome, now
+from alphaarena.frames import (
+    decode_frame,
+    empty_frame,
+    word,
+    put_word,
+    long_word,
+    put_long,
+    text_bytes,
+    bytes_text,
+    frame_to_json,
+    frame_from_json,
+)
+from .backend import NativeLibrary
+from .toy import Duel, schema_json as duel_schema
+from .toy_mp import Market, schema_json as market_schema
+
+
+struct Sim(Movable):
+    var schema: Json
+    var raw_schema: String
+    var timing: Bool
+    var backend_seconds: Float64
+    var n_envs: Int
+    var kind: String
+    var backend: String
+    var fault: String
+    var json_frames: Bool
+    var remote: Optional[Stream]
+    var native: Optional[NativeLibrary]
+    var duels: Dict[Int, Duel]
+    var markets: Dict[Int, Market]
+    var duel_snapshots: Dict[Int, Duel]
+    var market_snapshots: Dict[Int, Market]
+    var errors: Dict[Int, String]
+    var next_handle: Int
+    var reset_count: UInt64
+    var snapshot_errors: Dict[Int, String]
+
+    def __init__(out self, cfg: Json, n_envs: Int) raises:
+        if n_envs <= 0 or n_envs > Int(Int32.MAX):
+            raise Error("Simulator needs a positive int32 environment count")
+        var sim_cfg = cfg["simulator"]
+        var kind = sim_cfg["kind"].s()
+        var module = sim_cfg["module"].s()
+        var options = sim_cfg["options"]
+        self.n_envs = n_envs
+        self.timing = False
+        self.backend_seconds = 0
+        self.kind = kind
+        self.backend = kind + (
+            "+json" if sim_cfg["frames"].s() == "json" else ""
+        )
+        self.fault = options["fault"].s()
+        self.json_frames = sim_cfg["frames"].s() == "json"
+        self.native = None
+        self.remote = None
+        self.duels = Dict[Int, Duel]()
+        self.markets = Dict[Int, Market]()
+        self.duel_snapshots = Dict[Int, Duel]()
+        self.market_snapshots = Dict[Int, Market]()
+        self.errors = Dict[Int, String]()
+        self.next_handle = 1
+        self.reset_count = 0
+        self.snapshot_errors = Dict[Int, String]()
+        if kind == "capi":
+            var native = NativeLibrary(sim_cfg["library"].s())
+            self.raw_schema = native.schema_json()
+            self.schema = Json.parse(self.raw_schema)
+            native.validate_exports(self.schema)
+            native.open(n_envs, options)
+            self.native = native^
+        elif kind == "pipe" or kind == "socket":
+            var stream = open_pipe(
+                sim_cfg["command"], config_path=cfg["_config_path"].s()
+            ) if kind == "pipe" else open_socket(
+                sim_cfg, cfg["_config_path"].s()
+            )
+            self.raw_schema = bytes_text(stream.call(1, []))
+            self.schema = Json.parse(self.raw_schema)
+            var payload = List[UInt8]()
+            put_word(payload, UInt32(n_envs))
+            append_bytes(
+                payload,
+                text_bytes(
+                    options.dump() if options.kind()
+                    == "object" else String("{}")
+                ),
+            )
+            _ = stream.call(2, payload)
+            self.remote = stream^
+        elif kind == "mojo":
+            if module == "toy" or module == "alphaarena.sim.toy":
+                self.kind = "toy"
+                self.raw_schema = duel_schema()
+                self.schema = Json.parse(self.raw_schema)
+            elif module == "toy_mp" or module == "alphaarena.sim.toy_mp":
+                self.kind = "toy_mp"
+                self.raw_schema = market_schema()
+                self.schema = Json.parse(self.raw_schema)
+            else:
+                raise Error(String("Unknown Mojo simulator ", module))
+            for key in options.keys():
+                if key != "capabilities" and key != "fault":
+                    raise Error(String("Unknown toy simulator option ", key))
+            if self.fault != "" and self.fault not in [
+                "nondeterministic",
+                "json_mismatch",
+                "snapshot",
+                "invalid_frame",
+            ]:
+                if self.kind != "toy_mp" or self.fault not in [
+                    "to_play",
+                    "final_to_play",
+                    "scores",
+                ]:
+                    raise Error(
+                        String("Unknown toy simulator fault ", self.fault)
+                    )
+            if options.has("capabilities"):
+                self.schema.set("capabilities", options["capabilities"])
+                self.raw_schema = self.schema.dump()
+        else:
+            raise Error(String("Unknown simulator kind ", kind))
+        validate_schema(self.schema)
+        if self.json_frames:
+            self.need("json_frames")
+
+    def has(self, capability: String) -> Bool:
+        var capabilities = self.schema["capabilities"]
+        for i in range(len(capabilities)):
+            if capabilities[i].s() == capability:
+                return True
+        return False
+
+    def need(self, capability: String) raises:
+        if not self.has(capability):
+            raise Error(String("Simulator lacks capability ", capability))
+
+    def check_env(self, env: Int) raises:
+        if env < 0 or env >= self.n_envs:
+            raise Error(String("Environment ID out of range: ", env))
+
+    def start_call(self) -> Float64:
+        return now() if self.timing else 0.0
+
+    def record_call(mut self, start: Float64):
+        if self.timing:
+            self.backend_seconds += now() - start
+
+    def reset(mut self, env: Int, seed: Int, settings: Json) raises:
+        self.check_env(env)
+        if self.kind == "capi":
+            var start = self.start_call()
+            self.native.value().reset(env, seed, settings)
+            self.record_call(start)
+            return
+        if self.remote:
+            var payload = List[UInt8]()
+            put_word(payload, 1)
+            put_long(payload, UInt64(seed))
+            put_word(payload, UInt32(env))
+            append_bytes(
+                payload,
+                text_bytes(
+                    settings.dump() if settings.kind()
+                    == "object" else String("{}")
+                ),
+            )
+            var start = self.start_call()
+            _ = self.remote.value().call(3, payload)
+            self.record_call(start)
+            return
+        var key = String("difficulty" if self.kind == "toy" else "players")
+        for name in settings.keys():
+            if name != key:
+                raise Error(String("Unknown game setting ", name))
+        var value = settings[key]
+        if value.kind() != "null" and value.kind() != "int":
+            raise Error(String(key, " must be an integer"))
+        var actual_seed = UInt64(seed)
+        if self.fault == "nondeterministic":
+            self.reset_count += 1
+            actual_seed ^= self.reset_count
+        var start = self.start_call()
+        if self.kind == "toy":
+            var difficulty = value.i(0)
+            if difficulty < 0 or difficulty > 2:
+                raise Error("Difficulty must be in [0, 2]")
+            self.duels[env] = Duel(actual_seed, difficulty)
+        else:
+            var players = value.i(3)
+            if players < 2 or players > 4:
+                raise Error("Players must be in [2, 4]")
+            self.markets[env] = Market(actual_seed, players)
+        self.errors[env] = ""
+        self.record_call(start)
+
+    def frame(mut self, env: Int) raises -> Frame:
+        if self.json_frames:
+            return frame_from_json(self.schema, self.encode_json(env))
+        return self.observe(env)
+
+    def observe(mut self, env: Int) raises -> Frame:
+        self.check_env(env)
+        if self.native:
+            var start = self.start_call()
+            var frame = self.native.value().observe(self.schema, env)
+            self.record_call(start)
+            return frame^
+        return self.binary_frame(env)
+
+    def encode_json(mut self, env: Int) raises -> Json:
+        self.check_env(env)
+        self.need("json_frames")
+        if self.native:
+            var start = self.start_call()
+            var payload = self.native.value().array_call("aa_encode_json", env)
+            self.record_call(start)
+            var frames = Json.parse(bytes_text(payload))
+            if len(frames) != 1:
+                raise Error("Expected one JSON frame")
+            return frames[0]
+        if self.remote:
+            var start = self.start_call()
+            var payload = self.remote.value().call(13, id_payload(env))
+            self.record_call(start)
+            var frames = Json.parse(bytes_text(payload))
+            if len(frames) != 1:
+                raise Error("Expected one JSON frame")
+            return frames[0]
+        var frame = self.binary_frame(env)
+        if (
+            self.fault == "json_mismatch"
+            and len(frame.entities) > 0
+            and len(frame.entities[0].fields) > 0
+        ):
+            frame.entities[0].fields[0] += 1
+        return frame_to_json(self.schema, frame)
+
+    def binary_frame(mut self, env: Int) raises -> Frame:
+        self.check_env(env)
+        if self.kind == "capi" or self.remote:
+            var start = self.start_call()
+            var data = (
+                self.remote.value()
+                .call(
+                    5, id_payload(env)
+                ) if self.remote else self.native.value()
+                .array_call("aa_encode_frames", env)
+            )
+            self.record_call(start)
+            var offset = 0
+            if word(data, offset) != 1:
+                raise Error("Expected one frame")
+            var frame = decode_frame(self.schema, data, offset)
+            if offset != len(data):
+                raise Error("Trailing bytes in frame batch")
+            return frame^
+        if self.kind == "toy" and env in self.duels:
+            var start = self.start_call()
+            var frame = self.duels[env].frame(self.fault)
+            self.record_call(start)
+            return frame^
+        if self.kind == "toy_mp" and env in self.markets:
+            var start = self.start_call()
+            var frame = self.markets[env].frame(self.fault)
+            self.record_call(start)
+            return frame^
+        return empty_frame(self.schema)
+
+    def step(mut self, env: Int, var action: Int) raises -> Outcome:
+        self.check_env(env)
+        if action < Int(Int32.MIN) or action > Int(Int32.MAX):
+            action = -1
+        var players = self.schema.path("players.max").i(1)
+        var scalar_count = len(self.schema.path("outcome.scalars"))
+        if self.kind == "capi":
+            var start = self.start_call()
+            var outcome = self.native.value().step(
+                env, action, players, scalar_count
+            )
+            self.record_call(start)
+            return outcome^
+        if self.remote:
+            var payload = id_payload(env)
+            put_word(payload, UInt32(action))
+            var start = self.start_call()
+            var data = self.remote.value().call(4, payload)
+            self.record_call(start)
+            var offset = 0
+            var outcome = Outcome()
+            outcome.done = word(data, offset) != 0
+            outcome.status = Int(Int32(word(data, offset)))
+            for _ in range(players):
+                outcome.scores.append(
+                    bitcast[DType.float32](word(data, offset))
+                )
+            for _ in range(players * scalar_count):
+                outcome.scalars.append(
+                    bitcast[DType.float32](word(data, offset))
+                )
+            if offset != len(data):
+                raise Error("Trailing bytes in simulator step")
+            if outcome.status == -1:
+                outcome.done = True
+                outcome.error = self.last_error(env)
+            return outcome^
+        var count = self.toy_action_count(env)
+        if action < 0 or action >= count:
+            var outcome = Outcome()
+            outcome.done = True
+            outcome.status = -1
+            outcome.scores = List[Float32](length=players, fill=0)
+            outcome.scalars = List[Float32](
+                length=players * scalar_count, fill=0
+            )
+            if env not in self.duels and env not in self.markets:
+                outcome.error = "step before reset"
+            elif count == 0:
+                outcome.error = "step on a finished game"
+            else:
+                outcome.error = String(
+                    "invalid action ", action, " (", count, " legal)"
+                )
+            if env in self.duels:
+                self.duels[env].done = True
+                self.duels[env].actions.clear()
+            if env in self.markets:
+                self.markets[env].done = True
+                self.markets[env].actions.clear()
+            self.errors[env] = outcome.error.copy()
+            return outcome^
+        var start = self.start_call()
+        var outcome: Outcome
+        if self.kind == "toy":
+            self.duels[env].apply(action)
+            outcome = self.duels[env].outcome()
+        else:
+            self.markets[env].apply(action)
+            outcome = self.markets[env].outcome(self.fault)
+        self.record_call(start)
+        return outcome^
+
+    def toy_action_count(self, env: Int) raises -> Int:
+        if self.kind == "toy" and env in self.duels:
+            return len(self.duels[env].actions)
+        if self.kind == "toy_mp" and env in self.markets:
+            return len(self.markets[env].actions)
+        return 0
+
+    def reference(mut self, env: Int) raises -> Int:
+        self.check_env(env)
+        self.need("reference_bot")
+        if self.kind == "capi":
+            return self.native.value().reference(env)
+        if self.remote:
+            var data = self.remote.value().call(10, id_payload(env))
+            var offset = 0
+            return Int(Int32(word(data, offset)))
+        if self.toy_action_count(env) == 0:
+            return 0
+        if self.kind == "toy":
+            return self.duels[env].reference()
+        return self.markets[env].reference()
+
+    def describe(mut self, env: Int) raises -> String:
+        self.check_env(env)
+        self.need("describe")
+        if self.kind == "capi":
+            return self.native.value().text_call("aa_describe", env)
+        if self.remote:
+            return self.remote_text(12, env)
+        if env not in self.duels and env not in self.markets:
+            return "(not started)"
+        var error = self.errors.get(env, "")
+        if error != "":
+            return String("error: ", error)
+        if self.kind == "toy":
+            return self.duels[env].describe()
+        return self.markets[env].describe()
+
+    def remote_text(self, opcode: Int, env: Int) raises -> String:
+        var payload = List[UInt8]()
+        put_word(payload, UInt32(env))
+        return bytes_text(self.remote.value().call(opcode, payload))
+
+    def last_error(mut self, env: Int) raises -> String:
+        if self.kind == "capi":
+            return self.native.value().text_call("aa_last_error", env)
+        if self.remote:
+            return self.remote_text(11, env)
+        self.check_env(env)
+        return self.errors.get(env, "")
+
+    def snapshot(mut self, env: Int) raises -> Int:
+        self.check_env(env)
+        self.need("snapshot_restore")
+        if self.kind == "capi":
+            return self.native.value().snapshot(env)
+        if self.remote:
+            var data = self.remote.value().call(7, id_payload(env))
+            var offset = 0
+            if word(data, offset) != 1:
+                raise Error("Expected one simulator snapshot")
+            return Int(long_word(data, offset))
+        var handle = self.next_handle
+        self.next_handle += 1
+        self.snapshot_errors[handle] = self.errors.get(env, "")
+        if self.kind == "toy":
+            self.duel_snapshots[handle] = self.duels[env].copy()
+        else:
+            self.market_snapshots[handle] = self.markets[env].copy()
+        return handle
+
+    def restore(mut self, env: Int, handle: Int) raises:
+        self.check_env(env)
+        self.need("snapshot_restore")
+        if self.kind == "capi":
+            self.native.value().restore(env, handle)
+            return
+        if self.remote:
+            var payload = List[UInt8]()
+            put_word(payload, 1)
+            put_long(payload, UInt64(handle))
+            put_word(payload, UInt32(env))
+            _ = self.remote.value().call(8, payload)
+            return
+        if self.kind == "toy":
+            var game = self.duel_snapshots[handle].copy()
+            if self.fault == "snapshot" and env in self.duels:
+                game.rng = self.duels[env].rng
+            self.duels[env] = game^
+        else:
+            var game = self.market_snapshots[handle].copy()
+            if self.fault == "snapshot" and env in self.markets:
+                game.rng = self.markets[env].rng
+            self.markets[env] = game^
+        self.errors[env] = self.snapshot_errors[handle].copy()
+
+    def release(mut self, handle: Int) raises:
+        self.need("snapshot_restore")
+        if self.kind == "capi":
+            self.native.value().release(handle)
+        elif self.remote:
+            var payload = List[UInt8]()
+            put_word(payload, 1)
+            put_long(payload, UInt64(handle))
+            _ = self.remote.value().call(9, payload)
+        elif self.kind == "toy":
+            _ = self.duel_snapshots.pop(handle)
+            _ = self.snapshot_errors.pop(handle)
+        else:
+            _ = self.market_snapshots.pop(handle)
+            _ = self.snapshot_errors.pop(handle)

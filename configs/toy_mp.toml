@@ -1,12 +1,12 @@
-# toy_market: the small pure-Python multiplayer game in src/alphaarena/sim/toy_mp.py (2 to 4 seats, hidden
+# toy_market: the small Mojo multiplayer game in src/alphaarena/sim/toy_mp.mojo (2 to 4 seats, hidden
 # hands, an offer each turn that another seat accepts or refuses). For multiplayer tests and quick CPU
 # self-play experiments. Against random play in the other seats, the reference bot wins about 0.7 of the
 # games at two seats, 0.55 at three and 0.43 at four (fair shares 0.5, 0.33, 0.25).
 # See docs/config.md for every key.
 
 [simulator]
-kind = "pyo3"                       # any module with schema() and Simulator, PyO3 or pure Python
-module = "alphaarena.sim.toy_mp"
+kind = "mojo"
+module = "toy_mp"
 
 [settings.train]
 players = [2, 3, 4]                 # seats per game, sampled uniformly per game

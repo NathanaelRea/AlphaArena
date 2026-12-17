@@ -1,11 +1,11 @@
 //! AlphaArena's example game: a small deckbuilder run, and a complete simulator for the AlphaArena
 //! protocol (docs/protocol.md) built on the shared crate `aa_sim`. Use it as the template for a new
 //! simulator: the game supplies its rules, its schema and how it encodes a decision point; `aa_sim`
-//! supplies the batching, snapshots, errors, frame formats and all three bindings.
+//! supplies the batching, snapshots, errors, frame formats and both bindings.
 //!
 //! - `content`, `game`, `bot`: the rules, the content tables and the scripted reference bot.
 //! - `schema`, `encode`, `describe`: the schema, the frame of a decision point and readable text.
-//! - Bindings (all from `aa_sim`): the PyO3 module `aa_deckbuilder._native` (feature `python`), the C
+//! - Bindings (all from `aa_sim`): the C
 //!   interface exported from the same library, and `src/bin/deckbuilder-server.rs`.
 
 pub mod bot;
@@ -60,9 +60,6 @@ impl aa_sim::Game for Deckbuilder {
 }
 
 aa_sim::export_c_abi!(Deckbuilder);
-
-#[cfg(feature = "python")]
-aa_sim::python_module!(Deckbuilder, _native);
 
 #[cfg(test)]
 mod tests {

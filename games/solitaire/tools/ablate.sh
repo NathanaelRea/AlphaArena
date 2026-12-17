@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run one controlled continuation from the repository root.
-# Usage: bash games/solitaire/tools/ablate.sh CHECKPOINT.pt NEW_DIRECTORY ARM
+# Usage: bash games/solitaire/tools/ablate.sh CHECKPOINT.aa NEW_DIRECTORY ARM
 set -euo pipefail
 checkpoint=${1:?provide the starting checkpoint file}
 out=${2:?provide a fresh output directory}
@@ -16,17 +16,7 @@ esac
 mkdir -p "$(dirname "$out")"
 mkdir "$out"
 # Give all arms the same starting optimizer state, even when new inputs change tensor shapes.
-version=$(uv run python - "$checkpoint" "$out/start.pt" <<'PY'
-import sys
-import torch
-from alphaarena.model.checkpoint import read_checkpoint
-
-checkpoint = read_checkpoint(sys.argv[1])
-checkpoint["extra"].pop("optimizer", None)
-torch.save(checkpoint, sys.argv[2])
-print(checkpoint["extra"]["version"])
-PY
-)
+version=$(./alphaarena checkpoint "$config" --checkpoint "$checkpoint" --reset-optimizer --out "$out/start.aa")
 end=$((version + updates))
 shared=()
 train=()
@@ -51,18 +41,15 @@ case "$arm" in
         train+=(--set train.entropy_coef=0.02 --set train.entropy_coef_final=0.005
                 --set train.entropy_decay_start=$((version + 1)) --set train.entropy_decay_end="$end") ;;
 esac
-uv run alphaarena train "$config" --resume "$out/start.pt" --run-dir "$out" \
+./alphaarena train "$config" --resume "$out/start.aa" --run-dir "$out" \
     --set settings.train.draw=3 --set settings.eval.draw=3 --set train.n_actors=2 --set train.envs_per_actor=128 \
     --set train.total_updates="$end" --set train.checkpoint_every=60 --set eval.background=false \
-    --set model.bf16=true "${shared[@]}" "${train[@]}"
-uv run python - "$out/summary.json" "$end" <<'PY'
-import json, sys
-with open(sys.argv[1]) as f:
-    summary = json.load(f)
-if summary["version"] != int(sys.argv[2]) or summary["stop_reason"] != "total_updates":
-    raise SystemExit("Incomplete continuation. Refusing to compare unequal budgets.")
-PY
+    "${shared[@]}" "${train[@]}"
+jq -e --argjson end "$end" '.version == $end and .stop_reason == "total_updates"' "$out/summary.json" >/dev/null || {
+    echo "Incomplete continuation. Refusing to compare unequal budgets." >&2
+    exit 1
+}
 for draw in 3 1; do
-    uv run alphaarena eval "$config" --player "$out" --settings draw="$draw" --set seeds.eval_start="$first" \
+    ./alphaarena eval "$config" --player "$out" --settings draw="$draw" --set seeds.eval_start="$first" \
         --seeds "$games" --csv "$out/$draw.csv" --envs 256 --quiet "${shared[@]}"
 done

@@ -2,7 +2,8 @@
 
 How a person or an agent finds what a trained model is missing, proposes a hint, and keeps it only if a
 paired test says it helps (PRD 5.8, L1–L5). Three commands, all in `src/alphaarena/loop/`; their settings
-are `[loop]` in the game's config (docs/config.md).
+are `[loop]` in the game's config (docs/config.md). Build first with `make build`; `./alphaarena` runs
+`target/release/alphaarena`.
 
 ```
 train ──▶ plateau? ──▶ report ──▶ read the report ──▶ propose a hint ──▶ trial ──▶ decision ──▶ approval
@@ -13,23 +14,23 @@ train ──▶ plateau? ──▶ report ──▶ read the report ──▶ pr
 ## Rules for unattended use (L5)
 
 - No command prompts. Paths are deterministic (no timestamps): give `--out` or use the defaults below.
-- Every command writes JSON next to its text; read the JSON, not the console.
+- Use the JSON files for automation. The console summarizes the result.
 - Exit code 0 means the command did its job (whatever it found); 1 means it failed (message on stderr).
 - `alphaarena trial` is resumable: run the same command again after an interruption.
 - No command edits a config. A hint joins `configs/<game>.toml` only after a person approves the trial's
   `patch.toml`. An agent stops there and asks.
-- Always run through uv: `uv run alphaarena ...`.
+- Run from the repository root, so the configs' relative library paths (`target/release/libaa_<game>.so`)
+  resolve.
 
 ## 1. Train, and watch for a plateau (L1)
 
 ```
-uv run alphaarena train CONFIG --run-dir RUN
-uv run alphaarena plateau RUN --json RUN/plateau-now.json
+./alphaarena train CONFIG --run-dir RUN
+./alphaarena plateau RUN --json RUN/plateau-now.json
 ```
 
-The background evaluator (`[eval] background = true`) appends to `RUN/eval.jsonl`; training marks the
-plateau status as it goes: `plateau` in every `metrics.jsonl` line and `eval.jsonl` line, `RUN/plateau.json`,
-and a log line when it changes. `[loop] plateau_stop = true` stops the run on a plateau.
+The background evaluator (`[eval] background = true`) appends to `RUN/eval.jsonl` and records the plateau
+status of each evaluation (`plateau` in its line). `[loop] plateau_stop = true` stops the run on a plateau.
 
 `status` is `plateau` (the improvement over `plateau_window` updates is below `plateau_margin` with 95%
 confidence), `improving`, `unclear` (too noisy to tell) or `insufficient` (not enough evaluations). Act on
@@ -38,7 +39,7 @@ confidence), `improving`, `unclear` (too noisy to tell) or `insufficient` (not e
 ## 2. Mistake report (L2, L3)
 
 ```
-uv run alphaarena report CONFIG --checkpoint RUN/best/best.pt --out RUN/report
+./alphaarena report CONFIG --checkpoint RUN/best/best.aa --out RUN/report
 ```
 
 Plays `[loop] report_games` held-out games (multiplayer: one seat rotating, against the reference bot;
@@ -54,7 +55,7 @@ after a choice (`value_drop`), a short lookahead prefers another action (`lookah
 
 ## 3. Read the report, propose a hint
 
-Look for a pattern across items, not one blunder: the same kind of state (an entity type, a phase, an action
+Look for a pattern across items. Review the same kind of state (an entity type, a phase, an action
 type) misplayed in several games, an item flagged by several sources, the lookahead's or the bot's choice
 winning where the model's lost. A proposal is one of:
 
@@ -70,7 +71,7 @@ Keep every trial on validation seeds. After all decisions and approvals, use the
 Using test scores to choose a hint would bias the reported result.
 
 ```
-uv run alphaarena trial CONFIG --checkpoint RUN/checkpoints/latest.pt --name NAME --set KEY=VALUE ...
+./alphaarena trial CONFIG --checkpoint RUN/checkpoints/latest.aa --name NAME --set KEY=VALUE ...
 ```
 
 Both branches train on from the checkpoint for `[loop] trial_updates` updates with the same seeds, one with
@@ -80,44 +81,44 @@ checkpoints on the held-out seeds. `--set-both` changes both branches (such as m
 | File (`runs/trials/NAME/`) | Holds |
 |---|---|
 | `trial.json` | the proposal and its config diff, the start checkpoint, both branches, the comparison, `decision` and `reason`, `approval` |
-| `proposal/`, `baseline/` | the branches' run directories (`train.log`, `metrics.jsonl`, `checkpoints/`) |
+| `proposal/`, `baseline/` | the branches' run directories (`metrics.jsonl`, `checkpoints/`) |
 | `compare/` | `summary.json`, `a.csv` (proposal), `b.csv` (baseline) |
-| `decision.md` | the readable entry |
+| `entry.md` | the readable entry |
 | `patch.toml` | only for `keep`: the config keys the proposal changes |
-| `[loop] log` (`hints/decisions.jsonl`) and `hints/decisions.md` | one record per decided trial, appended |
+| `[loop] log` (default `hints/decisions.jsonl`) | One JSON record per decided trial |
 
 ## 5. Decision and approval (L5)
 
 `decision` is `keep` (the test accepts that the proposal is better by `[sprt] delta`), `reject` (not better by
 `delta`) or `undecided` (the test ran out of games: more held-out seeds, a larger `delta` or longer branches).
-For `keep`, `approval.needed` is true: show the person `decision.md` and `patch.toml` and ask. Once applied to
+For `keep`, `approval.needed` is true: show the person `entry.md` and `patch.toml` and ask. Once applied to
 the config, continue training from the proposal branch (`--resume runs/trials/NAME/proposal`) or the old run.
 
-## The first full pass on the deckbuilder (deferred until training is allowed)
+## A full pass on the deckbuilder
 
 The M6 pass (PRD milestones M5, M6): an M4 baseline, its report, the M5 trial of `configs/deckbuilder.toml`'s
-`[hints.lookahead]` block against it, then one hint proposed from the report. On the RX 9070 XT, from the repo
-root; the sweep takes about 40 minutes, the baseline 60, each trial about 10 plus its comparison.
+`[hints.lookahead]` block against it, then one hint proposed from the report, from the repo root. Checkpoints
+from runs made before the native port (`.pt`) do not load; start from a new baseline.
 
 ```
 # M4 baseline: settings sweep, then a long run of the winner (background evaluation on)
-uv run alphaarena sweep configs/deckbuilder.toml --out runs/m4/sweep
-uv run alphaarena train runs/m4/sweep/best.toml --run-dir runs/m4/baseline
-uv run alphaarena plateau runs/m4/baseline --json runs/m6/plateau.json
+./alphaarena sweep configs/deckbuilder.toml --out runs/m4/sweep
+./alphaarena train runs/m4/sweep/best.toml --run-dir runs/m4/baseline
+./alphaarena plateau runs/m4/baseline --json runs/m6/plateau.json
 
 # report on its best checkpoint
-uv run alphaarena report runs/m4/sweep/best.toml --checkpoint runs/m4/baseline/best/best.pt --out runs/m6/report
+./alphaarena report runs/m4/sweep/best.toml --checkpoint runs/m4/baseline/best/best.aa --out runs/m6/report
 
 # M5 trial: the [hints.lookahead] block switched on, against the M4 baseline (2000 held-out seeds give the
 # test room to decide delta = 0.03; the config has 500)
-uv run alphaarena trial runs/m4/sweep/best.toml --checkpoint runs/m4/baseline/checkpoints/latest.pt \
+./alphaarena trial runs/m4/sweep/best.toml --checkpoint runs/m4/baseline/checkpoints/latest.aa \
     --name m5-lookahead --set hints.lookahead.enabled=true --set-both seeds.eval_count=2000 \
     --out runs/m6/trial-m5-lookahead
 
 # a hint proposed from runs/m6/report/report.md, the same way, e.g. a group switched off:
-uv run alphaarena trial runs/m4/sweep/best.toml --checkpoint runs/m4/baseline/checkpoints/latest.pt \
+./alphaarena trial runs/m4/sweep/best.toml --checkpoint runs/m4/baseline/checkpoints/latest.aa \
     --name NAME --set KEY=VALUE --set-both seeds.eval_count=2000 --out runs/m6/trial-NAME
 ```
 
-The decisions land in `hints/decisions.jsonl` and `hints/decisions.md`. If an M4 baseline run already
+The decisions land in `[loop] log` (`hints/decisions.jsonl`). If an M4 baseline run already
 exists, skip the first two commands and point `--checkpoint` and CONFIG at it.
