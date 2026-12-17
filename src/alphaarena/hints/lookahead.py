@@ -113,6 +113,10 @@ class LookaheadHints:
         def bad(msg: str) -> LookaheadError:
             return LookaheadError(f"[hints.lookahead] for {game!r}: {msg}")
 
+        if cfg.forbid_private_state and (any(f.privileged for t in schema.entity_types for f in t.fields)
+                                         or any(f.privileged for f in schema.action_fields)):
+            raise bad("exact snapshots can expose hidden information. Set forbid_private_state=false "
+                      "only for privileged diagnostics")
         if not schema.has("snapshot_restore"):
             raise bad("needs the simulator capability snapshot_restore")
         if cfg.policy not in POLICIES:

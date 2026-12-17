@@ -39,7 +39,9 @@ pub mod cf {
     pub const DRAWS_TO_TOP: usize = 10;
     pub const TRUE_SUIT: usize = 11;
     pub const TRUE_RANK: usize = 12;
-    pub const N: usize = 13;
+    pub const NEXT_PASS_TOP: usize = 13;
+    pub const TOP_IF_PLAYED: usize = 14;
+    pub const N: usize = 15;
 }
 
 /// Pile fields, in schema order.
@@ -63,7 +65,8 @@ pub mod tf {
     pub const FOUNDATION_CARDS: usize = 6;
     pub const FACE_DOWN: usize = 7;
     pub const UNSEEN: usize = 8;
-    pub const N: usize = 9;
+    pub const MAX_FOUND: usize = 9;
+    pub const N: usize = 10;
 }
 
 /// The names of the 52 cards (`ace_clubs` .. `king_spades`, suits in order) and `hidden` (id `HIDDEN`).
@@ -108,6 +111,7 @@ pub fn table_fields() -> Vec<Field> {
         Field::float("unseen")
             .scale(24.0)
             .describe("cards the player has not seen (face-down tableau cards and unseen stock cards)"),
+        Field::float("max_found").scale(52.0).hint("history").describe("highest foundation count this game"),
     ]
 }
 
@@ -166,8 +170,44 @@ pub fn action_fields() -> Vec<Field> {
     ]
 }
 
-/// The schema (what `schema()` returns).
+/// The schema for this process.
 pub fn schema() -> Value {
+    let mut cards = card_fields();
+    let mut actions = action_fields();
+    cards.extend([
+        flag(
+            "next_pass_top",
+            "stock and waste cards: it would be the top of the waste at some point in the next pass through the \
+                 stock if no card is played from the waste before then (false when the waste may not be turned over)",
+        )
+        .hint("stock_access"),
+        flag(
+            "top_if_played",
+            "stock and waste cards: it would be the top of the waste at some point in the rest of this pass or \
+                 the next one if the current waste top were played now (playing one card shifts which cards later \
+                 draws of 3 land on)",
+        )
+        .hint("stock_access"),
+    ]);
+    actions.extend([
+        Field::float("access_playable").scale(8.0).hint("stock_access").describe(
+            "known stock and waste cards that, after the action, have a place (their foundation, a tableau top, \
+                 or an empty pile for a king) and come up as the top of the waste in the rest of this pass or the \
+                 next one without another waste play",
+        ),
+        Field::float("access_gain")
+            .scale(4.0)
+            .hint("stock_access")
+            .describe("of those, the ones that were not so before the action"),
+        Field::float("access_loss").scale(4.0).hint("stock_access").describe(
+            "known stock and waste cards that had a place and came up before the action and no longer do after \
+                 it (not counting the card the action plays)",
+        ),
+        Field::float("repeats")
+            .scale(4.0)
+            .hint("history")
+            .describe("recent uses of this move on this visible layout with memory enabled"),
+    ]);
     Schema::new(GAME, GAME_VERSION)
         .all_capabilities()
         .name_list("card", card_names())
@@ -176,6 +216,8 @@ pub fn schema() -> Value {
         .name_list("suit", SUIT_LIST)
         .name_list("colour", COLOUR_NAMES)
         .setting(Setting::int("draw", 1, 3, 1))
+        .setting(Setting::int("dead_position_detection", 0, 1, 0))
+        .setting(Setting::int("memory", 0, 1, 0))
         .entity(EntityType::new("table", 1).fields(table_fields()).describe("the game as a whole"))
         .entity(
             EntityType::new("pile", N_PILES)
@@ -186,10 +228,10 @@ pub fn schema() -> Value {
         .entity(
             EntityType::new("card", N_CARDS)
                 .names("card")
-                .fields(card_fields())
+                .fields(cards)
                 .describe("all 52 cards, pile by pile from the bottom up; unseen cards have the id `hidden`"),
         )
-        .action_fields(action_fields())
+        .action_fields(actions)
         .action(ActionType::new("draw").describe("turn up to `draw` cards from the stock onto the waste"))
         .action(ActionType::new("recycle").describe("turn the waste over into a new stock (when the stock is empty)"))
         .action(
@@ -206,25 +248,63 @@ pub fn schema() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Solitaire;
+    use aa_sim::Spec;
+    use aa_sim::spec::FieldKind;
 
     #[test]
     fn schema_matches_the_constants() {
-        let s = aa_sim::spec::<Solitaire>();
+        let json = schema();
+        let s = Spec::parse(json.clone()).unwrap();
         let types: Vec<&str> = s.entity_types.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(types, ["table", "pile", "card"]);
         assert_eq!((s.entity_index("pile"), s.entity_index("card")), (Some(T_PILE), Some(T_CARD)));
         let acts: Vec<&str> = s.action_types.iter().map(|a| a.name.as_str()).collect();
         assert_eq!(acts, ACTION_TYPE_NAMES);
         assert_eq!((acts[at::DRAW], acts[at::RECYCLE], acts[at::MOVE]), ("draw", "recycle", "move"));
-        assert_eq!((s.n_slots, s.n_action_fields(), s.n_scalars()), (N_SLOTS, N_ACTION_FIELDS, N_SCALARS));
+        assert_eq!((s.n_slots, s.n_action_fields(), s.n_scalars()), (N_SLOTS, N_ACTION_FIELDS_ACCESS, N_SCALARS));
         assert_eq!(
             (s.entity_types[T_TABLE].n_fields(), s.entity_types[T_PILE].n_fields(), s.entity_types[T_CARD].n_fields()),
             (tf::N, pf::N, cf::N)
         );
         let card = &s.entity_types[T_CARD];
         assert_eq!(card.n_ids, N_CARDS + 1);
-        assert_eq!(card.fields[cf::DRAWS_TO_TOP].name, "draws_to_top");
+        let card_field_names: Vec<&str> = card.fields.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(
+            card_field_names,
+            [
+                "location",
+                "pile",
+                "depth",
+                "face_up",
+                "known",
+                "suit",
+                "colour",
+                "rank",
+                "movable",
+                "foundation_next",
+                "draws_to_top",
+                "true_suit",
+                "true_rank",
+                "next_pass_top",
+                "top_if_played",
+            ]
+        );
+        let action_names: Vec<&str> = s.action_fields.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(
+            action_names,
+            [
+                "cards_moved",
+                "reveals",
+                "empties",
+                "safe",
+                "exposes_playable",
+                "progress",
+                "access_playable",
+                "access_gain",
+                "access_loss",
+                "repeats"
+            ]
+        );
         let privileged: Vec<usize> = (0..cf::N).filter(|&k| card.fields[k].privileged).collect();
         assert_eq!(privileged, [cf::TRUE_SUIT, cf::TRUE_RANK]);
         assert_eq!(card_names()[HIDDEN as usize], "hidden");
@@ -232,5 +312,33 @@ mod tests {
         assert_eq!(pile_names()[(TABLEAU + 6) as usize], "tableau_7");
         assert_eq!(pile_names()[(FOUNDATION + 3) as usize], "foundation_spades");
         assert_eq!((s.min_players, s.max_players), (1, 1));
+    }
+
+    #[test]
+    fn stock_access_schema_appends_hints() {
+        let json = schema();
+        let s = Spec::parse(json.clone()).unwrap();
+        let cards = &s.entity_types[T_CARD].fields;
+        assert_eq!(cards.len(), cf::N);
+        assert_eq!(s.n_action_fields(), N_ACTION_FIELDS_ACCESS);
+        let card_fields = json["entity_types"][T_CARD]["fields"].as_array().unwrap();
+        for (i, name) in [(cf::NEXT_PASS_TOP, "next_pass_top"), (cf::TOP_IF_PLAYED, "top_if_played")] {
+            assert_eq!(cards[i].name, name);
+            assert_eq!(cards[i].kind, FieldKind::Bool);
+            assert!(!cards[i].privileged);
+            assert_eq!(card_fields[i]["hint_group"], "stock_access");
+        }
+        let action_fields = json["action_fields"].as_array().unwrap();
+        for (i, name, scale) in [
+            (af::ACCESS_PLAYABLE, "access_playable", 8.0),
+            (af::ACCESS_GAIN, "access_gain", 4.0),
+            (af::ACCESS_LOSS, "access_loss", 4.0),
+        ] {
+            assert_eq!(s.action_fields[i].name, name);
+            assert_eq!(s.action_fields[i].kind, FieldKind::Float);
+            assert_eq!(action_fields[i]["hint_group"], "stock_access");
+            assert_eq!(action_fields[i]["norm"]["scale"], scale);
+        }
+        assert_eq!(action_fields[af::REPEATS]["hint_group"], "history");
     }
 }

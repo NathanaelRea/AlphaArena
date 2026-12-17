@@ -43,7 +43,8 @@ def ckpt(cfg, tmp_path_factory):
 
 def test_results_follow_the_seed_list_and_do_not_depend_on_batching(cfg, ckpt):
     seeds = [5, 3, 17, 4, 11, 8, 2]
-    for make in (RandomPlayer, ReferencePlayer, lambda: load_model_player(cfg, ckpt)):
+    for make in (RandomPlayer, ReferencePlayer, lambda: load_model_player(cfg, ckpt),
+                 lambda: load_model_player(cfg, ckpt, greedy=False)):
         a = play(cfg, make(), seeds, envs=3)
         b = play(cfg, make(), seeds, envs=16)
         assert [r.seed for r in a] == seeds
@@ -298,3 +299,13 @@ def test_eval_command_multiplayer_csv(player, opponent, mp_ckpt, tmp_path, capsy
 def test_eval_command_refuses_seats_in_single_player_games(capsys):
     assert cli.main(["eval", TOY, "--player", "random", "--opponent", "reference", "--seeds", "3"]) == 1
     assert "single-player" in capsys.readouterr().err
+
+
+def test_sample_temperature_and_repeat_penalty_validation(cfg, ckpt):
+    with pytest.raises(ValueError, match="temperature"):
+        load_model_player(cfg, ckpt, greedy=False, temperature=0)
+    positive = cfg.with_overrides({"eval.repeat_penalty": 1})
+    with pytest.raises(ValueError, match="public repeats"):
+        play(positive, load_model_player(positive, ckpt), [1])
+    with pytest.raises(ValueError, match="repeat_penalty"):
+        cfg.with_overrides({"eval.repeat_penalty": -1})

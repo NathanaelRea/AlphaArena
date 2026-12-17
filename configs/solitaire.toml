@@ -2,8 +2,7 @@
 # draw 3 (the `draw` setting, echoed in table.draw). Random legal play wins about 1% (draw 1) and 0.2%
 # (draw 3), the reference bot about 51% and 17% (games/solitaire/README.md).
 # After changing its Rust code: uv sync --reinstall-package aa-solitaire
-# See docs/config.md for every key. The model, train and eval sections are rough defaults: this game has
-# not been trained yet.
+# See docs/config.md for every key. See docs/results/solitaire-audit.md for the baseline.
 
 [simulator]
 kind = "pyo3"
@@ -33,21 +32,22 @@ test_count = 2400                   # reserved for final scoring with --seeds te
 win = 1.0
 loss = 0.0
 # Random play almost never wins, so early games give the terminal reward rarely. A small terminal bonus
-# per foundation card (at most 0.26) gives a denser signal; drop it to train on wins alone.
+# per foundation card (at most 0.26) rewards partial completion at game end; drop it to train on wins alone.
 [[reward.shaping]]
 scalar = "foundation_cards"
 weight = 0.005
 
 [hints]
-disable_groups = []                 # hint groups: playable, stock, reveal, foundation, progress
+disable_groups = ["stock_access", "history"]                 # opt in with [] and set memory=1 for repeat counts
 
 # Lookahead hints (H2, docs/config.md): for each legal move, make it and let the reference bot play three more
 # moves, then read the change in cards on the foundations and face-down cards (negative: cards turned up), and
 # whether the game ended. Action fields la_delta_table_foundation_cards, la_delta_table_face_down, la_win,
 # la_loss, la_error. About 4.5 lookaheads and 18 simulator steps per decision, 0.03 ms on one CPU thread
-# (`alphaarena bench configs/solitaire.toml --hints`). Off until a trial against the baseline (L4) shows it helps.
+# (`alphaarena bench configs/solitaire.toml --hints`). Only for privileged diagnostics. For fair rollouts use games/solitaire/tools/search.py.
 [hints.lookahead]
 enabled = false
+forbid_private_state = true          # exact snapshots reveal the actual unseen deal
 policy = "reference"                # the continuation: the reference bot's moves
 max_steps = 3
 fields = ["table.foundation_cards", "table.face_down"]

@@ -109,6 +109,9 @@ gamma = 0.997
 gae_lambda = 0.95
 clip = 0.2
 entropy_coef = 0.01
+# entropy_coef_final = 0.001
+# entropy_decay_start = 1
+# entropy_decay_end = 100
 value_coef = 0.5
 max_grad_norm = 1.0
 steps_per_update = 16384
@@ -334,6 +337,7 @@ only snapshotted, never stepped, so it plays exactly as it would without hints.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `enabled` | bool | `false` | Compute lookahead hints. |
+| `forbid_private_state` | bool | `false` | Reject snapshot hints on schemas declaring privileged fields. Enabled in Solitaire. This cannot detect hidden RNG or undeclared state. |
 | `policy` | string | `"action_types"` | How the acting seat continues after the candidate action: `action_types` (below), `reference` (the simulator's reference bot, needs `reference_bot`), or `first` (always the first legal action). |
 | `action_types` | list of strings | `[]` | For `policy = "action_types"`: take the first legal action of the first of these types that has one (such as `["end_turn"]`). When none is legal, the lookahead stops there. |
 | `max_steps` | int | `1` | At most this many continuation steps of the acting seat after the candidate action (`0`: read the state right after it). |
@@ -423,7 +427,7 @@ The model is built from the schema (M1, M2). These keys set its size and overrid
 | `ff_mult` | int | `2` | Feed-forward width as a multiple of `d_model`. |
 | `name_dim` | int | `0` | Size of name (id) embeddings; `0` = `d_model`, otherwise names embed to `name_dim` and are projected up. |
 | `cat_dim` | int | `16` | Embedding size for categorical fields. |
-| `dropout` | float | `0.0` | Dropout rate. |
+| `dropout` | float | `0.0` | PPO requires zero so actor and learner probabilities match. Evaluation can load older checkpoints. |
 | `head_hidden` | int | `256` | Hidden width of the policy and value heads. |
 | `attention` | string | `"auto"` | Attention implementation: `auto`, `grouped`, `padded` (plain-PyTorch fallback) or `nested`. |
 | `compile` | bool | `false` | Use `torch.compile` (falls back cleanly where unsupported). |
@@ -453,7 +457,10 @@ because they contain a dot.
 | `gamma` | float | `0.997` | Discount. |
 | `gae_lambda` | float | `0.95` | GAE lambda. |
 | `clip` | float | `0.2` | PPO ratio clip. |
-| `entropy_coef` | float | `0.01` | Entropy bonus weight. |
+| `entropy_coef` | float | `0.01` | Initial entropy bonus weight. |
+| `entropy_coef_final` | float | omitted | Final entropy bonus weight, from zero through `entropy_coef`. Omit for a constant weight. |
+| `entropy_decay_start` | int | `1` | Global PPO update that uses the initial weight and starts linear decay. |
+| `entropy_decay_end` | int | omitted | Global PPO update that first uses the final weight. Required with `entropy_coef_final` and must be greater than `entropy_decay_start`. |
 | `value_coef` | float | `0.5` | Value loss weight. |
 | `max_grad_norm` | float | `1.0` | Gradient norm clip. |
 | `steps_per_update` | int | `16384` | Decision steps collected per PPO update. |
@@ -509,6 +516,10 @@ solitaire and the deckbuilder the stale fraction went from up to half of an upda
 under 1%. Fewer, longer segments cut fewer
 advantages (more of each return is measured rather than estimated); `0` sends only whole games, fine for
 games much shorter than an update. `metrics.jsonl` reports `stale_steps` per update.
+
+Entropy scheduling counts PPO updates from 1 and continues from the restored version on resume.
+The weight stays at the initial value through the start update and at the final value from the end
+update onward. Each `metrics.jsonl` entry records the applied weight as `entropy_coef`.
 
 **Collection on the GPU.** Each actor step runs every network once on its own games (the current policy,
 and in multiplayer games each snapshot in use, typically 2 or 3 at a time), and on the GPU a call on 256
@@ -582,7 +593,8 @@ fair share.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `greedy` | bool | `true` | Play the most likely action (otherwise sample). |
+| `greedy` | bool | `true` | Play the most likely action. When disabled, each deal has a separate random stream. Batch size can still change near ties through numerical rounding. |
+| `repeat_penalty` | float | `0.0` | Subtract this many logits per use of an action on the same visible board. Requires the public action field `repeats`. Enable `settings.eval.memory=1` in Solitaire. |
 | `use_ema` | bool | `true` | Evaluate the EMA weights. |
 | `background` | bool | `true` | Run the background evaluator during training (E4, below). |
 | `every` | int | `10` | Background evaluator: evaluate the published weights at every multiple of N updates (when it falls behind, the newest version past the next multiple). |

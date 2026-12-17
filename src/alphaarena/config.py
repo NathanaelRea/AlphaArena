@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import math
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -58,6 +59,7 @@ class RewardConfig:
 class LookaheadConfig:
     """Generic lookahead hints (H2); see hints/lookahead.py and docs/config.md."""
     enabled: bool = False
+    forbid_private_state: bool = False
     policy: str = "action_types"            # action_types | reference | first
     action_types: list[str] = field(default_factory=list)   # continuation: pick the first legal action of these types, in this priority
     max_steps: int = 1                      # continuation steps of the acting seat after the candidate action
@@ -120,6 +122,9 @@ class TrainConfig:
     gae_lambda: float = 0.95
     clip: float = 0.2
     entropy_coef: float = 0.01
+    entropy_coef_final: float | None = None # optional final entropy weight
+    entropy_decay_start: int = 1            # global PPO update at the initial weight
+    entropy_decay_end: int | None = None    # global PPO update at the final weight
     value_coef: float = 0.5
     max_grad_norm: float = 1.0
     steps_per_update: int = 16384
@@ -152,6 +157,7 @@ class SelfplayConfig:
 
 @dataclass
 class EvalConfig:
+    repeat_penalty: float = 0.0             # evaluation logit penalty per prior use on the same board
     greedy: bool = True
     use_ema: bool = True
     background: bool = True                 # background evaluator during training (E4)
@@ -308,14 +314,28 @@ def _convert(tp: Any, v: Any, where: str):
         return [_build(ShapingTerm, x, f"{where}[{i}]") for i, x in enumerate(v)]
     if tname == "dict[str, FieldOverride]":
         return {k: _build(FieldOverride, x, f"{where}.{k}") for k, x in v.items()}
-    if tname == "float" and isinstance(v, int):
-        return float(v)
+    if tname in ("float", "float | None") and type(v) is int:
+        try:
+            return float(v)
+        except OverflowError as exc:
+            raise ConfigError(f"{where} must be a finite number") from exc
     return v
+
+
+def _finite_number(value: Any, where: str) -> float:
+    if type(value) not in (int, float) or not math.isfinite(value):
+        raise ConfigError(f"{where} must be a finite number")
+    return value
 
 
 def from_dict(d: dict) -> Config:
     c = _build(Config, d, "")
-    for s in c.reward.shaping:
+    if _finite_number(c.eval.repeat_penalty, "eval.repeat_penalty") < 0:
+        raise ConfigError("eval.repeat_penalty must be nonnegative")
+    _finite_number(c.reward.win, "reward.win")
+    _finite_number(c.reward.loss, "reward.loss")
+    for i, s in enumerate(c.reward.shaping):
+        _finite_number(s.weight, f"reward.shaping[{i}].weight")
         if (s.field is None) == (s.scalar is None):
             raise ConfigError("reward.shaping: each term needs exactly one of `field` or `scalar`")
         if s.kind not in ("delta", "value"):
@@ -325,12 +345,34 @@ def from_dict(d: dict) -> Config:
     if c.simulator.frames not in ("binary", "json"):
         raise ConfigError("simulator.frames must be binary or json")
     sp = c.selfplay
-    w = (sp.current, sp.snapshot, sp.reference)
-    if any(not isinstance(x, (int, float)) or x < 0 for x in w) or sum(w) <= 0:
-        raise ConfigError("selfplay: current, snapshot and reference are weights >= 0 with a positive sum")
+    w = [_finite_number(getattr(sp, name), f"selfplay.{name}") for name in ("current", "snapshot", "reference")]
+    if min(w) < 0 or not 0 < sum(w) < math.inf:
+        raise ConfigError("selfplay: current, snapshot and reference are weights >= 0 with a positive finite sum")
     if sp.snapshot_every < 1 or sp.pool_size < 1:
         raise ConfigError("selfplay: snapshot_every and pool_size must be at least 1")
+    dropout = _finite_number(c.model.dropout, "model.dropout")
+    if not 0 <= dropout <= 1:
+        raise ConfigError("model.dropout must be between 0 and 1")
     tc = c.train
+    for name in ("gamma", "gae_lambda", "ema_decay"):
+        if not 0 <= _finite_number(getattr(tc, name), f"train.{name}") <= 1:
+            raise ConfigError(f"train.{name} must be between 0 and 1")
+    if not 0 <= _finite_number(tc.clip, "train.clip") < 1:
+        raise ConfigError("train.clip must be at least 0 and less than 1")
+    for name in ("lr", "entropy_coef", "value_coef", "max_grad_norm", "target_kl", "time_limit_minutes"):
+        if _finite_number(getattr(tc, name), f"train.{name}") < 0:
+            raise ConfigError(f"train.{name} must be nonnegative")
+    if type(tc.entropy_decay_start) is not int or tc.entropy_decay_start < 1:
+        raise ConfigError("train.entropy_decay_start must be a positive integer")
+    if tc.entropy_coef_final is None:
+        if tc.entropy_decay_end is not None or tc.entropy_decay_start != 1:
+            raise ConfigError("train.entropy_decay_start and train.entropy_decay_end require train.entropy_coef_final")
+    else:
+        final = _finite_number(tc.entropy_coef_final, "train.entropy_coef_final")
+        if not 0 <= final <= tc.entropy_coef:
+            raise ConfigError("train.entropy_coef_final must be between 0 and train.entropy_coef")
+        if type(tc.entropy_decay_end) is not int or tc.entropy_decay_end <= tc.entropy_decay_start:
+            raise ConfigError("train.entropy_decay_end must be an integer greater than train.entropy_decay_start")
     if min(tc.segment_steps, tc.learner_threads, tc.actor_threads) < 0:
         raise ConfigError("train: segment_steps, learner_threads and actor_threads must be >= 0")
     c.settings ={"train": dict(c.settings.get("train", {})), "eval": dict(c.settings.get("eval", {}))}

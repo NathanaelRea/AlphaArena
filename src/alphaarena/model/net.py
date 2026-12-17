@@ -455,7 +455,7 @@ def segment_max(x: torch.Tensor, b: Batch) -> torch.Tensor:
 def log_softmax(logits: torch.Tensor, b: Batch) -> torch.Tensor:
     """Per-step log-softmax of packed logits -> [N_a] log-probabilities (exp sums to 1 within each step)."""
     x = logits.float()
-    m = segment_max(x.detach(), b).clamp(min=-1e30)
+    m = segment_max(x.detach(), b)
     z = x - m.index_select(0, b.act_step)
     s = torch.zeros(b.n_steps, dtype=x.dtype, device=x.device).index_add(0, b.act_step, z.exp())
     return z - s.clamp(min=1e-30).log().index_select(0, b.act_step)
@@ -497,7 +497,7 @@ def sample(logits: torch.Tensor, b: Batch, temperature: float = 1.0, greedy: boo
         choice = segment_argmax(x, b)
         return choice, log_prob(log_softmax(x, b), b, choice)
     t = max(float(temperature), 1e-6)
-    xs = x / t
+    xs = (x - segment_max(x, b).index_select(0, b.act_step)) / t
     u = torch.rand(x.shape, device=x.device, generator=generator).clamp_(1e-12, 1 - 1e-7)
     choice = segment_argmax(xs - torch.log(-torch.log(u)), b)
     return choice, log_prob(log_softmax(xs, b), b, choice)

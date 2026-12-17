@@ -23,8 +23,8 @@ so every player gets the same settings on the same seed and paired comparisons l
 
 Results are returned in seed-list order. With greedy, scripted or random players and a `deterministic_seed`
 simulator they are reproducible and do not depend on `envs` (up to near-ties between actions, which bf16
-inference on a GPU can break differently in different batches). Sampled play (`greedy=False`) draws from one
-generator for the whole batch, so it is reproducible for a fixed `envs` but not across batch sizes. Games
+inference on a GPU can break differently in different batches). Sampled play (`greedy=False`) uses a
+separate random stream per deal so batching does not change the noise added to each decision. Games
 that hit a simulator error (P7) are reported with `result = -1` and the message; games longer than
 `max_steps` decisions (all seats together) are cut off (`result = -1`, error "cut off after N steps").
 """
@@ -318,24 +318,60 @@ class ModelPlayer(Player):
 
     def __init__(self, net, spec, *, greedy: bool = True, temperature: float = 1.0, device: str | torch.device = "cpu",
                  provider=None, seed: int = 0, info: dict | None = None, label: str | None = None):
+        if not greedy and (not math.isfinite(temperature) or temperature <= 0):
+            raise ValueError("sampling temperature must be finite and positive")
         self.net, self.spec, self.greedy, self.temperature = net, spec, greedy, temperature
         self.device = torch.device(device)
         self.provider = provider
-        self.gen = torch.Generator(device=self.device).manual_seed(int(seed))
+        self.seed = int(seed)
+        self.rngs = {}
+        self.repeat_column = None
         self.info = info or {}
         self._label = label
+
+    def bind(self, sim, cfg):
+        super().bind(sim, cfg)
+        self.repeat_column = None
+        self.info.pop("repeat_penalty", None)
+        if cfg.eval.repeat_penalty:
+            self.repeat_column = next((j for j, f in enumerate(sim.schema.action_fields)
+                                       if f.name == "repeats" and not f.privileged), None)
+            if self.repeat_column is None:
+                raise ValueError("eval.repeat_penalty needs a public repeats action field")
+            self.penalty = cfg.eval.repeat_penalty
+            self.info["repeat_penalty"] = self.penalty
+
+    def start(self, env_ids, seeds):
+        if not self.greedy:
+            for e, seed in zip(env_ids, seeds, strict=True):
+                self.rngs[int(e)] = np.random.default_rng((int(seed), self.seed))
 
     @torch.no_grad()
     def act(self, env_ids, bufs, rows):
         from ..hints import compute_hints
         from ..model.batch import pack_rows
-        from ..model.net import sample
         extra = compute_hints(self.provider, self.sim, env_ids, bufs, rows)
         packed = pack_rows(self.spec, bufs, rows, extra)
         b = self.net.make_batch(packed, self.device)
         logits, _ = self.net(b)
-        choice, _ = sample(logits, b, temperature=self.temperature, greedy=self.greedy, generator=self.gen)
+        choice, _ = self.choose(env_ids, packed, b, logits)
         return choice.to("cpu", torch.int32).numpy()
+
+    def choose(self, env_ids, packed, b, logits):
+        """Return the chosen action and the policy logits before sampling noise."""
+        from ..model.net import segment_argmax, segment_max
+        if self.repeat_column is not None:
+            counts = torch.as_tensor(packed.act_fields[:, self.repeat_column], device=self.device)
+            logits = logits - self.penalty * counts
+        if not self.greedy:
+            noise = np.concatenate([self.rngs[int(e)].gumbel(size=int(n))
+                                    for e, n in zip(env_ids, np.diff(packed.act_off), strict=True)])
+            logits = logits.float() - segment_max(logits.float(), b).index_select(0, b.act_step)
+            logits = logits / self.temperature
+            scores = logits + torch.as_tensor(noise, device=self.device, dtype=logits.dtype)
+        else:
+            scores = logits
+        return segment_argmax(scores, b), logits
 
     def describe(self):
         d = {"player": "model", "greedy": self.greedy, "temperature": None if self.greedy else self.temperature, **self.info}
@@ -487,6 +523,8 @@ def play(cfg: Config, player: Player, seeds: Sequence[int],
         sim = make_sim(cfg, n_env, scratch=scratch_envs(cfg, n_env))
     try:
         schema = sim.schema
+        if cfg.eval.repeat_penalty and schema.game == "klondike" and any(s.get("memory") != 1 for s in sets):
+            raise ValueError("eval.repeat_penalty requires settings.eval.memory=1 for Solitaire")
         players = [players_of(schema, validate_settings(schema, s)) for s in sets]
         seat_of_game = seats_for(seeds, players, seats)
         multi = schema.multiplayer
@@ -645,7 +683,7 @@ def main(argv: list[str] | None = None) -> int:
         def model_kw(name):
             if name in ("random", "reference"):
                 return {}
-            return {"greedy": not args.sample, "use_ema": False if args.no_ema else None, "device": args.device,
+            return {"greedy": False if args.sample else None, "use_ema": False if args.no_ema else None, "device": args.device,
                     "temperature": args.temperature, "schema": schema}
         player = load_player(cfg, args.player, **model_kw(args.player))
         opponent = None

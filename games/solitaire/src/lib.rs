@@ -6,11 +6,14 @@
 //! - Bindings (all from `aa_sim`): the PyO3 module `aa_solitaire._native` (feature `python`), the C
 //!   interface exported from the same library, and `src/bin/solitaire-server.rs`.
 
+pub mod access;
 pub mod bot;
+mod dead;
 pub mod describe;
 pub mod encode;
 pub mod game;
 pub mod schema;
+pub mod search;
 
 pub use game::Solitaire;
 
@@ -21,6 +24,8 @@ impl aa_sim::Game for Solitaire {
 
     fn new(seed: u64, settings: &aa_sim::Settings) -> Self {
         Solitaire::start(seed, settings.int("draw") as u8)
+            .with_dead_position_detection(settings.int("dead_position_detection") != 0)
+            .with_memory(settings.int("memory") != 0)
     }
 
     fn n_actions(&self) -> usize {

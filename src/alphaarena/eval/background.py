@@ -238,7 +238,7 @@ class Evaluator:
         self.evaluations = 0
         primary = self.opponents[0].label if self.multi else ""
         key = {"seeds": [len(self.seeds), self.seeds[0], self.seeds[-1]], "settings": cfg.settings.get("eval", {}),
-               "opponent": primary, "greedy": ec.greedy, "ema": ec.use_ema, "max_steps": ec.max_steps}
+               "opponent": primary, "repeat_penalty": ec.repeat_penalty, "greedy": ec.greedy, "ema": ec.use_ema, "max_steps": ec.max_steps}
         self.key = hashlib.sha256(json.dumps(key, sort_keys=True, default=str).encode()).hexdigest()[:16]
         self.status("waiting")
 

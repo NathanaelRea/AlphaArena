@@ -79,7 +79,9 @@ def test_remote_actors_feed_a_learner_on_localhost(tmp_path):
         [sys.executable, "-m", "alphaarena", "train", TOY_MP, "--run-dir", str(run), "--set", "train.n_actors=0",
          "--set", "train.bridge.enabled=true", "--set", "train.bridge.bind=127.0.0.1", "--set", f"train.bridge.port={port}",
          "--set", f'train.bridge.token_file="{token}"', "--set", "train.total_updates=4",
-         "--set", "train.steps_per_update=512", "--set", "train.minibatch=256", "--set", "selfplay.snapshot_every=1",
+         # Require each new weight publication before another update. Otherwise the four short
+         # updates can finish on queued games before any snapshot opponent finishes a game.
+         "--set", "train.max_staleness=0", "--set", "train.steps_per_update=512", "--set", "train.minibatch=256", "--set", "selfplay.snapshot_every=1",
          "--set", "selfplay.snapshot=1.0", "--set", "selfplay.current=0.2", "--set", "selfplay.reference=0.2"],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:

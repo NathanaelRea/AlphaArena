@@ -134,18 +134,21 @@ class NetModel(ReportModel):
         super().bind(sim, cfg)
         self.player.bind(sim, cfg)
 
+    def start(self, env_ids, seeds):
+        self.player.start(env_ids, seeds)
+
     @torch.no_grad()
     def evaluate(self, sim, env_ids, bufs, rows):
         from ..hints import compute_hints
         from ..model.batch import pack_rows
-        from ..model.net import log_softmax, sample
+        from ..model.net import log_softmax
         p = self.player
         rows = np.asarray(rows, np.int64)
         extra = compute_hints(p.provider, sim, np.asarray(env_ids, np.int32), bufs, rows)
         packed = pack_rows(p.spec, bufs, rows, extra)
         b = p.net.make_batch(packed, p.device)
         logits, value = p.net(b)
-        choice, _ = sample(logits, b, temperature=p.temperature, greedy=p.greedy, generator=p.gen)
+        choice, logits = p.choose(env_ids, packed, b, logits)
         probs = log_softmax(logits, b).exp().cpu().numpy().astype(np.float64)
         off = packed.act_off
         return (choice.cpu().numpy().astype(np.int32), [probs[off[i]:off[i + 1]] for i in range(len(rows))],
@@ -258,6 +261,8 @@ def make_continuation(cfg: Config, schema: Schema) -> tuple[Continuation | None,
         c = Continuation(la, schema)
         return c, {"available": True, "fallback": False, "continuation": {k: getattr(c.cfg, k) for k in keys}}
     except LookaheadError as e:
+        if la.forbid_private_state:
+            return None, {"available": False, "why": str(e)}
         fb = dataclasses.replace(la, policy="first", max_steps=0, stop_after=[],
                                  others="reference" if schema.has("reference_bot") else "first")
         c = Continuation(fb, schema)

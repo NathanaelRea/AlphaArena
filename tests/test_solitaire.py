@@ -117,12 +117,13 @@ def test_schema_validates_and_uses_the_protocol_features():
     assert [f.name for f in CARD.fields if f.privileged] == ["true_suit", "true_rank"]
     assert CARD.fields[CF["pile"]].kind == "ref" and CARD.fields[CF["pile"]].target == "pile"
     groups = {f.hint_group for t in s.entity_types for f in t.fields} | {f.hint_group for f in s.action_fields}
-    assert groups - {None} == {"playable", "stock", "reveal", "foundation", "progress"}
+    assert groups - {None} == {"playable", "stock", "reveal", "foundation", "progress", "stock_access", "history"}
     assert [(a.name, [sl.target for sl in a.slots]) for a in s.action_types] == \
         [("draw", []), ("recycle", []), ("move", ["card", "pile"])]
     assert s.max_slots == 2 and s.max_actions == 32
     assert s.outcome_scalars == ("foundation_cards", "revealed", "moves", "passes", "end_reason")
-    assert [(x.name, x.kind, x.min, x.max, x.default) for x in s.settings] == [("draw", "int", 1, 3, 1)]
+    assert [(x.name, x.kind, x.min, x.max, x.default) for x in s.settings] == [
+        ("draw", "int", 1, 3, 1), ("dead_position_detection", "int", 0, 1, 0), ("memory", "int", 0, 1, 0)]
     assert aa.Simulator(1).schema() == aa.schema()
 
 
@@ -299,9 +300,13 @@ def test_unseen_cards_never_leak():
             assert (v["ids"][unseen] == HIDDEN).all() and (v["ids"][~unseen] != HIDDEN).all()
             for row in v["card"][unseen]:
                 key = tuple(row[place].tolist())
+                if row[CF["location"]] == STOCK:
+                    # Unseen stock only occurs before the first turnover. Both flags are determined
+                    # by the draw count and the lengths of the two piles, independent of identity.
+                    key += (v["table"][TF["draw"]], *v["pile"][:2, PF["count"]])
                 seen_as = tuple(row[public].tolist())
                 assert by_place.setdefault(key, seen_as) == seen_as, (key, seen_as)
-                truths.setdefault(key, set()).add((row[CF["true_suit"]], row[CF["true_rank"]]))
+                truths.setdefault(key[:len(place)], set()).add((row[CF["true_suit"]], row[CF["true_rank"]]))
                 hidden_rows += 1
             h = v["card"][unseen]
             assert (h[:, CF["suit"]] == UNKNOWN_SUIT).all() and (h[:, CF["colour"]] == UNKNOWN_COLOUR).all()

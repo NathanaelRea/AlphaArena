@@ -29,6 +29,7 @@ One update (`Learner.update`) on a batch of trajectories (whole, or segments of 
 """
 from __future__ import annotations
 
+import math
 import os
 import queue
 import threading
@@ -40,7 +41,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from ..config import Config
+from ..config import Config, ConfigError
 from ..model.batch import select, to_batch
 from ..model.inputs import InputSpec
 from ..model.net import PolicyValueNet, log_prob, log_softmax
@@ -259,10 +260,24 @@ class _Minibatches:
                 pass
 
 
+def entropy_coef_at(train, update: int) -> float:
+    """Entropy bonus weight for a one-based global PPO update."""
+    initial = train.entropy_coef
+    final = getattr(train, "entropy_coef_final", None)
+    if final is None or update <= train.entropy_decay_start:
+        return initial
+    if update >= train.entropy_decay_end:
+        return final
+    fraction = (update - train.entropy_decay_start) / (train.entropy_decay_end - train.entropy_decay_start)
+    return initial + fraction * (final - initial)
+
+
 class Learner:
     """Network, optimizer, EMA and version; `update(batch)` runs one PPO update and returns its metrics."""
 
     def __init__(self, cfg: Config, schema: Schema, spec: InputSpec, device: torch.device | str = "cpu"):
+        if cfg.model.dropout != 0:
+            raise ConfigError("model.dropout must be 0 for PPO training")
         self.cfg, self.schema, self.spec = cfg, schema, spec
         self.device = torch.device(device)
         self.net = PolicyValueNet(spec, cfg.model).to(self.device)
@@ -313,6 +328,8 @@ class Learner:
         timing: dict = {}
         epochs_done = 0
         early_stop = False
+        lo, hi = math.log1p(-tc.clip), math.log1p(tc.clip)
+        entropy_coef = entropy_coef_at(tc, self.version + 1)
         net.train()
         t1 = time.perf_counter()
         if len(p.use):
@@ -333,21 +350,24 @@ class Learner:
                     logits, v = net(b)
                     lp_all = log_softmax(logits, b)
                     lp = log_prob(lp_all, b, t["a"])
-                    ratio = torch.exp(lp - t["olp"])
+                    d = lp - t["olp"]
                     A = t["adv"]
-                    l_pi = -torch.min(ratio * A, ratio.clamp(1 - tc.clip, 1 + tc.clip) * A).mean()
+                    # Clip only where the minimum selects the constant branch.
+                    # Overflow on the adverse, unclipped branch triggers guarded_step.
+                    clipped = torch.where(A > 0, d.clamp(max=hi), d.clamp(min=lo))
+                    l_pi = -(torch.where(A == 0, 0.0, clipped).exp() * A).mean()
                     l_v = F.mse_loss(v, t["ret"])
                     ent = -torch.zeros(b.n_steps, device=dev, dtype=lp_all.dtype).index_add(0, b.act_step, lp_all.exp() * lp_all)
                     ent_m = ent.mean()
-                    loss = l_pi + tc.value_coef * l_v - tc.entropy_coef * ent_m
+                    loss = l_pi + tc.value_coef * l_v - entropy_coef * ent_m
                     self.opt.zero_grad(set_to_none=True)
                     loss.backward()
                     bad, gn = guarded_step(net, self.opt, tc.max_grad_norm)
                     skipped += bad
                     with torch.no_grad():
-                        d = lp.detach() - t["olp"]
-                        kl = ((torch.exp(d) - 1) - d).mean()
-                        cf = ((ratio.detach() - 1).abs() > tc.clip).float().mean()
+                        d = d.detach().double()
+                        kl = (torch.expm1(d) - d).mean()
+                        cf = ((d < lo) | (d > hi)).float().mean()
                         ok = 1.0 - bad
                         row = torch.stack([l_pi.detach(), l_v.detach(), ent_m.detach(), kl, cf,
                                            torch.nan_to_num(gn.float(), nan=0.0, posinf=0.0), torch.ones((), device=dev)])
@@ -378,7 +398,7 @@ class Learner:
         return {
             "loss_pi": a[0] / n_mb, "loss_v": a[1] / n_mb, "entropy": a[2] / n_mb, "approx_kl": a[3] / n_mb,
             "clip_frac": a[4] / n_mb, "grad_norm": a[5] / n_mb, "minibatches": int(a[6]), "skipped": n_skip,
-            "epochs": epochs_done, "early_stop": early_stop,
+            "epochs": epochs_done, "early_stop": early_stop, "entropy_coef": entropy_coef,
             "explained_variance": explained_variance(batch.value[u], p.ret[u]),
             "value_mean": float(batch.value[u].mean()) if len(u) else None,
             "return_mean": float(p.ret[u].mean()) if len(u) else None,

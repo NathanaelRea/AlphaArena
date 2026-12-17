@@ -215,9 +215,11 @@ def concat_batches(parts: Sequence[TrajBatch]) -> TrajBatch:
 def field_sums(frames: PackedFrames, type_index: int, column: int) -> np.ndarray:
     """[n_steps] float64: one field summed over the entities of one type in each step."""
     vals = frames.ent_fields[type_index][:, column].astype(np.float64)
-    cs = np.concatenate([[0.0], np.cumsum(vals)])
     off = frames.ent_off[type_index]
-    return cs[off[1:]] - cs[off[:-1]]
+    nonempty = off[:-1] < off[1:]
+    sums = np.zeros(len(nonempty), dtype=np.float64)
+    sums[nonempty] = np.add.reduceat(vals, off[:-1][nonempty])
+    return sums
 
 
 @dataclass(frozen=True)
@@ -302,9 +304,11 @@ class RewardFn:
         e = max(int(has.sum()), 1)
         out = {"result": float(self.result_reward(b.score[has]).sum()) / e}
         for name, k, w in self.scalars:
-            out[f"scalar:{name}"] = float(w * b.scalars[has, k].astype(np.float64).sum()) / e
+            key = f"scalar:{name}"
+            out[key] = out.get(key, 0.0) + float(w * b.scalars[has, k].astype(np.float64).sum()) / e
         for t, x in zip(self.fields, self._field_terms(b, gamma)):
-            out[f"{t.kind}:{t.key}"] = float(x.sum()) / e
+            key = f"{t.kind}:{t.key}"
+            out[key] = out.get(key, 0.0) + float(x.sum()) / e
         return out
 
 

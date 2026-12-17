@@ -1,8 +1,7 @@
 //! The rules of Klondike: the deal, the legal moves, and the rules that keep every game finite.
 //!
 //! All chance is the deal, shuffled from the seed by the game's own generator, so a game is a pure
-//! function of its seed, settings and actions. `Solitaire` is `Clone` and holds no heap data except its
-//! action list; a clone is a snapshot.
+//! function of its seed, settings and actions. A clone of `Solitaire` is a snapshot.
 //!
 //! Rules beyond the standard game, all documented in README.md:
 //! - Foundations belong to suits (an ace goes to its own suit's foundation); a king that may move to an
@@ -19,6 +18,9 @@
 //! - **Stuck**: a game with no legal action is lost.
 //! - **Auto-complete**: once the stock and the waste are empty and every tableau card is face up, the
 //!   game is won (the rest go to the foundations by themselves, which is always possible).
+
+use std::collections::VecDeque;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use aa_sim::Rng;
 
@@ -72,8 +74,13 @@ pub mod af {
     pub const SAFE: usize = 3;
     pub const EXPOSES_PLAYABLE: usize = 4;
     pub const PROGRESS: usize = 5;
+    pub const ACCESS_PLAYABLE: usize = 6;
+    pub const ACCESS_GAIN: usize = 7;
+    pub const ACCESS_LOSS: usize = 8;
+    pub const REPEATS: usize = 9;
 }
 pub const N_ACTION_FIELDS: usize = 6;
+pub const N_ACTION_FIELDS_ACCESS: usize = 10;
 
 pub const N_SCALARS: usize = 5;
 pub const SCALAR_NAMES: [&str; N_SCALARS] = ["foundation_cards", "revealed", "moves", "passes", "end_reason"];
@@ -221,6 +228,8 @@ pub enum End {
     IdleLimit = 2,
     /// `MAX_DECISIONS` decisions.
     DecisionLimit = 3,
+    /// A relaxed reachability check proved the position cannot be won.
+    DeadPosition = 4,
 }
 
 /// The previous move, when moving its card straight back would undo it exactly.
@@ -229,6 +238,12 @@ struct Undo {
     card: u8,
     from: u8,
     to: u8,
+}
+
+#[derive(Clone, Debug)]
+struct Memory {
+    layout: u64,
+    recent: VecDeque<(u64, Kind)>,
 }
 
 #[derive(Clone, Debug)]
@@ -258,6 +273,8 @@ pub struct Solitaire {
     /// Face-down tableau cards turned up.
     pub revealed: u8,
     last: Option<Undo>,
+    dead_position_detection: bool,
+    memory: Option<Memory>,
     pub end: End,
     /// Legal actions at the current decision point (empty once the game is over).
     pub actions: Vec<Action>,
@@ -326,11 +343,56 @@ impl Solitaire {
             max_found: found.iter().sum(),
             revealed: 0,
             last: None,
+            dead_position_detection: false,
+            memory: None,
             end: End::Running,
             actions: Vec::with_capacity(MAX_ACTIONS),
         };
         g.settle();
         g
+    }
+
+    /// Enables early termination of positions proved unwinnable.
+    pub fn with_dead_position_detection(mut self, enabled: bool) -> Self {
+        self.dead_position_detection = enabled;
+        self
+    }
+
+    fn check_dead_position(&mut self) {
+        if crate::dead::is_dead_position(self) || crate::dead::closed_stock_has_no_progress(self) {
+            self.end = End::DeadPosition;
+            self.actions.clear();
+        }
+    }
+
+    /// Records recent actions keyed by the visible card layout in which they were taken.
+    pub fn with_memory(mut self, enabled: bool) -> Self {
+        self.memory = enabled
+            .then(|| Memory { layout: self.visible_layout(), recent: VecDeque::with_capacity(MAX_IDLE as usize) });
+        self
+    }
+
+    pub fn repeats(&self, index: usize) -> usize {
+        self.memory.as_ref().map_or(0, |memory| {
+            let key = (memory.layout, self.actions[index].kind);
+            memory.recent.iter().filter(|&&choice| choice == key).count()
+        })
+    }
+
+    fn visible_layout(&self) -> u64 {
+        let mut hash = DefaultHasher::new();
+        self.stock.len().hash(&mut hash);
+        for &c in self.stock.as_slice() {
+            let visible = if self.seen & bit(c) != 0 { c } else { HIDDEN };
+            visible.hash(&mut hash);
+        }
+        self.waste.as_slice().hash(&mut hash);
+        self.found.hash(&mut hash);
+        self.down.hash(&mut hash);
+        for (j, pile) in self.tab.iter().enumerate() {
+            pile.as_slice()[self.down[j] as usize..].hash(&mut hash);
+        }
+        hash.finish()
     }
 
     pub fn is_over(&self) -> bool {
@@ -432,11 +494,24 @@ impl Solitaire {
 
     /// `c` could move on right now: to its foundation, or onto the top of a tableau pile other than
     /// `except` (the tops given by `top_of`).
-    fn has_a_place(&self, c: u8, found_suit: u8, except: u8, top_of: impl Fn(usize) -> Option<u8>) -> bool {
+    fn has_a_place(
+        &self,
+        c: u8,
+        found_suit: u8,
+        except: u8,
+        can_move_king_to_empty: bool,
+        top_of: impl Fn(usize) -> Option<u8>,
+    ) -> bool {
         if found_suit + 1 == rank(c) {
             return true;
         }
-        (0..N_TABLEAU).any(|j| TABLEAU + j as u8 != except && top_of(j).is_some_and(|t| builds_on(c, t)))
+        (0..N_TABLEAU).any(|j| {
+            TABLEAU + j as u8 != except
+                && match top_of(j) {
+                    Some(t) => builds_on(c, t),
+                    None => can_move_king_to_empty && rank(c) == 13,
+                }
+        })
     }
 
     // ---- legal actions -------------------------------------------------------------------------
@@ -487,7 +562,7 @@ impl Solitaire {
         let c = self.stock.get(n - k);
         if self.seen & bit(c) != 0 {
             let fs = self.found[suit(c) as usize];
-            fields[af::EXPOSES_PLAYABLE] = self.has_a_place(c, fs, WASTE, |j| self.tab_top(j)) as i32 as f32;
+            fields[af::EXPOSES_PLAYABLE] = self.has_a_place(c, fs, WASTE, true, |j| self.tab_top(j)) as i32 as f32;
         }
         Action { kind: Kind::Draw, fields }
     }
@@ -585,7 +660,9 @@ impl Solitaire {
         if to == FOUNDATION + suit(e) {
             fs += 1;
         }
-        self.has_a_place(e, fs, from, |j| if TABLEAU + j as u8 == to { Some(moved_top) } else { self.tab_top(j) })
+        self.has_a_place(e, fs, from, from == WASTE || index > 1, |j| {
+            if TABLEAU + j as u8 == to { Some(moved_top) } else { self.tab_top(j) }
+        })
     }
 
     // ---- decisions ------------------------------------------------------------------------------
@@ -593,10 +670,63 @@ impl Solitaire {
     /// Applies legal action `index` and advances to the next decision point.
     pub fn apply(&mut self, index: usize) {
         let a = self.actions[index];
+        if let Some(memory) = &mut self.memory {
+            if memory.recent.len() == MAX_IDLE as usize {
+                memory.recent.pop_front();
+            }
+            memory.recent.push_back((memory.layout, a.kind));
+        }
         self.decisions += 1;
         self.idle += 1;
         self.last = None;
-        match a.kind {
+        self.apply_kind(a.kind);
+        self.settle();
+        if self.memory.is_some() && !self.is_over() {
+            let layout = self.visible_layout();
+            self.memory.as_mut().unwrap().layout = layout;
+        }
+    }
+
+    /// Copies the state without allocating a new action list.
+    pub(crate) fn without_actions(&self) -> Solitaire {
+        Solitaire {
+            draw: self.draw,
+            stock: self.stock,
+            waste: self.waste,
+            found: self.found,
+            tab: self.tab,
+            down: self.down,
+            seen: self.seen,
+            decisions: self.decisions,
+            idle: self.idle,
+            passes: self.passes,
+            pass_progress: self.pass_progress,
+            last_pass_progress: self.last_pass_progress,
+            max_found: self.max_found,
+            revealed: self.revealed,
+            last: self.last,
+            dead_position_detection: self.dead_position_detection,
+            memory: None,
+            end: self.end,
+            actions: Vec::new(),
+        }
+    }
+
+    /// Generates a superset of legal actions for proofs that do not track the last move.
+    pub(crate) fn refresh_actions_allowing_undo(&mut self) {
+        self.last = None;
+        self.refresh_actions();
+    }
+
+    /// The position after applying the card movement and pass updates of a legal action.
+    pub(crate) fn after(&self, kind: Kind) -> Solitaire {
+        let mut h = self.without_actions();
+        h.apply_kind(kind);
+        h
+    }
+
+    fn apply_kind(&mut self, kind: Kind) {
+        match kind {
             Kind::Draw => {
                 for _ in 0..(self.draw as usize).min(self.stock.len()) {
                     let c = self.stock.pop().expect("stock card");
@@ -615,7 +745,6 @@ impl Solitaire {
             }
             Kind::Move { from, index, to } => self.do_move(from, index as usize, to),
         }
-        self.settle();
     }
 
     fn do_move(&mut self, from: u8, index: usize, to: u8) {
@@ -683,6 +812,8 @@ impl Solitaire {
             self.refresh_actions();
             if self.actions.is_empty() {
                 self.end = End::Stuck;
+            } else if self.dead_position_detection {
+                self.check_dead_position();
             }
         }
         if self.is_over() {
@@ -953,6 +1084,23 @@ pub mod tests {
         g.decisions = MAX_DECISIONS - 1;
         g.apply(0);
         assert_eq!(g.end, End::DecisionLimit);
+    }
+
+    #[test]
+    fn memory_counts_the_same_visible_layout_and_action() {
+        let g = layout(1, "", "", [0; 4], ["2C | QH JS", "2S | QD", "", "", "", "", ""]);
+        let mut g = g.with_memory(true);
+        assert_eq!(g.repeats(0), 0);
+        g.apply(0);
+        assert_eq!(g.repeats(0), 0);
+        g.apply(0);
+        assert_eq!(g.repeats(0), 1);
+        g.apply(0);
+        g.apply(0);
+        assert_eq!(g.repeats(0), 2);
+        let mut copy = g.without_actions();
+        copy.refresh_actions();
+        assert_eq!(copy.repeats(0), 0);
     }
 
     #[test]

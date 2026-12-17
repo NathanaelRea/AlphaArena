@@ -68,7 +68,7 @@ number of times (21, 24 and 52).
    (`limits_table` prints the trade-off).
 
 The outcome scalar `end_reason` says which ending it was (0 won, 1 stuck, 2 idle limit, 3 decision
-limit).
+limit, 4 proved dead when early detection is enabled).
 
 ### Hidden information
 
@@ -76,7 +76,7 @@ The identity of every card the player has not seen: the face-down tableau cards,
 until the waste is first turned over. The encoding gives the player **perfect memory**: a card seen once
 stays known (every waste card is seen when drawn, even at draw 3, so after the first pass the whole
 stock and its order are known). An unseen card goes out with the id `hidden`, suit and colour `unknown`,
-rank 0, no hints, and only its place (location, pile, depth, `draws_to_top`); its true suit and rank are in
+rank 0 and only positional information (including projected waste tops); its true suit and rank are in
 the privileged fields `true_suit` and `true_rank`, which only the value head sees. Cards go out pile by
 pile, so entity order shows nothing either, and no action or action field depends on an unseen card. The
 tests check this directly: dealing the unseen cards differently leaves every non-privileged value of the
@@ -132,9 +132,9 @@ the room a trained agent has.
 
 | Entity type | Capacity | Id from | Fields |
 |---|---|---|---|
-| `table` | 1 | — | draw (cat: 1/2/3), decisions, idle, passes, pass_progress, last_pass_progress, foundation_cards, face_down, unseen |
+| `table` | 1 | — | draw (cat: 1/2/3), decisions, idle, passes, pass_progress, last_pass_progress, foundation_cards, face_down, unseen, **max_found** (history) |
 | `pile` | 13 | `pile` (stock, waste, foundation_clubs .. foundation_spades, tableau_1 .. tableau_7) | kind (stock, waste, foundation, tableau), count, face_down, unknown, top_rank |
-| `card` | 52 | `card` (`ace_clubs` .. `king_spades`, and `hidden`) | location, pile (ref → pile), depth, face_up, known, suit, colour, rank, **movable**, **foundation_next** (hint group `playable`), **draws_to_top** (hint `stock`), *true_suit*, *true_rank* (privileged) |
+| `card` | 52 | `card` (`ace_clubs` .. `king_spades`, and `hidden`) | location, pile (ref → pile), depth, face_up, known, suit, colour, rank, **movable**, **foundation_next** (hint group `playable`), **draws_to_top** (hint `stock`), *true_suit*, *true_rank* (privileged), **next_pass_top**, **top_if_played** (stock_access) |
 
 Every pile is always present, so a move can point at an empty pile; every card is always present, pile by
 pile from the bottom up.
@@ -167,3 +167,52 @@ Speed (`tools/bench.py`, random legal actions): about 0.7 million env-steps per 
 `step_many` + `encode_into` with 256 envs (1.4 µs per step, the same at draw 3 and with the reference
 bot), and about 2.4 million with `{"threads": 4}` and 2,048 envs. A frame holds 66 entities (52 cards),
 so a step costs about four times the deckbuilder's.
+
+### Public information and training experiments
+
+The schema includes two optional hint groups. The shipped config drops both at the model input.
+Rebuild with `uv sync --reinstall-package aa-solitaire` after changing Rust. Checkpoints load fields
+by name. Use the same hint selection during training and evaluation to retain learned weights.
+
+- `stock_access` marks which cards would top the waste next pass or after playing the current top.
+  The action fields `access_playable`, `access_gain` and `access_loss` count known, reachable cards
+  with a destination after the move and changes relative to the current board. A newly revealed
+  card cannot qualify or supply a destination. These are projections without subsequent waste plays.
+- `history` exposes the highest foundation count and the number of times each action was taken on
+  this visible layout in the last 75 decisions. Enable `memory=1` for repeat counts. The layout
+  ignores timers and undo restrictions. Repetition is evidence of a loop, never proof of a loss.
+- `dead_position_detection=1` ends a game early if a relaxed tableau and stock reachability check
+  proves a blockage. With an empty, closed stock it also checks every eighth idle move for a way
+  to progress, allowing immediate undo. Reaching 64 layouts without exhausting the frontier is
+  inconclusive. Ordinary wins and game limits take precedence. Changing termination can change
+  discounting and terminal bonuses. Use undiscounted win-only scoring to compare game outcomes.
+
+Enable both input groups with these overrides on train and eval.
+
+```bash
+--set 'hints.disable_groups=[]' --set settings.train.memory=1 --set settings.eval.memory=1
+```
+
+For an inference-only loop penalty add `--set eval.repeat_penalty=10 --set settings.eval.memory=1`.
+It works with history inputs dropped. Keep greedy EMA as a separate benchmark. Use `--sample`
+to measure sampled play with reproducible per-deal noise.
+
+### Search and proof audit
+
+```bash
+cargo build --release -p aa-solitaire --bin solitaire-search
+uv run python games/solitaire/tools/search.py CHECKPOINT --draw 3 --seed-start 75000 \
+  --games 100 --worlds 8 --holdout-worlds 16 --stride 10 --play-search --details positions.jsonl
+```
+
+The tool replays greedy actions, checks for wins cut off by the proof and counts saved decisions.
+Use `--skip-counterfactuals` for just this check, optionally with complete search games.
+The checkpoint uses the supplied config and accepts the same `--set` input overrides as eval.
+The replay always runs standard termination rules alongside the proof check.
+Search samples unseen identities without replacement. Every candidate faces the same sampled deals
+and continuation randomness. The bot plays each continuation with 5% random moves. Search maximizes
+wins, then cards revealed, peak foundation count, reference preference and finally action order.
+Complete search games use this policy alone. Local comparisons use separate holdout worlds and
+also replay the actual deal with the reference bot after each candidate. Only the diagnostics see
+the actual continuation. Exact snapshot hints are blocked in this config because they can expose
+unseen cards. They are unsuitable for fair evaluation.

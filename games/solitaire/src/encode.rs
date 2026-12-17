@@ -3,11 +3,12 @@
 //!
 //! Hidden information: a card the player has not seen (face down in the tableau, or in the stock before
 //! the waste is first turned over) goes out with the id `hidden`, suit and colour `unknown`, rank 0 and
-//! no hints; only its place (location, pile, depth) is shown. Its true suit and rank are in the
-//! privileged fields. Cards go out in pile order, so the entity order says nothing either.
+//! no identity-based hints. Its position and positional hints are shown. Its true suit and rank are in
+//! the privileged fields. Cards go out in pile order, so the entity order says nothing either.
 
 use aa_sim::Frame;
 
+use crate::access;
 use crate::game::*;
 use crate::schema::*;
 
@@ -33,6 +34,9 @@ pub fn draws_to_top(depth: usize, n: usize, k: usize) -> f32 {
 
 /// Writes the frame of the current decision point (`aa_sim` never calls it for a finished game).
 pub fn encode(g: &Solitaire, f: &mut Frame) {
+    let next_pass = access::next_pass(g);
+    let if_played = access::top_if_played(g);
+    let before = access::useful(g, g.seen);
     let face_down = g.face_down();
     let unseen_stock = g.unseen_stock();
     let mut t = [0.0f32; tf::N];
@@ -45,6 +49,7 @@ pub fn encode(g: &Solitaire, f: &mut Frame) {
     t[tf::FOUNDATION_CARDS] = g.foundation_cards() as f32;
     t[tf::FACE_DOWN] = face_down as f32;
     t[tf::UNSEEN] = (face_down as usize + unseen_stock) as f32;
+    t[tf::MAX_FOUND] = g.max_found as f32;
     f.entity(T_TABLE, 0, &t);
 
     for p in 0..N_PILES as u8 {
@@ -99,17 +104,32 @@ pub fn encode(g: &Solitaire, f: &mut Frame) {
                 v[cf::COLOUR] = UNKNOWN_COLOUR;
                 HIDDEN as i32
             };
+            v[cf::NEXT_PASS_TOP] = b(next_pass & bit(c) != 0);
+            v[cf::TOP_IF_PLAYED] = b(if_played & bit(c) != 0);
             f.entity(T_CARD, id, &v);
         }
     }
 
     let off = g.pile_offsets();
-    for a in &g.actions {
+    for (index, a) in g.actions.iter().enumerate() {
+        let mut extended = [0.0; N_ACTION_FIELDS_ACCESS];
+        // Evaluate the new position with the player's knowledge before the action.
+        let after = access::useful(&g.after(a.kind), g.seen);
+        let moved = match a.kind {
+            Kind::Move { from: WASTE, index, .. } => bit(g.waste.get(index as usize)),
+            _ => 0,
+        };
+        extended[..N_ACTION_FIELDS].copy_from_slice(&a.fields);
+        extended[af::ACCESS_PLAYABLE] = after.count_ones() as f32;
+        extended[af::ACCESS_GAIN] = (after & !before).count_ones() as f32;
+        extended[af::ACCESS_LOSS] = (before & !after & !moved).count_ones() as f32;
+        extended[af::REPEATS] = g.repeats(index) as f32;
+        let fields = &extended;
         match a.kind {
-            Kind::Draw => f.action(at::DRAW, 0, &[], &a.fields),
-            Kind::Recycle => f.action(at::RECYCLE, 0, &[], &a.fields),
+            Kind::Draw => f.action(at::DRAW, 0, &[], fields),
+            Kind::Recycle => f.action(at::RECYCLE, 0, &[], fields),
             Kind::Move { from, index, to } => {
-                f.action(at::MOVE, 0, &[(off[from as usize] + index as usize) as i32, to as i32], &a.fields)
+                f.action(at::MOVE, 0, &[(off[from as usize] + index as usize) as i32, to as i32], fields)
             }
         }
     }
@@ -117,6 +137,7 @@ pub fn encode(g: &Solitaire, f: &mut Frame) {
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
     use crate::game::tests::{find, layout};
     use aa_sim::Rng;
@@ -132,7 +153,7 @@ mod tests {
     /// The frame with the privileged columns blanked: what the policy sees.
     fn public(f: &Frame) -> (Vec<i32>, Vec<f32>, Vec<f32>, Vec<f32>) {
         let mut cards = f.fields(T_CARD).to_vec();
-        for row in cards.chunks_mut(cf::N) {
+        for row in cards.chunks_mut(f.spec().entity_types[T_CARD].n_fields()) {
             row[cf::TRUE_SUIT] = 0.0;
             row[cf::TRUE_RANK] = 0.0;
         }
@@ -252,5 +273,131 @@ mod tests {
         assert_eq!(v, [-1.0, -1.0, 1.0, -1.0, -1.0, 2.0, 3.0]);
         let v: Vec<f32> = (0..3).map(|d| draws_to_top(d, 3, 1)).collect();
         assert_eq!(v, [1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn registered_spec_has_stock_fields() {
+        let f = frame(&Solitaire::start(0, 3));
+        let widths = (cf::N, N_ACTION_FIELDS_ACCESS);
+        assert_eq!((f.row(T_CARD, 0).len(), f.action_fields(0).len()), widths);
+        assert_eq!(f.spec().value, schema());
+    }
+
+    #[test]
+    fn draw_three_stock_access_follows_pass_order() {
+        let g = layout(3, "6C 7C 8C 9C TC", "2C 3C 4C 5C", [0; 4], ["JS", "", "", "", "", "", ""]);
+        let f = frame(&g);
+        let tops: Vec<_> = (0..f.count(T_CARD))
+            .map(|i| {
+                let row = f.row(T_CARD, i);
+                (row[cf::NEXT_PASS_TOP], row[cf::TOP_IF_PLAYED])
+            })
+            .collect();
+        // Next pass: 4C, 9C, 6C. After removing 5C: 4C, 8C, 6C in either pass.
+        assert_eq!(
+            tops,
+            [
+                (1.0, 1.0), // 6C, stock bottom
+                (0.0, 0.0), // 7C
+                (0.0, 1.0), // 8C
+                (1.0, 0.0), // 9C
+                (0.0, 0.0), // TC, stock top
+                (0.0, 0.0), // 2C, waste bottom
+                (0.0, 0.0), // 3C
+                (1.0, 1.0), // 4C
+                (0.0, 0.0), // 5C, waste top
+                (0.0, 0.0), // JS, in the tableau
+            ]
+        );
+        assert_eq!(&f.ids(T_CARD)[..5], &[HIDDEN as i32; 5]);
+    }
+
+    #[test]
+    fn playing_the_waste_top_makes_a_known_stock_card_reachable() {
+        let mut g = layout(3, "9C 8C 7C 6C AS", "4C 5C AD", [0; 4], [""; 7]);
+        g.seen |= bit(parse("AS"));
+        let f = frame(&g);
+        let a = find(&g, "move AD from waste to foundation diamonds");
+        assert_eq!(&f.action_fields(a)[N_ACTION_FIELDS..af::REPEATS], &[1.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn drawing_can_bury_a_placeable_waste_top() {
+        let g = layout(3, "6C AC 8C 9C", "AD", [0; 4], [""; 7]);
+        let f = frame(&g);
+        let a = find(&g, "draw 3");
+        // AD is buried and AC, the newly exposed waste top, was unseen.
+        assert_eq!(&f.action_fields(a)[N_ACTION_FIELDS..af::REPEATS], &[0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn a_newly_flipped_tableau_top_gives_no_place() {
+        let g = layout(3, "", "7D 8D 5H KD", [0; 4], ["6C | 4D", "5S", "8S", "9S", "TS", "JS", "QS"]);
+        let f = frame(&g);
+        let a = find(&g, "move 4D from tableau 1 to tableau 2");
+        // 5H cannot count the unseen 6C as a place, and KD cannot count that pile as empty.
+        assert_eq!(&f.action_fields(a)[N_ACTION_FIELDS..af::REPEATS], &[0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn emptying_a_tableau_pile_gives_a_king_a_place() {
+        let g = layout(3, "", "KD", [0; 4], ["4D", "5S", "8S", "9S", "TS", "JS", "QS"]);
+        let f = frame(&g);
+        let a = find(&g, "move 4D from tableau 1 to tableau 2");
+        assert_eq!(&f.action_fields(a)[N_ACTION_FIELDS..af::REPEATS], &[1.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn recycling_keeps_the_next_pass_tops_reachable() {
+        let g = layout(3, "", "2C 3C AC 5C", [0; 4], [""; 7]);
+        let f = frame(&g);
+        let a = find(&g, "turn the waste over (4 cards)");
+        assert_eq!(&f.action_fields(a)[N_ACTION_FIELDS..af::REPEATS], &[1.0, 0.0, 0.0]);
+        let h = g.after(g.actions[a].kind);
+        assert_eq!(h.passes, 1);
+        assert!(h.stock_closed());
+        assert!(h.actions.is_empty());
+    }
+
+    #[test]
+    fn closed_stock_has_no_next_pass_until_progress() {
+        let mut g = layout(3, "9C 8C 7C 6C AS", "4C 5C AD", [0; 4], [""; 7]);
+        g.last_pass_progress = false;
+        let f = frame(&g);
+        assert!((0..f.count(T_CARD)).all(|i| f.row(T_CARD, i)[cf::NEXT_PASS_TOP] == 0.0));
+        // AS is not a top this pass. Playing AD reopens the stock and puts AS at the first draw's top.
+        let ace = f.row(T_CARD, 4);
+        assert_eq!((ace[cf::DRAWS_TO_TOP], ace[cf::TOP_IF_PLAYED]), (-1.0, 1.0));
+    }
+
+    #[test]
+    fn draw_one_makes_every_stock_and_waste_card_a_next_pass_top() {
+        let g = layout(1, "6C 7C", "2C 3C", [0; 4], [""; 7]);
+        let f = frame(&g);
+        for i in 0..f.count(T_CARD) {
+            let row = f.row(T_CARD, i);
+            assert_eq!(row[cf::NEXT_PASS_TOP], 1.0);
+            assert_eq!(row[cf::TOP_IF_PLAYED], b(i < f.count(T_CARD) - 1));
+        }
+    }
+
+    #[test]
+    fn stock_access_frames_are_valid_through_random_games() {
+        let mut r = Rng::new(29);
+        for draw in [1, 3] {
+            for seed in 0..60 {
+                let mut g = Solitaire::start(seed, draw);
+                while !g.is_over() {
+                    let f = frame(&g);
+                    for a in 0..f.n_actions() {
+                        let fields = f.action_fields(a);
+                        assert!(fields[N_ACTION_FIELDS..].iter().all(|&x| x.is_finite() && x >= 0.0));
+                        assert!(fields[af::ACCESS_GAIN] <= fields[af::ACCESS_PLAYABLE]);
+                        assert_eq!(&fields[..N_ACTION_FIELDS], &g.actions[a].fields);
+                    }
+                    g.apply(r.below(g.actions.len() as u32) as usize);
+                }
+            }
+        }
     }
 }

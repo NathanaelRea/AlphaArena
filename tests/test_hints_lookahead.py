@@ -635,7 +635,7 @@ def test_eval_command_prints_the_hint_cost(tmp_path, capsys):
 def test_example_games_shipped_lookahead_matches_the_reference(game):
     """The shipped `[hints.lookahead]` block of each example game builds and matches the one-at-a-time
     reference on frames reached by reference-bot play (hextrade: through the other seats' turns)."""
-    cfg = load(ROOT / "configs" / f"{game}.toml", ON)
+    cfg = load(ROOT / "configs" / f"{game}.toml", {**ON, "hints.lookahead.forbid_private_state": False})
     sim = make_sim(cfg, 4, scratch=scratch_envs(cfg, 4))
     prov = make_hint_provider(cfg, sim.schema)
     sim.reset(sim.all_ids, np.arange(4) + 11, {"players": 3} if sim.schema.multiplayer else None)
@@ -655,3 +655,14 @@ def test_example_games_shipped_lookahead_matches_the_reference(game):
             bufs = sim.observe(sim.all_ids)
     assert compared > 0 and prov.stats()["hint_errors"] == 0
     sim.close()
+
+
+def test_solitaire_rejects_private_snapshot_hints():
+    from alphaarena.sim import load_schema
+    cfg = load(ROOT / "configs" / "solitaire.toml", ON)
+    from alphaarena.loop.report import make_continuation
+    schema = load_schema(cfg)
+    with pytest.raises(ValueError, match="exact snapshots"):
+        make_hint_provider(cfg, schema)
+    provider, info = make_continuation(cfg, schema)
+    assert provider is None and not info["available"] and "exact snapshots" in info["why"]

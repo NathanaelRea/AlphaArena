@@ -28,6 +28,7 @@ pub fn describe(g: &Solitaire) -> String {
             End::Stuck => "LOST (no legal move left)",
             End::IdleLimit => "LOST (too long without progress)",
             End::DecisionLimit => "LOST (decision limit)",
+            End::DeadPosition => "LOST (proven dead position)",
             End::Running => unreachable!(),
         };
         let _ = writeln!(

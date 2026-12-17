@@ -502,7 +502,8 @@ def train(cfg: Config, run_dir: str | Path | None = None, resume: str | None = N
                    "t_mb_wait": round(m["t_mb_wait"], 3), "t_publish": round(t_pub, 3), "t_checkpoint": round(t_ck, 3),
                    "actor_s": {k[2:]: round(w[k], 2) for k in ("t_model", "t_sim", "t_pack", "t_hints", "t_opponents",
                                                               "t_send", "t_weights")},
-                   "lr": tc.lr, "seed_range": [int(batch.seed.min()), int(batch.seed.max())], "next_seed": allocator.next}
+                   "lr": tc.lr, "entropy_coef": m.get("entropy_coef", tc.entropy_coef),
+                   "seed_range": [int(batch.seed.min()), int(batch.seed.max())], "next_seed": allocator.next}
             if provider is not None:     # hint cost in the actors this window: per decision, lookaheads, errors
                 rec["hints"] = cost_summary(w["hints"])
             changed = plateau.poll()     # the background evaluator's newest evaluations (L1)
