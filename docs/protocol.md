@@ -438,8 +438,9 @@ error, on every transport; AlphaArena checks the schema first and does not make 
   - *After sampling* the env is an ordinary game: it steps, encodes, snapshots and restores as usual.
   - *Snapshots.* A snapshot taken before the call still holds the real game. Planners snapshot, sample,
     search, and restore; the real game continues unchanged.
-- **state_keys** (`state_key`). A 64-bit key of the full game state, hidden parts included but not the
-  RNG. Equal states give equal keys within one simulator build; different keys mean different states. A
+- **state_keys** (`state_key`). A 64-bit key of the full game state, hidden parts included (and,
+  if the simulator likes, its RNG state: two states are equal when every continuation gives the same
+  frames and outcomes). Equal states give equal keys within one simulator build; different keys mean different states. A
   finished game has key 0. Used to notice loops and repeated states. Not a secret-free value: it must
   not be shown to a policy.
 - **observation_keys** (`observation_key`). A 64-bit key of what the seat to play knows: the same

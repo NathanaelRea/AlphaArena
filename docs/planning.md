@@ -178,12 +178,38 @@ A new simulator opts in per capability; `crates/aa-sim/README.md` section 6 show
 binary is built by `make test` or `make target/tests/plan`). Scores are the mean result of seat 0;
 the continuation policy is the reference bot. One run on one machine:
 
-COMPARISON_TABLE
+| Game | Budget per decision | Planner | Score | Steps per search | ms per search |
+|---|---|---|---|---|---|
+| toy duel, 400 games | 300 steps | `rollout` | 0.945 | 299 | 0.18 |
+| toy duel, 400 games | 300 steps | `beam` | 0.907 | 299 | 0.69 |
+| toy duel, 400 games | 300 steps | `mcts` | 0.955 | 300 | 0.37 |
+| toy duel, 400 games | 3000 steps | `rollout` | 0.970 | 2999 | 1.71 |
+| toy duel, 400 games | 3000 steps | `beam` | 0.917 | 2997 | 6.87 |
+| toy duel, 400 games | 3000 steps | `mcts` | 0.958 | 2999 | 3.54 |
+| toy duel, 400 games | 1 ms | `rollout` | 0.965 | 1721 | 1.00 |
+| toy duel, 400 games | 1 ms | `beam` | 0.917 | 449 | 1.00 |
+| toy duel, 400 games | 1 ms | `mcts` | 0.955 | 864 | 1.04 |
+| Klondike draw 1, 100 games | 2000 steps, depth 80 | `rollout` | 0.610 | 1999 | 5.02 |
+| Klondike draw 1, 100 games | 2000 steps, depth 80 | `beam` | 0.280 | 1999 | 23.17 |
+| Klondike draw 1, 100 games | 2000 steps, depth 80 | `mcts` | 0.560 | 2000 | 8.18 |
+| Klondike draw 1, 100 games | 4 ms, depth 80 | `rollout` | 0.490 | 1764 | 4.02 |
+| Klondike draw 1, 100 games | 4 ms, depth 80 | `beam` | 0.440 | 344 | 4.01 |
+| Klondike draw 1, 100 games | 4 ms, depth 80 | `mcts` | 0.550 | 1250 | 4.03 |
 
-For reference, the reference bot alone scores about 0.67 on the duel and wins about half of draw-1
-Klondike deals. The duel is the deterministic fixture (fixed seeds, sampled draw order); Klondike is
-the hidden-information example. Read the table as a cost comparison, not a ranking: at these budgets
-the differences between planners on a few hundred games are within noise of each other on the duel.
+For scale: on the evaluation seeds the reference bot alone scores about 0.67 on the duel and wins
+about half of draw-1 Klondike deals (0.53 over 30 games). The duel is the deterministic fixture (fixed
+seeds, sampled draw order); Klondike is the hidden-information example. What the table shows:
+
+- At equal simulator steps the tree search and plain rollouts are close on both games; `mcts` costs
+  about twice the time per step (keys, priors, tree bookkeeping).
+- `beam` depends on the heuristic. It is the weakest planner here, and on Klondike with 80 levels it
+  is worse than the reference bot it uses for ties: the heuristic counts foundation progress and
+  rewards lines that look good early. It is also the most expensive per step (a snapshot per line).
+- At equal time `rollout` gets the most steps into a millisecond and `beam` the fewest. On the duel
+  the scores match the equal-step rows; on Klondike the three are within noise of each other.
+- The Klondike rows are 100 games each: one standard error is about 0.05, so 0.61 against 0.56 is
+  not a reliable difference.
+
 To repeat a single cell through the CLI:
 
 ```
