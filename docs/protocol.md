@@ -6,9 +6,10 @@ A simulator describes its game once, in a **schema** (section 2). After that, ev
 that point at entities. The same calls are offered three ways: in-process (section 5), out of process over
 a socket or pipes (section 6), and with JSON frames for debugging (section 7).
 
-The reference implementations are `src/alphaarena/schema.py` (parsing, validation, hash, buffer layout)
-and `src/alphaarena/frames.py` (binary and JSON codecs, frame validation). The example game in
-`games/deckbuilder/` is a complete simulator and the template for writing a new one.
+The reference implementations are `src/alphaarena/schema.mojo` (validation, hash) and
+`src/alphaarena/frames.mojo` (binary and JSON codecs, frame validation) on AlphaArena's side, and the Rust
+crate `crates/aa-sim` on the simulator's side. The example game in `games/deckbuilder/` is a complete
+simulator and the template for writing a new one.
 
 ## 1. Model of a game
 
@@ -36,7 +37,7 @@ and `src/alphaarena/frames.py` (binary and JSON codecs, frame validation). The e
 ## 2. Schema (P1)
 
 At connect time the simulator returns its schema as one UTF-8 JSON object. AlphaArena validates it
-(`Schema.from_json`) and computes its **hash**: sha256 of the canonical JSON (keys sorted, no whitespace,
+(`validate_schema`) and computes its **hash**: sha256 of the canonical JSON (keys sorted, no whitespace,
 UTF-8, any top-level `"hash"` key removed). The hash identifies the schema in run records and checkpoints.
 
 ### 2.1 Top level
@@ -130,7 +131,7 @@ for categorical settings:
 
 | Capability | Promise | What it enables |
 |---|---|---|
-| `deterministic_seed` | Same seed, settings and actions give identical frames and outcomes. | `alphaarena check-determinism`, paired evaluation. |
+| `deterministic_seed` | Same seed, settings and actions give identical frames and outcomes. | The replay check in `alphaarena check`, paired evaluation. |
 | `snapshot_restore` | `snapshot_many` / `restore_many` / `release_many` work (section 5.2). A snapshot includes the RNG state. | Lookahead hints (H2), lookahead mistakes (L2). |
 | `reference_bot` | `reference_actions` returns a scripted bot's choice. | Baseline player, mistake report (L2). |
 | `json_frames` | `encode_json` works (section 7). | JSON debug mode (P5). |
@@ -150,8 +151,8 @@ A game that is over has an **empty frame**: every count is 0 and `to_play` is 0.
 
 ### 3.1 Binary layout
 
-Little-endian. Every element is 4 bytes, so every array starts at a 4-byte boundary and can be read with
-`np.frombuffer(buf, dtype, count, offset)` without copying.
+Little-endian. Every element is 4 bytes, so every array starts at a 4-byte boundary and can be read in
+place without copying.
 
 ```
 u32 magic           0x31464141 (the bytes "AAF1")
@@ -173,7 +174,7 @@ A **frame batch** is `u32 n_frames` followed by that many frames back to back.
 
 ### 3.2 Validity
 
-`frames.validate_row` checks all of these; simulators must hold them:
+`validate_frame` (`frames.mojo`) checks all of these; simulators must hold them:
 
 - `0 <= to_play < P` (0 when the game is over).
 - `0 <= count_t <= capacity_t`; `1 <= n_actions <= max_actions` unless the game is over.
@@ -273,10 +274,10 @@ privileged field.
 
 ## 4. Frame buffers
 
-In-process simulators write frames straight into arrays AlphaArena allocated (`encode_into`), one **row**
-per env in the call (row `i` belongs to `env_ids[i]`). `schema.allocate_buffers(schema, n)` creates them:
+The C interface can also write frames straight into arrays the caller allocated (`aa_encode_into`, section
+5.3), one **row** per env in the call (row `i` belongs to `env_ids[i]`). For `n` rows the arrays are:
 
-| Key | dtype | Shape |
+| Array | Type | Shape |
 |---|---|---|
 | `to_play` | int32 | `[n]` |
 | `{type}.count` | int32 | `[n]` |
@@ -289,43 +290,38 @@ per env in the call (row `i` belongs to `env_ids[i]`). `schema.allocate_buffers(
 | `actions.fields` | float32 | `[n, max_actions, G]` |
 
 All arrays are C-contiguous. The simulator writes counts and the first `count` entries of each row;
-entries past `count` are left as they were and AlphaArena never reads them. Buffers may hold more rows
-than the call uses; the call writes rows `0 .. len(env_ids)-1`.
+entries past `count` are left as they were and are never read. Buffers may hold more rows than the call
+uses; the call writes rows `0 .. len(env_ids)-1`. AlphaArena itself reads binary frames
+(`aa_encode_frames`), so a simulator does not need `aa_encode_into` to be used by it; `aa-sim` exports it
+for every Rust game.
 
 ## 5. In-process API (P3)
 
-The preferred way to run a simulator: a shared library loaded into the trainer's process. Two bindings
-carry the same calls: a Python extension module (PyO3 for Rust, section 5.1) and a plain C interface
-(section 5.3).
+The preferred way to run a simulator: a shared library loaded into AlphaArena's process through a plain C
+interface (section 5.3). AlphaArena loads it with `[simulator] kind = "capi"` and `library = "<path>.so"`.
 
-### 5.1 Python binding
+### 5.1 The calls
 
-The module exposes `schema() -> str` and a class `Simulator`:
+Every call is batched over env ids; in the C interface (section 5.3) each takes the simulator handle and
+the arrays' length `n`:
 
-```python
-sim = module.Simulator(n_envs: int, options: str = "{}")      # options: simulator-specific JSON
-sim.schema() -> str
-sim.reset_many(env_ids: int32[n], seeds: uint64[n], settings: str = "{}") -> None
-sim.step_many(env_ids: int32[n], actions: int32[n],
-              done: uint8[n], status: int8[n], scores: float32[n, P],
-              scalars: float32[n, P, K]) -> None                             # writes outputs in place
-sim.encode_into(env_ids: int32[n], buffers: dict[str, ndarray]) -> None
-sim.encode_frames(env_ids: int32[n]) -> bytes          # a binary frame batch (section 3.1)
-sim.last_error(env_id: int) -> str | None
-# with json_frames:
-sim.encode_json(env_ids: int32[n]) -> str              # a JSON list of frames (section 7)
-# with snapshot_restore:
-sim.snapshot_many(env_ids: int32[n], handles: uint64[n]) -> None
-sim.restore_many(env_ids: int32[n], handles: uint64[n]) -> None
-sim.release_many(handles: uint64[n]) -> None
-# with reference_bot:
-sim.reference_actions(env_ids: int32[n], out: int32[n]) -> None
-# with describe:
-sim.describe(env_id: int) -> str
-```
+| Call | Inputs | Outputs |
+|---|---|---|
+| `new` | `n_envs`, options (simulator-specific JSON object) | a simulator instance |
+| `schema` | — | the schema JSON |
+| `reset_many` | `env_ids: int32[n]`, `seeds: uint64[n]`, settings (JSON object) | — |
+| `step_many` | `env_ids: int32[n]`, `actions: int32[n]` | `done: uint8[n]`, `status: int8[n]`, `scores: float32[n, P]`, `scalars: float32[n, P, K]` |
+| `encode_frames` | `env_ids: int32[n]` | a binary frame batch (section 3.1) |
+| `encode_into` | `env_ids: int32[n]`, buffers (section 4) | rows written in place |
+| `last_error` | one env id (or `-1` for the last call error) | text, empty for none |
+| `encode_json` (`json_frames`) | `env_ids: int32[n]` | a JSON list of frames (section 7) |
+| `snapshot_many` (`snapshot_restore`) | `env_ids: int32[n]` | `handles: uint64[n]` |
+| `restore_many` (`snapshot_restore`) | `env_ids: int32[n]`, `handles: uint64[n]` | — |
+| `release_many` (`snapshot_restore`) | `handles: uint64[n]` | — |
+| `reference_actions` (`reference_bot`) | `env_ids: int32[n]` | `actions: int32[n]` |
+| `describe` (`describe`) | one env id | text |
 
-Inputs are NumPy arrays with exactly these dtypes and C-contiguous layout; outputs are written into the
-arrays passed in. The batched calls should release the GIL and may run games in parallel.
+Outputs are written into arrays the caller passes. Batched calls may run games in parallel.
 
 ### 5.2 Semantics
 
@@ -362,7 +358,7 @@ arrays passed in. The batched calls should release the GIL and may run games in 
 
 ### 5.3 C interface
 
-For simulators that are a plain shared library (`.so`), loaded with `ctypes`. Every function returns
+For simulators that are a plain shared library (`.so`), loaded with `dlopen`. Every function returns
 `0` on success unless stated; on a call error it returns nonzero and `aa_last_error(sim, -1, ...)` holds
 the message. Strings are UTF-8. Functions that return text or bytes into a caller buffer return the full
 length needed (negative on a call error); if it exceeds `cap`, nothing is written and the caller retries
@@ -394,7 +390,9 @@ int32_t aa_reference_actions(void *sim, int32_t n, const int32_t *env_ids, int32
 int64_t aa_describe(void *sim, int32_t env_id, char *out, int64_t cap);
 ```
 
-Optional functions may be absent from the library when the capability is not declared.
+Optional functions may be absent from the library when the capability is not declared. `aa_encode_into`
+is optional for AlphaArena (section 4). A Rust game gets all of these from one line,
+`aa_sim::export_c_abi!(MyGame);` (`crates/aa-sim/README.md`).
 
 ## 6. Out-of-process API (P4)
 
@@ -433,8 +431,11 @@ from the start of the opcode or status word, so they are 8-byte aligned relative
 Game-level errors follow section 5.2 (they show up in the per-game `status` array, not as an error
 response status).
 
-`python -m alphaarena serve` wraps any in-process simulator as a server, and `games/deckbuilder` has a
-native server binary as a template for simulators in other languages.
+`alphaarena serve CONFIG (--socket PATH | --stdio) [--once]` wraps any simulator AlphaArena can load as
+a server (with `--stdio` it moves its own standard output to standard error so only messages reach
+stdout), and every example game has a native server binary (`target/release/<game>-server`, built by
+`aa_sim::server::main`) as a template for simulators in other languages. AlphaArena's own client sends
+one env per request.
 
 ## 7. JSON frames (P5)
 
@@ -447,18 +448,26 @@ The same calls with frames as JSON, for tests, debugging and writing a new simul
 ```
 
 Entity types with no entities may be left out; a missing `to_play` means 0. `encode_json` returns a JSON list of frames, one per env.
-Floats must round-trip exactly to float32 (shortest round-trip formatting does this). `frames.json_into`
-decodes a JSON frame into buffers; for a correct simulator it gives exactly the arrays `encode_into` gives.
+Floats must round-trip exactly to float32 (shortest round-trip formatting does this). `frame_from_json`
+(`frames.mojo`) decodes a JSON frame; for a correct simulator it gives exactly the frame the binary encoder
+gives.
 In JSON debug mode (`[simulator] frames = "json"` in the config) AlphaArena reads every frame through
 `encode_json`, which is slower but lets a simulator author start without the binary encoder.
 
 ## 8. Checking a simulator
 
-- `alphaarena schema CONFIG`: load and validate the schema, print its hash and a summary.
-- `alphaarena check CONFIG`: play games with random legal actions and check every frame with
-  `validate_row`; compare binary, JSON and `encode_into` frames; with `deterministic_seed`, replay each
-  game and compare; with `snapshot_restore`, check that restoring reproduces the same continuation; in
-  multiplayer games, check that `to_play` is a valid seat and that final scores are well formed.
+- `alphaarena schema CONFIG [--json OUT] [--raw OUT]`: load and validate the schema, print a summary with
+  its hash (`--raw` writes the schema itself).
+- `alphaarena check CONFIG [--games N] [--envs N] [--max-steps N] [--snapshot-tests N] [--seed N]
+  [--json OUT]`: play games with random legal actions (settings from `[settings.train]`) and check every
+  frame with `validate_frame`; with `json_frames`, compare JSON and binary frames; with
+  `deterministic_seed`, replay each game and compare; with `snapshot_restore`, check that restoring
+  reproduces the same continuation; with `describe`, check that it returns text; check that scores and
+  scalars are well formed, that an invalid action ends only its own game with status `-1` and a message,
+  and with `reference_bot`, play up to 100 more games with the bot. The exit code is 1 when anything
+  failed.
+- `alphaarena bench CONFIG [--envs N] [--seconds S] [--seed N] [--hints] [--json OUT]`: random play,
+  microseconds per step split into simulator and driver time.
 
 ## 9. Versioning
 

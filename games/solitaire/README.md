@@ -2,20 +2,20 @@
 
 Klondike solitaire, draw 1 and draw 3, written in Rust on the shared simulator crate
 [`aa-sim`](../../crates/aa-sim) as a complete simulator for the AlphaArena protocol
-([docs/protocol.md](../../docs/protocol.md)). It is loaded in-process through PyO3 (`aa_solitaire`),
-exposes the same calls as a C interface from the same library, and ships a native out-of-process server.
+([docs/protocol.md](../../docs/protocol.md)). AlphaArena loads it in-process through its C interface
+(`target/release/libaa_solitaire.so`), and it ships a native out-of-process server.
 Next to the [deckbuilder](../deckbuilder) it adds what the PRD asks of it: hidden cards and long games.
 
 ```bash
-uv sync --reinstall-package aa-solitaire                          # build + install the Python module
-uv run pytest tests/test_solitaire.py                             # protocol tests (all three bindings)
+cargo build --release -p aa-solitaire                             # the library, solitaire-server, solitaire-search (or: make build)
 cargo test -p aa-solitaire                                        # rules, bot, hidden cards, every frame through aa-sim
 cargo test --release -p aa-solitaire balance_table -- --ignored --nocapture   # win rates, quickly, in Rust
 cargo test --release -p aa-solitaire limits_table -- --ignored --nocapture    # how the limits were chosen
-uv run python games/solitaire/tools/balance.py --seeds 4000       # win rates: random vs reference bot
-uv run python games/solitaire/tools/bench.py --envs 256           # env-steps per second
-uv run alphaarena check configs/solitaire.toml --games 1000       # the generic protocol check
-cargo build --release -p aa-solitaire --bin solitaire-server      # the out-of-process server
+./alphaarena check configs/solitaire.toml --games 1000           # the generic protocol check
+make tools                                                        # builds the three below
+target/release/solitaire-balance                                  # win rates: random vs reference bot
+target/release/solitaire-bench                                    # env-steps per second
+target/release/solitaire-search-report                            # search and proof audit (below)
 ```
 
 ## Rules
@@ -99,7 +99,8 @@ It plans nothing ahead and does not use what it remembers of the stock.
 
 ## Balance
 
-`tools/balance.py`, 4,000 seeds per row (seeds 0 to 3,999; ± is one standard error):
+4,000 seeds per row (seeds 0 to 3,999; ± is one standard error), measured with `tools/balance.py`, the
+Python predecessor of `solitaire-balance`:
 
 | Player | Draw | Win rate | Decisions per game | Decisions per win | Cards on foundations | Face-down cards turned up |
 |---|---|---|---|---|---|---|
@@ -128,7 +129,8 @@ the room a trained agent has.
 
 ## Schema in brief
 
-`aa_solitaire.schema()` returns the full schema (game `klondike`) with a description on every field.
+`./alphaarena schema configs/solitaire.toml --raw FILE` writes the full schema (game `klondike`), with a
+description on every field.
 
 | Entity type | Capacity | Id from | Fields |
 |---|---|---|---|
@@ -154,24 +156,22 @@ end_reason. Capabilities: all five; `describe` draws the table as text, unseen c
 
 ## Bindings
 
-All three come from `aa-sim`; `src/lib.rs` implements `aa_sim::Game` and invokes the two binding macros:
+Both come from `aa-sim`; `src/lib.rs` implements `aa_sim::Game` and invokes `aa_sim::export_c_abi!`:
 
-- **PyO3** (protocol 5.1): `aa_solitaire.schema()`, `aa_solitaire.Simulator(n_envs, options="{}")`,
-  `PROTOCOL_VERSION`. Options: `{"threads": N}`, `{"validate": true}`.
-- **C interface** (protocol 5.3): the `aa_*` functions in the same library:
-  `ctypes.CDLL(aa_solitaire._native.__file__)`.
+- **C interface** (protocol 5.3): the `aa_*` functions of `target/release/libaa_solitaire.so`, which
+  `configs/solitaire.toml` loads (`kind = "capi"`). Options: `{"threads": N}`, `{"validate": true}`.
 - **Server** (`src/bin/solitaire-server.rs`, protocol 6): `solitaire-server --stdio` or
   `solitaire-server --socket PATH [--once]`.
 
-Speed (`tools/bench.py`, random legal actions): about 0.7 million env-steps per second on one core for
-`step_many` + `encode_into` with 256 envs (1.4 µs per step, the same at draw 3 and with the reference
+Speed (measured with `tools/bench.py`, the predecessor of `solitaire-bench`; random legal actions):
+about 0.7 million env-steps per second on one core for `step_many` + `encode_into` with 256 envs (1.4 µs per step, the same at draw 3 and with the reference
 bot), and about 2.4 million with `{"threads": 4}` and 2,048 envs. A frame holds 66 entities (52 cards),
 so a step costs about four times the deckbuilder's.
 
 ### Public information and training experiments
 
 The schema includes two optional hint groups. The shipped config drops both at the model input.
-Rebuild with `uv sync --reinstall-package aa-solitaire` after changing Rust. Checkpoints load fields
+Rebuild with `make build` after changing Rust. Checkpoints load fields
 by name. Use the same hint selection during training and evaluation to retain learned weights.
 
 - `stock_access` marks which cards would top the waste next pass or after playing the current top.
@@ -200,10 +200,13 @@ to measure sampled play with reproducible per-deal noise.
 ### Search and proof audit
 
 ```bash
-cargo build --release -p aa-solitaire --bin solitaire-search
-uv run python games/solitaire/tools/search.py CHECKPOINT --draw 3 --seed-start 75000 \
+make build tools          # solitaire-search (Rust) and solitaire-search-report
+target/release/solitaire-search-report CHECKPOINT --draw 3 --seed-start 75000 \
   --games 100 --worlds 8 --holdout-worlds 16 --stride 10 --play-search --details positions.jsonl
 ```
+
+`solitaire-search-report` is the report script (formerly `tools/search.py`); `solitaire-search` is the Rust
+search binary it drives. The checkpoint is a native `.aa` checkpoint.
 
 The tool replays greedy actions, checks for wins cut off by the proof and counts saved decisions.
 Use `--skip-counterfactuals` for just this check, optionally with complete search games.

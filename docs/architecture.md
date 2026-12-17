@@ -3,130 +3,135 @@
 How the code is laid out and how the parts talk. Requirements are in `docs/PRD.md`; the simulator
 contract is `docs/protocol.md`; the config file is `docs/config.md`.
 
+AlphaArena is a native program written in Mojo (1.2), with games and small I/O helpers in Rust. There is
+no Python or PyTorch at run time: simulators are reached through their C interface, an in-tree Mojo
+module, or a pipe or socket server, and the network is AlphaArena's own Mojo code.
+
+## Building and running
+
+```
+make setup        # the Mojo 1.2 toolchain
+make build        # the Rust games and aa-io, and the CLI: target/release/alphaarena
+make test         # the test suite
+make tools        # the games' measurement scripts: target/release/<game>-<name> (games/*/README.md)
+./alphaarena COMMAND CONFIG ...     # runs target/release/alphaarena
+```
+
+The command names are the same as before the port (`schema`, `check`, `bench`, `serve`, `train`, `eval`,
+`compare`, `league`, `plateau`, ...). A Rust game is loaded from `target/release/libaa_<game>.so`, so
+rebuild with `make build` (or `cargo build --release -p aa-<game>`) after changing a game.
+
 ## Layout
 
 ```
 src/alphaarena/
-  schema.py        Schema parsing, validation, hash; frame buffer layout (allocate_buffers)
-  frames.py        Binary (P2) and JSON (P5) frame codecs, validate_row
-  config.py        Game config dataclasses, TOML loading, dotted overrides
-  cli.py           `alphaarena <command>` entry point; each command lives in its own module
+  data.mojo        Json (backed by aa-io), Frame, Entities, Outcome, Rng, command-line Args, file helpers
+  config.mojo      Config defaults, TOML loading, dotted --set overrides, validation
+  schema.mojo      Schema validation and hash
+  frames.mojo      Binary (P2) and JSON (P5) frame codecs, frame validation
   sim/             Talking to simulators
-    backend.py       Backend implementations: PyO3 module, C library (ctypes), socket/pipe client, JSON-frames wrapper
-    vec.py           VecSim: one simulator instance + its frame buffers; the only API the rest of the code uses
-    server.py        `alphaarena serve`: wrap an in-process simulator as a P4 socket/pipe server
-    check.py         `alphaarena schema` / `alphaarena check`: validation, encoding parity, determinism, snapshots, seats and scores
-    bench.py         `alphaarena bench`: steps per second, framework overhead per step
-    pysim.py         The protocol's Python interface around a game written in Python (used by the toys)
-    toy.py           toy_duel: a tiny single-player card duel (same interface as a PyO3 module) for tests
-    toy_mp.py        toy_market: a small gem-trading game for 2 to 4 seats, for multiplayer tests and self-play
+    __init__.mojo    Sim: one simulator instance with n envs, whatever the backend; the only API the rest uses
+    backend.mojo     NativeLibrary: a Rust game's C interface (protocol 5.3) loaded from its .so
+    transport.mojo   Message streams of protocol 6: a pipe to a child process or a Unix socket
+    server.mojo      `alphaarena serve`: any Sim served over a socket or stdin/stdout (protocol 6)
+    commands.mojo    `alphaarena schema`, `check`, `bench`, `serve`
+    toy.mojo         toy_duel: a tiny single-player card duel, for tests and quick CPU runs
+    toy_mp.mojo      toy_market: a small gem-trading game for 2 to 4 seats, for multiplayer tests
+    game.mojo, rng.mojo   Helpers shared by the toy games
   model/
-    inputs.py        InputSpec: the model's named inputs from schema + config (norms, dropped hint groups, extra action fields)
-    batch.py         Frame buffer rows -> packed tensors (ragged; attention padded only within length groups)
-    net.py           PolicyValueNet (M1, M2) and ragged-action helpers (log-softmax, sampling, entropy)
-    checkpoint.py    Save/load with weights matched by name (M3) and the schema check (M4)
-    device.py        Device choice, ROCm/CUDA feature checks and fallbacks, `alphaarena check-gpu`
-  train/
-    rollout.py       Trajectories (one per game and seat), rewards (terminal from the seat's score + shaping), GAE
-    actor.py         Actor process: steps many games, batched inference per network, sends trajectories
-    selfplay.py      Self-play (S1, S2): who plays each seat, the snapshot pool (learner files, actor networks)
-    learner.py       PPO learner (T1): staleness limit, clipped ratios vs behaviour policy, EMA, guarded steps
-    bridge.py        Remote actors over TCP (T3), weights and snapshot pool included
-    run.py           `alphaarena train`: run directory, records, metrics, checkpoints, resume (T4)
+    __init__.mojo    Net: the policy/value network built from the schema, forward and backward, Adam, EMA,
+                     checkpoint save/load (M1-M4)
+    tape.mojo        Reverse-mode autodiff over CPU SIMD vectors
+    checkpoint.mojo  Checkpoint file I/O, atomic replace
+    gpu.mojo         GPU kernels for dense projections and gradients, reusable pinned buffers
   eval/
-    play.py          Greedy / sampled / reference / random play on seed lists (E1), per-seed CSV (E3);
-                     multiplayer: one evaluated seat (rotating) against fixed opponents (S3)
-    sprt.py          Paired sequential probability ratio test (E2)
-    compare.py       `alphaarena compare`
-    background.py    Background evaluator during training (E4)
-    sweep.py         `alphaarena sweep` (T5)
-    league.py        `alphaarena league`: round-robin tables, Elo by maximum likelihood with bootstrap intervals (S4)
+    commands.mojo    `alphaarena eval`, `compare`, `league`, `plateau`, `report`, `trial`
+    play.mojo        Players (checkpoint, run directory, random, reference), one game per seed (E1), seed
+                     lists and the test split, per-seed CSV (E3); multiplayer: one evaluated seat (S3)
+    sprt.mojo        Paired sequential probability ratio test (E2)
+    compare.mojo     `alphaarena compare`
+    sweep.mojo       Grid and random search, parallel trials and best config export
+    league.mojo      `alphaarena league`: tables, Elo by maximum likelihood with bootstrap intervals (S4)
+    background.mojo  Background evaluation of a training run's versions (E4)
+    statistics.mojo  Wilson intervals, running means
   hints/
-    lookahead.py     Generic lookahead hints (H2)
+    lookahead.mojo   Generic lookahead hints (H2) from snapshot, continuation and restore
+  train/
+    run.mojo         `alphaarena train`: run directory, versions, snapshot pool, checkpoints, resume (T4)
+    process.mojo     Local actor worker processes and the background evaluator process
+    actor.mojo       Actor jobs: complete games with one weights version, seats assigned for self-play (S1, S2)
+    rollout.mojo     Trajectories (one per game and seat), rewards (terminal from the seat's score + shaping), GAE
+    learner.mojo     PPO update (T1): staleness limit, clipped ratios vs the behaviour policy, entropy schedule, EMA
+    wire.mojo        Binary actor batch messages (embedded protocol frames), for local and remote actors
+    bridge.mojo      Remote actors over TCP with HMAC authentication, `alphaarena actor` (T3)
+    metrics.mojo     run.json and per-update metrics
   loop/              The improvement loop; docs/improvement-loop.md
-    plateau.py       `alphaarena plateau`: plateau detection over eval.jsonl (L1); training marks it as it goes
-    report.py        `alphaarena report`: mistake report from four sources, with readable replays (L2, L3)
-    render.py        States and actions as text and JSON from the schema alone (L3)
-    trial.py         `alphaarena trial`: hint trials, two branches from a checkpoint, compared with E2 (L4, L5)
-crates/aa-sim/       Shared Rust crate for writing simulators: Game trait, frame writer, batched Sim, PyO3/C ABI macros, P4 server
-games/deckbuilder/   Example game: single-player deckbuilder run (module `aa_deckbuilder`)
-games/solitaire/     Example game: Klondike solitaire, draw 1 or 3 (module `aa_solitaire`)
-games/hextrade/      Example game: original hex trading game for 3-4 seats, self-play (module `aa_hextrade`)
+    plateau.mojo     `alphaarena plateau`: plateau detection over eval.jsonl (L1)
+    report.mojo      `alphaarena report`: mistake report with readable replays (L2, L3)
+    render.mojo      States and actions as text from the schema alone (L3)
+    trial.mojo       `alphaarena trial`: hint trials, two branches from a checkpoint, compared with E2 (L4, L5)
+crates/aa-sim/       Shared Rust crate for writing simulators: Game trait, frame writer, batched Sim, C ABI macro, P4 server
+crates/aa-io/        Static Rust library linked into the CLI: JSON and TOML parsing, sha256, file helpers
+games/deckbuilder/   Example game: single-player deckbuilder run (target/release/libaa_deckbuilder.so)
+games/solitaire/     Example game: Klondike solitaire, draw 1 or 3 (target/release/libaa_solitaire.so)
+games/hextrade/      Example game: original hex trading game for 3-4 seats, self-play (target/release/libaa_hextrade.so)
 configs/             One TOML config per game
-tests/               pytest
+tests/               Mojo tests (`make test`)
 third_party/alphadefect/   AlphaDefect sources at 51b6ccb, unchanged, for reference (see NOTICE.md)
 ```
 
 ## Data flow
 
-1. `sim.make_sim(cfg, n_envs)` loads the simulator named in `[simulator]`, reads its schema and returns a
-   `VecSim`. `VecSim` owns frame buffers from `schema.allocate_buffers` and fills them with
-   `observe(env_ids)` (row `i` = `env_ids[i]`), whatever the backend.
-2. `model.inputs.InputSpec.build(schema, cfg)` decides the model's inputs: every schema field not dropped by
-   `[model.fields]` or `[hints] disable_groups`, plus extra action fields (lookahead hints, named `la_*`).
-   Every input has a stable string name; checkpoints store those names.
-3. `model.batch.make_batch(spec, bufs, rows, extra_action_fields=None)` turns rows of frame buffers into a
-   packed batch: all entities of all rows concatenated, all actions concatenated, with per-row offsets.
-4. `PolicyValueNet(spec, cfg.model)` returns one logit per legal action (packed) and one value per row.
-5. Training (`alphaarena train`, `train/run.py`): the learner process starts `train.n_actors` actor processes
-   (and accepts remote actors through the bridge). Each actor steps `train.envs_per_actor` games in one
-   `VecSim`; every step it groups the games by who plays the acting seat, runs each network once on its
-   group (`make_batch` + `PolicyValueNet`), samples, and steps all games together. It keeps the current
-   policy's decisions (packed frames, actions, behaviour log-probs, values, policy version) and sends them as
-   a `TrajBatch` of per-seat trajectories in segments of at most `train.segment_steps` decisions while the
-   game goes on, each cut segment bootstrapped from the value estimate (and frame) of the seat's next
-   decision; the game's end sends each seat's rest with its score and outcome scalars.
-   The learner computes rewards and GAE per trajectory, runs PPO on the fresh steps, and publishes the new
-   weights (a file actors poll between steps, so collection never waits for the learner); every
-   `checkpoint_every` updates it saves a checkpoint.
-6. Evaluation (`alphaarena eval`, `eval/play.py`), sweeps, hint trials and the mistake report are all built
-   on `VecSim` + `PolicyValueNet`; `play()` takes any `Player` (checkpoint, random, reference) for the
-   evaluated seat and another for the other seats. The mistake report plays its own games so it can record
-   every decision, snapshot it, and play alternatives out (the lookahead hints' continuation engine for
-   per-action values, full rollouts for the reference bot's choices); a hint trial runs `alphaarena train`
-   twice from one checkpoint in child processes and `compare()` on the results.
+1. `Sim(cfg, n_envs)` reads `[simulator]` and opens the simulator: `capi` loads the game's shared library
+   and calls `aa_new`; `pipe` starts the command and talks protocol 6 on its stdin/stdout; `socket`
+   connects to a Unix socket; `mojo` runs one of the toy games in process. `sim.schema` is the schema as
+   the simulator sent it. Every backend offers the same per-env calls: `reset(env, seed, settings)`,
+   `frame(env)`, `step(env, action) -> Outcome`, `reference`, `describe`, `snapshot`, `restore`,
+   `release`. Frames always travel in the binary format (or JSON with `frames = "json"`) and are decoded
+   into a `Frame`: `to_play`, per entity type the ids and row-major fields, and the actions' types, ids,
+   slots and fields.
+2. `Net(schema, cfg)` builds the network from the schema: every entity and action field not dropped by
+   `[model.fields]` or `[hints] disable_groups`. Every parameter has a stable name (such as
+   `entity_type:card` or `slot:play_card.target`); checkpoints store those names.
+3. `net.predict(frame)` returns one raw logit per legal action and one value. The forward pass records
+   on a tape for the backward pass. CPU operations use SIMD. Dense projections and their gradients
+   can run on the GPU.
+4. Training (`alphaarena train`) proceeds in versions. Actor jobs play games with the weights of one
+   version and send back the current policy's decisions as binary frames, with behaviour log-probs,
+   values and the version that chose them. Local actors are long-lived child processes of the same
+   executable talking over pipes; remote actors (`alphaarena actor`) connect over TCP; both use the same
+   binary batch format. Games are played to the end; each seat's returns are computed over its whole game and its
+   steps are split into segments for learning. The learner runs PPO on them, updates the EMA, saves
+   checkpoints (`checkpoints/latest.aa`, `checkpoints/v000001.aa`, ...) and keeps the snapshot pool for
+   self-play. The background evaluator runs in its own low-priority child process and appends to
+   `eval.jsonl`.
+5. Evaluation (`alphaarena eval`, `eval/play.mojo`), comparisons and leagues are built on `Sim` and `Net`:
+   a `Player` is a checkpoint (or a run directory, meaning its `checkpoints/latest.aa`), `random` or
+   `reference`, and plays the evaluated seat while another `Player` plays the others.
 
-```
- learner (run.py)                                   actor processes (actor.py), local or remote (bridge.py)
- ┌──────────────────────────────┐   weights.pt      ┌───────────────────────────────────────────────┐
- │ Learner: PPO on fresh steps  │ ─ + pool list ──▶ │ current net │ snapshot nets │ reference bot   │
- │ SnapshotPool: pool/vN.pt     │ ─ pool/vN.pt ───▶ │      └─ one batch per network per step ─┘     │
- │ metrics, checkpoints         │ ◀─ TrajBatch ──── │ VecSim: envs_per_actor games, seats assigned  │
- └──────────────────────────────┘   (current seats) └───────────────────────────────────────────────┘
-```
+Multiplayer games (P8, PRD 5.7). A game has as many seats as its `players` setting. Every frame names its
+acting seat, `frame.to_play`, and is encoded from that seat's perspective: other seats are numbered
+relative to it and their hidden state is only in privileged fields, which reach the value head, never the
+policy. So one network plays every seat unchanged, and its value is the acting seat's. `step` applies the
+acting seat's choice; the next decision point may belong to any seat, including one asked to answer
+another's move. At the end `Outcome.scores[seat]` and `Outcome.scalars` (seat-major) hold each seat's
+result. A game's steps split into one trajectory per seat, each rewarded from that seat's own score; the
+other seats' moves are part of its environment. A single-player game is the case of one seat (`to_play`
+always 0).
 
-Multiplayer games (P8, PRD 5.7). A game has `sim.players[env]` seats (the `players` setting). Every
-frame names its acting seat, `bufs["to_play"][row]`, and is encoded from that seat's perspective: other
-seats are numbered relative to it and their hidden state is only in privileged fields, which reach the
-value head, never the policy. So one network plays every seat unchanged, and its value is the actor's.
-`step` applies the acting seat's choice; the next decision point may belong to any seat, including one
-asked to answer another's move. At the end `StepResult.scores[i, seat]` and `scalars[i, seat]` hold each
-seat's outcome. `PackedFrames.to_play` keeps the acting seat of every step, so a game's steps split into
-one trajectory per seat, each rewarded from that seat's own score; the other seats' moves are part of its
-environment. A single-player game is the case of one seat (`to_play` always 0).
-
-Self-play (PRD S1, S2; `train/selfplay.py`, `[selfplay]` in the config). When an actor resets a training
-game it assigns every seat a player: one seat, chosen uniformly, is always the current policy; each other
-seat is the current policy, a past snapshot or the reference bot, drawn with the config's weights (all
-snapshot seats of a game play the actor's active snapshot, drawn from the pool again with every new
-weights version, so only a few networks run per step). Every step, the games whose acting
-seat is the current policy form one batch for the current network, those of each snapshot one batch for
-that snapshot's network, and reference-bot seats get `sim.reference_actions`. Only the current policy's
-decisions are kept, tagged with game and seat; when a game ends they become one trajectory per current
-seat (a seat that never acted has an empty one, counted in the statistics), with the seat's own score and
-scalars, and which kinds of players held the other seats (for `score_by_opponent` in the metrics). The
-learner adds its weights to the pool at version 0 and every `snapshot_every` updates (files in
-`run_dir/pool/`, the newest `pool_size` kept, listed in every published weights file and saved in
-`latest.pt`); actors load the snapshots the list names and drop one only when no running game uses it.
-Evaluation (S3) seats the evaluated player in seat `seed % players` and a fixed opponent in the others.
+Self-play (PRD S1, S2; `[selfplay]` in the config). In a training game one seat is always the current
+policy; each other seat is the current policy, a past snapshot or the reference bot, drawn with the
+config's weights. Only the current policy's decisions are trained on. Evaluation (S3) seats the evaluated
+player in seat `seed % players` and a fixed opponent in the others.
 
 ## Conventions
 
-- Python 3.12, NumPy, PyTorch. Code runs on ROCm and CUDA and falls back to CPU; no CUDA-only calls
-  without a fallback (`model/device.py` holds the checks).
-- Every command writes what it did as JSON or CSV into a directory, so agents can run the loop unattended.
-- A run directory records the config, schema hash, git commit and seeds (`run.json`).
+- Mojo 1.2 (`make setup`), Rust 2024 for the games and `aa-io`. The default device is CPU.
+  Run `make test-gpu` to check a GPU before using `--set train.device=gpu`.
+- Every command writes what it did as JSON or CSV, so agents can run the loop unattended.
+- Checkpoints are AlphaArena's own format (`.aa`), not PyTorch's; `.pt` checkpoints from before the
+  port cannot be loaded.
 - Files adapted from AlphaDefect carry this header line:
   `# Adapted from AlphaDefect (https://github.com/hmty-CHEN/AlphaDefect-Public, MIT, (c) 2026 Qiyue Chen), <file> at 51b6ccb.`
-- Tests: `uv run pytest` (`-m "not slow"` skips the longer training tests). After changing a game's Rust code:
-  `uv sync --reinstall-package aa-deckbuilder` (or `aa-solitaire`, `aa-hextrade`).
+- Tests: `make test`. After changing a game's Rust code: `make build` (or `cargo build --release -p
+  aa-deckbuilder`, `aa-solitaire`, `aa-hextrade`).

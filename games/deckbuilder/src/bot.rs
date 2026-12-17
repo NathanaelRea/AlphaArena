@@ -302,7 +302,7 @@ mod headroom {
     }
 }
 
-/// Win rates of the reference bot over seeds `0..n` (what `tools/balance.py` reports), for quick
+/// Win rates of the reference bot over seeds `0..n` (what `deckbuilder-balance` reports), for quick
 /// iteration in Rust: `cargo test -p aa-deckbuilder balance_table -- --ignored --nocapture`.
 #[cfg(test)]
 mod balance {

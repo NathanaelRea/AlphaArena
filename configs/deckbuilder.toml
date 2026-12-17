@@ -1,17 +1,11 @@
-# The single-player example game (games/deckbuilder): a small deckbuilder in Rust, loaded in-process through PyO3.
-# After changing its Rust code: uv sync --reinstall-package aa-deckbuilder
-# See docs/config.md for every key. The model, train and eval sections are rough defaults for the GPU (not
-# tuned yet: the settings sweep, M4, tunes them); the lookahead hints (M5) are off until a trial keeps them.
+# The single-player example game (games/deckbuilder): a small deckbuilder in Rust, loaded in-process through the C ABI.
+# After changing its Rust code: cargo build --release -p aa-deckbuilder
+# See docs/config.md for every key. Use train.device=gpu to select the GPU kernels.
 
 [simulator]
-kind = "pyo3"
-module = "aa_deckbuilder"
-# The same library through its C interface (protocol section 5.3):
-#   kind = "capi"
-#   library = "aa_deckbuilder._native"     # a path, or an extension module whose file is the library
-# Out of process (protocol section 6), through `alphaarena serve` or the game's native server:
-#   kind = "pipe"
-#   command = ["{python}", "-m", "alphaarena", "serve", "{config}", "--set", "simulator.kind=pyo3", "--stdio"]
+kind = "capi"
+library = "target/release/libaa_deckbuilder.so"
+# For a pipe, use kind = "pipe" and command = ["target/release/deckbuilder-server", "--stdio"].
 
 # One agent plays every ascension (the setting is an input, PRD decision 5). Training leans on ascension 0,
 # where the headline comparison with the reference bot is made, but sees every level: 3/8 of the games at
@@ -75,7 +69,6 @@ n_heads = 4
 ff_mult = 2
 cat_dim = 16
 head_hidden = 256
-bf16 = true                         # on the GPU only
 
 [train]
 device = "auto"
@@ -100,13 +93,11 @@ time_limit_minutes = 60.0
 [eval]
 device = "auto"
 envs = 250
-games = 500                         # background evaluator: about 1.5 updates/s on the GPU, so one evaluation
-every = 50                          # every 50 updates; it runs on the CPU (background_device) at nice 19
+games = 500
+every = 50
 max_steps = 2000
 
-# Settings sweep (T5): `alphaarena sweep configs/deckbuilder.toml`. 8 trials of 300 updates (about 3 minutes
-# each on the RX 9070 XT; the M3 run's training win rate was 0.70 at 300 updates, against the reference bot's
-# 0.32), scored on 300 held-out seeds.
+# `./alphaarena sweep configs/deckbuilder.toml` scores eight 300-update trials on 300 held-out seeds.
 # reward.shaping.0 is the floor bonus, reward.shaping.1 the potential-based HP term.
 [sweep]
 mode = "random"
@@ -121,9 +112,8 @@ eval_games = 300
 "reward.shaping.1.weight" = [0.0, 0.003, 0.01]
 
 # Improvement loop (docs/improvement-loop.md). Plateau: 500 games every 50 updates give 4 evaluations per
-# 200-update window, which resolve about 0.031 of win rate. A hint trial trains each branch 300 updates (as a
-# sweep trial: about 3 to 4 minutes on the RX 9070 XT); its comparison needs more than the 500 held-out seeds
-# above to decide delta = 0.03, so trials pass --set-both seeds.eval_count=2000 (docs/improvement-loop.md).
+# 200-update window, which resolve about 0.031 of win rate. A hint trial trains each branch for 300 updates.
+# To resolve delta = 0.03, use --set-both seeds.eval_count=2000 (docs/improvement-loop.md).
 [loop]
 plateau_margin = 0.04
 plateau_window = 200

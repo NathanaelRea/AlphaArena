@@ -2,24 +2,23 @@
 
 An original hex trading game for 3 or 4 players, written in Rust on the shared simulator crate
 [`aa-sim`](../../crates/aa-sim), and a complete multiplayer simulator for the AlphaArena protocol
-([docs/protocol.md](../../docs/protocol.md)). It is loaded in-process through PyO3
-(`aa_hextrade`), exposes the same calls as a C interface from the same library, and ships a native
-out-of-process server. It is the test bed for multiplayer self-play (PRD P8, section 5.7): one network
+([docs/protocol.md](../../docs/protocol.md)). AlphaArena loads it in-process through its C interface
+(`target/release/libaa_hextrade.so`), and it ships a native out-of-process server
+(`target/release/hextrade-server`). It is the test bed for multiplayer self-play (PRD P8, section 5.7): one network
 plays every seat, every frame is encoded from the acting seat's perspective, and decisions move between
 seats (other seats answer trade proposals).
 
 The rules, names, resources, buildings and mechanics are original to this game.
 
 ```bash
-uv sync --reinstall-package aa-hextrade                           # build + install the Python module
-uv run pytest tests/test_hextrade.py                              # protocol tests (all three bindings)
+cargo build --release -p aa-hextrade                              # the library and hextrade-server (or: make build)
 cargo test -p aa-hextrade                                         # rules, perspective, every frame through aa-sim
 cargo test -p aa-hextrade balance_table -- --ignored --nocapture  # quick balance table in Rust
 cargo test -p aa-hextrade room_above -- --ignored --nocapture     # bot variants against the reference bot
-uv run python games/hextrade/tools/balance.py --games 4000        # scores by seat and policy, 3 and 4 seats
-uv run python games/hextrade/tools/bench.py --envs 256            # env-steps per second
-uv run alphaarena check configs/hextrade.toml --games 500         # the framework's protocol check
-cargo build --release -p aa-hextrade --bin hextrade-server        # the out-of-process server
+./alphaarena check configs/hextrade.toml --games 500             # the framework's protocol check
+make tools                                                        # builds the two below
+target/release/hextrade-balance                                   # scores by seat and policy, 3 and 4 seats
+target/release/hextrade-bench                                     # env-steps per second
 ```
 
 ## Rules
@@ -105,7 +104,8 @@ production by its scarcity on the board scores **0.376 ± 0.009 at three seats**
 
 ## Balance
 
-`tools/balance.py`, 4000 games per row (seeds 0-3999):
+4000 games per row (seeds 0-3999), measured with `tools/balance.py`, the Python predecessor of
+`hextrade-balance`:
 
 | Row | Seats | Score of the bot seat | Score by seat (0, 1, ...) | Decisions / game | / seat | Rounds | Round cap | Trades / seat | Contracts / seat |
 |---|---|---|---|---|---|---|---|---|---|
@@ -128,13 +128,14 @@ production by its scarcity on the board scores **0.376 ± 0.009 at three seats**
   rest still reach 10 points through random building and contracts. Games take 400-575 decisions (at
   most about 900).
 
-Throughput (`tools/bench.py`, step_many + encode_into, random actions): about 330,000 env-steps per
+Throughput (measured with `tools/bench.py`, the predecessor of `hextrade-bench`; step_many +
+encode_into, random actions): about 330,000 env-steps per
 second on one thread with 256 envs (3 us per step and frame), about 2 million with 8 threads and 1024
 envs; `reference_actions` adds about 0.5 us per call.
 
 ## Schema
 
-`uv run alphaarena schema configs/hextrade.toml` prints it in full. Every frame is from the acting
+`./alphaarena schema configs/hextrade.toml --raw FILE` writes it in full. Every frame is from the acting
 seat's perspective (`to_play`).
 
 | Entity type | Count | Id | Fields |

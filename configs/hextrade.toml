@@ -1,23 +1,16 @@
 # Hextrade (games/hextrade): an original hex trading game for 3 or 4 seats in Rust, loaded in-process
-# through PyO3; the test bed for multiplayer self-play (one network plays every seat). Rules, schema and
+# through the C ABI; the test bed for multiplayer self-play (one network plays every seat). Rules, schema and
 # balance: games/hextrade/README.md.
 # Against random play in the other seats the reference bot wins every game; with the bot in every seat
 # each seat scores near its fair share (1/3, 1/4). Bot games take about 130 decisions at 3 seats and 170
 # at 4; random games about 400 and 570 (at most ~900).
-# After changing its Rust code: uv sync --reinstall-package aa-hextrade
-# See docs/config.md for every key. The model, train, selfplay and eval sections are rough defaults for the
-# GPU: this game has not been trained yet.
+# After changing its Rust code: cargo build --release -p aa-hextrade
+# See docs/config.md for the training, self-play and evaluation settings.
 
 [simulator]
-kind = "pyo3"
-module = "aa_hextrade"
-# The same library through its C interface (protocol section 5.3):
-#   kind = "capi"
-#   library = "aa_hextrade._native"
-# Out of process (protocol section 6), through `alphaarena serve` or the game's native server
-# (cargo build --release -p aa-hextrade --bin hextrade-server):
-#   kind = "pipe"
-#   command = ["{python}", "-m", "alphaarena", "serve", "{config}", "--set", "simulator.kind=pyo3", "--stdio"]
+kind = "capi"
+library = "target/release/libaa_hextrade.so"
+# For a pipe, use kind = "pipe" and command = ["target/release/hextrade-server", "--stdio"].
 
 [settings.train]
 players = [3, 4]                    # seats per game, sampled uniformly per game

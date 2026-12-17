@@ -129,7 +129,7 @@ fn builder_writes_what_the_doc_says() {
 
 #[test]
 #[allow(clippy::type_complexity)]
-fn spec_rejects_what_the_python_side_rejects() {
+fn spec_rejects_invalid_protocol_declarations() {
     let cases: Vec<(Box<dyn Fn(&mut Value)>, &str)> = vec![
         (Box::new(|o| o["protocol_version"] = json!(2)), "protocol_version"),
         (Box::new(|o| o["entity_types"][1]["names"] = json!("nope")), "unknown name list"),

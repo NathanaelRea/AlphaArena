@@ -1,5 +1,5 @@
 //! `Sim<G>`: many games side by side, addressed by env id, with the batched calls of protocol section 5.
-//! The PyO3 class, the C interface and the server are thin wrappers around it.
+//! The C interface and the server are thin wrappers around it.
 //!
 //! Each env keeps its game and the frame of its current decision point, encoded once right after every
 //! reset, step and restore; `encode_into`, `encode_frames` and `encode_json` copy that frame out.

@@ -1,6 +1,6 @@
 //! The C interface (protocol section 5.3). The functions here are generic over the game; a game crate
 //! exports them from its shared library with one line, `aa_sim::export_c_abi!(MyGame);`, so
-//! `ctypes.CDLL(path)` can call `aa_schema`, `aa_new`, ... (the same library as its Python module).
+//! a native client can call `aa_schema`, `aa_new`, ... directly.
 //!
 //! Every function returns 0 on success (or a length, for the text/bytes ones) and a nonzero value
 //! (negative for the length-returning ones) on a call error, whose message `aa_last_error(sim, -1, ...)`

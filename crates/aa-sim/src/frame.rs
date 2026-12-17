@@ -383,8 +383,7 @@ pub struct RawBuffers {
 unsafe impl Send for RawBuffers {}
 unsafe impl Sync for RawBuffers {}
 
-/// Owned buffers with the protocol's layout, for Rust callers and tests (what `allocate_buffers` gives
-/// in Python).
+/// Owned buffers with the protocol layout for Rust callers and tests.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Buffers {
     pub n: usize,

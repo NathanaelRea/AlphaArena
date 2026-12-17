@@ -1,19 +1,13 @@
-# Klondike solitaire (games/solitaire): Rust, loaded in-process through PyO3. One agent plays draw 1 and
+# Klondike solitaire (games/solitaire): Rust, loaded in-process through the C ABI. One agent plays draw 1 and
 # draw 3 (the `draw` setting, echoed in table.draw). Random legal play wins about 1% (draw 1) and 0.2%
 # (draw 3), the reference bot about 51% and 17% (games/solitaire/README.md).
-# After changing its Rust code: uv sync --reinstall-package aa-solitaire
+# After changing its Rust code: cargo build --release -p aa-solitaire
 # See docs/config.md for every key. See docs/results/solitaire-audit.md for the baseline.
 
 [simulator]
-kind = "pyo3"
-module = "aa_solitaire"
-# The same library through its C interface (protocol section 5.3):
-#   kind = "capi"
-#   library = "aa_solitaire._native"
-# Out of process (protocol section 6), through `alphaarena serve` or the game's native server
-# (cargo build --release -p aa-solitaire --bin solitaire-server):
-#   kind = "pipe"
-#   command = ["{python}", "-m", "alphaarena", "serve", "{config}", "--set", "simulator.kind=pyo3", "--stdio"]
+kind = "capi"
+library = "target/release/libaa_solitaire.so"
+# For a pipe, use kind = "pipe" and command = ["target/release/solitaire-server", "--stdio"].
 
 [settings.train]
 draw = [1, 3]                       # sampled uniformly per game
@@ -44,7 +38,7 @@ disable_groups = ["stock_access", "history"]                 # opt in with [] an
 # moves, then read the change in cards on the foundations and face-down cards (negative: cards turned up), and
 # whether the game ended. Action fields la_delta_table_foundation_cards, la_delta_table_face_down, la_win,
 # la_loss, la_error. About 4.5 lookaheads and 18 simulator steps per decision, 0.03 ms on one CPU thread
-# (`alphaarena bench configs/solitaire.toml --hints`). Only for privileged diagnostics. For fair rollouts use games/solitaire/tools/search.py.
+# (`alphaarena bench configs/solitaire.toml --hints`). Only for privileged diagnostics. For fair rollouts use games/solitaire/tools/search.mojo.
 [hints.lookahead]
 enabled = false
 forbid_private_state = true          # exact snapshots reveal the actual unseen deal

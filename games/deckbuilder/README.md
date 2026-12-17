@@ -2,20 +2,19 @@
 
 A small single-player deckbuilder run, written in Rust on the shared simulator crate
 [`aa-sim`](../../crates/aa-sim), and a complete simulator for the AlphaArena protocol
-([docs/protocol.md](../../docs/protocol.md)). It is loaded in-process through PyO3 (`aa_deckbuilder`),
-exposes the same calls as a C interface from the same library, and ships a native out-of-process
-server. It is small enough to train in minutes and is the template for writing a new simulator.
+([docs/protocol.md](../../docs/protocol.md)). AlphaArena loads it in-process through its C interface
+(`target/release/libaa_deckbuilder.so`), and it ships a native out-of-process server. It is small enough to train in minutes and is the template for writing a new simulator.
 
 All cards, enemies and mechanics are original to this game.
 
 ```bash
-uv sync --reinstall-package aa-deckbuilder                       # build + install the Python module
-uv run pytest tests/test_deckbuilder.py                          # protocol tests (all three bindings)
+cargo build --release -p aa-deckbuilder                          # the library and deckbuilder-server (or: make build)
 cargo test -p aa-deckbuilder                                     # rules, bot, every frame through aa-sim
 cargo test -p aa-deckbuilder balance_table -- --ignored --nocapture    # bot win rates, quick, in Rust
-uv run python games/deckbuilder/tools/balance.py --seeds 4000    # win rates: random vs reference bot
-uv run python games/deckbuilder/tools/bench.py --envs 256        # env-steps per second
-cargo build --release -p aa-deckbuilder --bin deckbuilder-server # the out-of-process server
+./alphaarena check configs/deckbuilder.toml --games 1000         # the framework's protocol check
+make tools                                                       # builds the two below
+target/release/deckbuilder-balance                               # win rates: random vs reference bot
+target/release/deckbuilder-bench                                 # env-steps per second
 ```
 
 ## Rules
@@ -91,7 +90,8 @@ spends energy on the best immediate damage. It plans nothing across turns (power
 takes the highest card on a fixed damage-first list, never skips, never fights elites, heals below half
 HP and otherwise upgrades, and never removes cards.
 
-**Balance** (`tools/balance.py`, 4000 seeds per row):
+**Balance** (4000 seeds per row, measured with `tools/balance.py`, the Python predecessor of
+`deckbuilder-balance`):
 
 | Ascension | 0 | 1 | 2 | 3 | 4 | 5 |
 |---|---|---|---|---|---|---|
@@ -107,7 +107,8 @@ fighting elites at 80% HP or more and playing powers early in a fight together r
 
 ## Schema in brief
 
-`aa_deckbuilder.schema()` returns the full schema with a description on every field.
+`./alphaarena schema configs/deckbuilder.toml --raw FILE` writes the full schema, with a description on
+every field.
 
 | Entity type | Capacity | Id from | Fields |
 |---|---|---|---|
@@ -138,23 +139,21 @@ are floor, fights_won, elites_won, hp_left, decisions. Capabilities: all five.
 
 ## Bindings
 
-All three come from `aa-sim`, so this crate contains only the game (`src/lib.rs` implements
-`aa_sim::Game` and invokes the two binding macros):
+Both come from `aa-sim`, so this crate contains only the game (`src/lib.rs` implements `aa_sim::Game`
+and invokes `aa_sim::export_c_abi!`):
 
-- **PyO3** (protocol 5.1): `aa_deckbuilder.schema()`, `aa_deckbuilder.Simulator(n_envs, options="{}")`,
-  `PROTOCOL_VERSION`. Options: `{"threads": N}` runs batched calls on N threads; `{"validate": true}`
-  checks every frame against all of section 3.2. Arrays must have exactly the protocol's dtypes and be
-  C-contiguous (`scores` `[n, 1]`, `scalars` `[n, 1, 5]`); batched calls release the GIL.
-- **C interface** (protocol 5.3): the `aa_*` functions, exported from the same library:
-  `ctypes.CDLL(aa_deckbuilder._native.__file__)`. Text and bytes come back with the "returns the length
+- **C interface** (protocol 5.3): the `aa_*` functions of `target/release/libaa_deckbuilder.so`, which
+  `configs/deckbuilder.toml` loads (`kind = "capi"`). Options (`[simulator.options]`): `{"threads": N}`
+  runs batched calls on N threads; `{"validate": true}` checks every frame against all of section 3.2.
+  `scores` are `[n, 1]` and `scalars` `[n, 1, 5]`. Text and bytes come back with the "returns the length
   needed" convention, followed by a NUL when there is room. `aa_last_error(NULL, -1, ...)` says why
   `aa_new` returned NULL.
 - **Server** (`src/bin/deckbuilder-server.rs`, protocol 6): `deckbuilder-server --stdio` or
   `deckbuilder-server --socket PATH [--once]`, all 14 opcodes, one simulator per connection.
 
-Speed (256 envs, random legal actions, `tools/bench.py`): about 2.8 million env-steps per second on one
-core for `step_many` + `encode_into` (0.35 µs per step), 2.6 million end to end including the Python
-loop, and about 8.5 million with `{"threads": 4}` and 2048 envs. Each step encodes the new decision point
+Speed (256 envs, random legal actions, measured with `tools/bench.py`, the predecessor of
+`deckbuilder-bench`): about 2.8 million env-steps per second on one core for `step_many` + `encode_into`
+(0.35 µs per step), and about 8.5 million with `{"threads": 4}` and 2048 envs. Each step encodes the new decision point
 once (so capacity and action errors are caught at the step) and `encode_into` copies it out.
 
 ## Use this as a template for a new simulator
@@ -169,8 +168,8 @@ Read [crates/aa-sim/README.md](../../crates/aa-sim/README.md) first. A new game 
 3. **Frame** (`encode.rs`): one function writes the decision point into an `aa_sim::Frame`: entities by
    type in schema order, then the actions. Send hidden information only in `privileged` fields, and make
    sure entity order does not leak it.
-4. **`impl aa_sim::Game`** and the two macros (`lib.rs`), plus a one-line server binary.
-5. **Check it**: a Rust test that plays many seeds through `aa_sim::Sim` with `{"validate": true}`;
-   `tests/test_deckbuilder.py` plays 1,000 seeds and compares `encode_into`, binary and JSON frames on
-   every frame with `alphaarena.frames.validate_row`, and checks determinism, snapshots, errors and all
-   three bindings. `alphaarena check CONFIG` runs the generic version for any simulator.
+4. **`impl aa_sim::Game`** and `aa_sim::export_c_abi!` (`lib.rs`), plus a one-line server binary.
+5. **Check it**: a Rust test that plays many seeds through `aa_sim::Sim` with `{"validate": true}`, then
+   `./alphaarena check CONFIG`, which validates every frame, compares binary and JSON frames, and checks
+   determinism, snapshots, `describe` and errors through the built library (and through the server with
+   a `pipe` config).

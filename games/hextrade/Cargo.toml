@@ -12,12 +12,6 @@ crate-type = ["cdylib", "rlib"]
 name = "hextrade-server"
 path = "src/bin/hextrade-server.rs"
 
-[features]
-default = []
-# The Python extension module (PyO3). maturin turns this on (see pyproject.toml); `cargo test` and the
-# server binary build without it, so they need no Python.
-python = ["aa-sim/python"]
-
 [dependencies]
 aa-sim = { path = "../../crates/aa-sim" }
 serde_json = "1"

@@ -1,8 +1,8 @@
 # aa-sim: writing a Rust simulator for AlphaArena
 
 `aa-sim` is everything a Rust simulator needs except its rules: the schema checks, the frame formats,
-batched calls over many envs, snapshots, error handling (P7), threads, and all three bindings of
-[docs/protocol.md](../../docs/protocol.md): the PyO3 module (5.1), the C interface (5.3)
+batched calls over many envs, snapshots, error handling (P7), threads, and both bindings of
+[docs/protocol.md](../../docs/protocol.md): the C interface (5.3), which AlphaArena loads in-process,
 and the socket / stdio server (6). A game supplies its rules, its schema and how it encodes a decision
 point. [games/deckbuilder](../../games/deckbuilder) is a complete single-player example;
 `tests/common/mod.rs` has `Race`, a small multiplayer one.
@@ -11,16 +11,21 @@ point. [games/deckbuilder](../../games/deckbuilder) is a complete single-player 
 
 ```
 games/mygame/
-  Cargo.toml          crate-type = ["cdylib", "rlib"]; aa-sim = { path = "../../crates/aa-sim" };
-                      [features] python = ["aa-sim/python"]
-  pyproject.toml      maturin; module-name = "aa_mygame._native"; features = ["python"]
-  python/aa_mygame/__init__.py     from ._native import *
-  src/lib.rs          the rules, `impl aa_sim::Game`, and the two macros below
+  Cargo.toml          name = "aa-mygame"; [lib] crate-type = ["cdylib", "rlib"];
+                      aa-sim = { path = "../../crates/aa-sim" }
+  src/lib.rs          the rules, `impl aa_sim::Game`, and the macro below
   src/bin/mygame-server.rs         fn main() { aa_sim::server::main::<aa_mygame::MyGame>("mygame-server") }
 ```
 
-Add the game to the uv workspace (`[tool.uv.workspace] members` and `[tool.uv.sources]` in the root
-`pyproject.toml`); the root `Cargo.toml` already includes `games/*`.
+The root `Cargo.toml` already includes `games/*`. `cargo build --release -p aa-mygame` (or `make build`)
+writes the library to `target/release/libaa_mygame.so` and the server to `target/release/mygame-server`.
+Point a config at the library:
+
+```toml
+[simulator]
+kind = "capi"
+library = "target/release/libaa_mygame.so"
+```
 
 ## 2. The schema
 
@@ -53,8 +58,8 @@ fn schema() -> serde_json::Value {
 }
 ```
 
-`aa_sim::spec::<G>()` validates it once per process with the same rules as `alphaarena.schema`, so a
-mistake fails your first `cargo test`.
+`aa_sim::spec::<G>()` validates it once per process with the protocol's rules (the same ones AlphaArena's
+`validate_schema` applies), so a mistake fails your first `cargo test`.
 
 ## 3. The game
 
@@ -81,9 +86,7 @@ impl aa_sim::Game for MyGame {
     fn describe(&self) -> String { /* what the acting seat sees */ }
 }
 
-aa_sim::export_c_abi!(MyGame);                       // the C interface, from the same library
-#[cfg(feature = "python")]
-aa_sim::python_module!(MyGame, _native);             // `aa_mygame._native` with schema() and Simulator
+aa_sim::export_c_abi!(MyGame);                       // the C interface (aa_schema, aa_new, ...) of the .so
 ```
 
 Rules of thumb:
@@ -122,6 +125,8 @@ Rules of thumb:
   seat test game (`to_play`, perspective, shared scores, scalars per seat, empty final frames, errors,
   snapshots, threads, the C interface and the server).
 - In your game: a `Sim::<MyGame>::new(n, r#"{"validate": true}"#)` test that plays many seeds to the end
-  with random and bot actions; then the Python side, as in `tests/test_deckbuilder.py`: JSON, binary and
-  `encode_into` frames equal on 1,000 seeds, determinism, snapshots, errors, all three bindings, and
-  `alphaarena check CONFIG`.
+  with random and bot actions.
+- Through AlphaArena: `./alphaarena check CONFIG --games 1000` loads the built library as AlphaArena does
+  and checks every frame, JSON against binary frames, determinism, snapshots, `describe` and that an
+  invalid action ends only its own game. Run it again with `kind = "pipe"` and
+  `command = ["target/release/mygame-server", "--stdio"]` to check the server.
