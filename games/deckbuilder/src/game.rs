@@ -1357,6 +1357,46 @@ impl Deckbuilder {
     }
 }
 
+// ---- planning capabilities (docs/protocol.md section 5.4) --------------------------------------
+
+impl Deckbuilder {
+    /// The same run with everything the player cannot see drawn again from `rng`: the order of the
+    /// draw pile, each enemy's already-rolled move after its shown intent, and all future chance.
+    /// Without `rng` it gives the canonical world that `observation_key` hashes. The result depends on
+    /// public state and `rng` only (the draw pile is sorted before it is shuffled).
+    pub fn redeal(&self, rng: Option<&mut Rng>) -> Deckbuilder {
+        let mut w = self.clone();
+        w.draw.sort_by_key(|c| (c.id, c.up));
+        let shuffle = rng.is_some();
+        let mut fixed = Rng::new(0);
+        let rng = rng.unwrap_or(&mut fixed);
+        if shuffle {
+            rng.shuffle(&mut w.draw);
+        }
+        for e in w.enemies.iter_mut() {
+            e.next = next_move(e, e.prev, e.intent, rng);
+        }
+        w.rng_combat = Rng::new(rng.next_u64());
+        w.rng_cards = Rng::new(rng.next_u64());
+        w
+    }
+
+    pub fn state_key(&self) -> u64 {
+        aa_sim::Key::new().debug(self).finish()
+    }
+
+    pub fn observation_key(&self) -> u64 {
+        self.redeal(None).state_key()
+    }
+
+    /// A crude public estimate of the chance to beat the boss: health, weighted up as floors pass.
+    pub fn heuristic(&self) -> f32 {
+        let health = self.player.hp.max(0) as f32 / self.player.max_hp.max(1) as f32;
+        let progress = self.floor as f32 / N_FLOORS as f32;
+        (health * (0.25 + 0.75 * progress)).clamp(0.0, 1.0)
+    }
+}
+
 // ---- enemy AI --------------------------------------------------------------------------------
 
 fn first_move(e: &Enemy, rng: &mut Rng) -> Move {

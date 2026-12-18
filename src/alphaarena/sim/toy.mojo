@@ -2,7 +2,7 @@
 from std.collections import Array
 from alphaarena.data import Frame, Entities, Outcome
 from .game import Action, append_entity, append_actions
-from .rng import draw
+from .rng import draw, mix
 
 
 def schema_json() -> String:
@@ -16,7 +16,12 @@ def schema_json() -> String:
     "snapshot_restore",
     "reference_bot",
     "json_frames",
-    "describe"
+    "describe",
+    "sample_hidden",
+    "state_key",
+    "observation_key",
+    "terminal_proof",
+    "heuristic_value"
   ],
   "name_lists": {
     "card": [
@@ -437,6 +442,67 @@ struct Duel(Copyable, Movable):
         frame.entities.append(cards^)
         frame.entities.append(enemies^)
         return frame^
+
+    # ---- planning capabilities (docs/protocol.md section 5.4) --------------------------------
+
+    def resample(mut self, seed: UInt64):
+        """Draw again what the player cannot see: each living enemy's already-rolled next intent
+        and all later chance. Uses the public state and `seed` only."""
+        self.rng = seed
+        for i in self.alive():
+            var roll = self.roll(self.enemies[i].kind)
+            self.enemies[i].next_intent = roll
+
+    def key(self, observation: Bool) -> UInt64:
+        """A hash of the state; with `observation`, of what the player sees (no next intents, no
+        generator)."""
+        var h = UInt64(0xCBF29CE484222325)
+        for value in [
+            self.difficulty,
+            self.hp,
+            self.block,
+            self.energy,
+            self.turn,
+            Int(self.done),
+            Int(self.won),
+        ]:
+            h = mix(h, value)
+        for enemy in self.enemies:
+            h = mix(h, enemy.kind)
+            h = mix(h, enemy.hp)
+            h = mix(h, enemy.intent)
+            h = mix(h, enemy.protects)
+            if not observation:
+                h = mix(h, enemy.next_intent)
+        h = mix(h, len(self.hand))
+        for card in self.hand:
+            h = mix(h, card)
+        if not observation:
+            h = mix(h, Int(self.rng >> 32))
+            h = mix(h, Int(self.rng & UInt64(0xFFFFFFFF)))
+        return max(h, UInt64(1))
+
+    def proof(self) -> List[Float32]:
+        """A certain loss: even the most damage the remaining turns allow (13 a turn, the 3 energy
+        spent on a heavy and a strike) cannot kill what is left. Otherwise unknown."""
+        var left = 0
+        for enemy in self.enemies:
+            left += max(enemy.hp, 0)
+        if not self.done and (11 - self.turn) * 13 < left:
+            return [Float32(0)]
+        return List[Float32]()
+
+    def heuristic(self) -> List[Float32]:
+        """A crude public estimate: health kept against enemy health left."""
+        var left = 0
+        var full = 0
+        for enemy in self.enemies:
+            left += max(enemy.hp, 0)
+            full += HEALTH(enemy.kind) + 3 * self.difficulty
+        var value = 0.5 + 0.5 * (
+            Float64(max(self.hp, 0)) / 30.0 - Float64(left) / Float64(full)
+        )
+        return [Float32(min(1.0, max(0.0, value)))]
 
     def outcome(self) -> Outcome:
         var outcome = Outcome()

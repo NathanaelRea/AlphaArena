@@ -1,7 +1,7 @@
 """The deterministic multiplayer gem-trading simulator."""
 from alphaarena.data import Frame, Entities, Outcome
 from .game import Action, append_entity, append_actions
-from .rng import draw
+from .rng import draw, mix
 
 
 def schema_json() -> String:
@@ -15,7 +15,11 @@ def schema_json() -> String:
     "snapshot_restore",
     "reference_bot",
     "json_frames",
-    "describe"
+    "describe",
+    "sample_hidden",
+    "state_key",
+    "observation_key",
+    "heuristic_value"
   ],
   "players": {
     "min": 2,
@@ -308,6 +312,9 @@ struct Market(Copyable, Movable):
     var want: Int
     var done: Bool
     var actions: List[Action]
+    # What public play has shown of each seat's gems: at least `least` and at most `most` of a colour.
+    var least: List[Int]
+    var most: List[Int]
 
     def __init__(out self, seed: UInt64, players: Int):
         self.rng = seed
@@ -325,6 +332,8 @@ struct Market(Copyable, Movable):
         self.want = 0
         self.done = False
         self.actions = []
+        self.least = List[Int](length=players * 3, fill=0)
+        self.most = List[Int](length=players * 3, fill=2)
         for seat in range(players):
             for _ in range(2):
                 var gem = draw(self.rng, 3)
@@ -349,10 +358,15 @@ struct Market(Copyable, Movable):
                 var index = self.seat * 3 + color
                 self.stolen[self.seat] += self.hands[index]
                 self.hands[index] = 0
+            # Everyone sees how many gems went, not their colour.
+            for color in range(3):
+                self.least[self.seat * 3 + color] = 0
         else:
             for _ in range(2):
                 var gem = draw(self.rng, 3)
                 self.hands[self.seat * 3 + gem] += 1
+            for color in range(3):
+                self.most[self.seat * 3 + color] += 2
         self.offered = False
 
     def end_turn(mut self):
@@ -399,6 +413,8 @@ struct Market(Copyable, Movable):
         if action.kind == 0:
             self.points[self.seat] += action.value
             self.hands[self.seat * 3 + action.target] = 0
+            self.least[self.seat * 3 + action.target] = 0
+            self.most[self.seat * 3 + action.target] = 0
             self.end_turn()
         elif action.kind == 2:
             self.end_turn()
@@ -408,8 +424,14 @@ struct Market(Copyable, Movable):
             self.want = action.id
             self.offered = True
             self.answering = True
+            self.shown(self.seat * 3 + self.give, 1)
         else:
             if action.kind == 3:
+                self.shown(self.offer_to * 3 + self.want, 1)
+                self.moved(self.seat * 3 + self.give, -1)
+                self.moved(self.offer_to * 3 + self.give, 1)
+                self.moved(self.offer_to * 3 + self.want, -1)
+                self.moved(self.seat * 3 + self.want, 1)
                 self.hands[self.seat * 3 + self.give] -= 1
                 self.hands[self.offer_to * 3 + self.give] += 1
                 self.hands[self.offer_to * 3 + self.want] -= 1
@@ -417,6 +439,100 @@ struct Market(Copyable, Movable):
             self.answering = False
         if not self.done:
             self.refresh()
+
+    # ---- planning capabilities (docs/protocol.md section 5.4) --------------------------------
+
+    def shown(mut self, index: Int, count: Int):
+        """A seat showed everyone it holds at least `count` gems of a colour."""
+        self.least[index] = max(self.least[index], count)
+
+    def moved(mut self, index: Int, delta: Int):
+        """A gem changed hands in the open: both bounds move with it."""
+        self.least[index] = max(0, self.least[index] + delta)
+        self.most[index] = max(0, self.most[index] + delta)
+
+    def options(self, seat: Int) -> List[Int]:
+        """Every hand (three counts each) `seat` may hold given its public gem total and the
+        bounds public play has shown."""
+        var start = seat * 3
+        var total = self.hands[start] + self.hands[start + 1] + self.hands[start + 2]
+        var out = List[Int]()
+        for a in range(total + 1):
+            for b in range(total - a + 1):
+                var hand: List[Int] = [a, b, total - a - b]
+                var fits = True
+                for color in range(3):
+                    if (
+                        hand[color] < self.least[start + color]
+                        or hand[color] > self.most[start + color]
+                    ):
+                        fits = False
+                if fits:
+                    out.extend(hand^)
+        return out^
+
+    def resample(mut self, seed: UInt64) -> Bool:
+        """Deal the other seats' gems again as the seat to play knows them: same totals, within
+        the bounds public play has shown, and all later chance drawn from `seed`. Uses public
+        facts and `seed` only. False (nothing changed) when some seat has no possible hand."""
+        var state = seed
+        var hands = self.hands.copy()
+        for seat in range(self.n):
+            if seat == self.to_play:
+                continue
+            var options = self.options(seat)
+            if len(options) == 0:
+                return False
+            var pick = draw(state, len(options) // 3)
+            for color in range(3):
+                hands[seat * 3 + color] = options[pick * 3 + color]
+        self.hands = hands^
+        self.rng = state
+        return True
+
+    def key(self, observation: Bool) -> UInt64:
+        """A hash of the state; with `observation`, of what the seat to play knows (its own gems,
+        every seat's gem total and the public bounds, not the other hands or the generator)."""
+        var h = UInt64(0xCBF29CE484222325)
+        for value in [
+            self.n,
+            self.round,
+            self.seat,
+            self.to_play,
+            Int(self.answering),
+            Int(self.offered),
+            self.offer_to,
+            self.give,
+            self.want,
+            Int(self.done),
+        ]:
+            h = mix(h, value)
+        for seat in range(self.n):
+            h = mix(h, self.points[seat])
+            h = mix(h, self.stolen[seat])
+            var total = 0
+            for color in range(3):
+                var index = seat * 3 + color
+                total += self.hands[index]
+                h = mix(h, self.least[index])
+                h = mix(h, self.most[index])
+                if not observation or seat == self.to_play:
+                    h = mix(h, self.hands[index])
+            h = mix(h, total)
+        if not observation:
+            h = mix(h, Int(self.rng >> 32))
+            h = mix(h, Int(self.rng & UInt64(0xFFFFFFFF)))
+        return max(h, UInt64(1))
+
+    def heuristic(self) -> List[Float32]:
+        """A crude public estimate of each seat's share of the win: its points, plus one."""
+        var total = 0
+        for seat in range(self.n):
+            total += self.points[seat] + 1
+        var out = List[Float32](length=4, fill=0)
+        for seat in range(self.n):
+            out[seat] = Float32(self.points[seat] + 1) / Float32(total)
+        return out^
 
     def reference(self) -> Int:
         if self.answering:

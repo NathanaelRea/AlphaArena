@@ -57,6 +57,22 @@ impl aa_sim::Game for Deckbuilder {
     fn describe(&self) -> String {
         describe::describe(self)
     }
+
+    fn sample_hidden(&self, rng: &mut aa_sim::Rng) -> Option<Self> {
+        Some(self.redeal(Some(rng)))
+    }
+
+    fn state_key(&self) -> u64 {
+        Deckbuilder::state_key(self)
+    }
+
+    fn observation_key(&self) -> u64 {
+        Deckbuilder::observation_key(self)
+    }
+
+    fn heuristic(&self, scores: &mut [f32]) {
+        scores[0] = Deckbuilder::heuristic(self);
+    }
 }
 
 aa_sim::export_c_abi!(Deckbuilder);
@@ -107,5 +123,93 @@ mod tests {
         }
         let wins = play(300, 0, 0.9, 77);
         assert!(wins > 10, "mostly-bot play won only {wins}/300");
+    }
+}
+
+#[cfg(test)]
+mod planning_tests {
+    use aa_sim::{Rng, Sim};
+
+    use super::Deckbuilder;
+
+    fn step(sim: &mut Sim<Deckbuilder>, env: i32, action: i32) -> bool {
+        let (mut d, mut st, mut sc, mut sl) = ([0u8], [0i8], [0f32; 1], [0f32; crate::game::N_SCALARS]);
+        sim.step_many(&[env], &[action], &mut d, &mut st, &mut sc, &mut sl).unwrap();
+        assert_eq!(st[0], 0, "{:?}", sim.last_error(env).unwrap());
+        d[0] == 1
+    }
+
+    fn keys(sim: &Sim<Deckbuilder>, env: i32) -> (u64, u64) {
+        let (mut state, mut obs) = ([0u64], [0u64]);
+        sim.state_keys(&[env], &mut state).unwrap();
+        sim.observation_keys(&[env], &mut obs).unwrap();
+        (state[0], obs[0])
+    }
+
+    /// Real runs, sampled at many decision points: the draw pile keeps its cards and loses its order,
+    /// the shown state is untouched, twins sample alike, and the sampled run plays on by the rules.
+    #[test]
+    fn sampled_draw_order_keeps_everything_the_player_sees() {
+        let mut sim = Sim::<Deckbuilder>::new(2, r#"{"validate": true}"#).unwrap();
+        let (mut samples, mut reordered, mut futures) = (0, 0, 0);
+        for seed in 0..5u64 {
+            sim.reset_many(&[0], &[seed], "{}").unwrap();
+            let mut r = Rng::new(seed);
+            let mut turn = 0;
+            loop {
+                turn += 1;
+                if turn % 6 == 0 {
+                    let real = sim.game(0).unwrap().unwrap().clone();
+                    let (state, obs) = keys(&sim, 0);
+                    let mut h = [0u64];
+                    sim.snapshot_many(&[0], &mut h).unwrap();
+                    let mut ok = [0u8; 2];
+                    sim.sample_many(&[0], &[seed * 1000 + turn], &mut ok[..1]).unwrap();
+                    assert_eq!(ok[0], 1, "seed {seed} turn {turn}");
+                    let world = sim.game(0).unwrap().unwrap().clone();
+                    assert_eq!(crate::describe::describe(&world), crate::describe::describe(&real));
+                    let sorted = |g: &Deckbuilder| {
+                        let mut d: Vec<(u8, bool)> = g.draw.iter().map(|c| (c.id, c.up)).collect();
+                        d.sort_unstable();
+                        d
+                    };
+                    assert_eq!(sorted(&world), sorted(&real));
+                    assert_eq!(
+                        (&world.hand, &world.discard, world.player.hp),
+                        (&real.hand, &real.discard, real.player.hp)
+                    );
+                    reordered += usize::from(world.draw != real.draw);
+                    assert_eq!(keys(&sim, 0).1, obs);
+                    futures += usize::from(keys(&sim, 0).0 != state);
+                    sim.restore_many(&[1], &h).unwrap();
+                    sim.sample_many(&[0, 1], &[9, 9], &mut ok).unwrap();
+                    assert_eq!(ok, [1, 1]);
+                    assert_eq!(keys(&sim, 0), keys(&sim, 1));
+                    let mut w = Rng::new(turn);
+                    loop {
+                        let n = sim.frame(1).unwrap().n_actions() as u32;
+                        if step(&mut sim, 1, w.below(n) as i32) {
+                            break;
+                        }
+                    }
+                    sim.restore_many(&[0], &h).unwrap();
+                    sim.release_many(&h).unwrap();
+                    assert_eq!(keys(&sim, 0).0, state);
+                    samples += 1;
+                }
+                let mut bot = [0i32];
+                sim.reference_actions(&[0], &mut bot).unwrap();
+                let n = sim.frame(0).unwrap().n_actions() as u32;
+                if step(&mut sim, 0, if r.below(6) == 0 { r.below(n) as i32 } else { bot[0] }) {
+                    break;
+                }
+            }
+        }
+        assert!(samples > 30 && reordered > samples / 3 && futures == samples, "{samples} {reordered} {futures}");
+        let mut v = [0f32];
+        sim.reset_many(&[0], &[1], "{}").unwrap();
+        sim.heuristic_values(&[0], &mut v).unwrap();
+        assert!((0.0..=1.0).contains(&v[0]));
+        assert!(sim.proof_many(&[0], &mut [0], &mut [0.0]).is_err());
     }
 }

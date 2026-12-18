@@ -47,6 +47,16 @@ def main() raises:
     assert_equal(rows[2]["players"].i(), 3)
     assert_true(len(rows[0]["actions"]) > 0)
     assert_equal(summarize(rows)["games"].i(), 4)
+    var latency = player.latency()
+    assert_equal(latency["latency_batch"].i(), 1)
+    assert_true(latency["latency_samples"].i() > 0)
+    assert_true(latency["latency_ms"].f() >= 0.0)
+    assert_true(latency["p95_ms"].f() >= 0.0)
+    assert_equal(player.parameters().kind(), "null")
+    assert_equal(
+        Player("random", sim.schema, cfg).latency()["latency_ms"].kind(),
+        "null",
+    )
     assert_true(summarize(rows)["scalars"].has("points"))
     assert_true(summarize(rows)["mean_steps"].f() > 0.0)
     var concurrent = Sim(cfg, 3)

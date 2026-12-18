@@ -4,3 +4,5 @@ runs/
 *.so
 gpucore.*
 core.*
+
+__pycache__/

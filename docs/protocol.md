@@ -136,6 +136,15 @@ for categorical settings:
 | `reference_bot` | `reference_actions` returns a scripted bot's choice. | Baseline player, mistake report (L2). |
 | `json_frames` | `encode_json` works (section 7). | JSON debug mode (P5). |
 | `describe` | `describe` returns a human-readable text of the game state. | Readable replays (L3). |
+| `sample_hidden` | `sample_many` replaces what the seat to play cannot see with another possibility (section 5.4). | Planning without the real hidden state (`docs/planning.md`). |
+| `state_key` | `state_keys` returns a 64-bit key of the full game state. | Loop detection and merging of equal states in search. |
+| `observation_key` | `observation_keys` returns a 64-bit key of what the seat to play knows. | Information-set search (`mcts`). |
+| `terminal_proof` | `proof_many` reports a result that is already certain. | Early stops in search. |
+| `heuristic_value` | `heuristic_values` estimates each seat's result. | Depth-limited search (`beam`, value leaves). |
+
+The last five are the **planning capabilities**. All are optional and independent: a simulator that
+declares none of them trains, evaluates and serves exactly as before, and AlphaArena never calls a
+function whose capability is not declared.
 
 ## 3. Frames (P2)
 
@@ -320,6 +329,11 @@ the arrays' length `n`:
 | `release_many` (`snapshot_restore`) | `handles: uint64[n]` | — |
 | `reference_actions` (`reference_bot`) | `env_ids: int32[n]` | `actions: int32[n]` |
 | `describe` (`describe`) | one env id | text |
+| `sample_many` (`sample_hidden`) | `env_ids: int32[n]`, `seeds: uint64[n]` | `sampled: uint8[n]` |
+| `state_keys` (`state_key`) | `env_ids: int32[n]` | `keys: uint64[n]` |
+| `observation_keys` (`observation_key`) | `env_ids: int32[n]` | `keys: uint64[n]` |
+| `proof_many` (`terminal_proof`) | `env_ids: int32[n]` | `proven: uint8[n]`, `scores: float32[n, P]` |
+| `heuristic_values` (`heuristic_value`) | `env_ids: int32[n]` | `values: float32[n, P]` |
 
 Outputs are written into arrays the caller passes. Batched calls may run games in parallel.
 
@@ -388,11 +402,69 @@ int32_t aa_restore_many(void *sim, int32_t n, const int32_t *env_ids, const uint
 int32_t aa_release_many(void *sim, int32_t n, const uint64_t *handles);
 int32_t aa_reference_actions(void *sim, int32_t n, const int32_t *env_ids, int32_t *out);
 int64_t aa_describe(void *sim, int32_t env_id, char *out, int64_t cap);
+/* planning capabilities, section 5.4 */
+int32_t aa_sample_many(void *sim, int32_t n, const int32_t *env_ids, const uint64_t *seeds, uint8_t *sampled);
+int32_t aa_state_keys(void *sim, int32_t n, const int32_t *env_ids, uint64_t *keys);
+int32_t aa_observation_keys(void *sim, int32_t n, const int32_t *env_ids, uint64_t *keys);
+int32_t aa_proof_many(void *sim, int32_t n, const int32_t *env_ids, uint8_t *proven, float *scores /* [n*P] */);
+int32_t aa_heuristic_values(void *sim, int32_t n, const int32_t *env_ids, float *values /* [n*P] */);
 ```
 
 Optional functions may be absent from the library when the capability is not declared. `aa_encode_into`
 is optional for AlphaArena (section 4). A Rust game gets all of these from one line,
 `aa_sim::export_c_abi!(MyGame);` (`crates/aa-sim/README.md`).
+
+### 5.4 Planning calls
+
+Five optional calls let a planner search a game without ever seeing what the acting player cannot see.
+Each belongs to one capability (section 2.6). Calling one that the schema does not declare is a call
+error, on every transport; AlphaArena checks the schema first and does not make the call.
+
+- **sample_many** (`sample_hidden`). For each env, replaces everything the **seat to play** cannot see
+  with another possibility that agrees with everything that seat has seen so far, and writes
+  `sampled[i] = 1`. Rules:
+  - *Visibility.* The view is the seat to play's, the same seat the frame is encoded for. What that seat
+    knows stays as it is: its own cards, public cards and history, and anything it was shown earlier
+    (cards it peeked at, a hand it can count from public payments). After the call the frame is
+    byte-identical to the frame before it; only the hidden part and the future differ.
+  - *Seeds.* The sampled world is a function of the seat's knowledge and `seeds[i]` only. The real
+    hidden state and the game's own RNG must not influence it: two games that look the same to the seat
+    and get the same seed become the same world, even when their real hidden states differ. Future
+    chance (shuffles, dice) is reseeded from the seed as well, so the real future is not replayed.
+  - *Declining.* When the simulator cannot sample this state, it writes `sampled[i] = 0` and leaves the
+    env exactly as it was. A finished game always declines. A caller that gets 0 has **no** sampled
+    world: it must not plan on the env as if it were one, because the env still holds the real hidden
+    state. AlphaArena's planners abstain (`docs/planning.md` section 1).
+  - *After sampling* the env is an ordinary game: it steps, encodes, snapshots and restores as usual.
+  - *Snapshots.* A snapshot taken before the call still holds the real game. Planners snapshot, sample,
+    search, and restore; the real game continues unchanged.
+- **state_keys** (`state_key`). A 64-bit key of the full game state, hidden parts included (and,
+  if the simulator likes, its RNG state: two states are equal when every continuation gives the same
+  frames and outcomes). Equal states give equal keys within one simulator build; different keys mean different states. A
+  finished game has key 0. Used to notice loops and repeated states. Not a secret-free value: it must
+  not be shown to a policy.
+- **observation_keys** (`observation_key`). A 64-bit key of what the seat to play knows: the same
+  information as its frame plus what it remembers. Two states that seat cannot tell apart give the same
+  key, so `sample_many` never changes it. A finished game has key 0. Used to share statistics between
+  worlds in information-set search.
+- **proof_many** (`terminal_proof`). `proven[i] = 1` when the final result is already certain, and then
+  `scores[i, :]` holds it in the format of `step_many`. "Certain" means certain in every world the seat
+  to play considers possible: a proof must not use hidden information. `proven[i] = 0` means **unknown**,
+  not "not lost"; a simulator may always answer 0. A proof is a claim about the result of the game, not
+  a statement that the game is over: the env stays running.
+- **heuristic_values** (`heuristic_value`). An estimate in `[0, 1]` of each seat's final score, from
+  what the seat to play knows. Cheap (no search). Values for seats past the player count are 0.
+
+Compatibility. The calls were added without a protocol version change: an older simulator simply does not
+list the capabilities, an older AlphaArena ignores capabilities it does not know. In a shared library the
+five functions may be missing when their capability is not declared; over sockets and pipes an
+undeclared opcode gets an error response. `alphaarena.plan.conformance.check_planning` (for any loaded
+simulator) and the conformance tests (`crates/aa-sim/tests/planning.rs`, `tests/sim_planning.mojo`)
+check a simulator's promises: sampled
+frames equal the original, the same seed gives the same world for different real hidden states, a
+declined sample changes nothing, snapshots restore the real game, and keys behave as described. The
+Rust crate enforces part of this at run time: if a game's sampled state shows the seat to play a
+different frame, `aa-sim` discards it and reports the sample as declined.
 
 ## 6. Out-of-process API (P4)
 
@@ -425,11 +497,17 @@ payload. Requests are answered in order. Payload layouts below keep arrays 4-byt
 | 12 | DESCRIBE | `i32 env_id` | UTF-8 |
 | 13 | ENCODE_JSON | `u32 n`, `i32 env_ids[n]` | UTF-8 JSON list of frames |
 | 14 | CLOSE | — | — (then the simulator closes the connection) |
+| 15 | SAMPLE | `u32 n`, `u64 seeds[n]`, `i32 env_ids[n]` | `i32 sampled[n]` |
+| 16 | STATE_KEYS | `u32 n`, `i32 env_ids[n]` | `u32 n`, `u64 keys[n]` |
+| 17 | OBSERVATION_KEYS | `u32 n`, `i32 env_ids[n]` | `u32 n`, `u64 keys[n]` |
+| 18 | PROOF | `u32 n`, `i32 env_ids[n]` | `i32 proven[n]`, `f32 scores[n*P]` |
+| 19 | HEURISTIC | `u32 n`, `i32 env_ids[n]` | `f32 values[n*P]` |
 
 The `u64` arrays in SNAPSHOT responses and RESTORE / RELEASE requests start right after `u32 n`, 8 bytes
 from the start of the opcode or status word, so they are 8-byte aligned relative to it. NEW must come before any call that uses envs.
 Game-level errors follow section 5.2 (they show up in the per-game `status` array, not as an error
-response status).
+response status). Opcodes 15 to 19 are the planning calls of section 5.4; a simulator that does not
+declare the capability answers them with an error status, and AlphaArena does not send them.
 
 `alphaarena serve CONFIG (--socket PATH | --stdio) [--once]` wraps any simulator AlphaArena can load as
 a server (with `--stdio` it moves its own standard output to standard error so only messages reach

@@ -135,7 +135,11 @@ exposed on enemies; ember_ward, sharpen, stonehide, fester, overdrive, spiked_sh
 Action fields: damage, block, poison, kills, heal (hint group `previews`) and cost; damage and kills
 account for block, the rune shield, pinned and exposed. `max_actions` is 64. Single-player: `to_play`
 is always 0, `scores[:, 0]` is 1 for a win and 0 for a loss, and the outcome scalars `scalars[:, 0, :]`
-are floor, fights_won, elites_won, hp_left, decisions. Capabilities: all five.
+are floor, fights_won, elites_won, hp_left, decisions. Capabilities: the five base ones, and for
+planning ([docs/planning.md](../../docs/planning.md)) `sample_hidden` (the draw pile is shuffled again,
+the enemies' hidden next intents are rolled again and future chance is reseeded; the hand, the discard
+pile and everything shown stay), `state_key`, `observation_key` and `heuristic_value`. It has no
+`terminal_proof`.
 
 ## Bindings
 
@@ -149,7 +153,7 @@ and invokes `aa_sim::export_c_abi!`):
   needed" convention, followed by a NUL when there is room. `aa_last_error(NULL, -1, ...)` says why
   `aa_new` returned NULL.
 - **Server** (`src/bin/deckbuilder-server.rs`, protocol 6): `deckbuilder-server --stdio` or
-  `deckbuilder-server --socket PATH [--once]`, all 14 opcodes, one simulator per connection.
+  `deckbuilder-server --socket PATH [--once]`, opcodes 1 to 19, one simulator per connection.
 
 Speed (256 envs, random legal actions, measured with `tools/bench.py`, the predecessor of
 `deckbuilder-bench`): about 2.8 million env-steps per second on one core for `step_many` + `encode_into`

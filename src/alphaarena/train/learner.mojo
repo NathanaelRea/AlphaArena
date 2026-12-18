@@ -1,12 +1,16 @@
 # Adapted from AlphaDefect (https://github.com/hmty-CHEN/AlphaDefect-Public, MIT, (c) 2026 Qiyue Chen), python/sts2rl/train.py at 51b6ccb.
 """Clipped PPO, with behavior values and log probabilities held fixed for all epochs."""
-from std.math import exp, log, sqrt, isfinite, expm1, log1p
+from std.math import exp, log, sqrt, isfinite, expm1, log1p, cos, pi
 from alphaarena.data import Json, Rng
 from alphaarena.model import Net
+from alphaarena.teacher.distill import Distiller
 from .rollout import Step, Batch, Reward, gae, log_probs
 
 
 def entropy_coef_at(tc: Json, update: Int) -> Float64:
+    """Entropy bonus for `update`: entropy_coef until entropy_decay_start, then
+    entropy_schedule (linear, cosine or exponential) down to entropy_coef_final at entropy_decay_end.
+    """
     var first = tc["entropy_coef"].f()
     var start = tc["entropy_decay_start"].i()
     var end = tc["entropy_decay_end"].i()
@@ -15,9 +19,13 @@ def entropy_coef_at(tc: Json, update: Int) -> Float64:
     var last = tc["entropy_coef_final"].f()
     if update >= end:
         return last
-    return first + (last - first) * Float64(update - start) / Float64(
-        end - start
-    )
+    var progress = Float64(update - start) / Float64(end - start)
+    var schedule = tc["entropy_schedule"].s("linear")
+    if schedule == "cosine":
+        return last + (first - last) * 0.5 * (1 + cos(pi * progress))
+    if schedule == "exponential" and first > 0 and last > 0:
+        return first * exp(progress * log(last / first))
+    return first + (last - first) * progress
 
 
 @fieldwise_init
@@ -86,10 +94,21 @@ def prepare(
     var sum_ret = Float64(0)
     var sum_reward = Float64(0)
     var ended = 0
+    var bootstrapped = 0
+    var episode_steps = 0
     for t in range(len(batch.trajectories)):
         ref traj = batch.trajectories[t]
         reward.apply(traj, gamma)
-        gae(traj.steps, gamma, tc["gae_lambda"].f(), segment)
+        gae(
+            traj.steps,
+            gamma,
+            tc["gae_lambda"].f(),
+            segment,
+            traj.bootstrap if traj.truncated else 0,
+        )
+        if traj.truncated:
+            bootstrapped += 1
+        episode_steps += len(traj.steps)
         if segment > 0 and len(traj.steps) > 0:
             cuts += (len(traj.steps) - 1) // segment
         var before = len(indices)
@@ -131,6 +150,14 @@ def prepare(
     stats.set("fresh_steps", Json(len(indices)))
     stats.set("stale_steps", Json(batch.steps - len(indices)))
     stats.set("lag_mean", Json(Float64(lag_total) / n))
+    stats.set("bootstrapped_trajectories", Json(bootstrapped))
+    stats.set(
+        "episode_steps_mean",
+        Json(
+            Float64(episode_steps)
+            / Float64(max(1, len(batch.trajectories)))
+        ),
+    )
     return indices^
 
 
@@ -143,6 +170,26 @@ def update(
     mut rng: Rng,
     mut stats: Json,
 ) raises:
+    var distiller = Distiller()
+    update(net, batch, reward, version, tc, rng, stats, distiller)
+
+
+def update(
+    mut net: Net,
+    mut batch: Batch,
+    reward: Reward,
+    version: Int,
+    tc: Json,
+    mut rng: Rng,
+    mut stats: Json,
+    mut distiller: Distiller,
+) raises:
+    """PPO, plus an imitation minibatch per PPO minibatch while `distiller` is active.
+
+    Demonstrations stay outside `batch`, so they never enter PPO ratios or advantages.
+    """
+    var imitate = distiller.active(version)
+    distiller.begin()
     var indices = prepare(batch, reward, version, tc, stats)
     var entropy = entropy_coef_at(tc, version + 1)
     var clip = tc["clip"].f()
@@ -154,7 +201,7 @@ def update(
     var count = 0
     var skipped = 0
     var complete = 0
-    for _ in range(epochs):
+    for epoch in range(epochs):
         if not len(indices):
             break
         for i in range(len(indices) - 1, 0, -1):
@@ -196,6 +243,10 @@ def update(
                 acc[2] += loss.entropy
                 acc[3] += loss.kl
                 acc[4] += loss.clipped
+            if good and imitate:
+                good = distiller.accumulate(
+                    net, version, epoch, start // minibatch
+                )
             var norm = net.update(
                 tc["lr"].f(), tc["max_grad_norm"].f()
             ) if good else Float64(-1)
@@ -227,6 +278,8 @@ def update(
     stats.set("early_stop", Json(complete < epochs))
     stats.set("entropy_coef", Json(entropy))
     stats.set("lr", tc["lr"])
+    if imitate:
+        distiller.report(version, stats)
     net.update_ema(
         min(tc["ema_decay"].f(), Float64(version + 2) / Float64(version + 11))
     )

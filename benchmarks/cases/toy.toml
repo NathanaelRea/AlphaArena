@@ -1,0 +1,113 @@
+# Versioned benchmark case: toy (toy_duel)
+schema_version = 1
+case_id = "toy"
+case_version = "1.0.0"
+status = "active"
+enabled = true
+held_out_transfer = false
+
+[simulator]
+game = "toy_duel"
+game_version = "1"
+config = "configs/toy.toml"
+kind = "mojo"
+module = "toy"
+
+[rules]
+summary = "Small single-player Mojo card duel across difficulties 0..2; evaluation fixed at difficulty 1."
+draw_mode = "none"
+hidden_information = "Enemy next_intent is privileged (critic only)."
+termination = "Win when enemies are defeated; loss at 0 HP or max_steps=200."
+
+[settings.train]
+difficulty = [0, 1, 2]
+
+[settings.eval]
+difficulty = 1
+
+[seeds]
+train_start = 100000
+validation_start = 0
+validation_count = 200
+test_start = 90000
+test_count = 2400
+
+[seating]
+players_min = 1
+players_max = 1
+eval_players = 1
+rotation = "none"
+fair_share = 1.0
+
+[opponents]
+list = []
+primary = ""
+
+[baselines.random]
+player = "random"
+expected_score_approx = 0.17
+notes = "Uniform random legal play (~17% over difficulties 0..2)."
+
+[baselines.reference]
+player = "reference"
+expected_score_approx = 0.70
+notes = "Built-in scripted reference bot (~70% win rate)."
+
+[policies.greedy]
+enabled = true
+cli_flags = []
+set_overrides = ["eval.greedy=true", "eval.use_ema=true"]
+
+[policies.sampled]
+enabled = true
+cli_flags = ["--sample", "--temperature", "1.0"]
+set_overrides = ["eval.use_ema=true"]
+
+[policies.planning]
+enabled = true
+method = "rollout_planner"
+planner = "rollout"
+required_capabilities = ["sample_hidden", "snapshot_restore"]
+forbid_exact_snapshot_lookahead = true
+set_overrides = ["hints.lookahead.enabled=false", "eval.greedy=true", "eval.use_ema=true"]
+notes = "Fair sampled-world online rollout planner (`--player rollout:CHECKPOINT`); requires `sample_hidden` capability and never uses exact-snapshot lookahead."
+
+[budgets.quick]
+eval_games = 24
+max_steps = 200
+envs = 8
+train_updates = 2
+steps_per_update = 32
+minibatch = 16
+epochs = 1
+n_actors = 1
+envs_per_actor = 4
+wall_budget_hours = 0.05
+model_overrides = []
+planning_games = 12
+planning_worlds = 4
+planning_sim_steps = 24
+planning_depth = 2
+
+[budgets.full]
+eval_games = 200
+max_steps = 200
+envs = 32
+train_updates = 20
+steps_per_update = 2048
+minibatch = 512
+epochs = 2
+n_actors = 2
+envs_per_actor = 32
+wall_budget_hours = 0.25
+model_overrides = []
+planning_games = 100
+planning_worlds = 16
+planning_sim_steps = 256
+planning_depth = 8
+
+[metrics]
+primary = "win_rate"
+secondary = ["score", "ci95", "score_ci95", "mean_steps", "errors"]
+outcome_scalars = ["turns", "hp_left"]
+regression_tolerance = 0.05

@@ -3,9 +3,11 @@
 How the code is laid out and how the parts talk. Requirements are in `docs/PRD.md`; the simulator
 contract is `docs/protocol.md`; the config file is `docs/config.md`.
 
-AlphaArena is a native program written in Mojo (1.2), with games and small I/O helpers in Rust. There is
-no Python or PyTorch at run time: simulators are reached through their C interface, an in-tree Mojo
-module, or a pipe or socket server, and the network is AlphaArena's own Mojo code.
+The native runtime uses Mojo 1.2 for learning and inference and Rust for games and I/O.
+It can run independently of Python and PyTorch. Simulators expose a C interface, an in-tree
+Mojo module, or a pipe or socket server. The optional [experiment driver](optimizer.md)
+and [benchmark harness](benchmarks.md) use the Python standard library to coordinate
+native subprocesses.
 
 ## Building and running
 
@@ -14,7 +16,7 @@ make setup        # the Mojo 1.2 toolchain
 make build        # the Rust games and aa-io, and the CLI: target/release/alphaarena
 make test         # the test suite
 make tools        # the games' measurement scripts: target/release/<game>-<name> (games/*/README.md)
-./alphaarena COMMAND CONFIG ...     # runs target/release/alphaarena
+uv run alphaarena optimize CONFIG --budget-hours 1   # coordinates native jobs from Python
 ```
 
 The command names are the same as before the port (`schema`, `check`, `bench`, `serve`, `train`, `eval`,
@@ -27,6 +29,7 @@ rebuild with `make build` (or `cargo build --release -p aa-<game>`) after changi
 src/alphaarena/
   data.mojo        Json (backed by aa-io), Frame, Entities, Outcome, Rng, command-line Args, file helpers
   config.mojo      Config defaults, TOML loading, dotted --set overrides, validation
+  curriculum.mojo  `[selfplay]` opponent kinds, curriculum stages and their validation
   schema.mojo      Schema validation and hash
   frames.mojo      Binary (P2) and JSON (P5) frame codecs, frame validation
   sim/             Talking to simulators
@@ -44,20 +47,28 @@ src/alphaarena/
     tape.mojo        Reverse-mode autodiff over CPU SIMD vectors
     checkpoint.mojo  Checkpoint file I/O, atomic replace
     gpu.mojo         GPU kernels for dense projections and gradients, reusable pinned buffers
+  plan/            Sampled-world rollout, beam and MCTS players and teachers
+  teacher/         Demonstrations, teacher selection, cloning, hybrid PPO and cost comparisons
   eval/
     commands.mojo    `alphaarena eval`, `compare`, `league`, `plateau`, `report`, `trial`
-    play.mojo        Players (checkpoint, run directory, random, reference), one game per seed (E1), seed
+    play.mojo        Players (checkpoint, run directory, random, reference, planner), one game per seed (E1), seed
                      lists and the test split, per-seed CSV (E3); multiplayer: one evaluated seat (S3)
     sprt.mojo        Paired sequential probability ratio test (E2)
     compare.mojo     `alphaarena compare`
     sweep.mojo       Grid and random search, parallel trials and best config export
-    league.mojo      `alphaarena league`: tables, Elo by maximum likelihood with bootstrap intervals (S4)
+    league.mojo      `alphaarena league`: tables, Elo by maximum likelihood with bootstrap intervals (S4),
+                     scores by seat, forgetting within a run and suggested opponent mixtures
+    panel.mojo       Held-out opponent panel: worst shortfall and forgetting across evaluations
     background.mojo  Background evaluation of a training run's versions (E4)
     statistics.mojo  Wilson intervals, running means
   hints/
     lookahead.mojo   Generic lookahead hints (H2) from snapshot, continuation and restore
+  features/
+    history.mojo     Native bounded per-seat public history (`[history]`, docs/assistance.md)
+    manifest.mojo    Assistance groups, train/eval mismatch flags and PPO recipe manifests
   train/
-    run.mojo         `alphaarena train`: run directory, versions, snapshot pool, checkpoints, resume (T4)
+    run.mojo         `alphaarena train`: run directory, versions, checkpoints, resume (T4)
+    pool.mojo        Opponent pool: snapshots and frozen checkpoints, sampling, provenance, results per member
     process.mojo     Local actor worker processes and the background evaluator process
     actor.mojo       Actor jobs: complete games with one weights version, seats assigned for self-play (S1, S2)
     rollout.mojo     Trajectories (one per game and seat), rewards (terminal from the seat's score + shaping), GAE
@@ -76,7 +87,17 @@ games/deckbuilder/   Example game: single-player deckbuilder run (target/release
 games/solitaire/     Example game: Klondike solitaire, draw 1 or 3 (target/release/libaa_solitaire.so)
 games/hextrade/      Example game: original hex trading game for 3-4 seats, self-play (target/release/libaa_hextrade.so)
 configs/             One TOML config per game
-tests/               Mojo tests (`make test`)
+optimizer/           Experiment driver
+  scheduler.py       Control pilot, screening, promotions, frozen confirmation and deployment
+  runner.py          Isolated native training and evaluation, cost reporting and receipts
+  budget.py          Process groups, cancellation and persistent ledger
+  store.py           Atomic artifacts, provenance and rebuildable SQLite index
+  discovery.py       Simulator profiling, diagnoses and cross-game recommendations
+  evidence.py        Native plateau, report and teacher screening integration
+  recipes.py         Candidate overrides and disjoint validation seed sets
+  validation.py      Paired estimates and deployment constraints
+benchmarks/          Versioned cases, cross-game validation and reproducible summaries
+tests/               Mojo, Python and shell tests (`make test`)
 third_party/alphadefect/   AlphaDefect sources at 51b6ccb, unchanged, for reference (see NOTICE.md)
 ```
 
@@ -120,8 +141,9 @@ other seats' moves are part of its environment. A single-player game is the case
 always 0).
 
 Self-play (PRD S1, S2; `[selfplay]` in the config). In a training game one seat is always the current
-policy; each other seat is the current policy, a past snapshot or the reference bot, drawn with the
-config's weights. Only the current policy's decisions are trained on. Evaluation (S3) seats the evaluated
+policy; each other seat is the current policy, a past snapshot, a frozen checkpoint, the reference bot or
+random play, drawn with the config's weights, which curriculum stages (`curriculum.mojo`) change by
+version. Only the current policy's decisions are trained on. Evaluation (S3) seats the evaluated
 player in seat `seed % players` and a fixed opponent in the others.
 
 ## Conventions

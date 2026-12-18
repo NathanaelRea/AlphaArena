@@ -3,6 +3,8 @@ from std.ffi import external_call
 from alphaarena.data import Json, append_text, read_text, now, mkdir
 from alphaarena.sim import Sim
 from alphaarena.loop.plateau import analyze, read_eval_log
+from alphaarena.curriculum import uses_kind
+from .panel import panel_exploitability, panel_forgetting
 from .play import (
     Player,
     capability,
@@ -217,6 +219,17 @@ def background_eval(
         if not len(record):
             record = summary.copy()
         if name:
+            # A scripted opponent the run also trains against is not held out.
+            summary.set(
+                "in_training",
+                Json(
+                    (name == "reference" or name == "random")
+                    and uses_kind(cfg["selfplay"], name)
+                ),
+            )
+            summary.set(
+                "gap", Json(summary["fair_share"].f() - summary["score"].f())
+            )
             per.set(name, summary)
     record.set("version", Json(version))
     record.set("time", Json(now()))
@@ -231,6 +244,8 @@ def background_eval(
     if multi:
         record.set("opponent", Json(names[0]))
         record.set("by_opponent", per)
+        record.set("exploitability", panel_exploitability(per))
+        record.set("forgetting", panel_forgetting(records, per))
     try:
         for line in read_text(String(run_dir, "/metrics.jsonl")).split("\n"):
             try:

@@ -99,6 +99,11 @@ def validate_schema(schema: Json) raises:
             and cap != "reference_bot"
             and cap != "json_frames"
             and cap != "describe"
+            and cap != "sample_hidden"
+            and cap != "state_key"
+            and cap != "observation_key"
+            and cap != "terminal_proof"
+            and cap != "heuristic_value"
         ):
             raise Error("unknown capability " + cap)
     var vocab = schema["name_lists"]

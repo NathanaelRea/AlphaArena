@@ -178,7 +178,14 @@ def expand_players(
         if isdir(path):
             var versions = List[Int]()
             var by_version = Dict[Int, String]()
-            for filename in listdir(String(path, "/checkpoints")):
+            # A run directory, or a folder of numbered checkpoints such as RUN/pool.
+            var folder = String(path, "/checkpoints")
+            var run = last_component(path)
+            if not isdir(folder):
+                folder = path.copy()
+                if run == "pool":
+                    run = String(last_component(parent_dir(path)), "/pool")
+            for filename in listdir(folder):
                 var version = checkpoint_version(filename)
                 if version >= 0:
                     versions.append(version)
@@ -200,10 +207,10 @@ def expand_players(
                     round(Float64(i * (len(versions) - 1)) / Float64(take - 1))
                 )
                 var version = versions[selected]
-                var spec = String(path, "/checkpoints/", by_version[version])
+                var spec = String(folder, "/", by_version[version])
                 if spec not in specs:
                     specs.append(spec^)
-                    labels.append(String(last_component(path), "/v", version))
+                    labels.append(String(run, "/v", version))
         elif path not in specs:
             specs.append(path.copy())
             if path == "random" or path == "reference":
@@ -229,6 +236,145 @@ def expand_players(
                     duplicate = True
                     break
     return (specs^, labels^)
+
+
+def worst_pairing(
+    points: List[Float64], counts: List[Int], labels: List[String], a: Int
+) -> Json:
+    """The opponent a player scores least against. An exploitability proxy: the best response in the league.
+    """
+    var n = len(labels)
+    var out = Json.obj()
+    var lowest = Float64(2)
+    for b in range(n):
+        if counts[n * a + b]:
+            var score = points[n * a + b] / Float64(counts[n * a + b])
+            if score < lowest:
+                lowest = score
+                out.set("worst_opponent", Json(labels[b]))
+                out.set("score", Json(score))
+                out.set("games", Json(counts[n * a + b]))
+    return out^
+
+
+def run_of(label: String, description: Json) -> String:
+    """`RUN/v12` belongs to RUN. Bots and single files without a version belong to no run.
+    """
+    if description["player"].s() != "model":
+        return ""
+    var parts = label.split("/v")
+    if len(parts) < 2:
+        return ""
+    var tail = String(parts[len(parts) - 1])
+    return String(
+        label[byte = 0 : label.byte_length() - tail.byte_length() - 2]
+    )
+
+
+def run_forgetting(
+    points: List[Float64],
+    counts: List[Int],
+    labels: List[String],
+    descriptions: List[Json],
+) -> Json:
+    """Where the newest checkpoint of a run does worse than an earlier one of the same run: against another
+    league player, or against the earlier checkpoint itself (below an even score).
+    """
+    var n = len(labels)
+    var out = Json.array()
+    for latest in range(n):
+        var run = run_of(labels[latest], descriptions[latest])
+        if not run:
+            continue
+        var newest = True
+        for other in range(n):
+            if (
+                run_of(labels[other], descriptions[other]) == run
+                and descriptions[other]["version"].i()
+                > descriptions[latest]["version"].i()
+            ):
+                newest = False
+        if not newest:
+            continue
+        for earlier in range(n):
+            if (
+                earlier == latest
+                or run_of(labels[earlier], descriptions[earlier]) != run
+            ):
+                continue
+            for o in range(n):
+                var before = Float64(0.5)
+                if o != earlier:
+                    if (
+                        o == latest
+                        or run_of(labels[o], descriptions[o]) == run
+                        or not counts[n * earlier + o]
+                    ):
+                        continue
+                    before = points[n * earlier + o] / Float64(
+                        counts[n * earlier + o]
+                    )
+                if not counts[n * latest + o]:
+                    continue
+                var after = points[n * latest + o] / Float64(
+                    counts[n * latest + o]
+                )
+                if after < before:
+                    var row = Json.obj()
+                    row.set("run", Json(run))
+                    row.set("latest", Json(labels[latest]))
+                    row.set("earlier", Json(labels[earlier]))
+                    row.set("opponent", Json(labels[o]))
+                    row.set("earlier_score", Json(before))
+                    row.set("latest_score", Json(after))
+                    row.set("drop", Json(before - after))
+                    row.set("games", Json(counts[n * latest + o]))
+                    out.push(row)
+    return out^
+
+
+def opponent_mixtures(
+    points: List[Float64],
+    counts: List[Int],
+    labels: List[String],
+    descriptions: List[Json],
+    power: Float64,
+) -> Json:
+    """For each checkpoint, weights over the league players it met, heavier on those it scores less against:
+    (1 - pairwise score) ^ power, normalized. Candidates for `selfplay.frozen_paths`.
+    """
+    var n = len(labels)
+    var out = Json.array()
+    for a in range(n):
+        if descriptions[a]["player"].s() != "model":
+            continue
+        var weights = List[Float64](length=n, fill=0.0)
+        var total = Float64(0)
+        for b in range(n):
+            if counts[n * a + b]:
+                var lost = 1.0 - points[n * a + b] / Float64(counts[n * a + b])
+                weights[b] = Float64(1)
+                if power > 0:
+                    weights[b] = exp(power * log(max(lost, 1e-6)))
+                total += weights[b]
+        var opponents = Json.array()
+        for b in range(n):
+            if counts[n * a + b] and total > 0:
+                var row = Json.obj()
+                row.set("player", Json(labels[b]))
+                row.set("spec", descriptions[b]["spec"])
+                row.set(
+                    "score",
+                    Json(points[n * a + b] / Float64(counts[n * a + b])),
+                )
+                row.set("weight", Json(weights[b] / total))
+                opponents.push(row)
+        var mixture = Json.obj()
+        mixture.set("candidate", Json(labels[a]))
+        mixture.set("power", Json(power))
+        mixture.set("opponents", opponents)
+        out.push(mixture)
+    return out^
 
 
 def play_rotation(
@@ -474,6 +620,13 @@ def league_command(
         var scores = group["scores"]
         for i in range(len(indices)):
             group_scores[indices[i].i()].add(scores[i].f())
+    var seat_scores = List[Samples](length=n * seats, fill=Samples())
+    if seats > 1:
+        for group in groups:
+            var indices = group["indices"]
+            var scores = group["scores"]
+            for i in range(len(indices)):
+                seat_scores[indices[i].i() * seats + i].add(scores[i].f())
     for game in matches:
         var left = n * game.a + game.b
         var right = n * game.b + game.a
@@ -507,6 +660,7 @@ def league_command(
     var rating_csv = String(
         "rank,player,elo,se,elo_lo,elo_hi,games,score,fair_share,wins,draws,losses,version,spec\n"
     )
+    var seat_csv = String("player,seat,games,score\n")
     var player_info = Json.array()
     for info in descriptions:
         player_info.push(info)
@@ -543,6 +697,29 @@ def league_command(
             > 1 else Json(),
         )
         row.set("ci95", ci)
+        if seats > 1:
+            var by_seat = Json.obj()
+            for s in range(seats):
+                ref at = seat_scores[i * seats + s]
+                if at.count:
+                    var cell = Json.obj()
+                    cell.set("games", Json(at.count))
+                    cell.set("score", Json(at.mean))
+                    by_seat.set(String("seat ", s, " of ", seats), cell)
+                    seat_csv += String(
+                        csv_escape(player_labels[i]),
+                        ",",
+                        s,
+                        ",",
+                        at.count,
+                        ",",
+                        at.mean,
+                        "\n",
+                    )
+            row.set("by_seat", by_seat)
+        row.set(
+            "exploitability", worst_pairing(points, counts, player_labels, i)
+        )
         table_scores.push(row)
         rating_csv += String(
             csv_num(row["rank"]),
@@ -612,6 +789,20 @@ def league_command(
     score.set("ratings", table_scores)
     score.set("players", player_info)
     score.set("pairwise", pairwise)
+    score.set(
+        "forgetting",
+        run_forgetting(points, counts, player_labels, descriptions),
+    )
+    score.set(
+        "mixtures",
+        opponent_mixtures(
+            points,
+            counts,
+            player_labels,
+            descriptions,
+            cfg.path("league.mixture_power").f(1.0),
+        ),
+    )
     score.set("game", sim.schema["game"])
     score.set("multiplayer", Json(seats > 1))
     score.set("seats", Json(seats))
@@ -630,6 +821,8 @@ def league_command(
     write_output(String(output, "/league.json"), score.dump())
     write_output(String(output, "/ratings.csv"), rating_csv)
     write_output(String(output, "/pairwise.csv"), pair_csv)
+    if seats > 1:
+        write_output(String(output, "/seats.csv"), seat_csv)
     var csv = String("table,rotation,seed,settings")
     for s in range(seats):
         csv += String(",player_", s)

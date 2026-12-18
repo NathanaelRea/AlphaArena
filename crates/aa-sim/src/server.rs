@@ -37,6 +37,11 @@ pub mod op {
     pub const DESCRIBE: u32 = 12;
     pub const ENCODE_JSON: u32 = 13;
     pub const CLOSE: u32 = 14;
+    pub const SAMPLE: u32 = 15;
+    pub const STATE_KEYS: u32 = 16;
+    pub const OBSERVATION_KEYS: u32 = 17;
+    pub const PROOF: u32 = 18;
+    pub const HEURISTIC: u32 = 19;
 }
 
 /// Reads little-endian values from a request payload.
@@ -173,6 +178,49 @@ fn handle<G: Game>(sim: &mut Option<Sim<G>>, opcode: u32, p: &mut Payload) -> Ca
         op::ENCODE_JSON => {
             let n = p.count()?;
             Ok(sim.encode_json(&p.i32s(n)?)?.into_bytes())
+        }
+        op::SAMPLE => {
+            let n = p.count()?;
+            let seeds = p.u64s(n)?;
+            let mut sampled = vec![0u8; n];
+            sim.sample_many(&p.i32s(n)?, &seeds, &mut sampled)?;
+            let mut out = Vec::with_capacity(4 * n);
+            put_i32s(&mut out, sampled.iter().map(|&s| s as i32));
+            Ok(out)
+        }
+        op::STATE_KEYS | op::OBSERVATION_KEYS => {
+            let n = p.count()?;
+            let ids = p.i32s(n)?;
+            let mut keys = vec![0u64; n];
+            if opcode == op::STATE_KEYS {
+                sim.state_keys(&ids, &mut keys)?;
+            } else {
+                sim.observation_keys(&ids, &mut keys)?;
+            }
+            let mut out = (n as u32).to_le_bytes().to_vec();
+            for k in keys {
+                out.extend_from_slice(&k.to_le_bytes());
+            }
+            Ok(out)
+        }
+        op::PROOF => {
+            let n = p.count()?;
+            let ids = p.i32s(n)?;
+            let (mut proven, mut scores) = (vec![0u8; n], vec![0f32; n * sim.spec().max_players]);
+            sim.proof_many(&ids, &mut proven, &mut scores)?;
+            let mut out = Vec::with_capacity(4 * (n + scores.len()));
+            put_i32s(&mut out, proven.iter().map(|&s| s as i32));
+            put_f32s(&mut out, &scores);
+            Ok(out)
+        }
+        op::HEURISTIC => {
+            let n = p.count()?;
+            let ids = p.i32s(n)?;
+            let mut values = vec![0f32; n * sim.spec().max_players];
+            sim.heuristic_values(&ids, &mut values)?;
+            let mut out = Vec::with_capacity(4 * values.len());
+            put_f32s(&mut out, &values);
+            Ok(out)
         }
         _ => Err(format!("unknown opcode {opcode}")),
     }

@@ -41,7 +41,7 @@ def handle(mut sim: Sim, op: Int, payload: List[UInt8]) raises -> List[UInt8]:
             sim.last_error(env) if op == 11 else sim.describe(env)
         )
     var count = Int(word(payload, offset))
-    if op == 3 or op == 8 or op == 9:
+    if op == 3 or op == 8 or op == 9 or op == 15:
         if count > (len(payload) - offset) // 8:
             raise Error("Request is shorter than its seed or handle count")
         var values = List[Int]()
@@ -52,6 +52,10 @@ def handle(mut sim: Sim, op: Int, payload: List[UInt8]) raises -> List[UInt8]:
                 sim.release(value)
             return result^
         var ids = env_ids(payload, count, offset)
+        if op == 15:
+            for i in range(count):
+                put_word(result, UInt32(Int(sim.sample(ids[i], values[i]))))
+            return result^
         if op == 8:
             for i in range(count):
                 sim.restore(ids[i], values[i])
@@ -92,6 +96,29 @@ def handle(mut sim: Sim, op: Int, payload: List[UInt8]) raises -> List[UInt8]:
     elif op == 10:
         for env in ids:
             put_word(result, UInt32(sim.reference(env)))
+    elif op == 16 or op == 17:
+        put_word(result, UInt32(count))
+        for env in ids:
+            put_long(
+                result,
+                sim.state_key(env) if op == 16 else sim.observation_key(env),
+            )
+    elif op == 18 or op == 19:
+        var players = sim.schema.path("players.max").i(1)
+        var rows = List[List[Float32]]()
+        for env in ids:
+            rows.append(sim.proof(env) if op == 18 else sim.heuristic(env))
+        if op == 18:
+            for row in rows:
+                put_word(result, UInt32(Int(len(row) > 0)))
+        for row in rows:
+            for seat in range(players):
+                put_word(
+                    result,
+                    bitcast[DType.uint32](
+                        row[seat] if seat < len(row) else Float32(0)
+                    ),
+                )
     elif op == 13:
         var frames = Json.array()
         for env in ids:

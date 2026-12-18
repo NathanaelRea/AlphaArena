@@ -409,7 +409,7 @@ def solitaire_schema() raises:
     var v = View(s)
     check(s["protocol_version"].i() == 1 and s["game"].s() == "klondike", "game")
     check(s.path("players.max").i(1) == 1, "single player")
-    check(sorted_join(strings(s["capabilities"])) == "describe,deterministic_seed,json_frames,reference_bot,snapshot_restore", "capabilities")
+    check(sorted_join(strings(s["capabilities"])) == "describe,deterministic_seed,heuristic_value,json_frames,observation_key,reference_bot,sample_hidden,snapshot_restore,state_key,terminal_proof", "capabilities")
     check(join(names(s["entity_types"])) == "table,pile,card", "entity types")
     var caps = List[Int]()
     for i in range(3):
@@ -697,7 +697,7 @@ def deckbuilder_schema() raises:
     var s = sim.schema.copy()
     var v = View(s)
     check(s["protocol_version"].i() == 1 and s.path("players.max").i(1) == 1, "single player, protocol 1")
-    check(sorted_join(strings(s["capabilities"])) == "describe,deterministic_seed,json_frames,reference_bot,snapshot_restore", "capabilities")
+    check(sorted_join(strings(s["capabilities"])) == "describe,deterministic_seed,heuristic_value,json_frames,observation_key,reference_bot,sample_hidden,snapshot_restore,state_key", "capabilities")
     check(join(names(s["entity_types"])) == "player,card,enemy,power", "entity types")
     check(s["entity_types"][v.e("player")]["capacity"].i() == 1, "one player")
     var card = s["entity_types"][v.e("card")]["fields"]
@@ -818,7 +818,7 @@ def hextrade_schema() raises:
     check(s["protocol_version"].i() == 1 and s.path("players.min").i() == 3 and s.path("players.max").i() == 4, "3-4 players")
     var settings = s["settings"]
     check(len(settings) == 1 and settings[0]["name"].s() == "players" and settings[0]["default"].i() == 4, "settings")
-    check(sorted_join(strings(s["capabilities"])) == "describe,deterministic_seed,json_frames,reference_bot,snapshot_restore", "capabilities")
+    check(sorted_join(strings(s["capabilities"])) == "describe,deterministic_seed,heuristic_value,json_frames,observation_key,reference_bot,sample_hidden,snapshot_restore,state_key", "capabilities")
     check(join(names(s["entity_types"])) == "game,seat,resource,hex,site,edge,contract,proposal", "entity types")
     var caps = List[Int]()
     for i in range(8):

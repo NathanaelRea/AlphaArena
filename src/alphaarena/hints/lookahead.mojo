@@ -2,6 +2,7 @@
 continuation is played. Works for any simulator with `snapshot_restore`; configured by `[hints.lookahead]`."""
 from std.collections import Set
 from std.math import round
+from alphaarena.features.history import HistorySpec
 from alphaarena.data import Frame, Json, Outcome, now
 from alphaarena.schema import find_name
 from alphaarena.sim import Sim
@@ -907,11 +908,13 @@ struct LookaheadHints(Copyable, Movable):
 
 
 def model_schema(schema: Json, cfg: Json) raises -> Json:
-    """Return `schema` with any enabled lookahead hint action fields appended."""
-    if not lookahead_on(cfg):
-        return schema.copy()
-    var provider = LookaheadHints(cfg, schema)
-    return provider.apply_schema(schema)
+    """Return `schema` with any enabled lookahead hint action fields appended, then the
+    native public history (alphaarena.features.history), which always comes last."""
+    var out = schema.copy()
+    if lookahead_on(cfg):
+        var provider = LookaheadHints(cfg, schema)
+        out = provider.apply_schema(schema)
+    return HistorySpec(cfg, schema).apply_schema(out)
 
 
 def add_hints(mut sim: Sim, env: Int, mut frame: Frame, cfg: Json) raises:

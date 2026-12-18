@@ -2,6 +2,7 @@
 from std.ffi import external_call
 from alphaarena.schema import schema_hash
 from alphaarena.hints import cost_summary
+from alphaarena.curriculum import kind_names
 from alphaarena.data import Json, exists, read_text, now
 from alphaarena.eval.background import atomic_text
 from .rollout import Batch, Trajectory
@@ -77,8 +78,8 @@ def summarize_games(
         _group(settings, ",".join(keys) if len(keys) else String("default"), t)
         if t.players > 1:
             var labels = List[String]()
-            var kinds: List[String] = ["current", "snapshot", "reference"]
-            for j in range(3):
+            var kinds = kind_names()
+            for j in range(len(kinds)):
                 if t.opponents & (1 << j):
                     labels.append(kinds[j].copy())
             _group(opponents, "+".join(labels), t)
@@ -99,6 +100,7 @@ def summarize_games(
     stats.set("ep_len", Json(Float64(batch.steps) / n))
     stats.set("errors", Json(batch.errors))
     stats.set("truncated", Json(batch.truncated))
+    stats.set("bootstrapped", Json(batch.bootstrapped))
     stats.set("discarded_steps", Json(batch.discarded))
     stats.set("policy_steps", Json(batch.steps))
     if len(batch.hints):

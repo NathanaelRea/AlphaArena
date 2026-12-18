@@ -56,6 +56,17 @@ struct NativeLibrary(Movable):
             _ = self.lib.get_function("aa_encode_json")
         if capabilities.contains("describe"):
             _ = self.lib.get_function("aa_describe")
+        # Planning capabilities (protocol section 5.4): only declared ones must be exported.
+        if capabilities.contains("sample_hidden"):
+            _ = self.lib.get_function("aa_sample_many")
+        if capabilities.contains("state_key"):
+            _ = self.lib.get_function("aa_state_keys")
+        if capabilities.contains("observation_key"):
+            _ = self.lib.get_function("aa_observation_keys")
+        if capabilities.contains("terminal_proof"):
+            _ = self.lib.get_function("aa_proof_many")
+        if capabilities.contains("heuristic_value"):
+            _ = self.lib.get_function("aa_heuristic_values")
 
     def open(mut self, n_envs: Int, options: Json) raises:
         var text = options.dump() if options.kind() == "object" else String(
@@ -181,6 +192,63 @@ struct NativeLibrary(Movable):
             ),
             "aa_release_many",
         )
+
+    def sample(self, env: Int, seed: Int) raises -> Bool:
+        var id = Int32(env)
+        var value = UInt64(seed)
+        var sampled = UInt8(0)
+        self.checked(
+            self.lib.get_function[Int32]("aa_sample_many")(
+                self.sim,
+                Int32(1),
+                Pointer(to=id),
+                Pointer(to=value),
+                Pointer(to=sampled),
+            ),
+            "aa_sample_many",
+        )
+        return sampled != 0
+
+    def key(self, name: String, env: Int) raises -> UInt64:
+        var id = Int32(env)
+        var value = UInt64(0)
+        self.checked(
+            self.lib.get_function[Int32](name)(
+                self.sim, Int32(1), Pointer(to=id), Pointer(to=value)
+            ),
+            name,
+        )
+        return value
+
+    def proof(self, env: Int, players: Int) raises -> List[Float32]:
+        """Proven per-seat scores, or an empty list when the result is unknown."""
+        var id = Int32(env)
+        var proven = UInt8(0)
+        var scores = List[Float32](length=players, fill=0)
+        self.checked(
+            self.lib.get_function[Int32]("aa_proof_many")(
+                self.sim,
+                Int32(1),
+                Pointer(to=id),
+                Pointer(to=proven),
+                scores.unsafe_ptr(),
+            ),
+            "aa_proof_many",
+        )
+        if proven == 0:
+            return List[Float32]()
+        return scores^
+
+    def heuristic(self, env: Int, players: Int) raises -> List[Float32]:
+        var id = Int32(env)
+        var values = List[Float32](length=players, fill=0)
+        self.checked(
+            self.lib.get_function[Int32]("aa_heuristic_values")(
+                self.sim, Int32(1), Pointer(to=id), values.unsafe_ptr()
+            ),
+            "aa_heuristic_values",
+        )
+        return values^
 
     def reset_many(
         self, ids: List[Int32], seeds: List[UInt64], settings: Json

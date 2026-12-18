@@ -1,0 +1,4395 @@
+{
+  "baseline_retention": {
+    "case_id": "toy",
+    "command": "./alphaarena optimize configs/toy.toml --out /tmp/aa-xgame-o_9cofx5/baseline_retention_check --budget-hours 0.05 --objective win-rate --updates 1 --games 6 --replicas 2 --minimum 0.99 --strategies ppo --sizes tiny --set 'settings.train.difficulty=[0,1,2]' --set settings.eval.difficulty=1 --set train.device=cpu --set train.actor_device=cpu --set train.n_actors=1 --set train.envs_per_actor=1 --set train.steps_per_update=32 --set train.minibatch=16 --set train.epochs=1 --set eval.device=cpu --set plan.worlds=4 --set plan.sim_steps=24 --set plan.depth=2",
+    "control_score": 0.3333333333333333,
+    "cost": {
+      "attempts": 26,
+      "budget_s": 180.0,
+      "cpu_s": 0.651252,
+      "failed": 0,
+      "ok": 26,
+      "peak_mb": 36.4765625,
+      "spent_s": 1.5081398487091064
+    },
+    "minimum_threshold": 0.99,
+    "options": [
+      {
+        "assistance": {
+          "critic": true,
+          "hints": true,
+          "history": false,
+          "lookahead": false,
+          "search": false,
+          "shaping": false,
+          "teacher": false
+        },
+        "decision": "baseline",
+        "env_steps": 33,
+        "evidence": null,
+        "latency_ms": 0.0836375122246105,
+        "name": "control",
+        "overrides": {},
+        "p95_ms": 0.11396408081054688,
+        "parameters": 127130,
+        "peak_mb": 25.234375,
+        "replica_variability": {
+          "max": 0.6666666666666666,
+          "mean": 0.3333333333333333,
+          "min": 0.0,
+          "n": 2,
+          "span": 0.6666666666666666,
+          "std": 0.4714045207910317,
+          "values": [
+            0.6666666666666666,
+            0.0
+          ]
+        },
+        "score": 0.3333333333333333,
+        "search": false,
+        "strategy": "control",
+        "training_s": 0.05651819705963135,
+        "wall_s": 0.05651819705963135
+      },
+      {
+        "assistance": {
+          "critic": true,
+          "hints": true,
+          "history": false,
+          "lookahead": false,
+          "search": false,
+          "shaping": false,
+          "teacher": false
+        },
+        "decision": "inconclusive",
+        "env_steps": 33,
+        "evidence": {
+          "confidence": 0.9875,
+          "deals": 6,
+          "decision": "inconclusive",
+          "delta": 0.0,
+          "freedom": 5.0,
+          "interval": [
+            0.0,
+            0.0
+          ],
+          "looks": 4,
+          "minimum": 0.99,
+          "replicas": 2,
+          "scope": "recipe",
+          "standard_error": 0.0
+        },
+        "latency_ms": 0.08238392077229342,
+        "name": "gae",
+        "overrides": {
+          "train.gae_lambda": 0.99
+        },
+        "p95_ms": 0.09894371032714844,
+        "parameters": 127130,
+        "peak_mb": 25.234375,
+        "replica_variability": {
+          "max": 0.6666666666666666,
+          "mean": 0.3333333333333333,
+          "min": 0.0,
+          "n": 2,
+          "span": 0.6666666666666666,
+          "std": 0.4714045207910317,
+          "values": [
+            0.6666666666666666,
+            0.0
+          ]
+        },
+        "score": 0.3333333333333333,
+        "search": false,
+        "strategy": "ppo",
+        "training_s": 0.05567348003387451,
+        "wall_s": 0.05567348003387451
+      },
+      {
+        "assistance": {
+          "critic": true,
+          "hints": true,
+          "history": false,
+          "lookahead": false,
+          "search": false,
+          "shaping": false,
+          "teacher": false
+        },
+        "decision": "inconclusive",
+        "env_steps": 33,
+        "evidence": {
+          "confidence": 0.9875,
+          "deals": 6,
+          "decision": "inconclusive",
+          "delta": 0.0,
+          "freedom": 5.0,
+          "interval": [
+            0.0,
+            0.0
+          ],
+          "looks": 4,
+          "minimum": 0.99,
+          "replicas": 2,
+          "scope": "recipe",
+          "standard_error": 0.0
+        },
+        "latency_ms": 0.08216118482950097,
+        "name": "segments",
+        "overrides": {
+          "train.segment_steps": 64
+        },
+        "p95_ms": 0.09799003601074219,
+        "parameters": 127130,
+        "peak_mb": 25.234375,
+        "replica_variability": {
+          "max": 0.6666666666666666,
+          "mean": 0.3333333333333333,
+          "min": 0.0,
+          "n": 2,
+          "span": 0.6666666666666666,
+          "std": 0.4714045207910317,
+          "values": [
+            0.6666666666666666,
+            0.0
+          ]
+        },
+        "score": 0.3333333333333333,
+        "search": false,
+        "strategy": "ppo",
+        "training_s": 0.05641353130340576,
+        "wall_s": 0.05641353130340576
+      }
+    ],
+    "passed": true,
+    "retained_baseline": true,
+    "strategies_tested": [
+      "ppo"
+    ],
+    "wall_s": 1.7141,
+    "winner": "control"
+  },
+  "cli": "./alphaarena",
+  "development": {
+    "deckbuilder": {
+      "capabilities": [
+        "describe",
+        "deterministic_seed",
+        "heuristic_value",
+        "json_frames",
+        "observation_key",
+        "reference_bot",
+        "sample_hidden",
+        "snapshot_restore",
+        "state_key"
+      ],
+      "case_id": "deckbuilder",
+      "config": "configs/deckbuilder.toml",
+      "equal_budget_control": {
+        "command": "./alphaarena optimize configs/deckbuilder.toml --out /tmp/aa-xgame-o_9cofx5/deckbuilder/equal_budget_control --budget-hours 0.05 --objective win-rate --updates 1 --games 6 --replicas 2 --minimum 0.01 --strategies none --set 'settings.train.ascension=[0,0,0,1,2,3,4,5]' --set settings.eval.ascension=0 --set train.device=cpu --set train.actor_device=cpu --set train.n_actors=1 --set train.envs_per_actor=1 --set train.steps_per_update=32 --set train.minibatch=16 --set train.epochs=1 --set eval.device=cpu --set plan.worlds=4 --set plan.sim_steps=24 --set plan.depth=2 --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64",
+        "decision_summary": {
+          "control_score": 0.0,
+          "cost": {
+            "attempts": 10,
+            "budget_s": 180.0,
+            "cpu_s": 2.2719719999999994,
+            "failed": 0,
+            "ok": 10,
+            "peak_mb": 32.43359375,
+            "spent_s": 2.616218090057373
+          },
+          "experiment": "5ad2024a4160b7d000d7b267dcd9ee0c287c91980f228438b62f4eeecb171635",
+          "failures": {},
+          "frontier": [
+            "control"
+          ],
+          "objective": "win-rate",
+          "options": [
+            {
+              "assistance": {
+                "critic": true,
+                "hints": true,
+                "history": false,
+                "lookahead": false,
+                "search": false,
+                "shaping": true,
+                "teacher": false
+              },
+              "decision": "baseline",
+              "env_steps": 40,
+              "evidence": null,
+              "latency_ms": 0.07806057806486719,
+              "name": "control",
+              "overrides": {},
+              "p95_ms": 0.102996826171875,
+              "parameters": 36642,
+              "peak_mb": 24.5625,
+              "replica_variability": {
+                "max": 0.0,
+                "mean": 0.0,
+                "min": 0.0,
+                "n": 2,
+                "span": 0.0,
+                "std": 0.0,
+                "values": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "score": 0.0,
+              "search": false,
+              "strategy": "control",
+              "training_s": 0.055452585220336914,
+              "wall_s": 0.055452585220336914
+            }
+          ],
+          "rejected": {},
+          "retained_baseline": true,
+          "selection_scores": {
+            "control": 0.0
+          },
+          "selection_skipped": {
+            "architecture": "excluded by strategy filter",
+            "critic": "excluded by strategy filter",
+            "exploration": "excluded by strategy filter",
+            "hints": "excluded by strategy filter",
+            "longer": "excluded by strategy filter",
+            "memory": "excluded by strategy filter",
+            "potential": "no --potential field specified",
+            "ppo": "excluded by strategy filter",
+            "reward": "excluded by strategy filter",
+            "search": "excluded by strategy filter",
+            "selfplay": "excluded by strategy filter",
+            "size": "excluded by strategy filter",
+            "teacher": "excluded by strategy filter"
+          },
+          "status": "ok",
+          "winner": "control",
+          "winner_assistance": {
+            "critic": true,
+            "hints": true,
+            "history": false,
+            "lookahead": false,
+            "search": false,
+            "shaping": true,
+            "teacher": false
+          },
+          "winner_overrides": {},
+          "winner_score": 0.0,
+          "winner_strategy": "control"
+        },
+        "policies": {
+          "direct_greedy": {
+            "assistance": {
+              "lookahead": false,
+              "search": false,
+              "single_pass": true,
+              "teacher": false
+            },
+            "by_seat": null,
+            "ci95": [
+              0.0,
+              0.2425007574992425
+            ],
+            "command": "./alphaarena eval configs/deckbuilder.toml --player /tmp/aa-xgame-o_9cofx5/deckbuilder/equal_budget_control/confirm/control/1/checkpoints/latest.aa --seeds 12 --envs 8 --max-steps 2000 --quiet --settings ascension=0 --set eval.greedy=true --set eval.use_ema=true --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64 --json -",
+            "errors": 0,
+            "games": 12,
+            "mean_steps": 9.666666666666666,
+            "scalars": {
+              "decisions": 9.666666666666666,
+              "elites_won": 0.0,
+              "fights_won": 0.0,
+              "floor": 0.0,
+              "hp_left": 0.0
+            },
+            "score": 0.0,
+            "score_ci95": [
+              0.0,
+              0.0
+            ],
+            "wall_s": 0.018,
+            "win_rate": 0.0
+          },
+          "direct_sampled": {
+            "assistance": {
+              "lookahead": false,
+              "search": false,
+              "single_pass": true,
+              "teacher": false
+            },
+            "by_seat": null,
+            "ci95": [
+              0.0,
+              0.2425007574992425
+            ],
+            "command": "./alphaarena eval configs/deckbuilder.toml --player /tmp/aa-xgame-o_9cofx5/deckbuilder/equal_budget_control/confirm/control/1/checkpoints/latest.aa --seeds 12 --envs 8 --max-steps 2000 --quiet --settings ascension=0 --sample --temperature 1.0 --set eval.use_ema=true --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64 --json -",
+            "errors": 0,
+            "games": 12,
+            "mean_steps": 41.33333333333333,
+            "scalars": {
+              "decisions": 41.33333333333333,
+              "elites_won": 0.0,
+              "fights_won": 1.6666666666666667,
+              "floor": 1.6666666666666667,
+              "hp_left": 0.0
+            },
+            "score": 0.0,
+            "score_ci95": [
+              0.0,
+              0.0
+            ],
+            "wall_s": 0.0485,
+            "win_rate": 0.0
+          },
+          "online_planning": {
+            "assistance": {
+              "depth": 2,
+              "forbid_exact_snapshot_lookahead": true,
+              "lookahead": false,
+              "planner": "rollout",
+              "requires_capabilities": [
+                "sample_hidden",
+                "snapshot_restore"
+              ],
+              "search": true,
+              "sim_steps": 24,
+              "worlds": 4
+            },
+            "by_seat": null,
+            "ci95": [
+              0.0,
+              0.3903430336530645
+            ],
+            "command": "./alphaarena eval configs/deckbuilder.toml --player rollout:/tmp/aa-xgame-o_9cofx5/deckbuilder/equal_budget_control/confirm/control/1/checkpoints/latest.aa --seeds 6 --envs 6 --max-steps 2000 --quiet --settings ascension=0 --set hints.lookahead.enabled=false --set eval.greedy=true --set eval.use_ema=true --set plan.worlds=4 --set plan.sim_steps=24 --set plan.depth=2 --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64 --json -",
+            "errors": 0,
+            "fair_share": 1.0,
+            "games": 6,
+            "mean_steps": 139.0,
+            "method": "rollout_planner",
+            "plan_stats": null,
+            "planner": "rollout",
+            "policy_kind": "planning",
+            "scalars": {
+              "decisions": 139.0,
+              "elites_won": 0.16666666666666669,
+              "fights_won": 3.1666666666666665,
+              "floor": 3.5,
+              "hp_left": 0.0
+            },
+            "score": 0.0,
+            "score_ci95": [
+              0.0,
+              0.0
+            ],
+            "status": "ok",
+            "wall_s": 0.9521,
+            "win_rate": 0.0,
+            "wins": 0
+          },
+          "paired_planning_vs_greedy": {
+            "ci95": [
+              0.0,
+              0.0
+            ],
+            "critical_value": 2.5706,
+            "diff": 0.0,
+            "gains": 0,
+            "losses": 0,
+            "mean_a": 0.0,
+            "mean_b": 0.0,
+            "n": 6,
+            "se": 0.0,
+            "ties": 6
+          },
+          "paired_sampled_vs_greedy": {
+            "ci95": [
+              0.0,
+              0.0
+            ],
+            "critical_value": 2.201,
+            "diff": 0.0,
+            "gains": 0,
+            "losses": 0,
+            "mean_a": 0.0,
+            "mean_b": 0.0,
+            "n": 12,
+            "se": 0.0,
+            "ties": 12
+          }
+        },
+        "wall_s": 2.7144
+      },
+      "fair_search_supported": true,
+      "game": "deckbuilder",
+      "optimizer": {
+        "command": "./alphaarena optimize configs/deckbuilder.toml --out /tmp/aa-xgame-o_9cofx5/deckbuilder/optimizer --budget-hours 0.05 --objective win-rate --updates 1 --games 6 --replicas 2 --minimum 0.01 --strategies size,ppo --sizes tiny --set 'settings.train.ascension=[0,0,0,1,2,3,4,5]' --set settings.eval.ascension=0 --set train.device=cpu --set train.actor_device=cpu --set train.n_actors=1 --set train.envs_per_actor=1 --set train.steps_per_update=32 --set train.minibatch=16 --set train.epochs=1 --set eval.device=cpu --set plan.worlds=4 --set plan.sim_steps=24 --set plan.depth=2 --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64",
+        "decision_summary": {
+          "control_score": 0.0,
+          "cost": {
+            "attempts": 28,
+            "budget_s": 180.0,
+            "cpu_s": 3.1701559999999995,
+            "failed": 0,
+            "ok": 28,
+            "peak_mb": 50.73828125,
+            "spent_s": 3.9465503692626953
+          },
+          "experiment": "c24b08275fcfa7f26802aedceeaffc1a60af81d495a40a9d0a413a0cc38cb6a2",
+          "failures": {},
+          "frontier": [
+            "control",
+            "gae",
+            "segments"
+          ],
+          "objective": "win-rate",
+          "options": [
+            {
+              "assistance": {
+                "critic": true,
+                "hints": true,
+                "history": false,
+                "lookahead": false,
+                "search": false,
+                "shaping": true,
+                "teacher": false
+              },
+              "decision": "baseline",
+              "env_steps": 40,
+              "evidence": null,
+              "latency_ms": 0.07850410674510758,
+              "name": "control",
+              "overrides": {},
+              "p95_ms": 0.1068115234375,
+              "parameters": 36642,
+              "peak_mb": 25.35546875,
+              "replica_variability": {
+                "max": 0.0,
+                "mean": 0.0,
+                "min": 0.0,
+                "n": 2,
+                "span": 0.0,
+                "std": 0.0,
+                "values": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "score": 0.0,
+              "search": false,
+              "strategy": "control",
+              "training_s": 0.05534780025482178,
+              "wall_s": 0.05534780025482178
+            },
+            {
+              "assistance": {
+                "critic": true,
+                "hints": true,
+                "history": false,
+                "lookahead": false,
+                "search": false,
+                "shaping": true,
+                "teacher": false
+              },
+              "decision": "inconclusive",
+              "env_steps": 40,
+              "evidence": {
+                "confidence": 0.99,
+                "deals": 6,
+                "decision": "inconclusive",
+                "delta": 0.0,
+                "freedom": 5.0,
+                "interval": [
+                  0.0,
+                  0.0
+                ],
+                "looks": 5,
+                "minimum": 0.01,
+                "replicas": 2,
+                "scope": "recipe",
+                "standard_error": 0.0
+              },
+              "latency_ms": 0.07649974235634555,
+              "name": "gae",
+              "overrides": {
+                "train.gae_lambda": 0.99
+              },
+              "p95_ms": 0.11801719665527344,
+              "parameters": 36642,
+              "peak_mb": 25.35546875,
+              "replica_variability": {
+                "max": 0.0,
+                "mean": 0.0,
+                "min": 0.0,
+                "n": 2,
+                "span": 0.0,
+                "std": 0.0,
+                "values": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "score": 0.0,
+              "search": false,
+              "strategy": "ppo",
+              "training_s": 0.0553053617477417,
+              "wall_s": 0.0553053617477417
+            },
+            {
+              "assistance": {
+                "critic": true,
+                "hints": true,
+                "history": false,
+                "lookahead": false,
+                "search": false,
+                "shaping": true,
+                "teacher": false
+              },
+              "decision": "inconclusive",
+              "env_steps": 40,
+              "evidence": {
+                "confidence": 0.99,
+                "deals": 6,
+                "decision": "inconclusive",
+                "delta": 0.0,
+                "freedom": 5.0,
+                "interval": [
+                  0.0,
+                  0.0
+                ],
+                "looks": 5,
+                "minimum": 0.01,
+                "replicas": 2,
+                "scope": "recipe",
+                "standard_error": 0.0
+              },
+              "latency_ms": 0.07642035585856863,
+              "name": "segments",
+              "overrides": {
+                "train.segment_steps": 32
+              },
+              "p95_ms": 0.09679794311523438,
+              "parameters": 36642,
+              "peak_mb": 25.35546875,
+              "replica_variability": {
+                "max": 0.0,
+                "mean": 0.0,
+                "min": 0.0,
+                "n": 2,
+                "span": 0.0,
+                "std": 0.0,
+                "values": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "score": 0.0,
+              "search": false,
+              "strategy": "ppo",
+              "training_s": 0.055869221687316895,
+              "wall_s": 0.055869221687316895
+            }
+          ],
+          "rejected": {},
+          "retained_baseline": true,
+          "selection_scores": {
+            "bootstrap": 0.0,
+            "control": 0.0,
+            "credit": 0.0,
+            "gae": 0.0,
+            "segments": 0.0,
+            "tiny": 0.0
+          },
+          "selection_skipped": {
+            "architecture": "excluded by strategy filter",
+            "bootstrap": "outside finalist cutoff",
+            "credit": "outside finalist cutoff",
+            "critic": "excluded by strategy filter",
+            "exploration": "excluded by strategy filter",
+            "hints": "excluded by strategy filter",
+            "longer": "excluded by strategy filter",
+            "memory": "excluded by strategy filter",
+            "potential": "no --potential field specified",
+            "reward": "excluded by strategy filter",
+            "search": "excluded by strategy filter",
+            "selfplay": "excluded by strategy filter",
+            "teacher": "excluded by strategy filter",
+            "tiny": "outside finalist cutoff"
+          },
+          "status": "ok",
+          "winner": "control",
+          "winner_assistance": {
+            "critic": true,
+            "hints": true,
+            "history": false,
+            "lookahead": false,
+            "search": false,
+            "shaping": true,
+            "teacher": false
+          },
+          "winner_overrides": {},
+          "winner_score": 0.0,
+          "winner_strategy": "control"
+        },
+        "strategies_requested": [
+          "size",
+          "ppo"
+        ],
+        "wall_s": 4.173,
+        "winner_policies": {
+          "direct_greedy": {
+            "assistance": {
+              "lookahead": false,
+              "search": false,
+              "single_pass": true,
+              "teacher": false
+            },
+            "by_seat": null,
+            "ci95": [
+              0.0,
+              0.2425007574992425
+            ],
+            "command": "./alphaarena eval configs/deckbuilder.toml --player /tmp/aa-xgame-o_9cofx5/deckbuilder/optimizer/confirm/control/1/checkpoints/latest.aa --seeds 12 --envs 8 --max-steps 2000 --quiet --settings ascension=0 --set eval.greedy=true --set eval.use_ema=true --set model.cat_dim=8 --set model.d_model=32 --set model.head_hidden=64 --set model.n_heads=2 --set model.n_layers=1 --json -",
+            "errors": 0,
+            "games": 12,
+            "mean_steps": 9.666666666666666,
+            "scalars": {
+              "decisions": 9.666666666666666,
+              "elites_won": 0.0,
+              "fights_won": 0.0,
+              "floor": 0.0,
+              "hp_left": 0.0
+            },
+            "score": 0.0,
+            "score_ci95": [
+              0.0,
+              0.0
+            ],
+            "wall_s": 0.0178,
+            "win_rate": 0.0
+          },
+          "direct_sampled": {
+            "assistance": {
+              "lookahead": false,
+              "search": false,
+              "single_pass": true,
+              "teacher": false
+            },
+            "by_seat": null,
+            "ci95": [
+              0.0,
+              0.2425007574992425
+            ],
+            "command": "./alphaarena eval configs/deckbuilder.toml --player /tmp/aa-xgame-o_9cofx5/deckbuilder/optimizer/confirm/control/1/checkpoints/latest.aa --seeds 12 --envs 8 --max-steps 2000 --quiet --settings ascension=0 --sample --temperature 1.0 --set eval.use_ema=true --set model.cat_dim=8 --set model.d_model=32 --set model.head_hidden=64 --set model.n_heads=2 --set model.n_layers=1 --json -",
+            "errors": 0,
+            "games": 12,
+            "mean_steps": 41.33333333333333,
+            "scalars": {
+              "decisions": 41.33333333333333,
+              "elites_won": 0.0,
+              "fights_won": 1.6666666666666667,
+              "floor": 1.6666666666666667,
+              "hp_left": 0.0
+            },
+            "score": 0.0,
+            "score_ci95": [
+              0.0,
+              0.0
+            ],
+            "wall_s": 0.0488,
+            "win_rate": 0.0
+          },
+          "online_planning": {
+            "assistance": {
+              "depth": 2,
+              "forbid_exact_snapshot_lookahead": true,
+              "lookahead": false,
+              "planner": "rollout",
+              "requires_capabilities": [
+                "sample_hidden",
+                "snapshot_restore"
+              ],
+              "search": true,
+              "sim_steps": 24,
+              "worlds": 4
+            },
+            "by_seat": null,
+            "ci95": [
+              0.0,
+              0.3903430336530645
+            ],
+            "command": "./alphaarena eval configs/deckbuilder.toml --player rollout:/tmp/aa-xgame-o_9cofx5/deckbuilder/optimizer/confirm/control/1/checkpoints/latest.aa --seeds 6 --envs 6 --max-steps 2000 --quiet --settings ascension=0 --set hints.lookahead.enabled=false --set eval.greedy=true --set eval.use_ema=true --set plan.worlds=4 --set plan.sim_steps=24 --set plan.depth=2 --set model.cat_dim=8 --set model.d_model=32 --set model.head_hidden=64 --set model.n_heads=2 --set model.n_layers=1 --json -",
+            "errors": 0,
+            "fair_share": 1.0,
+            "games": 6,
+            "mean_steps": 139.0,
+            "method": "rollout_planner",
+            "plan_stats": null,
+            "planner": "rollout",
+            "policy_kind": "planning",
+            "scalars": {
+              "decisions": 139.0,
+              "elites_won": 0.16666666666666669,
+              "fights_won": 3.1666666666666665,
+              "floor": 3.5,
+              "hp_left": 0.0
+            },
+            "score": 0.0,
+            "score_ci95": [
+              0.0,
+              0.0
+            ],
+            "status": "ok",
+            "wall_s": 0.9773,
+            "win_rate": 0.0,
+            "wins": 0
+          },
+          "paired_planning_vs_greedy": {
+            "ci95": [
+              0.0,
+              0.0
+            ],
+            "critical_value": 2.5706,
+            "diff": 0.0,
+            "gains": 0,
+            "losses": 0,
+            "mean_a": 0.0,
+            "mean_b": 0.0,
+            "n": 6,
+            "se": 0.0,
+            "ties": 6
+          },
+          "paired_sampled_vs_greedy": {
+            "ci95": [
+              0.0,
+              0.0
+            ],
+            "critical_value": 2.201,
+            "diff": 0.0,
+            "gains": 0,
+            "losses": 0,
+            "mean_a": 0.0,
+            "mean_b": 0.0,
+            "n": 12,
+            "se": 0.0,
+            "ties": 12
+          }
+        }
+      },
+      "paired_winner_vs_equal_budget_control": {
+        "ci95": [
+          0.0,
+          0.0
+        ],
+        "critical_value": 2.201,
+        "diff": 0.0,
+        "gains": 0,
+        "losses": 0,
+        "mean_a": 0.0,
+        "mean_b": 0.0,
+        "n": 12,
+        "se": 0.0,
+        "ties": 12
+      },
+      "regressions": [],
+      "role": "development",
+      "schema_hash": "1adcb60e846c7a3ddb281dc6acf96f5b91990c07915dca8ed141c043773aa2a9",
+      "seating": {
+        "eval_players": 1,
+        "fair_share": 1.0,
+        "players_max": 1,
+        "players_min": 1,
+        "rotation": "none"
+      },
+      "teacher_screening": {
+        "command": "./alphaarena eval configs/deckbuilder.toml --player reference --seeds 12 --envs 8 --max-steps 2000 --quiet --settings ascension=0 --json -",
+        "distillation_unlocked": false,
+        "gate_passed": false,
+        "min_paired_gain": 0.05,
+        "opponent": null,
+        "paired": {
+          "ci95": [
+            -0.03735869056886826,
+            0.5373586905688683
+          ],
+          "critical_value": 2.201,
+          "diff": 0.25,
+          "gains": 3,
+          "losses": 0,
+          "mean_a": 0.25,
+          "mean_b": 0.0,
+          "n": 12,
+          "se": 0.1305582419667734,
+          "ties": 9
+        },
+        "reason": "teacher 95% paired CI lower bound -0.03735869056886826 is not positive; skipping distillation",
+        "require_positive_ci": true,
+        "screening_games": 12,
+        "teacher": "reference",
+        "teacher_score": 0.25,
+        "teacher_wall_s": 0.0096
+      },
+      "total_wall_s": 8.9595
+    },
+    "solitaire_draw1": {
+      "capabilities": [
+        "describe",
+        "deterministic_seed",
+        "heuristic_value",
+        "json_frames",
+        "observation_key",
+        "reference_bot",
+        "sample_hidden",
+        "snapshot_restore",
+        "state_key",
+        "terminal_proof"
+      ],
+      "case_id": "solitaire_draw1",
+      "config": "configs/solitaire.toml",
+      "equal_budget_control": {
+        "command": "./alphaarena optimize configs/solitaire.toml --out /tmp/aa-xgame-o_9cofx5/solitaire_draw1/equal_budget_control --budget-hours 0.05 --objective win-rate --updates 1 --games 6 --replicas 2 --minimum 0.01 --strategies none --set settings.train.draw=1 --set settings.eval.draw=1 --set train.device=cpu --set train.actor_device=cpu --set train.n_actors=1 --set train.envs_per_actor=1 --set train.steps_per_update=32 --set train.minibatch=16 --set train.epochs=1 --set eval.device=cpu --set plan.worlds=4 --set plan.sim_steps=24 --set plan.depth=2 --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64",
+        "decision_summary": {
+          "control_score": 0.0,
+          "cost": {
+            "attempts": 10,
+            "budget_s": 180.0,
+            "cpu_s": 17.421941,
+            "failed": 0,
+            "ok": 10,
+            "peak_mb": 58.80078125,
+            "spent_s": 17.78754186630249
+          },
+          "experiment": "29660b2defddb3c35a2ae1d0f41f460a68dc7670ae542812eca126ad8a8442f4",
+          "failures": {},
+          "frontier": [
+            "control"
+          ],
+          "objective": "win-rate",
+          "options": [
+            {
+              "assistance": {
+                "critic": true,
+                "hints": true,
+                "history": false,
+                "lookahead": false,
+                "search": false,
+                "shaping": true,
+                "teacher": false
+              },
+              "decision": "baseline",
+              "env_steps": 265,
+              "evidence": null,
+              "latency_ms": 0.42649702219250296,
+              "name": "control",
+              "overrides": {},
+              "p95_ms": 0.5049705505371094,
+              "parameters": 28194,
+              "peak_mb": 42.6328125,
+              "replica_variability": {
+                "max": 0.0,
+                "mean": 0.0,
+                "min": 0.0,
+                "n": 2,
+                "span": 0.0,
+                "std": 0.0,
+                "values": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "score": 0.0,
+              "search": false,
+              "strategy": "control",
+              "training_s": 0.6022188663482666,
+              "wall_s": 0.6022188663482666
+            }
+          ],
+          "rejected": {},
+          "retained_baseline": true,
+          "selection_scores": {
+            "control": 0.0
+          },
+          "selection_skipped": {
+            "architecture": "excluded by strategy filter",
+            "critic": "excluded by strategy filter",
+            "exploration": "excluded by strategy filter",
+            "hints": "excluded by strategy filter",
+            "longer": "excluded by strategy filter",
+            "memory": "excluded by strategy filter",
+            "potential": "no --potential field specified",
+            "ppo": "excluded by strategy filter",
+            "reward": "excluded by strategy filter",
+            "search": "excluded by strategy filter",
+            "selfplay": "excluded by strategy filter",
+            "size": "excluded by strategy filter",
+            "teacher": "excluded by strategy filter"
+          },
+          "status": "ok",
+          "winner": "control",
+          "winner_assistance": {
+            "critic": true,
+            "hints": true,
+            "history": false,
+            "lookahead": false,
+            "search": false,
+            "shaping": true,
+            "teacher": false
+          },
+          "winner_overrides": {},
+          "winner_score": 0.0,
+          "winner_strategy": "control"
+        },
+        "policies": {
+          "direct_greedy": {
+            "assistance": {
+              "lookahead": false,
+              "search": false,
+              "single_pass": true,
+              "teacher": false
+            },
+            "by_seat": null,
+            "ci95": [
+              0.0,
+              0.2425007574992425
+            ],
+            "command": "./alphaarena eval configs/solitaire.toml --player /tmp/aa-xgame-o_9cofx5/solitaire_draw1/equal_budget_control/confirm/control/1/checkpoints/latest.aa --seeds 12 --envs 8 --max-steps 400 --quiet --settings draw=1 --set eval.greedy=true --set eval.use_ema=true --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64 --json -",
+            "errors": 0,
+            "games": 12,
+            "mean_steps": 139.25,
+            "scalars": {
+              "end_reason": 2.0,
+              "foundation_cards": 1.4166666666666667,
+              "moves": 139.25,
+              "passes": 0.9166666666666667,
+              "revealed": 6.583333333333332
+            },
+            "score": 0.0,
+            "score_ci95": [
+              0.0,
+              0.0
+            ],
+            "wall_s": 0.7038,
+            "win_rate": 0.0
+          },
+          "direct_sampled": {
+            "assistance": {
+              "lookahead": false,
+              "search": false,
+              "single_pass": true,
+              "teacher": false
+            },
+            "by_seat": null,
+            "ci95": [
+              0.0,
+              0.2425007574992425
+            ],
+            "command": "./alphaarena eval configs/solitaire.toml --player /tmp/aa-xgame-o_9cofx5/solitaire_draw1/equal_budget_control/confirm/control/1/checkpoints/latest.aa --seeds 12 --envs 8 --max-steps 400 --quiet --settings draw=1 --sample --temperature 1.0 --set eval.use_ema=true --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64 --json -",
+            "errors": 0,
+            "games": 12,
+            "mean_steps": 257.33333333333337,
+            "scalars": {
+              "end_reason": 2.6666666666666665,
+              "foundation_cards": 5.25,
+              "moves": 257.33333333333337,
+              "passes": 3.9166666666666665,
+              "revealed": 9.583333333333334
+            },
+            "score": 0.0,
+            "score_ci95": [
+              0.0,
+              0.0
+            ],
+            "wall_s": 1.3058,
+            "win_rate": 0.0
+          },
+          "online_planning": {
+            "assistance": {
+              "depth": 2,
+              "forbid_exact_snapshot_lookahead": true,
+              "lookahead": false,
+              "planner": "rollout",
+              "requires_capabilities": [
+                "sample_hidden",
+                "snapshot_restore"
+              ],
+              "search": true,
+              "sim_steps": 24,
+              "worlds": 4
+            },
+            "by_seat": null,
+            "ci95": [
+              0.045586062644636216,
+              0.6993639475573634
+            ],
+            "command": "./alphaarena eval configs/solitaire.toml --player rollout:/tmp/aa-xgame-o_9cofx5/solitaire_draw1/equal_budget_control/confirm/control/1/checkpoints/latest.aa --seeds 4 --envs 4 --max-steps 400 --quiet --settings draw=1 --set hints.lookahead.enabled=false --set eval.greedy=true --set eval.use_ema=true --set plan.worlds=4 --set plan.sim_steps=24 --set plan.depth=2 --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64 --json -",
+            "errors": 0,
+            "fair_share": 1.0,
+            "games": 4,
+            "mean_steps": 225.5,
+            "method": "rollout_planner",
+            "plan_stats": null,
+            "planner": "rollout",
+            "policy_kind": "planning",
+            "scalars": {
+              "end_reason": 1.75,
+              "foundation_cards": 18.0,
+              "moves": 225.5,
+              "passes": 0.75,
+              "revealed": 12.0
+            },
+            "score": 0.25,
+            "score_ci95": [
+              0.0,
+              0.74
+            ],
+            "status": "ok",
+            "wall_s": 6.0027,
+            "win_rate": 0.25,
+            "wins": 1
+          },
+          "paired_planning_vs_greedy": {
+            "ci95": [
+              -0.5456,
+              1.0455999999999999
+            ],
+            "critical_value": 3.1824,
+            "diff": 0.25,
+            "gains": 1,
+            "losses": 0,
+            "mean_a": 0.25,
+            "mean_b": 0.0,
+            "n": 4,
+            "se": 0.25,
+            "ties": 3
+          },
+          "paired_sampled_vs_greedy": {
+            "ci95": [
+              0.0,
+              0.0
+            ],
+            "critical_value": 2.201,
+            "diff": 0.0,
+            "gains": 0,
+            "losses": 0,
+            "mean_a": 0.0,
+            "mean_b": 0.0,
+            "n": 12,
+            "se": 0.0,
+            "ties": 12
+          }
+        },
+        "wall_s": 17.9112
+      },
+      "fair_search_supported": true,
+      "game": "klondike",
+      "optimizer": {
+        "command": "./alphaarena optimize configs/solitaire.toml --out /tmp/aa-xgame-o_9cofx5/solitaire_draw1/optimizer --budget-hours 0.05 --objective win-rate --updates 1 --games 6 --replicas 2 --minimum 0.01 --strategies size,ppo,teacher --sizes tiny --set settings.train.draw=1 --set settings.eval.draw=1 --set train.device=cpu --set train.actor_device=cpu --set train.n_actors=1 --set train.envs_per_actor=1 --set train.steps_per_update=32 --set train.minibatch=16 --set train.epochs=1 --set eval.device=cpu --set plan.worlds=4 --set plan.sim_steps=24 --set plan.depth=2 --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64",
+        "decision_summary": {
+          "control_score": 0.0,
+          "cost": {
+            "attempts": 29,
+            "budget_s": 180.0,
+            "cpu_s": 30.711298000000006,
+            "failed": 0,
+            "ok": 29,
+            "peak_mb": 58.8828125,
+            "spent_s": 31.601223945617676
+          },
+          "experiment": "a2f6b49765ecdf199b2d6722e82cab846f7343e067601ea182225b9ff73d5114",
+          "failures": {},
+          "frontier": [
+            "control",
+            "gae",
+            "segments"
+          ],
+          "objective": "win-rate",
+          "options": [
+            {
+              "assistance": {
+                "critic": true,
+                "hints": true,
+                "history": false,
+                "lookahead": false,
+                "search": false,
+                "shaping": true,
+                "teacher": false
+              },
+              "decision": "baseline",
+              "env_steps": 265,
+              "evidence": null,
+              "latency_ms": 0.41687468044457476,
+              "name": "control",
+              "overrides": {},
+              "p95_ms": 0.4329681396484375,
+              "parameters": 28194,
+              "peak_mb": 42.27734375,
+              "replica_variability": {
+                "max": 0.0,
+                "mean": 0.0,
+                "min": 0.0,
+                "n": 2,
+                "span": 0.0,
+                "std": 0.0,
+                "values": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "score": 0.0,
+              "search": false,
+              "strategy": "control",
+              "training_s": 0.5835540294647217,
+              "wall_s": 0.5835540294647217
+            },
+            {
+              "assistance": {
+                "critic": true,
+                "hints": true,
+                "history": false,
+                "lookahead": false,
+                "search": false,
+                "shaping": true,
+                "teacher": false
+              },
+              "decision": "inconclusive",
+              "env_steps": 265,
+              "evidence": {
+                "confidence": 0.99,
+                "deals": 6,
+                "decision": "inconclusive",
+                "delta": 0.0,
+                "freedom": 5.0,
+                "interval": [
+                  0.0,
+                  0.0
+                ],
+                "looks": 5,
+                "minimum": 0.01,
+                "replicas": 2,
+                "scope": "recipe",
+                "standard_error": 0.0
+              },
+              "latency_ms": 0.4152726863664501,
+              "name": "gae",
+              "overrides": {
+                "train.gae_lambda": 0.99
+              },
+              "p95_ms": 0.4220008850097656,
+              "parameters": 28194,
+              "peak_mb": 42.99609375,
+              "replica_variability": {
+                "max": 0.0,
+                "mean": 0.0,
+                "min": 0.0,
+                "n": 2,
+                "span": 0.0,
+                "std": 0.0,
+                "values": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "score": 0.0,
+              "search": false,
+              "strategy": "ppo",
+              "training_s": 0.5780835151672363,
+              "wall_s": 0.5780835151672363
+            },
+            {
+              "assistance": {
+                "critic": true,
+                "hints": true,
+                "history": false,
+                "lookahead": false,
+                "search": false,
+                "shaping": true,
+                "teacher": false
+              },
+              "decision": "inconclusive",
+              "env_steps": 265,
+              "evidence": {
+                "confidence": 0.99,
+                "deals": 6,
+                "decision": "inconclusive",
+                "delta": 0.0,
+                "freedom": 5.0,
+                "interval": [
+                  0.0,
+                  0.0
+                ],
+                "looks": 5,
+                "minimum": 0.01,
+                "replicas": 2,
+                "scope": "recipe",
+                "standard_error": 0.0
+              },
+              "latency_ms": 0.4186992628538512,
+              "name": "segments",
+              "overrides": {
+                "train.segment_steps": 64
+              },
+              "p95_ms": 0.4260540008544922,
+              "parameters": 28194,
+              "peak_mb": 42.30078125,
+              "replica_variability": {
+                "max": 0.0,
+                "mean": 0.0,
+                "min": 0.0,
+                "n": 2,
+                "span": 0.0,
+                "std": 0.0,
+                "values": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "score": 0.0,
+              "search": false,
+              "strategy": "ppo",
+              "training_s": 0.6168984174728394,
+              "wall_s": 0.6168984174728394
+            }
+          ],
+          "rejected": {},
+          "retained_baseline": true,
+          "selection_scores": {
+            "bootstrap": 0.0,
+            "control": 0.0,
+            "credit": 0.0,
+            "gae": 0.0,
+            "segments": 0.0,
+            "tiny": 0.0
+          },
+          "selection_skipped": {
+            "architecture": "excluded by strategy filter",
+            "bootstrap": "outside finalist cutoff",
+            "credit": "outside finalist cutoff",
+            "critic": "excluded by strategy filter",
+            "exploration": "excluded by strategy filter",
+            "hints": "excluded by strategy filter",
+            "longer": "excluded by strategy filter",
+            "memory": "excluded by strategy filter",
+            "potential": "no --potential field specified",
+            "reward": "excluded by strategy filter",
+            "search": "excluded by strategy filter",
+            "selfplay": "excluded by strategy filter",
+            "teacher": "reference: the 95% interval includes teacher.min_gain",
+            "tiny": "outside finalist cutoff"
+          },
+          "status": "ok",
+          "winner": "control",
+          "winner_assistance": {
+            "critic": true,
+            "hints": true,
+            "history": false,
+            "lookahead": false,
+            "search": false,
+            "shaping": true,
+            "teacher": false
+          },
+          "winner_overrides": {},
+          "winner_score": 0.0,
+          "winner_strategy": "control"
+        },
+        "strategies_requested": [
+          "size",
+          "ppo",
+          "teacher"
+        ],
+        "wall_s": 31.8355,
+        "winner_policies": {
+          "direct_greedy": {
+            "assistance": {
+              "lookahead": false,
+              "search": false,
+              "single_pass": true,
+              "teacher": false
+            },
+            "by_seat": null,
+            "ci95": [
+              0.0,
+              0.2425007574992425
+            ],
+            "command": "./alphaarena eval configs/solitaire.toml --player /tmp/aa-xgame-o_9cofx5/solitaire_draw1/optimizer/confirm/control/1/checkpoints/latest.aa --seeds 12 --envs 8 --max-steps 400 --quiet --settings draw=1 --set eval.greedy=true --set eval.use_ema=true --set model.cat_dim=8 --set model.d_model=32 --set model.head_hidden=64 --set model.n_heads=2 --set model.n_layers=1 --json -",
+            "errors": 0,
+            "games": 12,
+            "mean_steps": 139.25,
+            "scalars": {
+              "end_reason": 2.0,
+              "foundation_cards": 1.4166666666666667,
+              "moves": 139.25,
+              "passes": 0.9166666666666667,
+              "revealed": 6.583333333333332
+            },
+            "score": 0.0,
+            "score_ci95": [
+              0.0,
+              0.0
+            ],
+            "wall_s": 0.7211,
+            "win_rate": 0.0
+          },
+          "direct_sampled": {
+            "assistance": {
+              "lookahead": false,
+              "search": false,
+              "single_pass": true,
+              "teacher": false
+            },
+            "by_seat": null,
+            "ci95": [
+              0.0,
+              0.2425007574992425
+            ],
+            "command": "./alphaarena eval configs/solitaire.toml --player /tmp/aa-xgame-o_9cofx5/solitaire_draw1/optimizer/confirm/control/1/checkpoints/latest.aa --seeds 12 --envs 8 --max-steps 400 --quiet --settings draw=1 --sample --temperature 1.0 --set eval.use_ema=true --set model.cat_dim=8 --set model.d_model=32 --set model.head_hidden=64 --set model.n_heads=2 --set model.n_layers=1 --json -",
+            "errors": 0,
+            "games": 12,
+            "mean_steps": 257.33333333333337,
+            "scalars": {
+              "end_reason": 2.6666666666666665,
+              "foundation_cards": 5.25,
+              "moves": 257.33333333333337,
+              "passes": 3.9166666666666665,
+              "revealed": 9.583333333333334
+            },
+            "score": 0.0,
+            "score_ci95": [
+              0.0,
+              0.0
+            ],
+            "wall_s": 1.3243,
+            "win_rate": 0.0
+          },
+          "online_planning": {
+            "assistance": {
+              "depth": 2,
+              "forbid_exact_snapshot_lookahead": true,
+              "lookahead": false,
+              "planner": "rollout",
+              "requires_capabilities": [
+                "sample_hidden",
+                "snapshot_restore"
+              ],
+              "search": true,
+              "sim_steps": 24,
+              "worlds": 4
+            },
+            "by_seat": null,
+            "ci95": [
+              0.045586062644636216,
+              0.6993639475573634
+            ],
+            "command": "./alphaarena eval configs/solitaire.toml --player rollout:/tmp/aa-xgame-o_9cofx5/solitaire_draw1/optimizer/confirm/control/1/checkpoints/latest.aa --seeds 4 --envs 4 --max-steps 400 --quiet --settings draw=1 --set hints.lookahead.enabled=false --set eval.greedy=true --set eval.use_ema=true --set plan.worlds=4 --set plan.sim_steps=24 --set plan.depth=2 --set model.cat_dim=8 --set model.d_model=32 --set model.head_hidden=64 --set model.n_heads=2 --set model.n_layers=1 --json -",
+            "errors": 0,
+            "fair_share": 1.0,
+            "games": 4,
+            "mean_steps": 225.5,
+            "method": "rollout_planner",
+            "plan_stats": null,
+            "planner": "rollout",
+            "policy_kind": "planning",
+            "scalars": {
+              "end_reason": 1.75,
+              "foundation_cards": 18.0,
+              "moves": 225.5,
+              "passes": 0.75,
+              "revealed": 12.0
+            },
+            "score": 0.25,
+            "score_ci95": [
+              0.0,
+              0.74
+            ],
+            "status": "ok",
+            "wall_s": 5.99,
+            "win_rate": 0.25,
+            "wins": 1
+          },
+          "paired_planning_vs_greedy": {
+            "ci95": [
+              -0.5456,
+              1.0455999999999999
+            ],
+            "critical_value": 3.1824,
+            "diff": 0.25,
+            "gains": 1,
+            "losses": 0,
+            "mean_a": 0.25,
+            "mean_b": 0.0,
+            "n": 4,
+            "se": 0.25,
+            "ties": 3
+          },
+          "paired_sampled_vs_greedy": {
+            "ci95": [
+              0.0,
+              0.0
+            ],
+            "critical_value": 2.201,
+            "diff": 0.0,
+            "gains": 0,
+            "losses": 0,
+            "mean_a": 0.0,
+            "mean_b": 0.0,
+            "n": 12,
+            "se": 0.0,
+            "ties": 12
+          }
+        }
+      },
+      "paired_winner_vs_equal_budget_control": {
+        "ci95": [
+          0.0,
+          0.0
+        ],
+        "critical_value": 2.201,
+        "diff": 0.0,
+        "gains": 0,
+        "losses": 0,
+        "mean_a": 0.0,
+        "mean_b": 0.0,
+        "n": 12,
+        "se": 0.0,
+        "ties": 12
+      },
+      "regressions": [],
+      "role": "development",
+      "schema_hash": "8110ca693af7164245d00fc2a7aa99c6319ec63cd992ac2131ceee7b9d425b82",
+      "seating": {
+        "eval_players": 1,
+        "fair_share": 1.0,
+        "players_max": 1,
+        "players_min": 1,
+        "rotation": "none"
+      },
+      "teacher_screening": {
+        "command": "./alphaarena eval configs/solitaire.toml --player reference --seeds 12 --envs 8 --max-steps 400 --quiet --settings draw=1 --json -",
+        "distillation_unlocked": true,
+        "gate_passed": true,
+        "min_paired_gain": 0.05,
+        "opponent": null,
+        "paired": {
+          "ci95": [
+            0.08949440506335427,
+            0.7438389282699791
+          ],
+          "critical_value": 2.201,
+          "diff": 0.4166666666666667,
+          "gains": 5,
+          "losses": 0,
+          "mean_a": 0.4166666666666667,
+          "mean_b": 0.0,
+          "n": 12,
+          "se": 0.1486470975026408,
+          "ties": 7
+        },
+        "reason": "teacher beats baseline by +0.4167 (95% CI [+0.0895, +0.7438]) >= 0.0500",
+        "require_positive_ci": true,
+        "screening_games": 12,
+        "teacher": "reference",
+        "teacher_score": 0.4166666666666667,
+        "teacher_wall_s": 0.0129
+      },
+      "total_wall_s": 65.8073
+    },
+    "solitaire_draw3": {
+      "capabilities": [
+        "describe",
+        "deterministic_seed",
+        "heuristic_value",
+        "json_frames",
+        "observation_key",
+        "reference_bot",
+        "sample_hidden",
+        "snapshot_restore",
+        "state_key",
+        "terminal_proof"
+      ],
+      "case_id": "solitaire_draw3",
+      "config": "configs/solitaire.toml",
+      "equal_budget_control": {
+        "command": "./alphaarena optimize configs/solitaire.toml --out /tmp/aa-xgame-o_9cofx5/solitaire_draw3/equal_budget_control --budget-hours 0.05 --objective win-rate --updates 1 --games 6 --replicas 2 --minimum 0.01 --strategies none --set settings.train.draw=3 --set settings.eval.draw=3 --set train.device=cpu --set train.actor_device=cpu --set train.n_actors=1 --set train.envs_per_actor=1 --set train.steps_per_update=32 --set train.minibatch=16 --set train.epochs=1 --set eval.device=cpu --set plan.worlds=4 --set plan.sim_steps=24 --set plan.depth=2 --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64",
+        "decision_summary": {
+          "control_score": 0.0,
+          "cost": {
+            "attempts": 10,
+            "budget_s": 180.0,
+            "cpu_s": 7.47715,
+            "failed": 0,
+            "ok": 10,
+            "peak_mb": 48.09375,
+            "spent_s": 7.779112815856934
+          },
+          "experiment": "2eda5badb1a3d08f0ed0a681aa52f71e45c16a03ca98be0c2aef1d39d8b8cd96",
+          "failures": {},
+          "frontier": [
+            "control"
+          ],
+          "objective": "win-rate",
+          "options": [
+            {
+              "assistance": {
+                "critic": true,
+                "hints": true,
+                "history": false,
+                "lookahead": false,
+                "search": false,
+                "shaping": true,
+                "teacher": false
+              },
+              "decision": "baseline",
+              "env_steps": 195,
+              "evidence": null,
+              "latency_ms": 0.41985854673675227,
+              "name": "control",
+              "overrides": {},
+              "p95_ms": 0.4711151123046875,
+              "parameters": 28194,
+              "peak_mb": 42.94921875,
+              "replica_variability": {
+                "max": 0.0,
+                "mean": 0.0,
+                "min": 0.0,
+                "n": 2,
+                "span": 0.0,
+                "std": 0.0,
+                "values": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "score": 0.0,
+              "search": false,
+              "strategy": "control",
+              "training_s": 0.556503176689148,
+              "wall_s": 0.556503176689148
+            }
+          ],
+          "rejected": {},
+          "retained_baseline": true,
+          "selection_scores": {
+            "control": 0.0
+          },
+          "selection_skipped": {
+            "architecture": "excluded by strategy filter",
+            "critic": "excluded by strategy filter",
+            "exploration": "excluded by strategy filter",
+            "hints": "excluded by strategy filter",
+            "longer": "excluded by strategy filter",
+            "memory": "excluded by strategy filter",
+            "potential": "no --potential field specified",
+            "ppo": "excluded by strategy filter",
+            "reward": "excluded by strategy filter",
+            "search": "excluded by strategy filter",
+            "selfplay": "excluded by strategy filter",
+            "size": "excluded by strategy filter",
+            "teacher": "excluded by strategy filter"
+          },
+          "status": "ok",
+          "winner": "control",
+          "winner_assistance": {
+            "critic": true,
+            "hints": true,
+            "history": false,
+            "lookahead": false,
+            "search": false,
+            "shaping": true,
+            "teacher": false
+          },
+          "winner_overrides": {},
+          "winner_score": 0.0,
+          "winner_strategy": "control"
+        },
+        "policies": {
+          "direct_greedy": {
+            "assistance": {
+              "lookahead": false,
+              "search": false,
+              "single_pass": true,
+              "teacher": false
+            },
+            "by_seat": null,
+            "ci95": [
+              0.0,
+              0.2425007574992425
+            ],
+            "command": "./alphaarena eval configs/solitaire.toml --player /tmp/aa-xgame-o_9cofx5/solitaire_draw3/equal_budget_control/confirm/control/1/checkpoints/latest.aa --seeds 12 --envs 8 --max-steps 400 --quiet --settings draw=3 --set eval.greedy=true --set eval.use_ema=true --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64 --json -",
+            "errors": 0,
+            "games": 12,
+            "mean_steps": 88.58333333333331,
+            "scalars": {
+              "end_reason": 1.9166666666666667,
+              "foundation_cards": 1.1666666666666665,
+              "moves": 88.58333333333331,
+              "passes": 0.5833333333333334,
+              "revealed": 4.75
+            },
+            "score": 0.0,
+            "score_ci95": [
+              0.0,
+              0.0
+            ],
+            "wall_s": 0.4558,
+            "win_rate": 0.0
+          },
+          "direct_sampled": {
+            "assistance": {
+              "lookahead": false,
+              "search": false,
+              "single_pass": true,
+              "teacher": false
+            },
+            "by_seat": null,
+            "ci95": [
+              0.0,
+              0.2425007574992425
+            ],
+            "command": "./alphaarena eval configs/solitaire.toml --player /tmp/aa-xgame-o_9cofx5/solitaire_draw3/equal_budget_control/confirm/control/1/checkpoints/latest.aa --seeds 12 --envs 8 --max-steps 400 --quiet --settings draw=3 --sample --temperature 1.0 --set eval.use_ema=true --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64 --json -",
+            "errors": 0,
+            "games": 12,
+            "mean_steps": 168.08333333333334,
+            "scalars": {
+              "end_reason": 2.0833333333333335,
+              "foundation_cards": 2.666666666666667,
+              "moves": 168.08333333333334,
+              "passes": 5.833333333333332,
+              "revealed": 5.916666666666666
+            },
+            "score": 0.0,
+            "score_ci95": [
+              0.0,
+              0.0
+            ],
+            "wall_s": 0.8563,
+            "win_rate": 0.0
+          },
+          "online_planning": {
+            "assistance": {
+              "depth": 2,
+              "forbid_exact_snapshot_lookahead": true,
+              "lookahead": false,
+              "planner": "rollout",
+              "requires_capabilities": [
+                "sample_hidden",
+                "snapshot_restore"
+              ],
+              "search": true,
+              "sim_steps": 24,
+              "worlds": 4
+            },
+            "by_seat": null,
+            "ci95": [
+              0.0,
+              0.48990002040399916
+            ],
+            "command": "./alphaarena eval configs/solitaire.toml --player rollout:/tmp/aa-xgame-o_9cofx5/solitaire_draw3/equal_budget_control/confirm/control/1/checkpoints/latest.aa --seeds 4 --envs 4 --max-steps 400 --quiet --settings draw=3 --set hints.lookahead.enabled=false --set eval.greedy=true --set eval.use_ema=true --set plan.worlds=4 --set plan.sim_steps=24 --set plan.depth=2 --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64 --json -",
+            "errors": 0,
+            "fair_share": 1.0,
+            "games": 4,
+            "mean_steps": 159.0,
+            "method": "rollout_planner",
+            "plan_stats": null,
+            "planner": "rollout",
+            "policy_kind": "planning",
+            "scalars": {
+              "end_reason": 2.0,
+              "foundation_cards": 6.25,
+              "moves": 159.0,
+              "passes": 2.5,
+              "revealed": 9.25
+            },
+            "score": 0.0,
+            "score_ci95": [
+              0.0,
+              0.0
+            ],
+            "status": "ok",
+            "wall_s": 4.3077,
+            "win_rate": 0.0,
+            "wins": 0
+          },
+          "paired_planning_vs_greedy": {
+            "ci95": [
+              0.0,
+              0.0
+            ],
+            "critical_value": 3.1824,
+            "diff": 0.0,
+            "gains": 0,
+            "losses": 0,
+            "mean_a": 0.0,
+            "mean_b": 0.0,
+            "n": 4,
+            "se": 0.0,
+            "ties": 4
+          },
+          "paired_sampled_vs_greedy": {
+            "ci95": [
+              0.0,
+              0.0
+            ],
+            "critical_value": 2.201,
+            "diff": 0.0,
+            "gains": 0,
+            "losses": 0,
+            "mean_a": 0.0,
+            "mean_b": 0.0,
+            "n": 12,
+            "se": 0.0,
+            "ties": 12
+          }
+        },
+        "wall_s": 7.8983
+      },
+      "fair_search_supported": true,
+      "game": "klondike",
+      "optimizer": {
+        "command": "./alphaarena optimize configs/solitaire.toml --out /tmp/aa-xgame-o_9cofx5/solitaire_draw3/optimizer --budget-hours 0.05 --objective win-rate --updates 1 --games 6 --replicas 2 --minimum 0.01 --strategies size,ppo --sizes tiny --set settings.train.draw=3 --set settings.eval.draw=3 --set train.device=cpu --set train.actor_device=cpu --set train.n_actors=1 --set train.envs_per_actor=1 --set train.steps_per_update=32 --set train.minibatch=16 --set train.epochs=1 --set eval.device=cpu --set plan.worlds=4 --set plan.sim_steps=24 --set plan.depth=2 --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64",
+        "decision_summary": {
+          "control_score": 0.0,
+          "cost": {
+            "attempts": 28,
+            "budget_s": 180.0,
+            "cpu_s": 16.642238000000003,
+            "failed": 0,
+            "ok": 28,
+            "peak_mb": 55.1640625,
+            "spent_s": 17.465737342834473
+          },
+          "experiment": "113d3e8e88126afb5d63edbeac1e955c5ef7d12cf2fe313ec4775639e1095b2c",
+          "failures": {},
+          "frontier": [
+            "control",
+            "gae",
+            "segments"
+          ],
+          "objective": "win-rate",
+          "options": [
+            {
+              "assistance": {
+                "critic": true,
+                "hints": true,
+                "history": false,
+                "lookahead": false,
+                "search": false,
+                "shaping": true,
+                "teacher": false
+              },
+              "decision": "baseline",
+              "env_steps": 195,
+              "evidence": null,
+              "latency_ms": 0.41235020154707597,
+              "name": "control",
+              "overrides": {},
+              "p95_ms": 0.4200935363769531,
+              "parameters": 28194,
+              "peak_mb": 42.94140625,
+              "replica_variability": {
+                "max": 0.0,
+                "mean": 0.0,
+                "min": 0.0,
+                "n": 2,
+                "span": 0.0,
+                "std": 0.0,
+                "values": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "score": 0.0,
+              "search": false,
+              "strategy": "control",
+              "training_s": 0.5443356037139893,
+              "wall_s": 0.5443356037139893
+            },
+            {
+              "assistance": {
+                "critic": true,
+                "hints": true,
+                "history": false,
+                "lookahead": false,
+                "search": false,
+                "shaping": true,
+                "teacher": false
+              },
+              "decision": "inconclusive",
+              "env_steps": 195,
+              "evidence": {
+                "confidence": 0.99,
+                "deals": 6,
+                "decision": "inconclusive",
+                "delta": 0.0,
+                "freedom": 5.0,
+                "interval": [
+                  0.0,
+                  0.0
+                ],
+                "looks": 5,
+                "minimum": 0.01,
+                "replicas": 2,
+                "scope": "recipe",
+                "standard_error": 0.0
+              },
+              "latency_ms": 0.4170164754918545,
+              "name": "gae",
+              "overrides": {
+                "train.gae_lambda": 0.99
+              },
+              "p95_ms": 0.47588348388671875,
+              "parameters": 28194,
+              "peak_mb": 43.4296875,
+              "replica_variability": {
+                "max": 0.0,
+                "mean": 0.0,
+                "min": 0.0,
+                "n": 2,
+                "span": 0.0,
+                "std": 0.0,
+                "values": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "score": 0.0,
+              "search": false,
+              "strategy": "ppo",
+              "training_s": 0.5435210466384888,
+              "wall_s": 0.5435210466384888
+            },
+            {
+              "assistance": {
+                "critic": true,
+                "hints": true,
+                "history": false,
+                "lookahead": false,
+                "search": false,
+                "shaping": true,
+                "teacher": false
+              },
+              "decision": "inconclusive",
+              "env_steps": 195,
+              "evidence": {
+                "confidence": 0.99,
+                "deals": 6,
+                "decision": "inconclusive",
+                "delta": 0.0,
+                "freedom": 5.0,
+                "interval": [
+                  0.0,
+                  0.0
+                ],
+                "looks": 5,
+                "minimum": 0.01,
+                "replicas": 2,
+                "scope": "recipe",
+                "standard_error": 0.0
+              },
+              "latency_ms": 0.4270350030685808,
+              "name": "segments",
+              "overrides": {
+                "train.segment_steps": 64
+              },
+              "p95_ms": 0.6439685821533203,
+              "parameters": 28194,
+              "peak_mb": 43.02734375,
+              "replica_variability": {
+                "max": 0.0,
+                "mean": 0.0,
+                "min": 0.0,
+                "n": 2,
+                "span": 0.0,
+                "std": 0.0,
+                "values": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "score": 0.0,
+              "search": false,
+              "strategy": "ppo",
+              "training_s": 0.5434216260910034,
+              "wall_s": 0.5434216260910034
+            }
+          ],
+          "rejected": {},
+          "retained_baseline": true,
+          "selection_scores": {
+            "bootstrap": 0.0,
+            "control": 0.0,
+            "credit": 0.0,
+            "gae": 0.0,
+            "segments": 0.0,
+            "tiny": 0.0
+          },
+          "selection_skipped": {
+            "architecture": "excluded by strategy filter",
+            "bootstrap": "outside finalist cutoff",
+            "credit": "outside finalist cutoff",
+            "critic": "excluded by strategy filter",
+            "exploration": "excluded by strategy filter",
+            "hints": "excluded by strategy filter",
+            "longer": "excluded by strategy filter",
+            "memory": "excluded by strategy filter",
+            "potential": "no --potential field specified",
+            "reward": "excluded by strategy filter",
+            "search": "excluded by strategy filter",
+            "selfplay": "excluded by strategy filter",
+            "teacher": "excluded by strategy filter",
+            "tiny": "outside finalist cutoff"
+          },
+          "status": "ok",
+          "winner": "control",
+          "winner_assistance": {
+            "critic": true,
+            "hints": true,
+            "history": false,
+            "lookahead": false,
+            "search": false,
+            "shaping": true,
+            "teacher": false
+          },
+          "winner_overrides": {},
+          "winner_score": 0.0,
+          "winner_strategy": "control"
+        },
+        "strategies_requested": [
+          "size",
+          "ppo"
+        ],
+        "wall_s": 17.7108,
+        "winner_policies": {
+          "direct_greedy": {
+            "assistance": {
+              "lookahead": false,
+              "search": false,
+              "single_pass": true,
+              "teacher": false
+            },
+            "by_seat": null,
+            "ci95": [
+              0.0,
+              0.2425007574992425
+            ],
+            "command": "./alphaarena eval configs/solitaire.toml --player /tmp/aa-xgame-o_9cofx5/solitaire_draw3/optimizer/confirm/control/1/checkpoints/latest.aa --seeds 12 --envs 8 --max-steps 400 --quiet --settings draw=3 --set eval.greedy=true --set eval.use_ema=true --set model.cat_dim=8 --set model.d_model=32 --set model.head_hidden=64 --set model.n_heads=2 --set model.n_layers=1 --json -",
+            "errors": 0,
+            "games": 12,
+            "mean_steps": 88.58333333333331,
+            "scalars": {
+              "end_reason": 1.9166666666666667,
+              "foundation_cards": 1.1666666666666665,
+              "moves": 88.58333333333331,
+              "passes": 0.5833333333333334,
+              "revealed": 4.75
+            },
+            "score": 0.0,
+            "score_ci95": [
+              0.0,
+              0.0
+            ],
+            "wall_s": 0.4647,
+            "win_rate": 0.0
+          },
+          "direct_sampled": {
+            "assistance": {
+              "lookahead": false,
+              "search": false,
+              "single_pass": true,
+              "teacher": false
+            },
+            "by_seat": null,
+            "ci95": [
+              0.0,
+              0.2425007574992425
+            ],
+            "command": "./alphaarena eval configs/solitaire.toml --player /tmp/aa-xgame-o_9cofx5/solitaire_draw3/optimizer/confirm/control/1/checkpoints/latest.aa --seeds 12 --envs 8 --max-steps 400 --quiet --settings draw=3 --sample --temperature 1.0 --set eval.use_ema=true --set model.cat_dim=8 --set model.d_model=32 --set model.head_hidden=64 --set model.n_heads=2 --set model.n_layers=1 --json -",
+            "errors": 0,
+            "games": 12,
+            "mean_steps": 168.08333333333334,
+            "scalars": {
+              "end_reason": 2.0833333333333335,
+              "foundation_cards": 2.666666666666667,
+              "moves": 168.08333333333334,
+              "passes": 5.833333333333332,
+              "revealed": 5.916666666666666
+            },
+            "score": 0.0,
+            "score_ci95": [
+              0.0,
+              0.0
+            ],
+            "wall_s": 0.8493,
+            "win_rate": 0.0
+          },
+          "online_planning": {
+            "assistance": {
+              "depth": 2,
+              "forbid_exact_snapshot_lookahead": true,
+              "lookahead": false,
+              "planner": "rollout",
+              "requires_capabilities": [
+                "sample_hidden",
+                "snapshot_restore"
+              ],
+              "search": true,
+              "sim_steps": 24,
+              "worlds": 4
+            },
+            "by_seat": null,
+            "ci95": [
+              0.0,
+              0.48990002040399916
+            ],
+            "command": "./alphaarena eval configs/solitaire.toml --player rollout:/tmp/aa-xgame-o_9cofx5/solitaire_draw3/optimizer/confirm/control/1/checkpoints/latest.aa --seeds 4 --envs 4 --max-steps 400 --quiet --settings draw=3 --set hints.lookahead.enabled=false --set eval.greedy=true --set eval.use_ema=true --set plan.worlds=4 --set plan.sim_steps=24 --set plan.depth=2 --set model.cat_dim=8 --set model.d_model=32 --set model.head_hidden=64 --set model.n_heads=2 --set model.n_layers=1 --json -",
+            "errors": 0,
+            "fair_share": 1.0,
+            "games": 4,
+            "mean_steps": 159.0,
+            "method": "rollout_planner",
+            "plan_stats": null,
+            "planner": "rollout",
+            "policy_kind": "planning",
+            "scalars": {
+              "end_reason": 2.0,
+              "foundation_cards": 6.25,
+              "moves": 159.0,
+              "passes": 2.5,
+              "revealed": 9.25
+            },
+            "score": 0.0,
+            "score_ci95": [
+              0.0,
+              0.0
+            ],
+            "status": "ok",
+            "wall_s": 4.177,
+            "win_rate": 0.0,
+            "wins": 0
+          },
+          "paired_planning_vs_greedy": {
+            "ci95": [
+              0.0,
+              0.0
+            ],
+            "critical_value": 3.1824,
+            "diff": 0.0,
+            "gains": 0,
+            "losses": 0,
+            "mean_a": 0.0,
+            "mean_b": 0.0,
+            "n": 4,
+            "se": 0.0,
+            "ties": 4
+          },
+          "paired_sampled_vs_greedy": {
+            "ci95": [
+              0.0,
+              0.0
+            ],
+            "critical_value": 2.201,
+            "diff": 0.0,
+            "gains": 0,
+            "losses": 0,
+            "mean_a": 0.0,
+            "mean_b": 0.0,
+            "n": 12,
+            "se": 0.0,
+            "ties": 12
+          }
+        }
+      },
+      "paired_winner_vs_equal_budget_control": {
+        "ci95": [
+          0.0,
+          0.0
+        ],
+        "critical_value": 2.201,
+        "diff": 0.0,
+        "gains": 0,
+        "losses": 0,
+        "mean_a": 0.0,
+        "mean_b": 0.0,
+        "n": 12,
+        "se": 0.0,
+        "ties": 12
+      },
+      "regressions": [],
+      "role": "development",
+      "schema_hash": "8110ca693af7164245d00fc2a7aa99c6319ec63cd992ac2131ceee7b9d425b82",
+      "seating": {
+        "eval_players": 1,
+        "fair_share": 1.0,
+        "players_max": 1,
+        "players_min": 1,
+        "rotation": "none"
+      },
+      "teacher_screening": {
+        "command": "./alphaarena eval configs/solitaire.toml --player reference --seeds 12 --envs 8 --max-steps 400 --quiet --settings draw=3 --json -",
+        "distillation_unlocked": false,
+        "gate_passed": false,
+        "min_paired_gain": 0.05,
+        "opponent": null,
+        "paired": {
+          "ci95": [
+            -0.10008333333333334,
+            0.26675
+          ],
+          "critical_value": 2.201,
+          "diff": 0.08333333333333333,
+          "gains": 1,
+          "losses": 0,
+          "mean_a": 0.08333333333333333,
+          "mean_b": 0.0,
+          "n": 12,
+          "se": 0.08333333333333333,
+          "ties": 11
+        },
+        "reason": "teacher 95% paired CI lower bound -0.10008333333333334 is not positive; skipping distillation",
+        "require_positive_ci": true,
+        "screening_games": 12,
+        "teacher": "reference",
+        "teacher_score": 0.08333333333333334,
+        "teacher_wall_s": 0.0111
+      },
+      "total_wall_s": 36.731
+    },
+    "toy": {
+      "capabilities": [
+        "describe",
+        "deterministic_seed",
+        "heuristic_value",
+        "json_frames",
+        "observation_key",
+        "reference_bot",
+        "sample_hidden",
+        "snapshot_restore",
+        "state_key",
+        "terminal_proof"
+      ],
+      "case_id": "toy",
+      "config": "configs/toy.toml",
+      "equal_budget_control": {
+        "command": "./alphaarena optimize configs/toy.toml --out /tmp/aa-xgame-o_9cofx5/toy/equal_budget_control --budget-hours 0.05 --objective win-rate --updates 1 --games 6 --replicas 2 --minimum 0.01 --strategies none --set 'settings.train.difficulty=[0,1,2]' --set settings.eval.difficulty=1 --set train.device=cpu --set train.actor_device=cpu --set train.n_actors=1 --set train.envs_per_actor=1 --set train.steps_per_update=32 --set train.minibatch=16 --set train.epochs=1 --set eval.device=cpu --set plan.worlds=4 --set plan.sim_steps=24 --set plan.depth=2",
+        "decision_summary": {
+          "control_score": 0.3333333333333333,
+          "cost": {
+            "attempts": 10,
+            "budget_s": 180.0,
+            "cpu_s": 0.29109599999999997,
+            "failed": 0,
+            "ok": 10,
+            "peak_mb": 36.796875,
+            "spent_s": 0.6269035339355469
+          },
+          "experiment": "270c8e069ed12e11625549e2e88de449c0c837af22e60efbe94a29de6a114210",
+          "failures": {},
+          "frontier": [
+            "control"
+          ],
+          "objective": "win-rate",
+          "options": [
+            {
+              "assistance": {
+                "critic": true,
+                "hints": true,
+                "history": false,
+                "lookahead": false,
+                "search": false,
+                "shaping": false,
+                "teacher": false
+              },
+              "decision": "baseline",
+              "env_steps": 33,
+              "evidence": null,
+              "latency_ms": 0.08284391895417245,
+              "name": "control",
+              "overrides": {},
+              "p95_ms": 0.10013580322265625,
+              "parameters": 127130,
+              "peak_mb": 25.05078125,
+              "replica_variability": {
+                "max": 0.6666666666666666,
+                "mean": 0.3333333333333333,
+                "min": 0.0,
+                "n": 2,
+                "span": 0.6666666666666666,
+                "std": 0.4714045207910317,
+                "values": [
+                  0.6666666666666666,
+                  0.0
+                ]
+              },
+              "score": 0.3333333333333333,
+              "search": false,
+              "strategy": "control",
+              "training_s": 0.05711960792541504,
+              "wall_s": 0.05711960792541504
+            }
+          ],
+          "rejected": {},
+          "retained_baseline": true,
+          "selection_scores": {
+            "control": 0.0
+          },
+          "selection_skipped": {
+            "architecture": "excluded by strategy filter",
+            "critic": "excluded by strategy filter",
+            "exploration": "excluded by strategy filter",
+            "hints": "excluded by strategy filter",
+            "longer": "excluded by strategy filter",
+            "memory": "excluded by strategy filter",
+            "potential": "no --potential field specified",
+            "ppo": "excluded by strategy filter",
+            "reward": "excluded by strategy filter",
+            "search": "excluded by strategy filter",
+            "selfplay": "excluded by strategy filter",
+            "size": "excluded by strategy filter",
+            "teacher": "excluded by strategy filter"
+          },
+          "status": "ok",
+          "winner": "control",
+          "winner_assistance": {
+            "critic": true,
+            "hints": true,
+            "history": false,
+            "lookahead": false,
+            "search": false,
+            "shaping": false,
+            "teacher": false
+          },
+          "winner_overrides": {},
+          "winner_score": 0.3333333333333333,
+          "winner_strategy": "control"
+        },
+        "policies": {
+          "direct_greedy": {
+            "assistance": {
+              "lookahead": false,
+              "search": false,
+              "single_pass": true,
+              "teacher": false
+            },
+            "by_seat": null,
+            "ci95": [
+              0.2537781703934222,
+              0.7462218296065778
+            ],
+            "command": "./alphaarena eval configs/toy.toml --player /tmp/aa-xgame-o_9cofx5/toy/equal_budget_control/confirm/control/1/checkpoints/latest.aa --seeds 12 --envs 8 --max-steps 200 --quiet --settings difficulty=1 --set eval.greedy=true --set eval.use_ema=true --json -",
+            "errors": 0,
+            "games": 12,
+            "mean_steps": 9.583333333333334,
+            "scalars": {
+              "hp_left": 6.416666666666666,
+              "turns": 4.416666666666666
+            },
+            "score": 0.5,
+            "score_ci95": [
+              0.20451888231379167,
+              0.7954811176862083
+            ],
+            "wall_s": 0.0185,
+            "win_rate": 0.5
+          },
+          "direct_sampled": {
+            "assistance": {
+              "lookahead": false,
+              "search": false,
+              "single_pass": true,
+              "teacher": false
+            },
+            "by_seat": null,
+            "ci95": [
+              0.04696414761482223,
+              0.44803635738467273
+            ],
+            "command": "./alphaarena eval configs/toy.toml --player /tmp/aa-xgame-o_9cofx5/toy/equal_budget_control/confirm/control/1/checkpoints/latest.aa --seeds 12 --envs 8 --max-steps 200 --quiet --settings difficulty=1 --sample --temperature 1.0 --set eval.use_ema=true --json -",
+            "errors": 0,
+            "games": 12,
+            "mean_steps": 7.166666666666667,
+            "scalars": {
+              "hp_left": 0.6666666666666666,
+              "turns": 4.25
+            },
+            "score": 0.16666666666666666,
+            "score_ci95": [
+              0.0,
+              0.3869052884046591
+            ],
+            "wall_s": 0.0162,
+            "win_rate": 0.16666666666666666
+          },
+          "online_planning": {
+            "assistance": {
+              "depth": 2,
+              "forbid_exact_snapshot_lookahead": true,
+              "lookahead": false,
+              "planner": "rollout",
+              "requires_capabilities": [
+                "sample_hidden",
+                "snapshot_restore"
+              ],
+              "search": true,
+              "sim_steps": 24,
+              "worlds": 4
+            },
+            "by_seat": null,
+            "ci95": [
+              0.29998832134152864,
+              0.9032306674407831
+            ],
+            "command": "./alphaarena eval configs/toy.toml --player rollout:/tmp/aa-xgame-o_9cofx5/toy/equal_budget_control/confirm/control/1/checkpoints/latest.aa --seeds 6 --envs 6 --max-steps 200 --quiet --settings difficulty=1 --set hints.lookahead.enabled=false --set eval.greedy=true --set eval.use_ema=true --set plan.worlds=4 --set plan.sim_steps=24 --set plan.depth=2 --json -",
+            "errors": 0,
+            "fair_share": 1.0,
+            "games": 6,
+            "mean_steps": 11.0,
+            "method": "rollout_planner",
+            "plan_stats": null,
+            "planner": "rollout",
+            "policy_kind": "planning",
+            "scalars": {
+              "hp_left": 6.5,
+              "turns": 5.0
+            },
+            "score": 0.6666666666666667,
+            "score_ci95": [
+              0.2534623857379985,
+              1.0
+            ],
+            "status": "ok",
+            "wall_s": 0.0846,
+            "win_rate": 0.6666666666666666,
+            "wins": 4
+          },
+          "paired_planning_vs_greedy": {
+            "ci95": [
+              -0.2617666666666668,
+              0.5951000000000001
+            ],
+            "critical_value": 2.5706,
+            "diff": 0.16666666666666666,
+            "gains": 1,
+            "losses": 0,
+            "mean_a": 0.6666666666666666,
+            "mean_b": 0.5,
+            "n": 6,
+            "se": 0.16666666666666669,
+            "ties": 5
+          },
+          "paired_sampled_vs_greedy": {
+            "ci95": [
+              -0.7471771468913011,
+              0.08051048022463447
+            ],
+            "critical_value": 2.201,
+            "diff": -0.3333333333333333,
+            "gains": 1,
+            "losses": 5,
+            "mean_a": 0.16666666666666666,
+            "mean_b": 0.5,
+            "n": 12,
+            "se": 0.18802535827258873,
+            "ties": 6
+          }
+        },
+        "wall_s": 0.7272
+      },
+      "fair_search_supported": true,
+      "game": "toy_duel",
+      "optimizer": {
+        "command": "./alphaarena optimize configs/toy.toml --out /tmp/aa-xgame-o_9cofx5/toy/optimizer --budget-hours 0.05 --objective win-rate --updates 1 --games 6 --replicas 2 --minimum 0.01 --strategies size,ppo --sizes tiny --set 'settings.train.difficulty=[0,1,2]' --set settings.eval.difficulty=1 --set train.device=cpu --set train.actor_device=cpu --set train.n_actors=1 --set train.envs_per_actor=1 --set train.steps_per_update=32 --set train.minibatch=16 --set train.epochs=1 --set eval.device=cpu --set plan.worlds=4 --set plan.sim_steps=24 --set plan.depth=2",
+        "decision_summary": {
+          "control_score": 0.3333333333333333,
+          "cost": {
+            "attempts": 30,
+            "budget_s": 180.0,
+            "cpu_s": 0.8348110000000001,
+            "failed": 0,
+            "ok": 30,
+            "peak_mb": 36.6640625,
+            "spent_s": 1.771838903427124
+          },
+          "experiment": "7a712e92139f624370f4c8625d4171fa2d474669a15e0c5724f50e10943257a6",
+          "failures": {},
+          "frontier": [
+            "control",
+            "tiny+gae",
+            "tiny"
+          ],
+          "objective": "win-rate",
+          "options": [
+            {
+              "assistance": {
+                "critic": true,
+                "hints": true,
+                "history": false,
+                "lookahead": false,
+                "search": false,
+                "shaping": false,
+                "teacher": false
+              },
+              "decision": "baseline",
+              "env_steps": 33,
+              "evidence": null,
+              "latency_ms": 0.08227143968854632,
+              "name": "control",
+              "overrides": {},
+              "p95_ms": 0.09799003601074219,
+              "parameters": 127130,
+              "peak_mb": 25.3515625,
+              "replica_variability": {
+                "max": 0.6666666666666666,
+                "mean": 0.3333333333333333,
+                "min": 0.0,
+                "n": 2,
+                "span": 0.6666666666666666,
+                "std": 0.4714045207910317,
+                "values": [
+                  0.6666666666666666,
+                  0.0
+                ]
+              },
+              "score": 0.3333333333333333,
+              "search": false,
+              "strategy": "control",
+              "training_s": 0.05715072154998779,
+              "wall_s": 0.05715072154998779
+            },
+            {
+              "assistance": {
+                "critic": true,
+                "hints": true,
+                "history": false,
+                "lookahead": false,
+                "search": false,
+                "shaping": false,
+                "teacher": false
+              },
+              "decision": "inconclusive",
+              "env_steps": 33,
+              "evidence": {
+                "confidence": 0.9916666666666667,
+                "deals": 6,
+                "decision": "inconclusive",
+                "delta": 0.0,
+                "freedom": 5.0,
+                "interval": [
+                  0.0,
+                  0.0
+                ],
+                "looks": 6,
+                "minimum": 0.01,
+                "replicas": 2,
+                "scope": "recipe",
+                "standard_error": 0.0
+              },
+              "latency_ms": 0.10616186673998607,
+              "name": "tiny+gae",
+              "overrides": {
+                "model.d_model": 80,
+                "model.head_hidden": 160,
+                "model.n_heads": 4,
+                "model.n_layers": 2,
+                "train.gae_lambda": 0.99
+              },
+              "p95_ms": 0.13303756713867188,
+              "parameters": 197306,
+              "peak_mb": 25.3515625,
+              "replica_variability": {
+                "max": 0.6666666666666666,
+                "mean": 0.3333333333333333,
+                "min": 0.0,
+                "n": 2,
+                "span": 0.6666666666666666,
+                "std": 0.4714045207910317,
+                "values": [
+                  0.6666666666666666,
+                  0.0
+                ]
+              },
+              "score": 0.3333333333333333,
+              "search": false,
+              "strategy": "combination",
+              "training_s": 0.057376742362976074,
+              "wall_s": 0.057376742362976074
+            },
+            {
+              "assistance": {
+                "critic": true,
+                "hints": true,
+                "history": false,
+                "lookahead": false,
+                "search": false,
+                "shaping": false,
+                "teacher": false
+              },
+              "decision": "inconclusive",
+              "env_steps": 33,
+              "evidence": {
+                "confidence": 0.9916666666666667,
+                "deals": 6,
+                "decision": "inconclusive",
+                "delta": 0.0,
+                "freedom": 5.0,
+                "interval": [
+                  0.0,
+                  0.0
+                ],
+                "looks": 6,
+                "minimum": 0.01,
+                "replicas": 2,
+                "scope": "recipe",
+                "standard_error": 0.0
+              },
+              "latency_ms": 0.10770801870757829,
+              "name": "tiny",
+              "overrides": {
+                "model.d_model": 80,
+                "model.head_hidden": 160,
+                "model.n_heads": 4,
+                "model.n_layers": 2
+              },
+              "p95_ms": 0.1289844512939453,
+              "parameters": 197306,
+              "peak_mb": 25.3515625,
+              "replica_variability": {
+                "max": 0.6666666666666666,
+                "mean": 0.3333333333333333,
+                "min": 0.0,
+                "n": 2,
+                "span": 0.6666666666666666,
+                "std": 0.4714045207910317,
+                "values": [
+                  0.6666666666666666,
+                  0.0
+                ]
+              },
+              "score": 0.3333333333333333,
+              "search": false,
+              "strategy": "size",
+              "training_s": 0.057367563247680664,
+              "wall_s": 0.057367563247680664
+            }
+          ],
+          "rejected": {},
+          "retained_baseline": true,
+          "selection_scores": {
+            "bootstrap": 0.0,
+            "control": 0.0,
+            "credit": 0.0,
+            "gae": 0.16666666666666666,
+            "segments": 0.0,
+            "tiny": 0.3333333333333333,
+            "tiny+gae": 0.5
+          },
+          "selection_skipped": {
+            "architecture": "excluded by strategy filter",
+            "bootstrap": "outside finalist cutoff",
+            "credit": "outside finalist cutoff",
+            "critic": "excluded by strategy filter",
+            "exploration": "excluded by strategy filter",
+            "gae": "outside finalist cutoff",
+            "hints": "excluded by strategy filter",
+            "longer": "excluded by strategy filter",
+            "memory": "excluded by strategy filter",
+            "potential": "no --potential field specified",
+            "reward": "excluded by strategy filter",
+            "search": "excluded by strategy filter",
+            "segments": "outside finalist cutoff",
+            "selfplay": "excluded by strategy filter",
+            "teacher": "excluded by strategy filter"
+          },
+          "status": "ok",
+          "winner": "control",
+          "winner_assistance": {
+            "critic": true,
+            "hints": true,
+            "history": false,
+            "lookahead": false,
+            "search": false,
+            "shaping": false,
+            "teacher": false
+          },
+          "winner_overrides": {},
+          "winner_score": 0.3333333333333333,
+          "winner_strategy": "control"
+        },
+        "strategies_requested": [
+          "size",
+          "ppo"
+        ],
+        "wall_s": 2.1039,
+        "winner_policies": {
+          "direct_greedy": {
+            "assistance": {
+              "lookahead": false,
+              "search": false,
+              "single_pass": true,
+              "teacher": false
+            },
+            "by_seat": null,
+            "ci95": [
+              0.2537781703934222,
+              0.7462218296065778
+            ],
+            "command": "./alphaarena eval configs/toy.toml --player /tmp/aa-xgame-o_9cofx5/toy/optimizer/confirm/control/1/checkpoints/latest.aa --seeds 12 --envs 8 --max-steps 200 --quiet --settings difficulty=1 --set eval.greedy=true --set eval.use_ema=true --json -",
+            "errors": 0,
+            "games": 12,
+            "mean_steps": 9.583333333333334,
+            "scalars": {
+              "hp_left": 6.416666666666666,
+              "turns": 4.416666666666666
+            },
+            "score": 0.5,
+            "score_ci95": [
+              0.20451888231379167,
+              0.7954811176862083
+            ],
+            "wall_s": 0.0661,
+            "win_rate": 0.5
+          },
+          "direct_sampled": {
+            "assistance": {
+              "lookahead": false,
+              "search": false,
+              "single_pass": true,
+              "teacher": false
+            },
+            "by_seat": null,
+            "ci95": [
+              0.04696414761482223,
+              0.44803635738467273
+            ],
+            "command": "./alphaarena eval configs/toy.toml --player /tmp/aa-xgame-o_9cofx5/toy/optimizer/confirm/control/1/checkpoints/latest.aa --seeds 12 --envs 8 --max-steps 200 --quiet --settings difficulty=1 --sample --temperature 1.0 --set eval.use_ema=true --json -",
+            "errors": 0,
+            "games": 12,
+            "mean_steps": 7.166666666666667,
+            "scalars": {
+              "hp_left": 0.6666666666666666,
+              "turns": 4.25
+            },
+            "score": 0.16666666666666666,
+            "score_ci95": [
+              0.0,
+              0.3869052884046591
+            ],
+            "wall_s": 0.0821,
+            "win_rate": 0.16666666666666666
+          },
+          "online_planning": {
+            "assistance": {
+              "depth": 2,
+              "forbid_exact_snapshot_lookahead": true,
+              "lookahead": false,
+              "planner": "rollout",
+              "requires_capabilities": [
+                "sample_hidden",
+                "snapshot_restore"
+              ],
+              "search": true,
+              "sim_steps": 24,
+              "worlds": 4
+            },
+            "by_seat": null,
+            "ci95": [
+              0.29998832134152864,
+              0.9032306674407831
+            ],
+            "command": "./alphaarena eval configs/toy.toml --player rollout:/tmp/aa-xgame-o_9cofx5/toy/optimizer/confirm/control/1/checkpoints/latest.aa --seeds 6 --envs 6 --max-steps 200 --quiet --settings difficulty=1 --set hints.lookahead.enabled=false --set eval.greedy=true --set eval.use_ema=true --set plan.worlds=4 --set plan.sim_steps=24 --set plan.depth=2 --json -",
+            "errors": 0,
+            "fair_share": 1.0,
+            "games": 6,
+            "mean_steps": 11.0,
+            "method": "rollout_planner",
+            "plan_stats": null,
+            "planner": "rollout",
+            "policy_kind": "planning",
+            "scalars": {
+              "hp_left": 6.5,
+              "turns": 5.0
+            },
+            "score": 0.6666666666666667,
+            "score_ci95": [
+              0.2534623857379985,
+              1.0
+            ],
+            "status": "ok",
+            "wall_s": 0.0895,
+            "win_rate": 0.6666666666666666,
+            "wins": 4
+          },
+          "paired_planning_vs_greedy": {
+            "ci95": [
+              -0.2617666666666668,
+              0.5951000000000001
+            ],
+            "critical_value": 2.5706,
+            "diff": 0.16666666666666666,
+            "gains": 1,
+            "losses": 0,
+            "mean_a": 0.6666666666666666,
+            "mean_b": 0.5,
+            "n": 6,
+            "se": 0.16666666666666669,
+            "ties": 5
+          },
+          "paired_sampled_vs_greedy": {
+            "ci95": [
+              -0.7471771468913011,
+              0.08051048022463447
+            ],
+            "critical_value": 2.201,
+            "diff": -0.3333333333333333,
+            "gains": 1,
+            "losses": 5,
+            "mean_a": 0.16666666666666666,
+            "mean_b": 0.5,
+            "n": 12,
+            "se": 0.18802535827258873,
+            "ties": 6
+          }
+        }
+      },
+      "paired_winner_vs_equal_budget_control": {
+        "ci95": [
+          0.0,
+          0.0
+        ],
+        "critical_value": 2.201,
+        "diff": 0.0,
+        "gains": 0,
+        "losses": 0,
+        "mean_a": 0.5,
+        "mean_b": 0.5,
+        "n": 12,
+        "se": 0.0,
+        "ties": 12
+      },
+      "regressions": [],
+      "role": "development",
+      "schema_hash": "b2de4868850571450afd0975465b16093f09fd1d9b32adb189796d4c8345e8ff",
+      "seating": {
+        "eval_players": 1,
+        "fair_share": 1.0,
+        "players_max": 1,
+        "players_min": 1,
+        "rotation": "none"
+      },
+      "teacher_screening": {
+        "command": "./alphaarena eval configs/toy.toml --player reference --seeds 12 --envs 8 --max-steps 200 --quiet --settings difficulty=1 --json -",
+        "distillation_unlocked": false,
+        "gate_passed": false,
+        "min_paired_gain": 0.05,
+        "opponent": null,
+        "paired": {
+          "ci95": [
+            -0.03735869056886826,
+            0.5373586905688683
+          ],
+          "critical_value": 2.201,
+          "diff": 0.25,
+          "gains": 3,
+          "losses": 0,
+          "mean_a": 0.75,
+          "mean_b": 0.5,
+          "n": 12,
+          "se": 0.1305582419667734,
+          "ties": 9
+        },
+        "reason": "teacher 95% paired CI lower bound -0.03735869056886826 is not positive; skipping distillation",
+        "require_positive_ci": true,
+        "screening_games": 12,
+        "teacher": "reference",
+        "teacher_score": 0.7499999999999999,
+        "teacher_wall_s": 0.0081
+      },
+      "total_wall_s": 3.1962
+    },
+    "toy_mp": {
+      "capabilities": [
+        "describe",
+        "deterministic_seed",
+        "heuristic_value",
+        "json_frames",
+        "observation_key",
+        "reference_bot",
+        "sample_hidden",
+        "snapshot_restore",
+        "state_key"
+      ],
+      "case_id": "toy_mp",
+      "config": "configs/toy_mp.toml",
+      "equal_budget_control": {
+        "command": "./alphaarena optimize configs/toy_mp.toml --out /tmp/aa-xgame-o_9cofx5/toy_mp/equal_budget_control --budget-hours 0.05 --objective win-rate --updates 1 --games 6 --replicas 2 --minimum 0.01 --strategies none --set 'settings.train.players=[2,3,4]' --set settings.eval.players=3 --set train.device=cpu --set train.actor_device=cpu --set train.n_actors=1 --set train.envs_per_actor=1 --set train.steps_per_update=32 --set train.minibatch=16 --set train.epochs=1 --set eval.device=cpu --set plan.worlds=4 --set plan.sim_steps=24 --set plan.depth=2 --set selfplay.snapshot_every=1 --set selfplay.pool_size=2",
+        "decision_summary": {
+          "control_score": 0.0,
+          "cost": {
+            "attempts": 13,
+            "budget_s": 180.0,
+            "cpu_s": 0.44487799999999994,
+            "failed": 0,
+            "ok": 13,
+            "peak_mb": 36.8515625,
+            "spent_s": 0.8525228500366211
+          },
+          "experiment": "4b0b224b2243a0f44a092accc7a65a5cf38c8eada6f964a67df88dc402eb4465",
+          "failures": {},
+          "frontier": [
+            "control"
+          ],
+          "objective": "win-rate",
+          "options": [
+            {
+              "assistance": {
+                "critic": true,
+                "hints": true,
+                "history": false,
+                "lookahead": false,
+                "search": false,
+                "shaping": false,
+                "teacher": false
+              },
+              "decision": "baseline",
+              "env_steps": 104,
+              "evidence": null,
+              "latency_ms": 0.10181269165275555,
+              "name": "control",
+              "overrides": {},
+              "p95_ms": 0.1289844512939453,
+              "parameters": 141626,
+              "peak_mb": 24.89453125,
+              "replica_variability": {
+                "max": 0.0,
+                "mean": 0.0,
+                "min": 0.0,
+                "n": 2,
+                "span": 0.0,
+                "std": 0.0,
+                "values": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "score": 0.0,
+              "search": false,
+              "strategy": "control",
+              "training_s": 0.08486974239349365,
+              "wall_s": 0.08486974239349365
+            }
+          ],
+          "rejected": {},
+          "retained_baseline": true,
+          "selection_scores": {
+            "control": 0.3333333333333333
+          },
+          "selection_skipped": {
+            "architecture": "excluded by strategy filter",
+            "critic": "excluded by strategy filter",
+            "exploration": "excluded by strategy filter",
+            "hints": "excluded by strategy filter",
+            "longer": "excluded by strategy filter",
+            "memory": "excluded by strategy filter",
+            "potential": "no --potential field specified",
+            "ppo": "excluded by strategy filter",
+            "reward": "excluded by strategy filter",
+            "search": "excluded by strategy filter",
+            "selfplay": "excluded by strategy filter",
+            "size": "excluded by strategy filter",
+            "teacher": "excluded by strategy filter"
+          },
+          "status": "ok",
+          "winner": "control",
+          "winner_assistance": {
+            "critic": true,
+            "hints": true,
+            "history": false,
+            "lookahead": false,
+            "search": false,
+            "shaping": false,
+            "teacher": false
+          },
+          "winner_overrides": {},
+          "winner_score": 0.0,
+          "winner_strategy": "control"
+        },
+        "policies": {
+          "direct_greedy": {
+            "assistance": {
+              "lookahead": false,
+              "search": false,
+              "single_pass": true,
+              "teacher": false
+            },
+            "by_seat": {
+              "seat 0 of 3": {
+                "games": 4,
+                "score": 0.0,
+                "win_rate": 0.0,
+                "wins": 0
+              },
+              "seat 1 of 3": {
+                "games": 4,
+                "score": 0.0,
+                "win_rate": 0.0,
+                "wins": 0
+              },
+              "seat 2 of 3": {
+                "games": 4,
+                "score": 0.0,
+                "win_rate": 0.0,
+                "wins": 0
+              }
+            },
+            "ci95": [
+              0.0,
+              0.2425007574992425
+            ],
+            "command": "./alphaarena eval configs/toy_mp.toml --player /tmp/aa-xgame-o_9cofx5/toy_mp/equal_budget_control/confirm/control/1/checkpoints/latest.aa --seeds 12 --envs 8 --max-steps 400 --quiet --opponent reference --settings players=3 --set eval.greedy=true --set eval.use_ema=true --json -",
+            "errors": 0,
+            "games": 12,
+            "mean_steps": 30.666666666666668,
+            "scalars": {
+              "points": 0.0,
+              "stolen": 3.9166666666666665
+            },
+            "score": 0.0,
+            "score_ci95": [
+              0.0,
+              0.0
+            ],
+            "wall_s": 0.0225,
+            "win_rate": 0.0
+          },
+          "direct_sampled": {
+            "assistance": {
+              "lookahead": false,
+              "search": false,
+              "single_pass": true,
+              "teacher": false
+            },
+            "by_seat": {
+              "seat 0 of 3": {
+                "games": 4,
+                "score": 0.25,
+                "win_rate": 0.25,
+                "wins": 1
+              },
+              "seat 1 of 3": {
+                "games": 4,
+                "score": 0.25,
+                "win_rate": 0.25,
+                "wins": 1
+              },
+              "seat 2 of 3": {
+                "games": 4,
+                "score": 0.25,
+                "win_rate": 0.25,
+                "wins": 1
+              }
+            },
+            "ci95": [
+              0.08894003962896138,
+              0.53231033912066
+            ],
+            "command": "./alphaarena eval configs/toy_mp.toml --player /tmp/aa-xgame-o_9cofx5/toy_mp/equal_budget_control/confirm/control/1/checkpoints/latest.aa --seeds 12 --envs 8 --max-steps 400 --quiet --opponent reference --settings players=3 --sample --temperature 1.0 --set eval.use_ema=true --json -",
+            "errors": 0,
+            "games": 12,
+            "mean_steps": 41.5,
+            "scalars": {
+              "points": 36.583333333333336,
+              "stolen": 1.8333333333333333
+            },
+            "score": 0.25000000000000006,
+            "score_ci95": [
+              0.0,
+              0.5058941542548758
+            ],
+            "wall_s": 0.0268,
+            "win_rate": 0.25
+          },
+          "online_planning": {
+            "assistance": {
+              "depth": 2,
+              "forbid_exact_snapshot_lookahead": true,
+              "lookahead": false,
+              "planner": "rollout",
+              "requires_capabilities": [
+                "sample_hidden",
+                "snapshot_restore"
+              ],
+              "search": true,
+              "sim_steps": 24,
+              "worlds": 4
+            },
+            "by_seat": {
+              "seat 0 of 3": {
+                "games": 2,
+                "score": 0.0,
+                "win_rate": 0.0,
+                "wins": 0
+              },
+              "seat 1 of 3": {
+                "games": 2,
+                "score": 0.0,
+                "win_rate": 0.0,
+                "wins": 0
+              },
+              "seat 2 of 3": {
+                "games": 2,
+                "score": 0.0,
+                "win_rate": 0.0,
+                "wins": 0
+              }
+            },
+            "ci95": [
+              0.0,
+              0.3903430336530645
+            ],
+            "command": "./alphaarena eval configs/toy_mp.toml --player rollout:/tmp/aa-xgame-o_9cofx5/toy_mp/equal_budget_control/confirm/control/1/checkpoints/latest.aa --seeds 6 --envs 6 --max-steps 400 --quiet --opponent reference --settings players=3 --set hints.lookahead.enabled=false --set eval.greedy=true --set eval.use_ema=true --set plan.worlds=4 --set plan.sim_steps=24 --set plan.depth=2 --json -",
+            "errors": 0,
+            "fair_share": 0.3333333333333333,
+            "games": 6,
+            "mean_steps": 32.33333333333333,
+            "method": "rollout_planner",
+            "plan_stats": null,
+            "planner": "rollout",
+            "policy_kind": "planning",
+            "scalars": {
+              "points": 30.166666666666664,
+              "stolen": 1.0
+            },
+            "score": 0.0,
+            "score_ci95": [
+              0.0,
+              0.0
+            ],
+            "status": "ok",
+            "wall_s": 0.0701,
+            "win_rate": 0.0,
+            "wins": 0
+          },
+          "paired_planning_vs_greedy": {
+            "ci95": [
+              0.0,
+              0.0
+            ],
+            "critical_value": 2.5706,
+            "diff": 0.0,
+            "gains": 0,
+            "losses": 0,
+            "mean_a": 0.0,
+            "mean_b": 0.0,
+            "n": 6,
+            "se": 0.0,
+            "ties": 6
+          },
+          "paired_sampled_vs_greedy": {
+            "ci95": [
+              -0.03735869056886826,
+              0.5373586905688683
+            ],
+            "critical_value": 2.201,
+            "diff": 0.25,
+            "gains": 3,
+            "losses": 0,
+            "mean_a": 0.25,
+            "mean_b": 0.0,
+            "n": 12,
+            "se": 0.1305582419667734,
+            "ties": 9
+          }
+        },
+        "wall_s": 0.9603
+      },
+      "fair_search_supported": true,
+      "game": "toy_market",
+      "optimizer": {
+        "command": "./alphaarena optimize configs/toy_mp.toml --out /tmp/aa-xgame-o_9cofx5/toy_mp/optimizer --budget-hours 0.05 --objective win-rate --updates 1 --games 6 --replicas 2 --minimum 0.01 --strategies size,ppo,teacher --sizes tiny --set 'settings.train.players=[2,3,4]' --set settings.eval.players=3 --set train.device=cpu --set train.actor_device=cpu --set train.n_actors=1 --set train.envs_per_actor=1 --set train.steps_per_update=32 --set train.minibatch=16 --set train.epochs=1 --set eval.device=cpu --set plan.worlds=4 --set plan.sim_steps=24 --set plan.depth=2 --set selfplay.snapshot_every=1 --set selfplay.pool_size=2",
+        "decision_summary": {
+          "control_score": 0.0,
+          "cost": {
+            "attempts": 41,
+            "budget_s": 180.0,
+            "cpu_s": 1.3146530000000003,
+            "failed": 0,
+            "ok": 41,
+            "peak_mb": 36.57421875,
+            "spent_s": 2.6220312118530273
+          },
+          "experiment": "72bd709505ebee5eb4244d17f4a9203eac01334c8e72a7bb8e3a193e07270650",
+          "failures": {},
+          "frontier": [
+            "control",
+            "credit",
+            "segments"
+          ],
+          "objective": "win-rate",
+          "options": [
+            {
+              "assistance": {
+                "critic": true,
+                "hints": true,
+                "history": false,
+                "lookahead": false,
+                "search": false,
+                "shaping": false,
+                "teacher": false
+              },
+              "decision": "baseline",
+              "env_steps": 104,
+              "evidence": null,
+              "latency_ms": 0.10143270569415944,
+              "name": "control",
+              "overrides": {},
+              "p95_ms": 0.12493133544921875,
+              "parameters": 141626,
+              "peak_mb": 25.17578125,
+              "replica_variability": {
+                "max": 0.0,
+                "mean": 0.0,
+                "min": 0.0,
+                "n": 2,
+                "span": 0.0,
+                "std": 0.0,
+                "values": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "score": 0.0,
+              "search": false,
+              "strategy": "control",
+              "training_s": 0.08463859558105469,
+              "wall_s": 0.08463859558105469
+            },
+            {
+              "assistance": {
+                "critic": true,
+                "hints": true,
+                "history": false,
+                "lookahead": false,
+                "search": false,
+                "shaping": false,
+                "teacher": false
+              },
+              "decision": "inconclusive",
+              "env_steps": 104,
+              "evidence": {
+                "confidence": 0.99,
+                "deals": 6,
+                "decision": "inconclusive",
+                "delta": 0.0,
+                "freedom": 5.0,
+                "interval": [
+                  0.0,
+                  0.0
+                ],
+                "looks": 5,
+                "minimum": 0.01,
+                "replicas": 2,
+                "scope": "recipe",
+                "standard_error": 0.0
+              },
+              "latency_ms": 0.10204623182376461,
+              "name": "credit",
+              "overrides": {
+                "train.gamma": 0.99
+              },
+              "p95_ms": 0.13399124145507812,
+              "parameters": 141626,
+              "peak_mb": 25.17578125,
+              "replica_variability": {
+                "max": 0.0,
+                "mean": 0.0,
+                "min": 0.0,
+                "n": 2,
+                "span": 0.0,
+                "std": 0.0,
+                "values": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "score": 0.0,
+              "search": false,
+              "strategy": "ppo",
+              "training_s": 0.0843437910079956,
+              "wall_s": 0.0843437910079956
+            },
+            {
+              "assistance": {
+                "critic": true,
+                "hints": true,
+                "history": false,
+                "lookahead": false,
+                "search": false,
+                "shaping": false,
+                "teacher": false
+              },
+              "decision": "inconclusive",
+              "env_steps": 104,
+              "evidence": {
+                "confidence": 0.99,
+                "deals": 6,
+                "decision": "inconclusive",
+                "delta": 0.0,
+                "freedom": 5.0,
+                "interval": [
+                  0.0,
+                  0.0
+                ],
+                "looks": 5,
+                "minimum": 0.01,
+                "replicas": 2,
+                "scope": "recipe",
+                "standard_error": 0.0
+              },
+              "latency_ms": 0.10245553977915414,
+              "name": "segments",
+              "overrides": {
+                "train.segment_steps": 64
+              },
+              "p95_ms": 0.1418590545654297,
+              "parameters": 141626,
+              "peak_mb": 25.17578125,
+              "replica_variability": {
+                "max": 0.0,
+                "mean": 0.0,
+                "min": 0.0,
+                "n": 2,
+                "span": 0.0,
+                "std": 0.0,
+                "values": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "score": 0.0,
+              "search": false,
+              "strategy": "ppo",
+              "training_s": 0.08559536933898926,
+              "wall_s": 0.08559536933898926
+            }
+          ],
+          "rejected": {},
+          "retained_baseline": true,
+          "selection_scores": {
+            "bootstrap": 0.3333333333333333,
+            "control": 0.3333333333333333,
+            "credit": 0.4166666666666667,
+            "gae": 0.25,
+            "segments": 0.3333333333333333,
+            "tiny": 0.0
+          },
+          "selection_skipped": {
+            "architecture": "excluded by strategy filter",
+            "bootstrap": "outside finalist cutoff",
+            "critic": "excluded by strategy filter",
+            "exploration": "excluded by strategy filter",
+            "gae": "outside finalist cutoff",
+            "hints": "excluded by strategy filter",
+            "longer": "excluded by strategy filter",
+            "memory": "excluded by strategy filter",
+            "potential": "no --potential field specified",
+            "reward": "excluded by strategy filter",
+            "search": "excluded by strategy filter",
+            "selfplay": "excluded by strategy filter",
+            "teacher": "reference: the 95% interval includes teacher.min_gain",
+            "tiny": "outside finalist cutoff"
+          },
+          "status": "ok",
+          "winner": "control",
+          "winner_assistance": {
+            "critic": true,
+            "hints": true,
+            "history": false,
+            "lookahead": false,
+            "search": false,
+            "shaping": false,
+            "teacher": false
+          },
+          "winner_overrides": {},
+          "winner_score": 0.0,
+          "winner_strategy": "control"
+        },
+        "strategies_requested": [
+          "size",
+          "ppo",
+          "teacher"
+        ],
+        "wall_s": 2.897,
+        "winner_policies": {
+          "direct_greedy": {
+            "assistance": {
+              "lookahead": false,
+              "search": false,
+              "single_pass": true,
+              "teacher": false
+            },
+            "by_seat": {
+              "seat 0 of 3": {
+                "games": 4,
+                "score": 0.0,
+                "win_rate": 0.0,
+                "wins": 0
+              },
+              "seat 1 of 3": {
+                "games": 4,
+                "score": 0.0,
+                "win_rate": 0.0,
+                "wins": 0
+              },
+              "seat 2 of 3": {
+                "games": 4,
+                "score": 0.0,
+                "win_rate": 0.0,
+                "wins": 0
+              }
+            },
+            "ci95": [
+              0.0,
+              0.2425007574992425
+            ],
+            "command": "./alphaarena eval configs/toy_mp.toml --player /tmp/aa-xgame-o_9cofx5/toy_mp/optimizer/confirm/control/1/checkpoints/latest.aa --seeds 12 --envs 8 --max-steps 400 --quiet --opponent reference --settings players=3 --set eval.greedy=true --set eval.use_ema=true --json -",
+            "errors": 0,
+            "games": 12,
+            "mean_steps": 30.666666666666668,
+            "scalars": {
+              "points": 0.0,
+              "stolen": 3.9166666666666665
+            },
+            "score": 0.0,
+            "score_ci95": [
+              0.0,
+              0.0
+            ],
+            "wall_s": 0.0231,
+            "win_rate": 0.0
+          },
+          "direct_sampled": {
+            "assistance": {
+              "lookahead": false,
+              "search": false,
+              "single_pass": true,
+              "teacher": false
+            },
+            "by_seat": {
+              "seat 0 of 3": {
+                "games": 4,
+                "score": 0.25,
+                "win_rate": 0.25,
+                "wins": 1
+              },
+              "seat 1 of 3": {
+                "games": 4,
+                "score": 0.25,
+                "win_rate": 0.25,
+                "wins": 1
+              },
+              "seat 2 of 3": {
+                "games": 4,
+                "score": 0.25,
+                "win_rate": 0.25,
+                "wins": 1
+              }
+            },
+            "ci95": [
+              0.08894003962896138,
+              0.53231033912066
+            ],
+            "command": "./alphaarena eval configs/toy_mp.toml --player /tmp/aa-xgame-o_9cofx5/toy_mp/optimizer/confirm/control/1/checkpoints/latest.aa --seeds 12 --envs 8 --max-steps 400 --quiet --opponent reference --settings players=3 --sample --temperature 1.0 --set eval.use_ema=true --json -",
+            "errors": 0,
+            "games": 12,
+            "mean_steps": 41.5,
+            "scalars": {
+              "points": 36.583333333333336,
+              "stolen": 1.8333333333333333
+            },
+            "score": 0.25000000000000006,
+            "score_ci95": [
+              0.0,
+              0.5058941542548758
+            ],
+            "wall_s": 0.0264,
+            "win_rate": 0.25
+          },
+          "online_planning": {
+            "assistance": {
+              "depth": 2,
+              "forbid_exact_snapshot_lookahead": true,
+              "lookahead": false,
+              "planner": "rollout",
+              "requires_capabilities": [
+                "sample_hidden",
+                "snapshot_restore"
+              ],
+              "search": true,
+              "sim_steps": 24,
+              "worlds": 4
+            },
+            "by_seat": {
+              "seat 0 of 3": {
+                "games": 2,
+                "score": 0.0,
+                "win_rate": 0.0,
+                "wins": 0
+              },
+              "seat 1 of 3": {
+                "games": 2,
+                "score": 0.0,
+                "win_rate": 0.0,
+                "wins": 0
+              },
+              "seat 2 of 3": {
+                "games": 2,
+                "score": 0.0,
+                "win_rate": 0.0,
+                "wins": 0
+              }
+            },
+            "ci95": [
+              0.0,
+              0.3903430336530645
+            ],
+            "command": "./alphaarena eval configs/toy_mp.toml --player rollout:/tmp/aa-xgame-o_9cofx5/toy_mp/optimizer/confirm/control/1/checkpoints/latest.aa --seeds 6 --envs 6 --max-steps 400 --quiet --opponent reference --settings players=3 --set hints.lookahead.enabled=false --set eval.greedy=true --set eval.use_ema=true --set plan.worlds=4 --set plan.sim_steps=24 --set plan.depth=2 --json -",
+            "errors": 0,
+            "fair_share": 0.3333333333333333,
+            "games": 6,
+            "mean_steps": 32.33333333333333,
+            "method": "rollout_planner",
+            "plan_stats": null,
+            "planner": "rollout",
+            "policy_kind": "planning",
+            "scalars": {
+              "points": 30.166666666666664,
+              "stolen": 1.0
+            },
+            "score": 0.0,
+            "score_ci95": [
+              0.0,
+              0.0
+            ],
+            "status": "ok",
+            "wall_s": 0.0706,
+            "win_rate": 0.0,
+            "wins": 0
+          },
+          "paired_planning_vs_greedy": {
+            "ci95": [
+              0.0,
+              0.0
+            ],
+            "critical_value": 2.5706,
+            "diff": 0.0,
+            "gains": 0,
+            "losses": 0,
+            "mean_a": 0.0,
+            "mean_b": 0.0,
+            "n": 6,
+            "se": 0.0,
+            "ties": 6
+          },
+          "paired_sampled_vs_greedy": {
+            "ci95": [
+              -0.03735869056886826,
+              0.5373586905688683
+            ],
+            "critical_value": 2.201,
+            "diff": 0.25,
+            "gains": 3,
+            "losses": 0,
+            "mean_a": 0.25,
+            "mean_b": 0.0,
+            "n": 12,
+            "se": 0.1305582419667734,
+            "ties": 9
+          }
+        }
+      },
+      "paired_winner_vs_equal_budget_control": {
+        "ci95": [
+          0.0,
+          0.0
+        ],
+        "critical_value": 2.201,
+        "diff": 0.0,
+        "gains": 0,
+        "losses": 0,
+        "mean_a": 0.0,
+        "mean_b": 0.0,
+        "n": 12,
+        "se": 0.0,
+        "ties": 12
+      },
+      "regressions": [],
+      "role": "development",
+      "schema_hash": "5220da3a206ac0b7bc19d7c2ddeebd56ab4bb608c9c12154d305706d6b54f5e3",
+      "seating": {
+        "eval_players": 3,
+        "fair_share": 0.3333333333333333,
+        "players_max": 4,
+        "players_min": 2,
+        "rotation": "seed_mod_players"
+      },
+      "teacher_screening": {
+        "command": "./alphaarena eval configs/toy_mp.toml --player reference --seeds 12 --envs 8 --max-steps 400 --quiet --opponent reference --settings players=3 --json -",
+        "distillation_unlocked": true,
+        "gate_passed": true,
+        "min_paired_gain": 0.05,
+        "opponent": "reference",
+        "paired": {
+          "ci95": [
+            0.2251853286036274,
+            0.8581480047297059
+          ],
+          "critical_value": 2.201,
+          "diff": 0.5416666666666666,
+          "gains": 7,
+          "losses": 0,
+          "mean_a": 0.5416666666666666,
+          "mean_b": 0.0,
+          "n": 12,
+          "se": 0.1437897946674417,
+          "ties": 5
+        },
+        "reason": "teacher beats baseline by +0.5417 (95% CI [+0.2252, +0.8581]) >= 0.0500",
+        "require_positive_ci": true,
+        "screening_games": 12,
+        "teacher": "reference",
+        "teacher_score": 0.5416666666666667,
+        "teacher_wall_s": 0.009
+      },
+      "total_wall_s": 4.1058
+    }
+  },
+  "external_optional_cases": [
+    "sts2"
+  ],
+  "generated_at": "2026-12-17T16:12:38Z",
+  "git_revision": "93b99e7-dirty",
+  "harness_version": "1.0.0",
+  "held_out_transfer": {
+    "results": {
+      "hextrade": {
+        "capabilities": [
+          "describe",
+          "deterministic_seed",
+          "heuristic_value",
+          "json_frames",
+          "observation_key",
+          "reference_bot",
+          "sample_hidden",
+          "snapshot_restore",
+          "state_key"
+        ],
+        "case_id": "hextrade",
+        "config": "configs/hextrade.toml",
+        "equal_budget_control": {
+          "command": "./alphaarena optimize configs/hextrade.toml --out /tmp/aa-xgame-o_9cofx5/hextrade/equal_budget_control --budget-hours 0.05 --objective win-rate --updates 1 --games 6 --replicas 2 --minimum 0.01 --strategies none --set 'settings.train.players=[3,4]' --set settings.eval.players=3 --set train.device=cpu --set train.actor_device=cpu --set train.n_actors=1 --set train.envs_per_actor=1 --set train.steps_per_update=32 --set train.minibatch=16 --set train.epochs=1 --set eval.device=cpu --set plan.worlds=4 --set plan.sim_steps=24 --set plan.depth=2 --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64 --set selfplay.snapshot_every=1 --set selfplay.pool_size=2",
+          "decision_summary": {
+            "control_score": 0.16666666666666666,
+            "cost": {
+              "attempts": 13,
+              "budget_s": 180.0,
+              "cpu_s": 19.293701000000002,
+              "failed": 0,
+              "ok": 13,
+              "peak_mb": 62.6015625,
+              "spent_s": 19.671433925628662
+            },
+            "experiment": "1ba598fec7cbef22a6f6dda91b4bcefa52356500b17871ccf4d8e077575c629c",
+            "failures": {},
+            "frontier": [
+              "control"
+            ],
+            "objective": "win-rate",
+            "options": [
+              {
+                "assistance": {
+                  "critic": true,
+                  "hints": true,
+                  "history": false,
+                  "lookahead": false,
+                  "search": false,
+                  "shaping": false,
+                  "teacher": false
+                },
+                "decision": "baseline",
+                "env_steps": 460,
+                "evidence": null,
+                "latency_ms": 1.355855376643778,
+                "name": "control",
+                "overrides": {},
+                "p95_ms": 1.405954360961914,
+                "parameters": 57242,
+                "peak_mb": 62.6015625,
+                "replica_variability": {
+                  "max": 0.3333333333333333,
+                  "mean": 0.16666666666666666,
+                  "min": 0.0,
+                  "n": 2,
+                  "span": 0.3333333333333333,
+                  "std": 0.23570226039551584,
+                  "values": [
+                    0.0,
+                    0.3333333333333333
+                  ]
+                },
+                "score": 0.16666666666666666,
+                "search": false,
+                "strategy": "control",
+                "training_s": 4.291048645973206,
+                "wall_s": 4.291048645973206
+              }
+            ],
+            "rejected": {},
+            "retained_baseline": true,
+            "selection_scores": {
+              "control": 0.3333333333333333
+            },
+            "selection_skipped": {
+              "architecture": "excluded by strategy filter",
+              "critic": "excluded by strategy filter",
+              "exploration": "excluded by strategy filter",
+              "hints": "excluded by strategy filter",
+              "longer": "excluded by strategy filter",
+              "memory": "excluded by strategy filter",
+              "potential": "no --potential field specified",
+              "ppo": "excluded by strategy filter",
+              "reward": "excluded by strategy filter",
+              "search": "excluded by strategy filter",
+              "selfplay": "excluded by strategy filter",
+              "size": "excluded by strategy filter",
+              "teacher": "excluded by strategy filter"
+            },
+            "status": "ok",
+            "winner": "control",
+            "winner_assistance": {
+              "critic": true,
+              "hints": true,
+              "history": false,
+              "lookahead": false,
+              "search": false,
+              "shaping": false,
+              "teacher": false
+            },
+            "winner_overrides": {},
+            "winner_score": 0.16666666666666666,
+            "winner_strategy": "control"
+          },
+          "policies": {
+            "direct_greedy": {
+              "assistance": {
+                "lookahead": false,
+                "search": false,
+                "single_pass": true,
+                "teacher": false
+              },
+              "by_seat": {
+                "seat 0 of 3": {
+                  "games": 4,
+                  "score": 0.0,
+                  "win_rate": 0.0,
+                  "wins": 0
+                },
+                "seat 1 of 3": {
+                  "games": 4,
+                  "score": 0.0,
+                  "win_rate": 0.0,
+                  "wins": 0
+                },
+                "seat 2 of 3": {
+                  "games": 4,
+                  "score": 0.0,
+                  "win_rate": 0.0,
+                  "wins": 0
+                }
+              },
+              "ci95": [
+                0.0,
+                0.2425007574992425
+              ],
+              "command": "./alphaarena eval configs/hextrade.toml --player /tmp/aa-xgame-o_9cofx5/hextrade/equal_budget_control/confirm/control/1/checkpoints/latest.aa --seeds 12 --envs 4 --max-steps 2000 --quiet --opponent reference --settings players=3 --set eval.greedy=true --set eval.use_ema=true --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64 --json -",
+              "errors": 0,
+              "games": 12,
+              "mean_steps": 139.58333333333331,
+              "scalars": {
+                "contracts": 0.08333333333333333,
+                "decisions": 47.75,
+                "market_buys": 0.0,
+                "points": 2.083333333333333,
+                "posts": 2.0,
+                "produced": 12.083333333333334,
+                "rounds": 8.749999999999996,
+                "trades": 0.08333333333333334,
+                "trails": 4.5,
+                "workshops": 0.0
+              },
+              "score": 0.0,
+              "score_ci95": [
+                0.0,
+                0.0
+              ],
+              "wall_s": 0.7989,
+              "win_rate": 0.0
+            },
+            "direct_sampled": {
+              "assistance": {
+                "lookahead": false,
+                "search": false,
+                "single_pass": true,
+                "teacher": false
+              },
+              "by_seat": {
+                "seat 0 of 3": {
+                  "games": 4,
+                  "score": 0.0,
+                  "win_rate": 0.0,
+                  "wins": 0
+                },
+                "seat 1 of 3": {
+                  "games": 4,
+                  "score": 0.0,
+                  "win_rate": 0.0,
+                  "wins": 0
+                },
+                "seat 2 of 3": {
+                  "games": 4,
+                  "score": 0.0,
+                  "win_rate": 0.0,
+                  "wins": 0
+                }
+              },
+              "ci95": [
+                0.0,
+                0.2425007574992425
+              ],
+              "command": "./alphaarena eval configs/hextrade.toml --player /tmp/aa-xgame-o_9cofx5/hextrade/equal_budget_control/confirm/control/1/checkpoints/latest.aa --seeds 12 --envs 4 --max-steps 2000 --quiet --opponent reference --settings players=3 --sample --temperature 1.0 --set eval.use_ema=true --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64 --json -",
+              "errors": 0,
+              "games": 12,
+              "mean_steps": 128.16666666666669,
+              "scalars": {
+                "contracts": 0.0,
+                "decisions": 38.49999999999999,
+                "market_buys": 4.166666666666666,
+                "points": 2.75,
+                "posts": 2.3333333333333335,
+                "produced": 14.666666666666666,
+                "rounds": 7.916666666666667,
+                "trades": 5.333333333333333,
+                "trails": 4.666666666666666,
+                "workshops": 0.41666666666666663
+              },
+              "score": 0.0,
+              "score_ci95": [
+                0.0,
+                0.0
+              ],
+              "wall_s": 0.649,
+              "win_rate": 0.0
+            },
+            "online_planning": {
+              "assistance": {
+                "depth": 2,
+                "forbid_exact_snapshot_lookahead": true,
+                "lookahead": false,
+                "planner": "rollout",
+                "requires_capabilities": [
+                  "sample_hidden",
+                  "snapshot_restore"
+                ],
+                "search": true,
+                "sim_steps": 24,
+                "worlds": 4
+              },
+              "by_seat": {
+                "seat 0 of 3": {
+                  "games": 2,
+                  "score": 0.0,
+                  "win_rate": 0.0,
+                  "wins": 0
+                },
+                "seat 1 of 3": {
+                  "games": 2,
+                  "score": 0.5,
+                  "win_rate": 0.5,
+                  "wins": 1
+                },
+                "seat 2 of 3": {
+                  "games": 2,
+                  "score": 0.0,
+                  "win_rate": 0.0,
+                  "wins": 0
+                }
+              },
+              "ci95": [
+                0.03005258587173032,
+                0.563509436563646
+              ],
+              "command": "./alphaarena eval configs/hextrade.toml --player rollout:/tmp/aa-xgame-o_9cofx5/hextrade/equal_budget_control/confirm/control/1/checkpoints/latest.aa --seeds 6 --envs 4 --max-steps 2000 --quiet --opponent reference --settings players=3 --set hints.lookahead.enabled=false --set eval.greedy=true --set eval.use_ema=true --set plan.worlds=4 --set plan.sim_steps=24 --set plan.depth=2 --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64 --json -",
+              "errors": 0,
+              "fair_share": 0.3333333333333333,
+              "games": 6,
+              "mean_steps": 132.83333333333331,
+              "method": "rollout_planner",
+              "plan_stats": null,
+              "planner": "rollout",
+              "policy_kind": "planning",
+              "scalars": {
+                "contracts": 0.6666666666666667,
+                "decisions": 39.66666666666667,
+                "market_buys": 0.0,
+                "points": 4.0,
+                "posts": 2.333333333333333,
+                "produced": 13.166666666666666,
+                "rounds": 8.833333333333332,
+                "trades": 0.0,
+                "trails": 4.333333333333333,
+                "workshops": 0.5
+              },
+              "score": 0.16666666666666669,
+              "score_ci95": [
+                0.0,
+                0.4933333333333334
+              ],
+              "status": "ok",
+              "wall_s": 3.3915,
+              "win_rate": 0.16666666666666666,
+              "wins": 1
+            },
+            "paired_planning_vs_greedy": {
+              "ci95": [
+                -0.2617666666666668,
+                0.5951000000000001
+              ],
+              "critical_value": 2.5706,
+              "diff": 0.16666666666666666,
+              "gains": 1,
+              "losses": 0,
+              "mean_a": 0.16666666666666666,
+              "mean_b": 0.0,
+              "n": 6,
+              "se": 0.16666666666666669,
+              "ties": 5
+            },
+            "paired_sampled_vs_greedy": {
+              "ci95": [
+                0.0,
+                0.0
+              ],
+              "critical_value": 2.201,
+              "diff": 0.0,
+              "gains": 0,
+              "losses": 0,
+              "mean_a": 0.0,
+              "mean_b": 0.0,
+              "n": 12,
+              "se": 0.0,
+              "ties": 12
+            }
+          },
+          "wall_s": 19.8022
+        },
+        "fair_search_supported": true,
+        "game": "hextrade",
+        "optimizer": {
+          "command": "./alphaarena optimize configs/hextrade.toml --out /tmp/aa-xgame-o_9cofx5/hextrade/optimizer --budget-hours 0.05 --objective win-rate --updates 1 --games 6 --replicas 2 --minimum 0.01 --strategies size,ppo --sizes tiny --set 'settings.train.players=[3,4]' --set settings.eval.players=3 --set train.device=cpu --set train.actor_device=cpu --set train.n_actors=1 --set train.envs_per_actor=1 --set train.steps_per_update=32 --set train.minibatch=16 --set train.epochs=1 --set eval.device=cpu --set plan.worlds=4 --set plan.sim_steps=24 --set plan.depth=2 --set model.d_model=32 --set model.n_layers=1 --set model.n_heads=2 --set model.cat_dim=8 --set model.head_hidden=64 --set selfplay.snapshot_every=1 --set selfplay.pool_size=2",
+          "decision_summary": {
+            "control_score": 0.16666666666666666,
+            "cost": {
+              "attempts": 43,
+              "budget_s": 180.0,
+              "cpu_s": 79.83666300000003,
+              "failed": 0,
+              "ok": 43,
+              "peak_mb": 84.41796875,
+              "spent_s": 82.80309677124023
+            },
+            "experiment": "9c0170772dc217a9bd29fc4d20040803dcb1f48d0962c887e04dacb59bb6f4fc",
+            "failures": {},
+            "frontier": [
+              "control",
+              "gae",
+              "segments"
+            ],
+            "objective": "win-rate",
+            "options": [
+              {
+                "assistance": {
+                  "critic": true,
+                  "hints": true,
+                  "history": false,
+                  "lookahead": false,
+                  "search": false,
+                  "shaping": false,
+                  "teacher": false
+                },
+                "decision": "baseline",
+                "env_steps": 460,
+                "evidence": null,
+                "latency_ms": 1.4755318019349282,
+                "name": "control",
+                "overrides": {},
+                "p95_ms": 2.2001266479492188,
+                "parameters": 57242,
+                "peak_mb": 62.734375,
+                "replica_variability": {
+                  "max": 0.3333333333333333,
+                  "mean": 0.16666666666666666,
+                  "min": 0.0,
+                  "n": 2,
+                  "span": 0.3333333333333333,
+                  "std": 0.23570226039551584,
+                  "values": [
+                    0.0,
+                    0.3333333333333333
+                  ]
+                },
+                "score": 0.16666666666666666,
+                "search": false,
+                "strategy": "control",
+                "training_s": 4.345216870307922,
+                "wall_s": 4.345216870307922
+              },
+              {
+                "assistance": {
+                  "critic": true,
+                  "hints": true,
+                  "history": false,
+                  "lookahead": false,
+                  "search": false,
+                  "shaping": false,
+                  "teacher": false
+                },
+                "decision": "inconclusive",
+                "env_steps": 460,
+                "evidence": {
+                  "confidence": 0.9916666666666667,
+                  "deals": 6,
+                  "decision": "inconclusive",
+                  "delta": 0.0,
+                  "freedom": 5.0,
+                  "interval": [
+                    -0.27235523230529335,
+                    0.27235523230529335
+                  ],
+                  "looks": 6,
+                  "minimum": 0.01,
+                  "replicas": 2,
+                  "scope": "recipe",
+                  "standard_error": 0.06454972243679027
+                },
+                "latency_ms": 1.9885083139883566,
+                "name": "gae",
+                "overrides": {
+                  "train.gae_lambda": 0.99
+                },
+                "p95_ms": 5.0449371337890625,
+                "parameters": 57242,
+                "peak_mb": 62.76953125,
+                "replica_variability": {
+                  "max": 0.3333333333333333,
+                  "mean": 0.16666666666666666,
+                  "min": 0.0,
+                  "n": 2,
+                  "span": 0.3333333333333333,
+                  "std": 0.23570226039551584,
+                  "values": [
+                    0.0,
+                    0.3333333333333333
+                  ]
+                },
+                "score": 0.16666666666666666,
+                "search": false,
+                "strategy": "ppo",
+                "training_s": 5.3793089389801025,
+                "wall_s": 5.3793089389801025
+              },
+              {
+                "assistance": {
+                  "critic": true,
+                  "hints": true,
+                  "history": false,
+                  "lookahead": false,
+                  "search": false,
+                  "shaping": false,
+                  "teacher": false
+                },
+                "decision": "inconclusive",
+                "env_steps": 460,
+                "evidence": {
+                  "confidence": 0.9916666666666667,
+                  "deals": 6,
+                  "decision": "inconclusive",
+                  "delta": -0.041666666666666664,
+                  "freedom": 1.0000000000000002,
+                  "interval": [
+                    -3.224583721297302,
+                    3.141250387963969
+                  ],
+                  "looks": 6,
+                  "minimum": 0.01,
+                  "replicas": 2,
+                  "scope": "recipe",
+                  "standard_error": 0.04166666666666667
+                },
+                "latency_ms": 1.5473074540418061,
+                "name": "segments",
+                "overrides": {
+                  "train.segment_steps": 48
+                },
+                "p95_ms": 2.3849010467529297,
+                "parameters": 57242,
+                "peak_mb": 62.9921875,
+                "replica_variability": {
+                  "max": 0.25,
+                  "mean": 0.125,
+                  "min": 0.0,
+                  "n": 2,
+                  "span": 0.25,
+                  "std": 0.1767766952966369,
+                  "values": [
+                    0.0,
+                    0.25
+                  ]
+                },
+                "score": 0.125,
+                "search": false,
+                "strategy": "ppo",
+                "training_s": 5.196088194847107,
+                "wall_s": 5.196088194847107
+              }
+            ],
+            "rejected": {},
+            "retained_baseline": true,
+            "selection_scores": {
+              "bootstrap": 0.3333333333333333,
+              "control": 0.3333333333333333,
+              "credit": 0.4166666666666667,
+              "gae": 0.4166666666666667,
+              "gae+segments": 0.4166666666666667,
+              "segments": 0.4166666666666667,
+              "tiny": 0.08333333333333333
+            },
+            "selection_skipped": {
+              "architecture": "excluded by strategy filter",
+              "bootstrap": "outside finalist cutoff",
+              "credit": "outside finalist cutoff",
+              "critic": "excluded by strategy filter",
+              "exploration": "excluded by strategy filter",
+              "gae+segments": "outside finalist cutoff",
+              "hints": "excluded by strategy filter",
+              "longer": "excluded by strategy filter",
+              "memory": "excluded by strategy filter",
+              "potential": "no --potential field specified",
+              "reward": "excluded by strategy filter",
+              "search": "excluded by strategy filter",
+              "selfplay": "excluded by strategy filter",
+              "teacher": "excluded by strategy filter",
+              "tiny": "outside finalist cutoff"
+            },
+            "status": "ok",
+            "winner": "control",
+            "winner_assistance": {
+              "critic": true,
+              "hints": true,
+              "history": false,
+              "lookahead": false,
+              "search": false,
+              "shaping": false,
+              "teacher": false
+            },
+            "winner_overrides": {},
+            "winner_score": 0.16666666666666666,
+            "winner_strategy": "control"
+          },
+          "strategies_requested": [
+            "size",
+            "ppo"
+          ],
+          "wall_s": 83.2407,
+          "winner_policies": {
+            "direct_greedy": {
+              "assistance": {
+                "lookahead": false,
+                "search": false,
+                "single_pass": true,
+                "teacher": false
+              },
+              "by_seat": {
+                "seat 0 of 3": {
+                  "games": 4,
+                  "score": 0.0,
+                  "win_rate": 0.0,
+                  "wins": 0
+                },
+                "seat 1 of 3": {
+                  "games": 4,
+                  "score": 0.0,
+                  "win_rate": 0.0,
+                  "wins": 0
+                },
+                "seat 2 of 3": {
+                  "games": 4,
+                  "score": 0.0,
+                  "win_rate": 0.0,
+                  "wins": 0
+                }
+              },
+              "ci95": [
+                0.0,
+                0.2425007574992425
+              ],
+              "command": "./alphaarena eval configs/hextrade.toml --player /tmp/aa-xgame-o_9cofx5/hextrade/optimizer/confirm/control/1/checkpoints/latest.aa --seeds 12 --envs 4 --max-steps 2000 --quiet --opponent reference --settings players=3 --set eval.greedy=true --set eval.use_ema=true --set model.cat_dim=8 --set model.d_model=32 --set model.head_hidden=64 --set model.n_heads=2 --set model.n_layers=1 --json -",
+              "errors": 0,
+              "games": 12,
+              "mean_steps": 139.58333333333331,
+              "scalars": {
+                "contracts": 0.08333333333333333,
+                "decisions": 47.75,
+                "market_buys": 0.0,
+                "points": 2.083333333333333,
+                "posts": 2.0,
+                "produced": 12.083333333333334,
+                "rounds": 8.749999999999996,
+                "trades": 0.08333333333333334,
+                "trails": 4.5,
+                "workshops": 0.0
+              },
+              "score": 0.0,
+              "score_ci95": [
+                0.0,
+                0.0
+              ],
+              "wall_s": 0.8066,
+              "win_rate": 0.0
+            },
+            "direct_sampled": {
+              "assistance": {
+                "lookahead": false,
+                "search": false,
+                "single_pass": true,
+                "teacher": false
+              },
+              "by_seat": {
+                "seat 0 of 3": {
+                  "games": 4,
+                  "score": 0.0,
+                  "win_rate": 0.0,
+                  "wins": 0
+                },
+                "seat 1 of 3": {
+                  "games": 4,
+                  "score": 0.0,
+                  "win_rate": 0.0,
+                  "wins": 0
+                },
+                "seat 2 of 3": {
+                  "games": 4,
+                  "score": 0.0,
+                  "win_rate": 0.0,
+                  "wins": 0
+                }
+              },
+              "ci95": [
+                0.0,
+                0.2425007574992425
+              ],
+              "command": "./alphaarena eval configs/hextrade.toml --player /tmp/aa-xgame-o_9cofx5/hextrade/optimizer/confirm/control/1/checkpoints/latest.aa --seeds 12 --envs 4 --max-steps 2000 --quiet --opponent reference --settings players=3 --sample --temperature 1.0 --set eval.use_ema=true --set model.cat_dim=8 --set model.d_model=32 --set model.head_hidden=64 --set model.n_heads=2 --set model.n_layers=1 --json -",
+              "errors": 0,
+              "games": 12,
+              "mean_steps": 128.16666666666669,
+              "scalars": {
+                "contracts": 0.0,
+                "decisions": 38.49999999999999,
+                "market_buys": 4.166666666666666,
+                "points": 2.75,
+                "posts": 2.3333333333333335,
+                "produced": 14.666666666666666,
+                "rounds": 7.916666666666667,
+                "trades": 5.333333333333333,
+                "trails": 4.666666666666666,
+                "workshops": 0.41666666666666663
+              },
+              "score": 0.0,
+              "score_ci95": [
+                0.0,
+                0.0
+              ],
+              "wall_s": 0.652,
+              "win_rate": 0.0
+            },
+            "online_planning": {
+              "assistance": {
+                "depth": 2,
+                "forbid_exact_snapshot_lookahead": true,
+                "lookahead": false,
+                "planner": "rollout",
+                "requires_capabilities": [
+                  "sample_hidden",
+                  "snapshot_restore"
+                ],
+                "search": true,
+                "sim_steps": 24,
+                "worlds": 4
+              },
+              "by_seat": {
+                "seat 0 of 3": {
+                  "games": 2,
+                  "score": 0.0,
+                  "win_rate": 0.0,
+                  "wins": 0
+                },
+                "seat 1 of 3": {
+                  "games": 2,
+                  "score": 0.5,
+                  "win_rate": 0.5,
+                  "wins": 1
+                },
+                "seat 2 of 3": {
+                  "games": 2,
+                  "score": 0.0,
+                  "win_rate": 0.0,
+                  "wins": 0
+                }
+              },
+              "ci95": [
+                0.03005258587173032,
+                0.563509436563646
+              ],
+              "command": "./alphaarena eval configs/hextrade.toml --player rollout:/tmp/aa-xgame-o_9cofx5/hextrade/optimizer/confirm/control/1/checkpoints/latest.aa --seeds 6 --envs 4 --max-steps 2000 --quiet --opponent reference --settings players=3 --set hints.lookahead.enabled=false --set eval.greedy=true --set eval.use_ema=true --set plan.worlds=4 --set plan.sim_steps=24 --set plan.depth=2 --set model.cat_dim=8 --set model.d_model=32 --set model.head_hidden=64 --set model.n_heads=2 --set model.n_layers=1 --json -",
+              "errors": 0,
+              "fair_share": 0.3333333333333333,
+              "games": 6,
+              "mean_steps": 132.83333333333331,
+              "method": "rollout_planner",
+              "plan_stats": null,
+              "planner": "rollout",
+              "policy_kind": "planning",
+              "scalars": {
+                "contracts": 0.6666666666666667,
+                "decisions": 39.66666666666667,
+                "market_buys": 0.0,
+                "points": 4.0,
+                "posts": 2.333333333333333,
+                "produced": 13.166666666666666,
+                "rounds": 8.833333333333332,
+                "trades": 0.0,
+                "trails": 4.333333333333333,
+                "workshops": 0.5
+              },
+              "score": 0.16666666666666669,
+              "score_ci95": [
+                0.0,
+                0.4933333333333334
+              ],
+              "status": "ok",
+              "wall_s": 3.4103,
+              "win_rate": 0.16666666666666666,
+              "wins": 1
+            },
+            "paired_planning_vs_greedy": {
+              "ci95": [
+                -0.2617666666666668,
+                0.5951000000000001
+              ],
+              "critical_value": 2.5706,
+              "diff": 0.16666666666666666,
+              "gains": 1,
+              "losses": 0,
+              "mean_a": 0.16666666666666666,
+              "mean_b": 0.0,
+              "n": 6,
+              "se": 0.16666666666666669,
+              "ties": 5
+            },
+            "paired_sampled_vs_greedy": {
+              "ci95": [
+                0.0,
+                0.0
+              ],
+              "critical_value": 2.201,
+              "diff": 0.0,
+              "gains": 0,
+              "losses": 0,
+              "mean_a": 0.0,
+              "mean_b": 0.0,
+              "n": 12,
+              "se": 0.0,
+              "ties": 12
+            }
+          }
+        },
+        "paired_winner_vs_equal_budget_control": {
+          "ci95": [
+            0.0,
+            0.0
+          ],
+          "critical_value": 2.201,
+          "diff": 0.0,
+          "gains": 0,
+          "losses": 0,
+          "mean_a": 0.0,
+          "mean_b": 0.0,
+          "n": 12,
+          "se": 0.0,
+          "ties": 12
+        },
+        "regressions": [],
+        "role": "held_out_transfer",
+        "schema_hash": "6388fd3bc7e4bab6c7c7b5049c22fb94b95dcd95451eb580f1acc008c069d64a",
+        "seating": {
+          "eval_players": 3,
+          "fair_share": 0.3333333333333333,
+          "players_max": 4,
+          "players_min": 3,
+          "rotation": "seed_mod_players"
+        },
+        "teacher_screening": {
+          "command": "./alphaarena eval configs/hextrade.toml --player reference --seeds 12 --envs 4 --max-steps 2000 --quiet --opponent reference --settings players=3 --json -",
+          "distillation_unlocked": true,
+          "gate_passed": true,
+          "min_paired_gain": 0.05,
+          "opponent": "reference",
+          "paired": {
+            "ci95": [
+              0.020496815534200907,
+              0.6461698511324657
+            ],
+            "critical_value": 2.201,
+            "diff": 0.3333333333333333,
+            "gains": 4,
+            "losses": 0,
+            "mean_a": 0.3333333333333333,
+            "mean_b": 0.0,
+            "n": 12,
+            "se": 0.1421338109037403,
+            "ties": 8
+          },
+          "reason": "teacher beats baseline by +0.3333 (95% CI [+0.0205, +0.6462]) >= 0.0500",
+          "require_positive_ci": true,
+          "screening_games": 12,
+          "teacher": "reference",
+          "teacher_score": 0.33333333333333337,
+          "teacher_wall_s": 0.0215
+        },
+        "total_wall_s": 112.7727
+      }
+    },
+    "transfer_selection": {
+      "frozen_strategies": [
+        "size",
+        "ppo"
+      ],
+      "per_development_case": {
+        "deckbuilder": "control (control)",
+        "solitaire_draw1": "control (control)",
+        "solitaire_draw3": "control (control)",
+        "toy": "control (control)",
+        "toy_mp": "control (control)"
+      },
+      "reason": "all development games retained control; transferring base candidate strategy set to verify held-out safety"
+    }
+  },
+  "passed": true,
+  "profile": "quick",
+  "regressions": [],
+  "reproduce_command": "python3 benchmarks/cross_game.py run --profile quick --out-json benchmarks/summaries/quick_cross_game.json --out-md benchmarks/summaries/quick_cross_game.md",
+  "schema_version": 1
+}

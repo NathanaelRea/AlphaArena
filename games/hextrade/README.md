@@ -133,6 +133,18 @@ encode_into, random actions): about 330,000 env-steps per
 second on one thread with 256 envs (3 us per step and frame), about 2 million with 8 threads and 1024
 envs; `reference_actions` adds about 0.5 us per call.
 
+## Planning
+
+The game declares `sample_hidden`, `state_key`, `observation_key` and `heuristic_value`
+([docs/planning.md](../../docs/planning.md)); it has no `terminal_proof`. The only hidden information
+is which resources the other seats hold (their card totals are public). Every seat's public history
+puts bounds on its hand: paying a cost shows it held at least that, an accepted or offered trade shows
+the cards involved, a refusal for lack of cards shows it held fewer. The game keeps these bounds per
+seat, and `sample_hidden` deals each other seat a hand of its public size within them, from the seed;
+the acting seat's own hand, the board and the bounds are unchanged, and the dice to come are reseeded.
+When no hand fits the bounds the sample is declined. `heuristic_value` is each seat's share of the
+public points.
+
 ## Schema
 
 `./alphaarena schema configs/hextrade.toml --raw FILE` writes it in full. Every frame is from the acting

@@ -4,13 +4,14 @@
 set -euo pipefail
 checkpoint=${1:?provide the starting checkpoint file}
 out=${2:?provide a fresh output directory}
-arm=${3:?choose control, stock, history, public, win, potential, proof, entropy or combined}
+arm=${3:?choose control, stock, history, public, win, potential, proof, entropy, combined, native, critic, winonly, cosine, cut, bootstrap or segment}
 config=configs/solitaire.toml
 updates=${UPDATES:-120}
 games=${GAMES:-2000}
 first=${FIRST_SEED:-70000}
 case "$arm" in
     control|stock|history|public|win|potential|proof|entropy|combined) ;;
+    native|critic|winonly|cosine|cut|bootstrap|segment) ;;
     *) echo "Unknown arm $arm" >&2; exit 2 ;;
 esac
 mkdir -p "$(dirname "$out")"
@@ -35,6 +36,18 @@ case "$arm" in
 esac
 case "$arm" in
     proof|combined) train+=(--set settings.train.dead_position_detection=1) ;;
+esac
+# Isolated arms for docs/assistance.md: one factor each against control (win-only against win).
+case "$arm" in
+    native) shared+=(--set history.enabled=true) ;;
+    critic) shared+=(--set model.privileged_critic=false) ;;
+    winonly) train+=(--set train.gamma=1 --set 'reward.shaping=[]' --set reward.win_only=true) ;;
+    cosine)
+        train+=(--set train.entropy_coef=0.02 --set train.entropy_coef_final=0.005 --set train.entropy_schedule=cosine
+                --set train.entropy_decay_start=$((version + 1)) --set train.entropy_decay_end="$end") ;;
+    cut) train+=(--set train.max_game_steps=200) ;;
+    bootstrap) train+=(--set train.max_game_steps=200 --set train.truncation=bootstrap) ;;
+    segment) train+=(--set train.segment_steps=64 --set train.gae_lambda=0.99) ;;
 esac
 case "$arm" in
     entropy|combined)

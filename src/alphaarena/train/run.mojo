@@ -2,9 +2,12 @@
 from std.ffi import external_call
 from alphaarena.data import Json, Rng, now, exists, mkdir, append_text
 from alphaarena.schema import schema_hash
+from alphaarena.curriculum import mix_at, uses_kind
 from alphaarena.sim import Sim
 from alphaarena.model import Net
 from alphaarena.hints import model_schema
+from alphaarena.features import assistance_manifest, recipe_manifest
+from alphaarena.config import defaults, load_config
 from alphaarena.eval.play import seeds_arg, parent_dir
 from alphaarena.eval.background import (
     version_name,
@@ -13,8 +16,10 @@ from alphaarena.eval.background import (
 )
 from .rollout import Reward
 from .learner import update
+from alphaarena.teacher.distill import Distiller
 from .metrics import record_session, summarize_games
 from .process import Workers, Evaluator
+from .pool import Pool, _pool_path
 
 
 def resolve_checkpoint(resume: String) raises -> String:
@@ -24,79 +29,6 @@ def resolve_checkpoint(resume: String) raises -> String:
     if not exists(resume) or resume.endswith(".pt"):
         raise Error("expected a native .aa checkpoint or a Mojo run directory")
     return resume.copy()
-
-
-def _pool_path(directory: String, version: Int) -> String:
-    return String(directory, "/pool/", version_name(version), ".aa")
-
-
-struct Pool(Movable):
-    var directory: String
-    var versions: List[Int]
-    var every: Int
-    var capacity: Int
-
-    def __init__(
-        out self,
-        cfg: Json,
-        schema: Json,
-        directory: String,
-        checkpoint: String,
-        metadata: Json,
-    ) raises:
-        self.directory = directory.copy()
-        self.versions = []
-        var active = (
-            schema.path("players.max").i(1) > 1
-            and cfg.path("selfplay.snapshot").f() > 0
-        )
-        self.every = cfg.path("selfplay.snapshot_every").i()
-        self.capacity = cfg.path("selfplay.pool_size").i() if active else 0
-        if active:
-            mkdir(directory + "/pool")
-            var previous = metadata["pool"]
-            var source = parent_dir(parent_dir(checkpoint))
-            for i in range(
-                max(0, len(previous) - self.capacity), len(previous)
-            ):
-                var v = previous[i].i()
-                var path = _pool_path(source, v)
-                if exists(path):
-                    if source != directory:
-                        publish_checkpoint(path, _pool_path(directory, v))
-                    self.versions.append(v)
-
-    def capture(mut self, version: Int) -> Bool:
-        if (
-            self.capacity == 0
-            or (len(self.versions) and version % self.every)
-            or version in self.versions
-        ):
-            return False
-        self.versions.append(version)
-        if len(self.versions) > self.capacity:
-            var old = _pool_path(self.directory, self.versions.pop(0))
-            _ = external_call["unlink", Int32](old.as_c_string_span().ptr())
-        return True
-
-    def list_versions(self) -> Json:
-        var versions = Json.array()
-        for v in self.versions:
-            versions.push(Json(v))
-        return versions^
-
-    def choices(self, seed: Int, actors: Int) -> List[String]:
-        var rng = Rng(seed)
-        var out = List[String]()
-        if len(self.versions):
-            for _ in range(max(1, actors)):
-                out.append(
-                    _pool_path(
-                        self.directory,
-                        self.versions[rng.rand(len(self.versions))],
-                    )
-                )
-        return out^
 
 
 def publish(
@@ -110,8 +42,9 @@ def publish(
     keep: Bool,
 ) raises:
     var directory = pool.directory.copy()
-    var capture = pool.capture(version)
+    var capture = pool.capture(version, totals["env_steps"].i())
     metadata.set("pool", pool.list_versions())
+    metadata.set("pool_members", pool.rows())
     metadata.set("version", Json(version))
     metadata.set("next_seed", Json(next_seed))
     metadata.set("rng", Json(Int(rng.state)))
@@ -120,6 +53,7 @@ def publish(
     net.save(latest, metadata)
     if capture:
         publish_checkpoint(latest, _pool_path(directory, version))
+    pool.write_index()
     if keep:
         publish_checkpoint(
             latest,
@@ -136,13 +70,13 @@ def train(cfg: Json, run_dir: String, resume: String) raises -> Json:
     _ = seeds_arg(cfg, "held-out", cfg["_config_path"].s())
     var sim = Sim(cfg, 1)
     var schema = sim.schema.copy()
-    if (
-        schema.path("players.max").i(1) > 1
-        and cfg.path("selfplay.reference").f() > 0
+    if schema.path("players.max").i(1) > 1 and uses_kind(
+        cfg["selfplay"], "reference"
     ):
         sim.need("reference_bot")
     var inputs = model_schema(schema, cfg)
     var reward = Reward(schema, cfg)
+    var distiller = Distiller(cfg, schema)
     var net = Net(inputs, cfg, tc["device"].s())
     var metadata = Json.obj()
     var checkpoint = String()
@@ -180,6 +114,12 @@ def train(cfg: Json, run_dir: String, resume: String) raises -> Json:
     metadata.set("game", schema["game"])
     metadata.set("schema_hash", Json(schema_hash(schema)))
     metadata.set("config", cfg)
+    metadata.set("assistance", assistance_manifest(cfg, schema))
+    # The control is the config file itself, so --set overrides show as changed.
+    var control = defaults()
+    if cfg["_config_path"].s() and exists(cfg["_config_path"].s()):
+        control = load_config(cfg["_config_path"].s(), [])
+    metadata.set("recipe", recipe_manifest(cfg, control))
     record_session(cfg, schema, directory, checkpoint)
     var workers = Workers(cfg, inputs)
     var evaluator = Evaluator(directory)
@@ -189,6 +129,7 @@ def train(cfg: Json, run_dir: String, resume: String) raises -> Json:
     )
     var check_every = tc["checkpoint_every"].i()
     var max_updates = tc["total_updates"].i()
+    var max_steps = tc["total_env_steps"].i()
     var seconds = tc["time_limit_minutes"].f() * 60
     var start = now()
     var reason = String()
@@ -200,6 +141,8 @@ def train(cfg: Json, run_dir: String, resume: String) raises -> Json:
         evaluator.finish(False)
         if external_call["aa_signals", Int32](Int32(0)) != 0:
             reason = "signal"
+        elif max_steps > 0 and totals["env_steps"].i() >= max_steps:
+            reason = "total_env_steps"
         elif max_updates > 0 and version >= max_updates:
             reason = "total_updates"
         elif seconds > 0 and now() - start >= seconds:
@@ -213,15 +156,17 @@ def train(cfg: Json, run_dir: String, resume: String) raises -> Json:
         var stats = Json.obj()
         var tick = now()
         var begin = next_seed
-        var snapshots = pool.choices(
-            version ^ tc["seed"].i(), tc["n_actors"].i()
+        var plan = mix_at(cfg["selfplay"], version)
+        var opponents = pool.assign(
+            version ^ tc["seed"].i(), tc["n_actors"].i(), plan["mix"]
         )
         var batch = workers.collect(
             tc["steps_per_update"].i(),
             next_seed,
             version,
             latest,
-            snapshots,
+            opponents,
+            plan,
             stats,
         )
         next_seed = batch.next_seed
@@ -231,10 +176,17 @@ def train(cfg: Json, run_dir: String, resume: String) raises -> Json:
             detail.set("version", Json(version))
             detail.set("error", Json(message))
             append_text(directory + "/errors.jsonl", detail.dump() + "\n")
-        update(net, batch, reward, version, tc, rng, stats)
+        update(net, batch, reward, version, tc, rng, stats, distiller)
         version += 1
         var learned = now()
         summarize_games(batch, schema, stats, totals)
+        if schema.path("players.max").i(1) > 1:
+            pool.observe(batch, stats)
+            var members = Json.array()
+            for choice in opponents:
+                members.push(choice["id"])
+            plan.set("members", members)
+            stats.set("selfplay", plan)
         totals.set("seconds", Json(previous_seconds + learned - start))
         publish(
             net,

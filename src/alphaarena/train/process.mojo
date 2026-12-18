@@ -77,7 +77,8 @@ struct Workers(Movable):
         start: Int,
         version: Int,
         weights: String,
-        snapshots: List[String],
+        opponents: List[Json],
+        plan: Json,
         mut stats: Json,
     ) raises -> Batch:
         var nlocal = len(self.local)
@@ -94,12 +95,17 @@ struct Workers(Movable):
             job.set(
                 "target", Json(max(1, (target + workers - 1 - i) // workers))
             )
-            job.set(
-                "snapshot",
-                Json(snapshots[i % len(snapshots)]) if len(snapshots) else Json(
-                    ""
-                ),
-            )
+            # Self-play: the stage's weights and settings, and this worker's one checkpoint opponent.
+            job.set("mix", plan["mix"])
+            job.set("settings", plan["settings"])
+            job.set("snapshot", Json(String("")))
+            if len(opponents):
+                var chosen = opponents[i % len(opponents)].copy()
+                var opponent = Json.obj()
+                for key in ["kind", "slot", "id"]:
+                    opponent.set(key, chosen[key])
+                job.set("snapshot", chosen["path"])
+                job.set("opponent", opponent)
             if i < nlocal:
                 self.local[i].message(0, text_bytes(job.dump()))
             else:

@@ -40,6 +40,7 @@ struct Sim(Movable):
     var next_handle: Int
     var reset_count: UInt64
     var snapshot_errors: Dict[Int, String]
+    var resets: Dict[Int, Int]
 
     def __init__(out self, cfg: Json, n_envs: Int) raises:
         if n_envs <= 0 or n_envs > Int(Int32.MAX):
@@ -67,6 +68,7 @@ struct Sim(Movable):
         self.next_handle = 1
         self.reset_count = 0
         self.snapshot_errors = Dict[Int, String]()
+        self.resets = Dict[Int, Int]()
         if kind == "capi":
             var native = NativeLibrary(sim_cfg["library"].s())
             self.raw_schema = native.schema_json()
@@ -112,6 +114,7 @@ struct Sim(Movable):
                 "json_mismatch",
                 "snapshot",
                 "invalid_frame",
+                "no_sample",
             ]:
                 if self.kind != "toy_mp" or self.fault not in [
                     "to_play",
@@ -152,8 +155,13 @@ struct Sim(Movable):
         if self.timing:
             self.backend_seconds += now() - start
 
+    def generation(self, env: Int) -> Int:
+        """Changes on every reset of `env`, so per-game state can follow game boundaries."""
+        return self.resets.get(env, 0)
+
     def reset(mut self, env: Int, seed: Int, settings: Json) raises:
         self.check_env(env)
+        self.resets[env] = self.resets.get(env, 0) + 1
         if self.kind == "capi":
             var start = self.start_call()
             self.native.value().reset(env, seed, settings)
@@ -457,3 +465,100 @@ struct Sim(Movable):
         else:
             _ = self.market_snapshots.pop(handle)
             _ = self.snapshot_errors.pop(handle)
+
+    # ---- planning capabilities (docs/protocol.md section 5.4) ------------------------------------
+    # Each raises when the schema does not declare the capability: an older simulator is never asked.
+
+    def sample(mut self, env: Int, seed: Int) raises -> Bool:
+        """Replace the game in `env` with a world its acting seat cannot tell from it, drawn with
+        `seed`. False means the simulator declined and `env` is untouched: the caller has no sampled
+        world and must not go on as if it had one."""
+        self.check_env(env)
+        self.need("sample_hidden")
+        if self.kind == "capi":
+            return self.native.value().sample(env, seed)
+        if self.remote:
+            var payload = List[UInt8]()
+            put_word(payload, 1)
+            put_long(payload, UInt64(seed))
+            put_word(payload, UInt32(env))
+            var data = self.remote.value().call(15, payload)
+            var offset = 0
+            return word(data, offset) != 0
+        # Fault `no_sample`: a simulator that declines every sample (it must change nothing).
+        if self.toy_action_count(env) == 0 or self.fault == "no_sample":
+            return False
+        if self.kind == "toy":
+            self.duels[env].resample(UInt64(seed))
+            return True
+        return self.markets[env].resample(UInt64(seed))
+
+    def planning_key(mut self, env: Int, observation: Bool) raises -> UInt64:
+        self.check_env(env)
+        self.need("observation_key" if observation else "state_key")
+        if self.kind == "capi":
+            return self.native.value().key(
+                "aa_observation_keys" if observation else "aa_state_keys", env
+            )
+        if self.remote:
+            var data = self.remote.value().call(
+                17 if observation else 16, id_payload(env)
+            )
+            var offset = 0
+            if word(data, offset) != 1:
+                raise Error("Expected one simulator key")
+            return long_word(data, offset)
+        if self.toy_action_count(env) == 0:
+            return 0
+        if self.kind == "toy":
+            return self.duels[env].key(observation)
+        return self.markets[env].key(observation)
+
+    def state_key(mut self, env: Int) raises -> UInt64:
+        """A hash of the full state of `env`, hidden parts included (0 when it is not running)."""
+        return self.planning_key(env, False)
+
+    def observation_key(mut self, env: Int) raises -> UInt64:
+        """A hash of what the acting seat of `env` knows (0 when it is not running)."""
+        return self.planning_key(env, True)
+
+    def proof(mut self, env: Int) raises -> List[Float32]:
+        """Per-seat final scores when they are already certain from what the acting seat knows,
+        otherwise an empty list: unknown, which is not a loss."""
+        self.check_env(env)
+        self.need("terminal_proof")
+        var players = self.schema.path("players.max").i(1)
+        if self.kind == "capi":
+            return self.native.value().proof(env, players)
+        if self.remote:
+            var data = self.remote.value().call(18, id_payload(env))
+            var offset = 0
+            var scores = List[Float32]()
+            if word(data, offset) == 0:
+                return scores^
+            for _ in range(players):
+                scores.append(bitcast[DType.float32](word(data, offset)))
+            return scores^
+        if self.kind == "toy" and self.toy_action_count(env) > 0:
+            return self.duels[env].proof()
+        return List[Float32]()
+
+    def heuristic(mut self, env: Int) raises -> List[Float32]:
+        """Each seat's estimated final score in [0, 1], from what the acting seat knows."""
+        self.check_env(env)
+        self.need("heuristic_value")
+        var players = self.schema.path("players.max").i(1)
+        if self.kind == "capi":
+            return self.native.value().heuristic(env, players)
+        if self.remote:
+            var data = self.remote.value().call(19, id_payload(env))
+            var offset = 0
+            var values = List[Float32]()
+            for _ in range(players):
+                values.append(bitcast[DType.float32](word(data, offset)))
+            return values^
+        if self.toy_action_count(env) == 0:
+            return List[Float32](length=players, fill=0)
+        if self.kind == "toy":
+            return self.duels[env].heuristic()
+        return self.markets[env].heuristic()

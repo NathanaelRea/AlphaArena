@@ -1,9 +1,15 @@
 """TOML settings, typed defaults and command-line overrides."""
 from alphaarena.data import Json, read_text
+from alphaarena.teacher.settings import (
+    teacher_defaults,
+    distill_defaults,
+    validate_teacher_config,
+)
+from alphaarena.curriculum import validate_selfplay
 
 
 def defaults() raises -> Json:
-    return Json.parse(
+    var base = Json.parse(
         """
 {
  "eval": {
@@ -24,6 +30,11 @@ def defaults() raises -> Json:
   ],
   "repeat_penalty": 0.0,
   "use_ema": true
+ },
+ "history": {
+  "enabled": false,
+  "length": 8,
+  "repeat_field": true
  },
  "hints": {
   "disable_groups": [],
@@ -48,6 +59,7 @@ def defaults() raises -> Json:
   "anchor": "auto",
   "bootstrap": 200,
   "games": 30,
+  "mixture_power": 1.0,
   "per_run": 0
  },
  "loop": {
@@ -75,12 +87,26 @@ def defaults() raises -> Json:
   "head_hidden": 256,
   "n_heads": 4,
   "n_layers": 3,
-  "name_dim": 0
+  "name_dim": 0,
+  "privileged_critic": true
+ },
+ "plan": {
+  "beam_width": 4,
+  "c_puct": 1.5,
+  "depth": 0,
+  "diagnostic_true_deal": false,
+  "holdout_worlds": 0,
+  "leaf": "rollout",
+  "proof_every": 8,
+  "seconds": 0.0,
+  "sim_steps": 0,
+  "worlds": 8
  },
  "reward": {
   "loss": 0.0,
   "shaping": [],
-  "win": 1.0
+  "win": 1.0,
+  "win_only": false
  },
  "seeds": {
   "eval_count": 500,
@@ -92,10 +118,16 @@ def defaults() raises -> Json:
  },
  "selfplay": {
   "current": 0.8,
+  "curriculum": [],
+  "frozen": 0.0,
+  "frozen_paths": [],
   "pool_size": 8,
+  "random": 0.0,
   "reference": 0.0,
   "snapshot": 0.2,
-  "snapshot_every": 10
+  "snapshot_every": 10,
+  "snapshot_power": 1.0,
+  "snapshot_sampling": "uniform"
  },
  "settings": {
   "eval": {},
@@ -144,6 +176,7 @@ def defaults() raises -> Json:
   "entropy_coef_final": null,
   "entropy_decay_end": null,
   "entropy_decay_start": 1,
+  "entropy_schedule": "linear",
   "envs_per_actor": 64,
   "epochs": 2,
   "gae_lambda": 0.95,
@@ -161,11 +194,16 @@ def defaults() raises -> Json:
   "target_kl": 0.0,
   "time_limit_minutes": 0.0,
   "total_updates": 0,
+  "truncation": "discard",
+  "total_env_steps": 0,
   "value_coef": 0.5
  }
 }
 """
     )
+    base.set("teacher", teacher_defaults())
+    base.set("distill", distill_defaults())
+    return base^
 
 
 def _free(key: String) -> Bool:
@@ -300,7 +338,12 @@ def validate_config(cfg: Json) raises:
             raise Error("reward.shaping requires exactly one field or scalar")
         if term.has("weight"):
             _ = _number(term["weight"], "reward.shaping.weight")
-        if term["kind"].s("delta") != "delta" and term["kind"].s() != "value":
+        var shaping_kind = term["kind"].s("delta")
+        if (
+            shaping_kind != "delta"
+            and shaping_kind != "potential"
+            and shaping_kind != "value"
+        ):
             raise Error("unknown reward shaping kind")
     for key in cfg.path("model.fields").keys():
         var override = cfg.path("model.fields")[key]
@@ -327,7 +370,7 @@ def validate_config(cfg: Json) raises:
             raise Error(String(key) + " must be nonnegative")
     for (
         key
-    ) in "eval.repeat_penalty train.lr train.entropy_coef train.value_coef train.max_grad_norm train.target_kl train.time_limit_minutes train.actor_threads train.learner_threads train.segment_steps train.max_game_steps train.n_actors train.max_staleness train.total_updates selfplay.current selfplay.snapshot selfplay.reference seeds.eval_count seeds.test_count".split(
+    ) in "eval.repeat_penalty train.lr train.entropy_coef train.value_coef train.max_grad_norm train.target_kl train.time_limit_minutes train.actor_threads train.learner_threads train.segment_steps train.max_game_steps train.n_actors train.max_staleness train.total_updates train.total_env_steps selfplay.current selfplay.snapshot selfplay.reference seeds.eval_count seeds.test_count".split(
         " "
     ):
         if cfg.path(String(key)).f() < 0:
@@ -347,7 +390,6 @@ def validate_config(cfg: Json) raises:
         var v = cfg.path(String(key)).f()
         if v < 0 or v > 1:
             raise Error(String(key) + " must be between 0 and 1")
-    var sp = cfg["selfplay"]
     if (
         cfg.path("model.d_model").i() % cfg.path("model.n_heads").i() != 0
         or cfg.path("model.cat_dim").i() < 1
@@ -355,9 +397,30 @@ def validate_config(cfg: Json) raises:
         raise Error("invalid model dimensions")
     if cfg.path("model.dropout").f() >= 1:
         raise Error("model.dropout must be less than one")
-    if sp["current"].f() + sp["snapshot"].f() + sp["reference"].f() <= 0:
-        raise Error("selfplay weights must have a positive sum")
+    validate_selfplay(cfg)
+    validate_teacher_config(cfg)
     var tc = cfg["train"]
+    var schedule = tc["entropy_schedule"].s()
+    if (
+        schedule != "linear"
+        and schedule != "cosine"
+        and schedule != "exponential"
+    ):
+        raise Error(
+            "train.entropy_schedule must be linear, cosine or exponential"
+        )
+    if (
+        schedule == "exponential"
+        and tc["entropy_coef_final"].kind() != "null"
+        and (tc["entropy_coef_final"].f() <= 0 or tc["entropy_coef"].f() <= 0)
+    ):
+        raise Error("an exponential entropy schedule needs positive coefficients")
+    var truncation = tc["truncation"].s()
+    if truncation != "discard" and truncation != "bootstrap":
+        raise Error("train.truncation must be discard or bootstrap")
+    var history_length = cfg.path("history.length").i()
+    if history_length < 1 or history_length > 64:
+        raise Error("history.length must be in [1, 64]")
     if tc["clip"].f() < 0 or tc["clip"].f() >= 1:
         raise Error("train.clip must be in [0, 1)")
     if tc["entropy_coef_final"].kind() == "null":

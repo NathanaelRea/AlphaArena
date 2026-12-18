@@ -179,7 +179,14 @@ struct Net(Movable):
             )
             var raw = row["fields"]
             var fields = self.make_fields(
-                raw, name, name_lists, types, disabled, overrides, seen
+                raw,
+                name,
+                name_lists,
+                types,
+                disabled,
+                overrides,
+                seen,
+                m["privileged_critic"].b(True),
             )
             var p = -1
             for j in range(len(fields)):
@@ -326,7 +333,9 @@ struct Net(Movable):
         disabled: Json,
         overrides: Json,
         mut seen: Dict[String, Bool],
+        keep_private: Bool = True,
     ) raises -> List[FieldInput]:
+        """`keep_private = False` (model.privileged_critic = false) drops privileged fields."""
         var fields = List[FieldInput]()
         for j in range(len(raw)):
             var f = raw[j]
@@ -338,6 +347,7 @@ struct Net(Movable):
             var drop = ov["drop"].b()
             for i in range(len(disabled)):
                 drop = drop or (hint != "" and hint == disabled[i].s())
+            drop = drop or (not keep_private and f["privileged"].b())
             if drop:
                 continue
             var kind = f["kind"].s()

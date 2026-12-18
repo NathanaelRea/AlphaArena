@@ -130,3 +130,46 @@ Rules of thumb:
   and checks every frame, JSON against binary frames, determinism, snapshots, `describe` and that an
   invalid action ends only its own game. Run it again with `kind = "pipe"` and
   `command = ["target/release/mygame-server", "--stdio"]` to check the server.
+
+## 6. Planning capabilities (optional)
+
+Planners search worlds the acting seat cannot tell from the real game
+([docs/protocol.md](../../docs/protocol.md) section 5.4, [docs/planning.md](../../docs/planning.md)).
+A game opts in per capability: implement the `Game` method and list the capability in the schema.
+A game that does neither is unchanged; the crate answers the calls with an error.
+
+```rust
+fn schema() -> serde_json::Value {
+    Schema::new("mygame", "1.0")
+        .planning(&["sample_hidden", "state_key", "observation_key", "heuristic_value"])
+        // or .planning(&aa_sim::spec::PLANNING_CAPABILITIES) for all five
+        ...
+}
+
+impl Game for MyGame {
+    // sample_hidden: redraw everything `to_play` has not seen, future chance included, from `rng`.
+    // Use the real hidden state only to keep what that seat already knows. None declines.
+    fn sample_hidden(&self, rng: &mut Rng) -> Option<Self> { ... }
+    // state_key: the full state. observation_key: only what `to_play` knows.
+    fn state_key(&self) -> u64 { let mut k = Key::new(); k.debug(&self.piles); k.finish() }
+    fn observation_key(&self) -> u64 { ... }
+    // terminal_proof: write the certain result and return true; false means unknown.
+    fn proof(&self, out: &mut Outcome) -> bool { false }
+    // heuristic_value: each seat's estimated score in [0, 1], from what `to_play` knows.
+    fn heuristic(&self, scores: &mut [f32]) { ... }
+}
+```
+
+What the crate does: batches the calls (`Sim::sample_many`, `state_keys`, `observation_keys`,
+`proof_many`, `heuristic_values`), exports them in the C interface and serves them as opcodes 15 to 19,
+refuses calls for capabilities the schema does not declare, answers 0 for finished games, and checks
+every sample: the sampled state's frame must equal the original in every non-privileged value, or the
+sample is discarded and reported as declined (the env keeps the real game). A panic inside
+`sample_hidden` also declines. `Key` is a small stable hasher (`bytes`, `u64`, `i64`, `debug`).
+
+Rules a game must keep, which `tests/planning.rs` shows on the fixture game `Peek`:
+
+- sample from what the seat to play knows: a seat that peeked at a card keeps it, another seat does not;
+- the result depends on that knowledge and the seed only, so reseed the game's own RNG from `rng`;
+- decline rather than return a state that contradicts something the seat has seen;
+- the observation key must not change under sampling, the state key normally does.

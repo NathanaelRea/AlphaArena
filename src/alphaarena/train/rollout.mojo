@@ -26,8 +26,14 @@ struct Trajectory(Copyable, Movable):
     var opponents: Int
     var seed: Int
     var settings: Json
+    # Cut at train.max_game_steps and kept (train.truncation = "bootstrap"): no outcome
+    # reward, and GAE bootstraps from `bootstrap`, the value after the last step.
+    var truncated: Bool
+    var bootstrap: Float64
 
     def __init__(out self, seat: Int, players: Int, seed: Int, settings: Json):
+        self.truncated = False
+        self.bootstrap = 0
         self.steps = []
         self.score = 0
         self.scalars = []
@@ -44,6 +50,7 @@ struct Batch(Copyable, Movable):
     var env_steps: Int
     var games: Int
     var truncated: Int
+    var bootstrapped: Int
     var errors: Int
     var discarded: Int
     var messages: List[String]
@@ -56,6 +63,7 @@ struct Batch(Copyable, Movable):
         self.env_steps = 0
         self.games = 0
         self.truncated = 0
+        self.bootstrapped = 0
         self.errors = 0
         self.discarded = 0
         self.messages = []
@@ -67,6 +75,7 @@ struct Batch(Copyable, Movable):
         self.env_steps += other.env_steps
         self.games += other.games
         self.truncated += other.truncated
+        self.bootstrapped += other.bootstrapped
         self.errors += other.errors
         self.discarded += other.discarded
         self.next_seed = max(self.next_seed, other.next_seed)
@@ -135,6 +144,7 @@ struct FieldTerm(Copyable, Movable):
 struct Reward(Copyable, Movable):
     var win: Float64
     var loss: Float64
+    var win_only: Bool
     var scalar_weights: List[Float64]
     var fields: List[FieldTerm]
 
@@ -142,6 +152,7 @@ struct Reward(Copyable, Movable):
         var rc = cfg["reward"]
         self.win = rc["win"].f(1)
         self.loss = rc["loss"].f()
+        self.win_only = rc["win_only"].b()
         var scalars = schema.path("outcome.scalars")
         self.scalar_weights = List[Float64](length=len(scalars), fill=0)
         self.fields = []
@@ -164,20 +175,36 @@ struct Reward(Copyable, Movable):
                 raise Error("reward field must be float or bool")
             self.fields.append(
                 FieldTerm(
-                    ti, len(fields), col, w, t["kind"].s("delta") == "delta"
+                    ti,
+                    len(fields),
+                    col,
+                    w,
+                    t["kind"].s("delta") != "value",
                 )
             )
+
+    def outcome(self, score: Float64) -> Float64:
+        """Outcome reward for a game score; reward.win_only counts only full wins (score >= 1)."""
+        if self.win_only:
+            return self.win if score >= 1 else self.loss
+        return self.loss + (self.win - self.loss) * score
 
     def apply(self, mut traj: Trajectory, gamma: Float64) raises:
         if len(traj.scalars) != len(self.scalar_weights):
             raise Error("trajectory outcome does not match schema")
-        var terminal = self.loss + (self.win - self.loss) * traj.score
+        var terminal = self.outcome(traj.score)
         for j in range(len(traj.scalars)):
             terminal += self.scalar_weights[j] * Float64(traj.scalars[j])
+        if traj.truncated:
+            # A cut game has no outcome; the bootstrap value stands in for its future.
+            terminal = 0
         for i in range(len(traj.steps)):
             traj.steps[i].reward = terminal if i + 1 == len(traj.steps) else 0
         for term in self.fields:
             var after = Float64(0)
+            if traj.truncated and len(traj.steps):
+                # Unknown next state: assume the potential did not change (no telescoping bias).
+                after = term.total(traj.steps[len(traj.steps) - 1].frame)
             for i in range(len(traj.steps) - 1, -1, -1):
                 var before = term.total(traj.steps[i].frame)
                 traj.steps[i].reward += term.weight * (

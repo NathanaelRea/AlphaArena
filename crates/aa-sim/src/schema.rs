@@ -25,7 +25,7 @@
 use serde_json::{Map, Value, json};
 
 use crate::PROTOCOL_VERSION;
-use crate::spec::{KNOWN_CAPABILITIES, PLAYERS_SETTING};
+use crate::spec::{BASE_CAPABILITIES, PLAYERS_SETTING};
 
 /// The whole schema.
 #[derive(Clone, Debug)]
@@ -58,10 +58,22 @@ impl Schema {
         self
     }
 
-    /// All five capabilities of protocol section 2.6 (what a game on this crate gets for a reference
-    /// bot and a describe text).
+    /// The five base capabilities of protocol section 2.6 (what a game on this crate gets for a
+    /// reference bot and a describe text). Planning capabilities are added with [`Schema::planning`].
     pub fn all_capabilities(self) -> Schema {
-        self.capabilities(&KNOWN_CAPABILITIES)
+        self.capabilities(&BASE_CAPABILITIES)
+    }
+
+    /// Adds planning capabilities (protocol section 5.4) the game implements, such as
+    /// `&["sample_hidden", "observation_key"]`.
+    pub fn planning(mut self, caps: &[&str]) -> Schema {
+        let list = self.o["capabilities"].as_array_mut().unwrap();
+        for c in caps {
+            if !list.iter().any(|v| v == c) {
+                list.push(json!(c));
+            }
+        }
+        self
     }
 
     pub fn name_list<S: Into<String>>(mut self, name: &str, names: impl IntoIterator<Item = S>) -> Schema {

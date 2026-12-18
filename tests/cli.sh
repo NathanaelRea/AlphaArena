@@ -19,6 +19,11 @@ if ./alphaarena eval "$toy" --seeds test --player random --set seeds.test_start=
 small=(--set train.steps_per_update=32 --set train.minibatch=16 --set train.epochs=1 --set train.checkpoint_every=1)
 ./alphaarena train "$toy" --run-dir "$dir/run" "${small[@]}" --set train.total_updates=2 --set eval.games=4 --set eval.every=1
 test -s "$dir/run/checkpoints/v000001.aa"
+if ./alphaarena eval "$toy" --player "rollout:$dir/run" --seeds 1 \
+    --set hints.lookahead.enabled=true 2>"$dir/unfair.log"; then exit 1; fi
+grep -q 'fair checkpoint planning excludes' "$dir/unfair.log"
+./alphaarena eval "$toy" --player "rollout:$dir/run" --seeds 2 --set plan.worlds=1 --json "$dir/fair.json"
+jq -e '.fair and .assistance.search.enabled and .assistance.search.planner == "rollout"' "$dir/fair.json" >/dev/null
 test -s "$dir/run/best/best.aa"
 test -z "$(find "$dir/run" -name '*.tmp' -print -quit)"
 jq -e '.errors == 0 and .scalars.turns > 0' "$dir/run/eval.jsonl" >/dev/null
@@ -27,7 +32,13 @@ jq -se 'map(.version) == [1,2,3] and all(.[]; .fresh_steps >= 32 and .skipped ==
 jq -e '(.sessions | length) == 2 and .sessions[1].resumed_from != ""' "$dir/run/run.json" >/dev/null
 test "$(./alphaarena checkpoint "$toy" --checkpoint "$dir/run" --reset-optimizer --out "$dir/start.aa")" = 3
 ./alphaarena eval "$toy" --player "$dir/start.aa" --seeds 6 --csv "$dir/eval.csv" --json "$dir/eval.json"
-jq -e '.games == 6 and .errors == 0 and .scalars.turns > 0' "$dir/eval.json" >/dev/null
+jq -e '.games == 6 and .errors == 0 and .scalars.turns > 0 and .parameters > 0 and .latency_batch == 1 and .latency_samples > 0 and .latency_ms >= 0 and .p95_ms >= 0' "$dir/eval.json" >/dev/null
+# Native public history, cut bootstrapping and a cosine entropy schedule (#13, #14).
+assist=("${small[@]}" --set train.total_updates=2 --set eval.background=false --set history.enabled=true --set train.truncation=bootstrap --set train.max_game_steps=3 --set train.entropy_coef_final=0.001 --set train.entropy_decay_end=3 --set train.entropy_schedule=cosine)
+./alphaarena train "$toy" --run-dir "$dir/assist" "${assist[@]}"
+jq -se 'all(.[]; .bootstrapped > 0 and .bootstrapped_trajectories > 0)' "$dir/assist/metrics.jsonl" >/dev/null
+./alphaarena eval "$toy" --player "$dir/assist" --seeds 4 --set history.enabled=true --set eval.repeat_penalty=1 --json "$dir/assist.json"
+jq -e '.games == 4 and (.assistance_mismatches | length) == 1' "$dir/assist.json" >/dev/null
 ./alphaarena compare "$toy" --a "$dir/run" --b random --seeds 6 --out "$dir/comparison"
 jq -e '.result.n == 6' "$dir/comparison/summary.json" >/dev/null
 ./alphaarena compare "$toy" --a "$dir/eval.csv" --b random --seeds 6 --envs 1 --out "$dir/recorded"
@@ -53,6 +64,37 @@ cmp "$dir/mp/pool/v000002.aa" "$dir/branch/pool/v000002.aa"
 test -s "$dir/league/ratings.csv"
 test -s "$dir/league/pairwise.csv"
 test -s "$dir/league/games.csv"
+# Opponent mixture, curriculum stages and pool provenance across a resume. Stage 0 plays two seats against
+# the reference bot; from version 1 the other seats are a frozen checkpoint or random play.
+mix=("${seats[@]}" --set train.steps_per_update=96 --set "selfplay.frozen_paths=[\"$dir/mp\"]" --set selfplay.snapshot_sampling=hard
+    --set 'selfplay.curriculum=[{"from":0,"current":0,"snapshot":0,"reference":1,"settings":{"players":2}},{"from":1,"current":0,"snapshot":0,"reference":0,"random":1,"frozen":1}]')
+./alphaarena train "$mp" --run-dir "$dir/mix" "${mix[@]}" --set train.total_updates=2
+cmp "$dir/mp/checkpoints/latest.aa" "$dir/mix/pool/frozen/mp-latest.aa"
+before=$(jq -e '.members[] | select(.kind == "frozen" and .id == "mp-latest") | .games' "$dir/mix/pool/index.json")
+test "$before" -gt 0
+./alphaarena train "$mp" --resume "$dir/mix" "${mix[@]}" --set train.total_updates=4
+jq -es '.[0].selfplay.stage == 0 and .[0].selfplay.settings.players == 2 and (.[0].score_by_opponent | keys) == ["reference"]
+    and (.[0].score_by_seat | keys) == ["seat 0 of 2", "seat 1 of 2"] and .[3].selfplay.stage == 1
+    and .[3].selfplay.members == ["frozen:mp-latest"] and .[3].score_by_member["frozen:mp-latest"].n > 0
+    and ([.[1:][] | .score_by_opponent | keys[]] | unique) - ["frozen", "random", "random+frozen"] == []
+    and .[3].forgetting >= 0 and .[3].pool == [3, 4]' "$dir/mix/metrics.jsonl" >/dev/null
+jq -e --argjson before "$before" '(.members | map(select(.kind == "snapshot") | .version)) == [3, 4]
+    and (.members[] | select(.kind == "frozen") | .games > $before and (.source | endswith("/mp")) and (.origin | endswith("/mix")))
+    and (.members[] | select(.version == 4) | .env_steps > 0)' "$dir/mix/pool/index.json" >/dev/null
+# The evaluation panel is its own list: a held-out checkpoint next to the bots, every seat played.
+./alphaarena train "$mp" --resume "$dir/mix" "${mix[@]}" --set train.total_updates=5 --set eval.background=true \
+    --set eval.every=5 --set eval.games=6 --set "eval.opponents=[\"reference\",\"random\",\"$dir/branch\"]"
+jq -e --arg held "$dir/branch" '.version == 5 and .exploitability.gap >= -1 and (.exploitability.opponent | length) > 0
+    and .forgetting.max == 0 and (.by_opponent[$held].by_seat | length) == 3 and .by_opponent[$held].in_training == false
+    and .by_opponent.random.in_training == true and .by_opponent.reference.in_training == true' "$dir/mix/eval.jsonl" >/dev/null
+if ./alphaarena train "$mp" --run-dir "$dir/overlap" "${mix[@]}" --set "eval.opponents=[\"$dir/mp/checkpoints/latest.aa\"]" 2>"$dir/overlap.log"; then
+    exit 1
+fi
+grep -q "eval.opponents must not contain" "$dir/overlap.log"
+./alphaarena league "$mp" --players "$dir/mix/pool" "$dir/mix" reference --per-run 2 --games 3 --bootstrap 2 --out "$dir/pool-league" --set hints.lookahead.enabled=true
+jq -e '(.ratings | length) == 5 and (.ratings[0].by_seat | length) == 3 and (.ratings[0].exploitability.worst_opponent | length) > 0
+    and (.mixtures | length) == 4 and ([.mixtures[0].opponents[].weight] | add) > 0.999 and (.forgetting | type) == "array"' "$dir/pool-league/league.json" >/dev/null
+test -s "$dir/pool-league/seats.csv"
 for width in 1 3; do
     for game in toy toy_mp; do
         ./alphaarena league "configs/$game.toml" --players random reference --games 10 --bootstrap 2 \

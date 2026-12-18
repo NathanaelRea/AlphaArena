@@ -178,18 +178,24 @@ def lookahead_values(
             elif end[0]:
                 var observation = end[0].value().copy()
                 var value = potential(reward, observation) - origin
-                if extra_fields > 0 and len(observation.action_type):
+                var history_cols = Int(
+                    model.history.enabled() and model.history.spec.repeats
+                )
+                var pad = extra_fields - history_cols
+                if pad > 0 and len(observation.action_type):
                     var count = len(observation.action_type)
                     var width = len(observation.action_fields) // count
                     var expanded = List[Float32](
-                        length=count * (width + extra_fields), fill=0.0
+                        length=count * (width + pad), fill=0.0
                     )
                     for row in range(count):
                         for col in range(width):
                             expanded[
-                                row * (width + extra_fields) + col
+                                row * (width + pad) + col
                             ] = observation.action_fields[row * width + col]
                     observation.action_fields = expanded^
+                # Approximation: the continuation's own moves are not in the history.
+                model.history.augment(0, observation)
                 var prediction = model.net.value().predict(observation)
                 q[action] = Float64(prediction[1]) + value
         except:
@@ -293,6 +299,10 @@ def report_command(args: Args, cfg: Json, config_path: String) raises -> Int:
             var frame = sim.frame(0)
             var own = frame.to_play == seat
             var action: Int
+            # The model's input before act records this decision in its history.
+            var input = frame.copy()
+            if own:
+                model.inputs(sim, 0, input)
             if own or not opponent:
                 action = model.act(sim, 0)
             else:
@@ -300,8 +310,6 @@ def report_command(args: Args, cfg: Json, config_path: String) raises -> Int:
             if own:
                 decisions += 1
                 var encoded = named_frame(sim.schema, frame)
-                var input = frame.copy()
-                add_hints(sim, 0, input, cfg)
                 var prediction = model.net.value().predict(input)
                 var value = Float64(prediction[1])
                 ref logits = prediction[0]

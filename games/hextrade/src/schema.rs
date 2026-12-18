@@ -217,6 +217,7 @@ pub fn action_fields() -> Vec<Field> {
 pub fn schema() -> Value {
     Schema::new(GAME, GAME_VERSION)
         .all_capabilities()
+        .planning(&["sample_hidden", "state_key", "observation_key", "heuristic_value"])
         .name_list("terrain", TERRAINS)
         .name_list("resource", RESOURCES)
         .name_list("contract", contracts().iter().map(|c| c.name.clone()))

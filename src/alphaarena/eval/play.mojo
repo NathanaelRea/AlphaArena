@@ -1,8 +1,10 @@
 from std.math import log
 from alphaarena.data import (
+    Frame,
     Outcome,
     Json,
     Rng,
+    now,
     read_text,
     write_text,
     mkdir,
@@ -11,6 +13,12 @@ from alphaarena.data import (
 from alphaarena.sim import Sim
 from alphaarena.model import Net
 from alphaarena.hints import add_hints, model_schema
+from alphaarena.plan import Planner, is_planner
+from alphaarena.features import (
+    HistoryTracker,
+    assistance_mismatches,
+    history_on,
+)
 from .statistics import Samples, wilson
 
 
@@ -196,6 +204,14 @@ struct Player(Movable):
     var temperature: Float64
     var metadata: Json
     var rng: Rng
+    # A search player (`rollout`, `beam`, `mcts`, optionally `:CONTINUATION`); see docs/planning.md.
+    var planner: Optional[Planner]
+    var latency_ms: List[Float64]
+    # Native public history per environment (history.enabled).
+    var history: HistoryTracker
+    # Train/eval assistance differences against the checkpoint's training config.
+    var mismatches: Json
+    """Wall milliseconds of each timed act call at batch size 1."""
 
     def __init__(
         out self,
@@ -216,9 +232,15 @@ struct Player(Movable):
         self.temperature = temperature
         self.metadata = Json.obj()
         self.rng = Rng(0)
+        self.latency_ms = List[Float64]()
+        self.history = HistoryTracker(cfg, schema)
+        self.mismatches = Json.array()
+        self.planner = None
         if name == "reference" and not capability(schema, "reference_bot"):
             raise Error("simulator has no reference bot")
-        if name != "random" and name != "reference":
+        if is_planner(name):
+            self.planner = Planner(name, schema, cfg, device)
+        elif name != "random" and name != "reference":
             var path = String(name)
             if exists(String(name, "/checkpoints/latest.aa")):
                 path = String(name, "/checkpoints/latest.aa")
@@ -235,10 +257,16 @@ struct Player(Movable):
                 raise Error("checkpoint was trained for a different game")
             self.checkpoint = path
             self.net = net^
+            if self.metadata["config"].kind() == "object":
+                self.mismatches = assistance_mismatches(
+                    self.metadata["config"], cfg, schema
+                )
             if temperature <= 0.0:
                 raise Error("temperature must be positive")
 
     def describe(self) -> Json:
+        if self.planner:
+            return self.planner.value().describe()
         var out = Json.obj()
         if self.net:
             out.set("player", Json("model"))
@@ -246,6 +274,7 @@ struct Player(Movable):
             out.set("greedy", Json(self.greedy))
             out.set("version", self.metadata["version"])
             out.set("ema", Json(self.use_ema))
+            out.set("assistance_mismatches", self.mismatches)
             out.set(
                 "temperature",
                 Json(self.temperature) if not self.greedy else Json(),
@@ -254,7 +283,51 @@ struct Player(Movable):
             out.set("player", Json(self.name))
         return out^
 
+    def parameters(self) -> Json:
+        """Scalar weight count of a model player, or null for built-in players."""
+        if not self.net:
+            return Json()
+        var total = 0
+        ref params = self.net.value().params
+        for i in range(len(params)):
+            total += len(params[i].value)
+        return Json(total)
+
+    def timed_act(mut self, mut sim: Sim, env: Int) raises -> Int:
+        """Run act, including any search it performs, and record its latency.
+        """
+        var start = now()
+        var action = self.act(sim, env)
+        self.latency_ms.append((now() - start) * 1000.0)
+        return action
+
+    def latency(self) -> Json:
+        """Batch-1 act latency: mean and nearest-rank p95, null without samples.
+        """
+        var out = Json.obj()
+        var count = len(self.latency_ms)
+        out.set("latency_batch", Json(1))
+        out.set("latency_samples", Json(count))
+        if not count:
+            out.set("latency_ms", Json())
+            out.set("p95_ms", Json())
+            return out^
+        var sorted = self.latency_ms.copy()
+        sort(sorted)
+        var total = 0.0
+        for value in sorted:
+            total += value
+        var rank = (95 * count + 99) // 100
+        out.set("latency_ms", Json(total / Float64(count)))
+        out.set("p95_ms", Json(sorted[max(rank, 1) - 1]))
+        return out^
+
     def act(mut self, mut sim: Sim, env: Int) raises -> Int:
+        if self.planner:
+            self.planner.value().rng = self.rng.copy()
+            var planned = self.planner.value().act(sim, env)
+            self.rng = self.planner.value().rng.copy()
+            return planned
         if self.name == "reference":
             return sim.reference(env)
         var frame = sim.frame(env)
@@ -262,7 +335,7 @@ struct Player(Movable):
             raise Error("no legal actions")
         if self.name == "random":
             return self.rng.rand(len(frame.action_id))
-        add_hints(sim, env, frame, self.cfg)
+        self.inputs(sim, env, frame)
         var prediction = self.net.value().predict(frame)
         ref logits = prediction[0]
         var penalty = self.cfg.path("eval.repeat_penalty").f()
@@ -275,6 +348,8 @@ struct Player(Movable):
                 and not fields[j]["privileged"].b()
             ):
                 column = j
+        if self.history.enabled() and self.history.spec.repeats:
+            column = width - 1  # aa_repeats, the native history's count
         if penalty != 0.0 and column < 0:
             raise Error(
                 "eval.repeat_penalty needs a public repeats action field"
@@ -294,7 +369,16 @@ struct Player(Movable):
             if value > highest:
                 best = i
                 highest = value
+        self.history.record(env, frame, best)
         return best
+
+    def inputs(mut self, mut sim: Sim, env: Int, mut frame: Frame) raises:
+        """Turn a raw frame of `env` into this model's input: lookahead hints, then the
+        native history of the current game (`sim.generation` marks game boundaries)."""
+        add_hints(sim, env, frame, self.cfg)
+        if self.history.enabled():
+            self.history.sync(env, sim.generation(env), 1)
+            self.history.augment(env, frame)
 
 
 def default_opponent(schema: Json) -> String:
@@ -333,6 +417,7 @@ struct EvalGame(Copyable, Movable):
             )
         if (
             player.cfg.path("eval.repeat_penalty").f() != 0.0
+            and not history_on(player.cfg)
             and sim.schema["game"].s() == "klondike"
             and settings["memory"].i() != 1
         ):
@@ -363,7 +448,7 @@ struct EvalGame(Copyable, Movable):
         var action: Int
         if self.count == 1 or sim.frame(env).to_play == self.seat:
             player.rng = self.rng.copy()
-            action = player.act(sim, env)
+            action = player.timed_act(sim, env)
             self.rng = player.rng.copy()
         else:
             opponent.value().rng = self.opponent_rng.copy()
