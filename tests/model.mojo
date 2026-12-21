@@ -48,9 +48,9 @@ def test_gpu_workspace(schema: Json) raises:
         close(cpu_pred[1], gpu_pred[1])
         cpu.backward(frame, gradient, 0.125)
         gpu.backward(frame, gradient, 0.125)
-        for i in range(len(cpu.params)):
-            for j in range(len(cpu.params[i].grad)):
-                close(cpu.params[i].grad[j], gpu.params[i].grad[j], 0.00002)
+        for i in range(len(cpu.grads)):
+            for j in range(len(cpu.grads[i])):
+                close(cpu.grads[i][j], gpu.grads[i][j], 0.00002)
         var cpu_norm = cpu.update(0.001, 1)
         var gpu_norm = gpu.update(0.001, 1)
         close(Float32(cpu_norm), Float32(gpu_norm), 0.00002)
@@ -95,7 +95,7 @@ def main() raises:
         var minus = objective(net, f)
         net.params[i].value[0] = original
         try:
-            close((plus - minus) / (2 * epsilon), net.params[i].grad[0], 0.0004)
+            close((plus - minus) / (2 * epsilon), net.grads[i][0], 0.0004)
         except e:
             raise Error(String(net.params[i].name, ": ", e))
 

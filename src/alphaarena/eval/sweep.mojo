@@ -269,8 +269,13 @@ def sweep_command(args: Args, cfg: Json, config_path: String) raises -> Int:
                         _ = external_call["dup2", Int32](log_fd, Int32(2))
                         _ = external_call["close", Int32](log_fd)
                     try:
+                        # A forked child has no threads but the one that called fork,
+                        # so the learner's thread pool must not be used here.
+                        var serial = override_config(
+                            cfg, ["train.learner_threads=1"]
+                        )
                         var trial = run_trial(
-                            cfg, options, picks[index], seeds, folder, index
+                            serial, options, picks[index], seeds, folder, index
                         )
                         atomic_text(
                             String(path, "/trial-result.json"), trial.dump()

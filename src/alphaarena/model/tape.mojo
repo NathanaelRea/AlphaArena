@@ -18,6 +18,122 @@ comptime op_norm_affine = 10
 comptime op_gather = 14
 comptime op_attention = 15
 comptime op_gpu_linear = 16
+comptime op_cpu_linear = 17
+
+
+comptime op_norm_rows = 18
+comptime op_attention_rows = 19
+comptime op_mean_rows = 20
+
+
+def _strip[
+    S: Int, co: Origin[mut=True]
+](
+    c: Pointer[Float32, co],
+    ldc: Int,
+    a: Pointer[Float32, _],
+    a_row: Int,
+    a_col: Int,
+    b: Pointer[Float32, _],
+    ldb: Int,
+    m: Int,
+    j: Int,
+    k: Int,
+):
+    """Columns j .. j + S of `gemm_acc`, four rows at a time, so each load of B serves four rows.
+    """
+    comptime V = SIMD[DType.float32, S]
+    var i = 0
+    while i + 4 <= m:
+        var c0 = c.unsafe_load[width=S](i * ldc + j)
+        var c1 = c.unsafe_load[width=S]((i + 1) * ldc + j)
+        var c2 = c.unsafe_load[width=S]((i + 2) * ldc + j)
+        var c3 = c.unsafe_load[width=S]((i + 3) * ldc + j)
+        var a0 = i * a_row
+        for p in range(k):
+            var bv = b.unsafe_load[width=S](p * ldb + j)
+            var ap = a0 + p * a_col
+            c0 = V(a[unsafe_offset=ap]).fma(bv, c0)
+            c1 = V(a[unsafe_offset=ap + a_row]).fma(bv, c1)
+            c2 = V(a[unsafe_offset=ap + 2 * a_row]).fma(bv, c2)
+            c3 = V(a[unsafe_offset=ap + 3 * a_row]).fma(bv, c3)
+        c.unsafe_store(i * ldc + j, c0)
+        c.unsafe_store((i + 1) * ldc + j, c1)
+        c.unsafe_store((i + 2) * ldc + j, c2)
+        c.unsafe_store((i + 3) * ldc + j, c3)
+        i += 4
+    while i < m:
+        var c0 = c.unsafe_load[width=S](i * ldc + j)
+        for p in range(k):
+            c0 = V(a[unsafe_offset=i * a_row + p * a_col]).fma(
+                b.unsafe_load[width=S](p * ldb + j), c0
+            )
+        c.unsafe_store(i * ldc + j, c0)
+        i += 1
+
+
+def gemm_acc[
+    co: Origin[mut=True]
+](
+    c: Pointer[Float32, co],
+    ldc: Int,
+    a: Pointer[Float32, _],
+    a_row: Int,
+    a_col: Int,
+    b: Pointer[Float32, _],
+    ldb: Int,
+    m: Int,
+    n: Int,
+    k: Int,
+):
+    """C[i, j] += sum over p of A[i, p] * B[p, j], for i < m, j < n, p < k.
+
+    A is read at `a[i * a_row + p * a_col]`, so it can be transposed; B and C are row-major with
+    row strides `ldb` and `ldc`. Columns go in strips of 4, 1, 1/2 and 1/4 SIMD vectors, then
+    one at a time.
+    """
+    var j = 0
+    while j + 4 * lanes <= n:
+        _strip[4 * lanes](c, ldc, a, a_row, a_col, b, ldb, m, j, k)
+        j += 4 * lanes
+    while j + lanes <= n:
+        _strip[lanes](c, ldc, a, a_row, a_col, b, ldb, m, j, k)
+        j += lanes
+    if lanes > 8:
+        if j + 8 <= n:
+            _strip[8](c, ldc, a, a_row, a_col, b, ldb, m, j, k)
+            j += 8
+    if lanes > 4:
+        if j + 4 <= n:
+            _strip[4](c, ldc, a, a_row, a_col, b, ldb, m, j, k)
+            j += 4
+    while j < n:
+        for i in range(m):
+            var total = c[unsafe_offset=i * ldc + j]
+            for p in range(k):
+                total += (
+                    a[unsafe_offset=i * a_row + p * a_col]
+                    * b[unsafe_offset=p * ldb + j]
+                )
+            c[unsafe_offset=i * ldc + j] = total
+        j += 1
+
+
+def add_into[
+    o: Origin[mut=True]
+](dst: Pointer[Float32, o], src: Pointer[Float32, _], n: Int, scale: Float32 = 1):
+    """dst[i] += scale * src[i]."""
+    var i = 0
+    while i + lanes <= n:
+        dst.unsafe_store(
+            i,
+            dst.unsafe_load[width=lanes](i)
+            + scale * src.unsafe_load[width=lanes](i),
+        )
+        i += lanes
+    while i < n:
+        dst[unsafe_offset=i] += scale * src[unsafe_offset=i]
+        i += 1
 
 
 def row_dot(a: Vec, a_offset: Int, b: Vec, b_offset: Int, n: Int) -> Float32:
@@ -41,9 +157,11 @@ def zeros(n: Int) -> Vec:
 
 @fieldwise_init
 struct Parameter(Copyable, Movable):
+    """A named weight vector and its Adam moments. Gradients live outside, in a
+    `List[Vec]` of the same layout, so several threads can each fill their own."""
+
     var name: String
     var value: Vec
-    var grad: Vec
     var first: Vec
     var second: Vec
 
@@ -142,9 +260,7 @@ struct Tape(Movable):
         if len(xs) == 0:
             return result^
         if not gpu:
-            for i in range(len(xs)):
-                result.append(self.dense(params, xs[i], w, bias))
-            return result^
+            return self.dense_rows(params, xs, w, bias)
         var cols = len(self.nodes[xs[0]].value)
         var rows = len(params[w].value) // cols
         var x = self.pack(xs)
@@ -155,11 +271,188 @@ struct Tape(Movable):
             result.append(self.slice(output, i * rows, rows))
         return result^
 
+    def dense_rows(
+        mut self, params: List[Parameter], xs: List[Int], w: Int, bias: Int
+    ) -> List[Int]:
+        """`dense` for every node in `xs`, as one matrix product on the CPU."""
+        var cols = len(self.nodes[xs[0]].value)
+        var rows = len(params[w].value) // cols
+        var none = Optional[GpuWorkspace](None)
+        var output: Int
+        try:
+            output = self.linear_rows(none, params, self.pack(xs), w, bias, cols)
+        except:
+            output = -1  # unreachable: the CPU path does not raise
+        var result = List[Int]()
+        for i in range(len(xs)):
+            result.append(self.slice(output, i * rows, rows))
+        return result^
+
+    def linear_rows(
+        mut self,
+        mut gpu: Optional[GpuWorkspace],
+        params: List[Parameter],
+        x: Int,
+        w: Int,
+        bias: Int,
+        cols: Int,
+    ) raises -> Int:
+        """Y = X W^T + b for a node holding an n x cols matrix (row-major); returns n x rows.
+
+        On the CPU the weight is transposed once per call so the product runs as `gemm_acc`
+        with each weight row loaded once per block of four inputs.
+        """
+        var rows = len(params[w].value) // cols
+        var n = len(self.nodes[x].value) // cols
+        if gpu:
+            var b = zeros(rows) if bias < 0 else params[bias].value.copy()
+            var y = gpu.value().dense(self.nodes[x].value, params[w].value, b, cols)
+            return self.push(y^, op_gpu_linear, x, w, bias, Float32(cols))
+        var transposed = zeros(rows * cols)
+        var source = params[w].value.unsafe_ptr()
+        var wt = transposed.unsafe_ptr()
+        for r in range(rows):
+            for k in range(cols):
+                wt[unsafe_offset=k * rows + r] = source[unsafe_offset=r * cols + k]
+        var y = zeros(n * rows)
+        if bias >= 0:
+            var bp = params[bias].value.unsafe_ptr()
+            var yp = y.unsafe_ptr()
+            for i in range(n):
+                for r in range(rows):
+                    yp[unsafe_offset=i * rows + r] = bp[unsafe_offset=r]
+        gemm_acc(
+            y.unsafe_ptr(),
+            rows,
+            self.nodes[x].value.unsafe_ptr(),
+            cols,
+            1,
+            wt,
+            rows,
+            n,
+            rows,
+            cols,
+        )
+        return self.push(y^, op_cpu_linear, x, w, bias, Float32(cols))
+
+    def norm_rows(
+        mut self, params: List[Parameter], a: Int, w: Int, b: Int, width: Int
+    ) -> Int:
+        """Layer normalization of every `width`-wide row of node `a`, then the affine `w`, `b`.
+
+        The node before the output holds the normalized rows followed by each row's inverse
+        standard deviation, for the backward pass.
+        """
+        var total = len(self.nodes[a].value)
+        var n = total // width
+        var aux = zeros(total + n)
+        var output = zeros(total)
+        var x = self.nodes[a].value.unsafe_ptr()
+        var h = aux.unsafe_ptr()
+        var y = output.unsafe_ptr()
+        var wp = params[w].value.unsafe_ptr()
+        var bp = params[b].value.unsafe_ptr()
+        for r in range(n):
+            var base = r * width
+            var mean: Float32 = 0
+            for i in range(width):
+                mean += x[unsafe_offset=base + i]
+            mean /= Float32(width)
+            var variance: Float32 = 0
+            for i in range(width):
+                var centered = x[unsafe_offset=base + i] - mean
+                h[unsafe_offset=base + i] = centered
+                variance += centered * centered
+            var inv = 1 / sqrt(variance / Float32(width) + 0.00001)
+            h[unsafe_offset=total + r] = inv
+            for i in range(width):
+                var normalized = h[unsafe_offset=base + i] * inv
+                h[unsafe_offset=base + i] = normalized
+                y[unsafe_offset=base + i] = (
+                    normalized * wp[unsafe_offset=i] + bp[unsafe_offset=i]
+                )
+        _ = self.push(aux^)
+        return self.push(output^, op_norm_rows, a, w, b, Float32(width))
+
+    def attention_rows(mut self, qkv: Int, d: Int, heads: Int) -> Int:
+        """Multi-head self-attention over the n rows of `qkv` (each row: query, key, value of
+        width `d`, heads side by side). Returns the n x d context. The node before the output
+        holds the attention probabilities, head by head."""
+        var stride = 3 * d
+        var n = len(self.nodes[qkv].value) // stride
+        var width = d // heads
+        var scale = 1 / sqrt(Float32(width))
+        var probs = zeros(heads * n * n)
+        var output = zeros(n * d)
+        var kt = zeros(width * n)
+        var src = self.nodes[qkv].value.unsafe_ptr()
+        var pp = probs.unsafe_ptr()
+        var kp = kt.unsafe_ptr()
+        for h in range(heads):
+            for j in range(n):
+                for p in range(width):
+                    kp[unsafe_offset=p * n + j] = src[
+                        unsafe_offset=j * stride + d + h * width + p
+                    ]
+            var block = pp.unsafe_offset(h * n * n)
+            gemm_acc(
+                block, n, src.unsafe_offset(h * width), stride, 1, kp, n, n, n, width
+            )
+            for i in range(n):
+                var row = block.unsafe_offset(i * n)
+                var peak = scale * row[unsafe_offset=0]
+                for j in range(1, n):
+                    peak = max(peak, scale * row[unsafe_offset=j])
+                var denom: Float32 = 0
+                for j in range(n):
+                    var e = exp(scale * row[unsafe_offset=j] - peak)
+                    row[unsafe_offset=j] = e
+                    denom += e
+                var inv = 1 / denom
+                for j in range(n):
+                    row[unsafe_offset=j] *= inv
+            gemm_acc(
+                output.unsafe_ptr().unsafe_offset(h * width),
+                d,
+                block,
+                n,
+                1,
+                src.unsafe_offset(2 * d + h * width),
+                stride,
+                n,
+                width,
+                n,
+            )
+        _ = self.push(probs^)
+        return self.push(output^, op_attention_rows, qkv, d, heads, scale=scale)
+
+    def mean_rows(mut self, a: Int, width: Int) -> Int:
+        """The mean of the `width`-wide rows of node `a`."""
+        var n = len(self.nodes[a].value) // width
+        var output = zeros(width)
+        var x = self.nodes[a].value.unsafe_ptr()
+        var y = output.unsafe_ptr()
+        for r in range(n):
+            add_into(y, x.unsafe_offset(r * width), width)
+        var inv = 1 / Float32(max(1, n))
+        for i in range(width):
+            y[unsafe_offset=i] *= inv
+        return self.push(output^, op_mean_rows, a, scale=Float32(width))
+
     def gelu(mut self, a: Int) -> Int:
-        var output = zeros(len(self.nodes[a].value))
-        for i in range(len(output)):
-            var x = self.nodes[a].value[i]
-            output[i] = x * 0.5 * (1 + erf(x * 0.7071067811865475))
+        var n = len(self.nodes[a].value)
+        var output = zeros(n)
+        var x = self.nodes[a].value.unsafe_ptr()
+        var y = output.unsafe_ptr()
+        var i = 0
+        while i + lanes <= n:
+            var v = x.unsafe_load[width=lanes](i)
+            y.unsafe_store(i, v * 0.5 * (1 + erf(v * 0.7071067811865475)))
+            i += lanes
+        while i < n:
+            var v = x[unsafe_offset=i]
+            y[unsafe_offset=i] = v * 0.5 * (1 + erf(v * 0.7071067811865475))
+            i += 1
         return self.push(output^, op_activation, a)
 
     def norm(mut self, params: List[Parameter], a: Int, w: Int, b: Int) -> Int:
@@ -219,9 +512,11 @@ struct Tape(Movable):
 
     def backward(
         mut self,
-        mut params: List[Parameter],
+        params: List[Parameter],
+        mut grads: List[Vec],
         mut gpu: Optional[GpuWorkspace],
     ) raises:
+        """Accumulate parameter gradients into `grads` (one vector per parameter)."""
         for k in reversed(range(len(self.nodes))):
             var op = self.nodes[k].op
             var a = self.nodes[k].a
@@ -246,10 +541,223 @@ struct Tape(Movable):
                 for i in range(len(dx)):
                     self.nodes[a].grad[i] += dx[i]
                 for i in range(len(dw)):
-                    params[b].grad[i] += dw[i]
+                    grads[b][i] += dw[i]
                 if c >= 0:
                     for i in range(n):
-                        params[c].grad[i % rows] += self.nodes[k].grad[i]
+                        grads[c][i % rows] += self.nodes[k].grad[i]
+                continue
+            if op == op_cpu_linear:
+                var cols = Int(s)
+                var rows = len(params[b].value) // cols
+                var count = n // rows
+                var dy = self.nodes[k].grad.unsafe_ptr().unsafe_mut_cast[False]()
+                var dx = self.nodes[a].grad.unsafe_ptr().unsafe_origin_cast[
+                    MutAnyOrigin
+                ]()
+                var x = self.nodes[a].value.unsafe_ptr().unsafe_mut_cast[False]()
+                # dX = dY W: count x rows times rows x cols.
+                gemm_acc(
+                    dx,
+                    cols,
+                    dy,
+                    rows,
+                    1,
+                    params[b].value.unsafe_ptr(),
+                    cols,
+                    count,
+                    cols,
+                    rows,
+                )
+                # dW += dY^T X: rows x count times count x cols.
+                gemm_acc(
+                    grads[b].unsafe_ptr(),
+                    cols,
+                    dy,
+                    1,
+                    rows,
+                    x,
+                    cols,
+                    rows,
+                    cols,
+                    count,
+                )
+                if c >= 0:
+                    for i in range(n):
+                        grads[c][i % rows] += dy[unsafe_offset=i]
+                continue
+            if op == op_norm_rows:
+                var width = Int(s)
+                var rows = n // width
+                ref aux = self.nodes[k - 1].value
+                var h = aux.unsafe_ptr()
+                var dy = self.nodes[k].grad.unsafe_ptr()
+                var dx = self.nodes[a].grad.unsafe_ptr().unsafe_origin_cast[
+                    MutAnyOrigin
+                ]()
+                var wp = params[b].value.unsafe_ptr()
+                var gw = grads[b].unsafe_ptr()
+                var gb = grads[c].unsafe_ptr()
+                for r in range(rows):
+                    var base = r * width
+                    var inv = h[unsafe_offset=n + r]
+                    var total: Float32 = 0
+                    var product: Float32 = 0
+                    for i in range(width):
+                        var g = dy[unsafe_offset=base + i]
+                        var xh = h[unsafe_offset=base + i]
+                        gw[unsafe_offset=i] += g * xh
+                        gb[unsafe_offset=i] += g
+                        var gh = g * wp[unsafe_offset=i]
+                        total += gh
+                        product += gh * xh
+                    for i in range(width):
+                        var gh = dy[unsafe_offset=base + i] * wp[unsafe_offset=i]
+                        var xh = h[unsafe_offset=base + i]
+                        dx[unsafe_offset=base + i] += inv * (
+                            gh - (total + xh * product) / Float32(width)
+                        )
+                continue
+            if op == op_attention_rows:
+                var d = b
+                var heads = c
+                var stride = 3 * d
+                var rows = n // d
+                var width = d // heads
+                var src = self.nodes[a].value.unsafe_ptr().unsafe_mut_cast[
+                    False
+                ]()
+                var dq = self.nodes[a].grad.unsafe_ptr().unsafe_origin_cast[
+                    MutAnyOrigin
+                ]()
+                var probs = self.nodes[k - 1].value.unsafe_ptr().unsafe_mut_cast[
+                    False
+                ]()
+                var dy = self.nodes[k].grad.unsafe_ptr().unsafe_mut_cast[False]()
+                var vt = zeros(width * rows)
+                var dp = zeros(rows * rows)
+                var vp = vt.unsafe_ptr()
+                var gp = dp.unsafe_ptr()
+                for h in range(heads):
+                    var block = probs.unsafe_offset(h * rows * rows)
+                    for j in range(rows):
+                        for p in range(width):
+                            vp[unsafe_offset=p * rows + j] = src[
+                                unsafe_offset=j * stride + 2 * d + h * width + p
+                            ]
+                    for i in range(rows * rows):
+                        gp[unsafe_offset=i] = 0
+                    # dP = dO V^T
+                    gemm_acc(
+                        gp, rows, dy.unsafe_offset(h * width), d, 1, vp, rows,
+                        rows, rows, width,
+                    )
+                    # dV += P^T dO
+                    gemm_acc(
+                        dq.unsafe_offset(2 * d + h * width),
+                        stride,
+                        block,
+                        1,
+                        rows,
+                        dy.unsafe_offset(h * width),
+                        d,
+                        rows,
+                        width,
+                        rows,
+                    )
+                    # dS = P (dP - rowsum(P dP)) * scale
+                    for i in range(rows):
+                        var center: Float32 = 0
+                        for j in range(rows):
+                            center += (
+                                block[unsafe_offset=i * rows + j]
+                                * gp[unsafe_offset=i * rows + j]
+                            )
+                        for j in range(rows):
+                            gp[unsafe_offset=i * rows + j] = (
+                                block[unsafe_offset=i * rows + j]
+                                * (gp[unsafe_offset=i * rows + j] - center)
+                                * s
+                            )
+                    # dQ += dS K
+                    gemm_acc(
+                        dq.unsafe_offset(h * width),
+                        stride,
+                        gp,
+                        rows,
+                        1,
+                        src.unsafe_offset(d + h * width),
+                        stride,
+                        rows,
+                        width,
+                        rows,
+                    )
+                    # dK += dS^T Q
+                    gemm_acc(
+                        dq.unsafe_offset(d + h * width),
+                        stride,
+                        gp,
+                        1,
+                        rows,
+                        src.unsafe_offset(h * width),
+                        stride,
+                        rows,
+                        width,
+                        rows,
+                    )
+                continue
+            if op == op_mean_rows:
+                var width = Int(s)
+                var rows = len(self.nodes[a].value) // width
+                var inv = 1 / Float32(max(1, rows))
+                var dy = self.nodes[k].grad.unsafe_ptr().unsafe_mut_cast[False]()
+                var dx = self.nodes[a].grad.unsafe_ptr().unsafe_origin_cast[
+                    MutAnyOrigin
+                ]()
+                for r in range(rows):
+                    add_into(dx.unsafe_offset(r * width), dy, width, inv)
+                continue
+            if op == op_activation:
+                var x = self.nodes[a].value.unsafe_ptr().unsafe_mut_cast[False]()
+                var dx = self.nodes[a].grad.unsafe_ptr().unsafe_origin_cast[
+                    MutAnyOrigin
+                ]()
+                var dy = self.nodes[k].grad.unsafe_ptr().unsafe_mut_cast[False]()
+                var i = 0
+                while i + lanes <= n:
+                    var v = x.unsafe_load[width=lanes](i)
+                    var slope = 0.5 * (1 + erf(v * 0.7071067811865475)) + v * exp(
+                        -0.5 * v * v
+                    ) * 0.3989422804014327
+                    dx.unsafe_store(
+                        i,
+                        dx.unsafe_load[width=lanes](i)
+                        + dy.unsafe_load[width=lanes](i) * slope,
+                    )
+                    i += lanes
+                while i < n:
+                    var v = x[unsafe_offset=i]
+                    dx[unsafe_offset=i] += dy[unsafe_offset=i] * (
+                        0.5 * (1 + erf(v * 0.7071067811865475))
+                        + v * exp(-0.5 * v * v) * 0.3989422804014327
+                    )
+                    i += 1
+                continue
+            if op == op_add:
+                var dy = self.nodes[k].grad.unsafe_ptr().unsafe_mut_cast[False]()
+                add_into(
+                    self.nodes[a].grad.unsafe_ptr().unsafe_origin_cast[
+                        MutAnyOrigin
+                    ](),
+                    dy,
+                    n,
+                )
+                add_into(
+                    self.nodes[b].grad.unsafe_ptr().unsafe_origin_cast[
+                        MutAnyOrigin
+                    ](),
+                    dy,
+                    n,
+                )
                 continue
             if op == op_gather:
                 var offset = 0
@@ -304,7 +812,7 @@ struct Tape(Movable):
             for i in range(n):
                 var g = self.nodes[k].grad[i]
                 if op == op_parameter:
-                    params[a].grad[i] += g
+                    grads[a][i] += g
                 elif op == op_add:
                     self.nodes[a].grad[i] += g
                     self.nodes[b].grad[i] += g
@@ -323,10 +831,10 @@ struct Tape(Movable):
                     self.nodes[a].grad[b + i] += g
                 elif op == op_linear:
                     if c >= 0:
-                        params[c].grad[i] += g
+                        grads[c][i] += g
                     var cols = len(self.nodes[a].value)
                     var dx = self.nodes[a].grad.unsafe_ptr()
-                    var dw = params[b].grad.unsafe_ptr().unsafe_offset(i * cols)
+                    var dw = grads[b].unsafe_ptr().unsafe_offset(i * cols)
                     var w = params[b].value.unsafe_ptr().unsafe_offset(i * cols)
                     var x = self.nodes[a].value.unsafe_ptr()
                     var block = cols // lanes * lanes
@@ -352,5 +860,5 @@ struct Tape(Movable):
                     )
                 elif op == op_norm_affine:
                     self.nodes[a].grad[i] += g * params[b].value[i]
-                    params[b].grad[i] += g * self.nodes[a].value[i]
-                    params[c].grad[i] += g
+                    grads[b][i] += g * self.nodes[a].value[i]
+                    grads[c][i] += g

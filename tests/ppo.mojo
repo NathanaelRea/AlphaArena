@@ -333,7 +333,7 @@ def test_update() raises:
     if not changed:
         raise Error("optimizer failed to change any weights")
     var before = net.params[0].value[0]
-    net.params[0].grad[0] = exp(Float32(1000))
+    net.grads[0][0] = exp(Float32(1000))
     close(net.update(0.001, 1), -1, "nonfinite gradient skips Adam")
     close(
         Float64(net.params[0].value[0]),

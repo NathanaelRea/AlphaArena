@@ -68,6 +68,8 @@ struct Forward(Movable):
 
 struct Net(Movable):
     var params: List[Parameter]
+    var grads: List[Vec]
+    """Gradient accumulators, one per parameter (same layout as `params`)."""
     var ema: List[Vec]
     var rng: Rng
     var step_count: Int
@@ -123,6 +125,7 @@ struct Net(Movable):
             cfg.path("train.device").s("auto") if device == "" else device
         )
         self.params = []
+        self.grads = []
         self.ema = []
         self.rng = Rng(cfg.path("train.seed").i())
         self.step_count = 0
@@ -285,9 +288,8 @@ struct Net(Movable):
             w[i] = center
             if spread != 0:
                 w[i] += spread * Float32(2 * self.rng.uniform() - 1)
-        self.params.append(
-            Parameter(name.copy(), w^, zeros(size), zeros(size), zeros(size))
-        )
+        self.params.append(Parameter(name.copy(), w^, zeros(size), zeros(size)))
+        self.grads.append(zeros(size))
         return len(self.params) - 1
 
     def linear(
@@ -474,74 +476,72 @@ struct Net(Movable):
         return t.times(x, m)
 
     def encode_layer(
-        mut self, mut t: Tape, x: List[Int], var layer: Layer, mut rng: Rng
-    ) raises -> List[Int]:
-        var normalized = List[Int]()
-        for i in range(len(x)):
-            normalized.append(
-                t.norm(self.params, x[i], layer.norm1.w, layer.norm1.b)
-            )
-        var qkv = t.dense_batch(
-            self.gpu, self.params, normalized, layer.qkv.w, layer.qkv.b
+        self,
+        mut t: Tape,
+        x: Int,
+        layer: Layer,
+        mut rng: Rng,
+        mut gpu: Optional[GpuWorkspace],
+    ) raises -> Int:
+        """One pre-norm transformer layer over `x`, a node holding every token as a row."""
+        var d = self.d
+        var h = t.norm_rows(self.params, x, layer.norm1.w, layer.norm1.b, d)
+        var qkv = t.linear_rows(
+            gpu, self.params, h, layer.qkv.w, layer.qkv.b, d
         )
-        var channels = List[List[Int]](length=len(x), fill=List[Int]())
-        var width = self.d // self.heads
-        for h in range(self.heads):
-            var keys = List[Int]()
-            var values = List[Int]()
-            for i in range(len(x)):
-                keys.append(t.slice(qkv[i], self.d + h * width, width))
-                values.append(t.slice(qkv[i], 2 * self.d + h * width, width))
-            var k = t.pack(keys)
-            var v = t.pack(values)
-            for i in range(len(x)):
-                var q = t.slice(qkv[i], h * width, width)
-                channels[i].append(t.attend(q, k, v))
-        var contexts = List[Int]()
-        for i in range(len(x)):
-            contexts.append(t.pack(channels[i]))
-        var messages = t.dense_batch(
-            self.gpu, self.params, contexts, layer.out_proj.w, layer.out_proj.b
+        var context = t.attention_rows(qkv, d, self.heads)
+        var message = t.linear_rows(
+            gpu, self.params, context, layer.out_proj.w, layer.out_proj.b, d
         )
-        var residual = List[Int]()
-        normalized.clear()
-        for i in range(len(x)):
-            var a = t.plus(x[i], self.drop(t, messages[i], rng))
-            residual.append(a)
-            normalized.append(
-                t.norm(self.params, a, layer.norm2.w, layer.norm2.b)
-            )
-        var hidden = t.dense_batch(
-            self.gpu, self.params, normalized, layer.ff1.w, layer.ff1.b
+        var residual = t.plus(x, self.drop(t, message, rng))
+        var normalized = t.norm_rows(
+            self.params, residual, layer.norm2.w, layer.norm2.b, d
         )
-        for i in range(len(hidden)):
-            hidden[i] = self.drop(t, t.gelu(hidden[i]), rng)
-        var output = t.dense_batch(
-            self.gpu, self.params, hidden, layer.ff2.w, layer.ff2.b
+        var hidden = t.linear_rows(
+            gpu, self.params, normalized, layer.ff1.w, layer.ff1.b, d
         )
-        var result = List[Int]()
-        for i in range(len(x)):
-            result.append(t.plus(residual[i], self.drop(t, output[i], rng)))
-        return result^
+        hidden = self.drop(t, t.gelu(hidden), rng)
+        var output = t.linear_rows(
+            gpu,
+            self.params,
+            hidden,
+            layer.ff2.w,
+            layer.ff2.b,
+            len(self.params[layer.ff2.w].value) // d,
+        )
+        return t.plus(residual, self.drop(t, output, rng))
 
     def head_batch(
-        mut self, mut t: Tape, xs: List[Int], var h: Head
+        self,
+        mut t: Tape,
+        xs: List[Int],
+        h: Head,
+        mut gpu: Optional[GpuWorkspace],
     ) raises -> List[Int]:
-        var hidden = t.dense_batch(
-            self.gpu, self.params, xs, h.hidden.w, h.hidden.b
+        """The head MLP for every node in `xs` at once; one output node per input."""
+        var result = List[Int]()
+        if len(xs) == 0:
+            return result^
+        var cols = len(t.nodes[xs[0]].value)
+        var hidden = t.linear_rows(
+            gpu, self.params, t.pack(xs), h.hidden.w, h.hidden.b, cols
         )
-        for i in range(len(hidden)):
-            hidden[i] = t.gelu(hidden[i])
-        return t.dense_batch(
-            self.gpu, self.params, hidden, h.output.w, h.output.b
+        hidden = t.gelu(hidden)
+        var width = len(self.params[h.hidden.b].value)
+        var output = t.linear_rows(
+            gpu, self.params, hidden, h.output.w, h.output.b, width
         )
+        var rows = len(self.params[h.output.b].value)
+        for i in range(len(xs)):
+            result.append(t.slice(output, i * rows, rows))
+        return result^
 
     def head(self, mut t: Tape, x: Int, h: Head) -> Int:
         var a = t.gelu(self.affine(t, x, h.hidden))
         return self.affine(t, a, h.output)
 
     def run(
-        mut self, frame: Frame, mut t: Tape
+        self, frame: Frame, mut t: Tape, mut gpu: Optional[GpuWorkspace]
     ) raises -> Tuple[List[Int], Int]:
         var x = List[Int]()
         var starts = List[Int]()
@@ -588,13 +588,14 @@ struct Net(Movable):
                     )
         x.append(t.weight(self.params, self.step_token))
         var rng = self.rng.copy()
+        var rows = t.pack(x)
         for layer in range(len(self.layers)):
-            x = self.encode_layer(t, x, self.layers[layer], rng)
-        var pooled = t.push(zeros(self.d))
+            rows = self.encode_layer(t, rows, self.layers[layer], rng, gpu)
+        rows = t.norm_rows(self.params, rows, self.norm.w, self.norm.b, self.d)
+        var pooled = t.mean_rows(rows, self.d)
+        # Final token representations are sliced out of `rows` only where they are used.
         for i in range(len(x)):
-            x[i] = t.norm(self.params, x[i], self.norm.w, self.norm.b)
-            pooled = t.plus(pooled, x[i])
-        pooled = t.scaled(pooled, 1 / Float32(len(x)))
+            x[i] = -1
         var actions = List[Int]()
         var count = len(frame.action_type)
         if (
@@ -625,12 +626,10 @@ struct Net(Movable):
                 var id = frame.action_slots[i * self.slots + j]
                 if id < 0 or id >= len(frame.entities[slot.target].ids):
                     continue
-                a = t.plus(
-                    a,
-                    self.affine(
-                        t, x[starts[slot.target] + id], slot.projection
-                    ),
-                )
+                var token = starts[slot.target] + id
+                if x[token] < 0:
+                    x[token] = t.slice(rows, token * self.d, self.d)
+                a = t.plus(a, self.affine(t, x[token], slot.projection))
             actions.append(t.concat(a, pooled))
         var priv = t.push(zeros(self.d))
         var ones = t.push(List[Float32](length=self.d, fill=1))
@@ -657,9 +656,10 @@ struct Net(Movable):
                                 t, initial[starts[f.target] + id], f.projection
                             ),
                         )
-                var gate = t.plus(
-                    ones, self.affine(t, x[starts[ty] + i], self.gate)
-                )
+                var token = starts[ty] + i
+                if x[token] < 0:
+                    x[token] = t.slice(rows, token * self.d, self.d)
+                var gate = t.plus(ones, self.affine(t, x[token], self.gate))
                 subtotal = t.plus(subtotal, t.times(p, gate))
             priv = t.plus(priv, t.scaled(subtotal, 1 / Float32(len(e.ids))))
         var v = self.head(
@@ -667,13 +667,32 @@ struct Net(Movable):
             t.concat(pooled, self.affine(t, priv, self.private_out)),
             self.value,
         )
-        return (self.head_batch(t, actions, self.policy), v)
+        return (self.head_batch(t, actions, self.policy, gpu), v)
 
     def forward(
         mut self, frame: Frame, record: Bool, training: Bool = False
     ) raises -> Forward:
+        if not self.gpu:
+            return self.forward_cpu(frame, record, training)
         var tape = Tape(record, training)
-        var ids = self.run(frame, tape)
+        var gpu = Optional[GpuWorkspace](self.gpu.take())
+        var ids: Tuple[List[Int], Int]
+        try:
+            ids = self.run(frame, tape, gpu)
+        except error:
+            self.gpu = gpu^
+            raise error
+        self.gpu = gpu^
+        return Forward(tape^, ids^)
+
+    def forward_cpu(
+        self, frame: Frame, record: Bool, training: Bool = False
+    ) raises -> Forward:
+        """The forward pass on the CPU. It reads the parameters only, so several threads can
+        run it at once while nothing updates the weights."""
+        var tape = Tape(record, training)
+        var none = Optional[GpuWorkspace](None)
+        var ids = self.run(frame, tape, none)
         return Forward(tape^, ids^)
 
     def predict(
@@ -706,18 +725,37 @@ struct Net(Movable):
         for i in range(len(d_logits)):
             t.nodes[ids[0][i]].grad[0] = d_logits[i]
         t.nodes[ids[1]].grad[0] = d_value
-        t.backward(self.params, self.gpu)
+        t.backward(self.params, self.grads, self.gpu)
+
+    def propagate_into(
+        self,
+        var forward: Forward,
+        d_logits: List[Float32],
+        d_value: Float32,
+        mut grads: List[Vec],
+    ) raises:
+        """Backward pass of a `forward_cpu` result into `grads` (laid out like `self.grads`).
+        It reads the parameters only, so threads can each fill their own `grads`."""
+        ref t = forward.tape
+        ref ids = forward.ids
+        if not t.training or len(d_logits) != len(ids[0]):
+            raise Error("Gradient action count does not match frame")
+        for i in range(len(d_logits)):
+            t.nodes[ids[0][i]].grad[0] = d_logits[i]
+        t.nodes[ids[1]].grad[0] = d_value
+        var none = Optional[GpuWorkspace](None)
+        t.backward(self.params, grads, none)
 
     def zero_grad(mut self):
-        for i in range(len(self.params)):
-            for j in range(len(self.params[i].grad)):
-                self.params[i].grad[j] = 0
+        for i in range(len(self.grads)):
+            for j in range(len(self.grads[i])):
+                self.grads[i][j] = 0
 
     def update(mut self, lr: Float64, max_grad_norm: Float64) raises -> Float64:
         var sum: Float64 = 0
-        for i in range(len(self.params)):
-            for j in range(len(self.params[i].grad)):
-                var g = Float64(self.params[i].grad[j])
+        for i in range(len(self.grads)):
+            for j in range(len(self.grads[i])):
+                var g = Float64(self.grads[i][j])
                 sum += g * g
         var norm = sqrt(sum)
         if not isfinite(norm):
@@ -734,8 +772,9 @@ struct Net(Movable):
         )
         for i in range(len(self.params)):
             ref p = self.params[i]
+            ref grad = self.grads[i]
             for j in range(len(p.value)):
-                var g = scale * p.grad[j]
+                var g = scale * grad[j]
                 p.first[j] = 0.9 * p.first[j] + 0.1 * g
                 p.second[j] = 0.999 * p.second[j] + 0.001 * g * g
                 p.value[j] -= (
@@ -743,7 +782,7 @@ struct Net(Movable):
                     * (p.first[j] / c1)
                     / (sqrt(p.second[j] / c2) + 0.00001)
                 )
-                p.grad[j] = 0
+                grad[j] = 0
         return norm
 
     def reset_optimizer(mut self):
@@ -829,7 +868,6 @@ struct Net(Movable):
                 loaded[idx].value = shadow.copy() if use_ema else value^
                 loaded[idx].first = first^
                 loaded[idx].second = second^
-                loaded[idx].grad = zeros(size)
                 ema[idx] = shadow^
         stream.finish_read()
         for i in range(len(loaded)):
@@ -859,9 +897,9 @@ struct Net(Movable):
                 loaded[i].value = zeros(len(loaded[i].value))
             loaded[i].first = zeros(len(loaded[i].value))
             loaded[i].second = zeros(len(loaded[i].value))
-            loaded[i].grad = zeros(len(loaded[i].value))
             ema[i] = loaded[i].value.copy()
         self.params = loaded^
+        self.zero_grad()
         self.ema = ema^
         self.step_count = step
         self.rng.state = rng
@@ -918,10 +956,10 @@ def check_gpu(args: Args) raises -> Int:
         cpu.backward(frame, [Float32(1), -1], 0.5)
         other.backward(frame, [Float32(1), -1], 0.5)
         var gradient_error: Float32 = 0
-        for i in range(len(cpu.params)):
-            for j in range(len(cpu.params[i].grad)):
-                var ga = cpu.params[i].grad[j]
-                var gb = other.params[i].grad[j]
+        for i in range(len(cpu.grads)):
+            for j in range(len(cpu.grads[i])):
+                var ga = cpu.grads[i][j]
+                var gb = other.grads[i][j]
                 if not isfinite(ga) or not isfinite(gb):
                     raise Error("Nonfinite gradient in CPU/GPU check")
                 gradient_error = max(gradient_error, abs(ga - gb))
