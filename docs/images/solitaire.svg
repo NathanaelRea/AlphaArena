@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="302" viewBox="0 0 960 302" font-family="Liberation Sans, Arial, sans-serif" fill="#f4f6ff">
+  <title>Draw-three Klondike outcomes grouped by winner. Each card represents one deal.</title>
+  <defs>
+    <pattern id="gaps" width="14" height="20" patternUnits="userSpaceOnUse">
+      <path fill="#10192c" fill-rule="evenodd" d="M0 0H14V20H0Z M4 1H10Q12 1 12 3V16Q12 18 10 18H4Q2 18 2 16V3Q2 1 4 1Z"/>
+    </pattern>
+  </defs>
+  <rect width="960" height="302" rx="16" fill="#10192c"/>
+  <text x="40" y="49" font-size="17" letter-spacing="2" fill="#b7c7e1">DRAW-THREE KLONDIKE  /  500 DEALS</text>
+  <g transform="translate(38 72)">
+    <rect width="700" height="200" fill="#3c4d68"/>
+    <path fill="#79ead2" d="M0 0H700V40H168V60H0Z"/>
+    <path fill="#ffd77e" d="M168 40H700V60H266V80H0V60H168Z"/>
+    <rect x="266" y="60" width="280" height="20" fill="#ffb996"/>
+    <rect width="700" height="200" fill="url(#gaps)"/>
+  </g>
+  <g font-size="18">
+    <text x="772" y="96" fill="#79ead2">Search only</text><text x="921" y="96" text-anchor="end">112</text>
+    <text x="772" y="146" fill="#ffd77e">Both</text><text x="921" y="146" text-anchor="end">57</text>
+    <text x="772" y="196" fill="#ffb996">Agent only</text><text x="921" y="196" text-anchor="end">20</text>
+    <text x="772" y="246" fill="#acbdd7">Neither</text><text x="921" y="246" text-anchor="end">311</text>
+  </g>
+</svg>

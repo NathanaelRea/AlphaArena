@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 326" width="960" height="326" font-family="Liberation Sans, Arial, sans-serif" fill="#f4f6ff">
+  <title>Card duel win rates on 200 validation games after 20 updates</title>
+  <defs>
+    <radialGradient id="felt" cx="22%" cy="55%" r="66%">
+      <stop stop-color="#32476b"/><stop offset="1" stop-color="#10192c"/>
+    </radialGradient>
+    <g id="card">
+      <rect x="-73" y="-102" width="146" height="212" rx="12" fill="#080f20" opacity=".6"/>
+      <rect x="-73" y="-106" width="146" height="212" rx="12" stroke="#111c30" stroke-width="3"/>
+      <rect x="-64" y="-97" width="128" height="194" rx="7" stroke="#172338" stroke-width="2" fill="none"/>
+    </g>
+  </defs>
+  <rect width="960" height="326" rx="16" fill="url(#felt)"/>
+  <g font-weight="bold" text-anchor="middle" fill="#132039">
+    <g transform="translate(121 176) rotate(-20)">
+      <use href="#card" fill="#ffb996"/>
+      <text x="-46" y="-69" font-size="22">1</text>
+      <path d="M-9 -39 0 -57 9 -39V21H-9ZM-24 25H24V33H5V52H-5V33H-24Z"/>
+      <text x="-8" y="83" font-size="18">Strike</text>
+    </g>
+    <g transform="translate(333 176) rotate(20)">
+      <use href="#card" fill="#ffd77e"/>
+      <text x="46" y="-69" font-size="22">2</text>
+      <path d="M-40 -39H40V-4H-40ZM-7 0H7V55H-7Z"/>
+      <text x="8" y="83" font-size="18">Heavy</text>
+    </g>
+    <g transform="translate(227 127)">
+      <use href="#card" fill="#79ead2"/>
+      <text x="-46" y="-69" font-size="22">1</text>
+      <path d="M0 -57 43 -41V-5Q43 26 0 51Q-43 26 -43 -5V-41Z"/>
+      <path fill="#79ead2" d="M0 -44 31 -32V-5Q31 18 0 37Z"/>
+      <text y="83" font-size="18">Guard</text>
+    </g>
+  </g>
+  <text x="466" y="57" font-size="17" letter-spacing="2" fill="#b7c7e1">CARD DUEL  /  200 GAMES</text>
+  <g font-size="21">
+    <text x="466" y="106">Trained agent</text>
+    <text x="466" y="176">Scripted bot</text>
+    <text x="466" y="246">Random play</text>
+    <g text-anchor="end" font-weight="bold">
+      <text x="910" y="106">75.5%</text>
+      <text x="910" y="176">74.5%</text>
+      <text x="910" y="246">15.0%</text>
+    </g>
+  </g>
+  <path d="M466 128h444M466 198h444M466 268h444" stroke="#293952" stroke-width="14"/>
+  <path d="M466 128h335.22" stroke="#79ead2" stroke-width="14"/>
+  <path d="M466 198h330.78" stroke="#ffd77e" stroke-width="14"/>
+  <path d="M466 268h66.6" stroke="#ffb996" stroke-width="14"/>
+</svg>
