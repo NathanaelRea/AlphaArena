@@ -1,0 +1,94 @@
+# Chess (games/chess): an external simulator. Rules come from python-chess, the reference bots from
+# Stockfish over UCI at a fixed node budget, and the adapter runs as its own process on a pipe, in its
+# own Python environment. Nothing here is needed by the other games. Setup, schema, the bot ladder,
+# opening pairs, position evaluation and limits: docs/chess.md.
+#   uv sync --project games/chess            # once: python-chess in games/chess/.venv
+#   games/chess/tools/fetch-stockfish.sh     # once, optional: Stockfish 17.1 into target/stockfish/
+# Without Stockfish, add to any command:
+#   --set settings.train.reference=greedy --set settings.eval.reference=greedy
+# Seat 0 is White. Two seats, one network: the evaluated seat is seed % 2 and the opening depends on
+# seed // 2, so seeds 2k and 2k+1 play one opening with both colours. Keep eval.games even.
+
+[simulator]
+kind = "pipe"
+command = ["{config_dir}/../games/chess/run-adapter", "--stdio"]
+# [simulator.options]
+# stockfish = "/usr/bin/stockfish"   # default: $AA_CHESS_STOCKFISH, target/stockfish/stockfish, then PATH
+# stockfish_hash_mb = 16
+
+[settings.train]
+opening = "train"                   # 24 book lines; the 18 held-out lines never start a training game
+random_plies = [0, 2]               # extra uniformly random plies after the book line, per game
+max_plies = 300                     # then the game is adjudicated a draw
+reference = "stockfish"             # the reference bot: Stockfish, one thread, cleared hash, fixed nodes
+reference_nodes = 100
+reference_random_pct = [50, 75, 90] # % of its moves played uniformly at random: the strength dial
+
+[settings.eval]
+opening = "heldout"
+random_plies = 2                    # each pair of seeds shares them; makes pairs differ beyond 18 lines
+max_plies = 300
+reference = "stockfish"
+reference_nodes = 100
+reference_random_pct = 75           # docs/chess.md lists the ladder; raise the bar with --set
+analysis_nodes = 0                  # > 0: Stockfish scores every move for the acpl outcome scalar (slow)
+
+[seeds]
+train_start = 100000
+eval_start = 0
+eval_count = 1000
+test_start = 90000
+test_count = 2400                   # reserved for final scoring with --seeds test
+
+[reward]
+win = 1.0                           # a seat's reward is its score: 1 win, 0.5 draw, 0 loss
+loss = 0.0
+
+[hints]
+disable_groups = []                 # hint groups: material, attacks, previews
+
+[model]
+d_model = 128
+n_layers = 4
+n_heads = 4
+ff_mult = 2
+cat_dim = 16
+head_hidden = 256
+
+[train]
+device = "auto"
+actor_device = "auto"
+n_actors = 4
+envs_per_actor = 32
+lr = 3e-4
+gamma = 0.998                       # games last 80-300 plies, a seat makes half of them
+gae_lambda = 0.95
+entropy_coef = 0.01
+steps_per_update = 8192
+segment_steps = 32
+epochs = 2
+minibatch = 2048
+checkpoint_every = 25
+time_limit_minutes = 60.0
+
+# Self-play: one network for both colours. The reference seats are the randomised Stockfish of
+# [settings.train]; an unweakened Stockfish wins every game and teaches nothing early on.
+[selfplay]
+current = 0.6
+snapshot = 0.2
+reference = 0.2
+snapshot_every = 10
+pool_size = 8
+
+[eval]
+device = "auto"
+games = 200                         # 100 opening pairs
+envs = 16
+every = 10
+max_steps = 400                     # above max_plies
+opponents = ["reference", "random"]
+
+[league]
+games = 40
+per_run = 8
+anchor = "reference"

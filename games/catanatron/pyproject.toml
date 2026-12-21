@@ -1,0 +1,16 @@
+# Isolated, optional environment for the Catanatron adapter (docs/catanatron.md). It is not part of the
+# root AlphaArena environment: nothing here is installed by `make setup`.
+[project]
+name = "aa-catanatron"
+version = "0.1.0"
+description = "AlphaArena protocol v1 adapter for the Catanatron simulator and its bots"
+requires-python = ">=3.12,<3.13"
+dependencies = ["catanatron"]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+# Pinned upstream commit (catanatron 3.3.0, GPL-3.0-or-later). The PyPI release (3.2.1) predates
+# player-to-player trading and the bundled bots, so it is not usable here.
+catanatron = { git = "https://github.com/bcollazo/catanatron.git", rev = "ecf931181b9a65bb4116a2153fb78c16f1438e00" }

@@ -1,0 +1,31 @@
+# Connect Four for AlphaArena, with an exact solver. A standalone package (its own workspace and
+# Cargo.lock) so it builds without the root workspace manifest or lock file:
+#   cargo build --release --locked --manifest-path games/connect_four/Cargo.toml
+# The root workspace lists this directory under `exclude`.
+[package]
+name = "aa-connect-four"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lib]
+name = "aa_connect_four"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "connect-four-server"
+path = "src/bin/connect-four-server.rs"
+
+[[bin]]
+name = "connect-four-oracle"
+path = "src/bin/connect-four-oracle.rs"
+
+[dependencies]
+aa-sim = { path = "../../crates/aa-sim" }
+serde_json = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

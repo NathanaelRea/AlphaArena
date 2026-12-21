@@ -1,0 +1,20 @@
+#!/bin/sh
+# Starts the OpenSpiel adapter in its own environment (games/openspiel/.venv), creating it on first
+# use. Arguments go to `python -m aa_openspiel` (--stdio | --socket PATH | --schema, --game NAME),
+# or name another module first: `run -m aa_openspiel.exploit ...`. Setup output goes to stderr,
+# because with --stdio only protocol messages may reach stdout.
+set -eu
+dir=$(dirname "$(readlink -f "$0")")
+if [ ! -x "$dir/.venv/bin/python" ]; then
+    # Several actors may start at once: only one of them builds the environment.
+    if command -v flock >/dev/null 2>&1; then
+        flock "$dir/pyproject.toml" uv sync --locked --project "$dir" --python 3.12 >&2
+    else
+        uv sync --locked --project "$dir" --python 3.12 >&2
+    fi
+fi
+export PYTHONPATH="$dir/src${PYTHONPATH:+:$PYTHONPATH}"
+if [ "${1-}" = -m ]; then
+    exec "$dir/.venv/bin/python" "$@"
+fi
+exec "$dir/.venv/bin/python" -m aa_openspiel "$@"

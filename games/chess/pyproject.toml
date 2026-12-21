@@ -1,0 +1,11 @@
+# Isolated environment for the chess adapter. AlphaArena's own environment (the repository's
+# pyproject.toml) does not depend on anything here: the adapter runs as a separate process.
+[project]
+name = "aa-chess"
+version = "1.0.0"
+description = "AlphaArena Protocol v1 adapter for chess (python-chess rules, optional Stockfish over UCI)"
+requires-python = ">=3.10"
+dependencies = ["chess>=1.11,<2"]
+
+[tool.uv]
+package = false

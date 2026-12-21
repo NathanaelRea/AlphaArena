@@ -46,13 +46,21 @@ target/tests/%: tests/%.mojo $(SOURCES) target/release/.arena-rust
 test: build $(TESTS) tools
 	uv run python -m unittest discover -s tests -p "test_*.py"
 	uv run python -m unittest optimizer.test_budget
+	uv run python -m unittest discover -s benchmarks/league_history/tests -t .
+	uv run python -m unittest discover -s benchmarks/transfer/tests
 	cargo test --locked --workspace
 	@set -e; for test in $(TESTS); do echo "Running $$test"; "$$test"; done
 	bash tests/cli.sh
 	bash tests/teacher.sh
 	bash tests/tools.sh
 
-.PHONY: test-learning test-gpu
+.PHONY: test-learning test-gpu test-oracles test-openspiel
+test-oracles: build
+	bash benchmarks/oracles/test.sh
+
+test-openspiel: build
+	games/openspiel/run -m unittest discover -s games/openspiel/tests
+
 test-learning: build
 	bash tests/learning.sh
 

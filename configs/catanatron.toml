@@ -1,0 +1,94 @@
+# Catanatron (games/catanatron): the open-source Catanatron simulator and its own bots as an optional,
+# external benchmark, reached out of process through a Python adapter. Nothing of it is bundled: install
+# it once with `uv sync --locked --project games/catanatron` (docs/catanatron.md). Hextrade
+# (configs/hextrade.toml) stays the built-in multiplayer game; this is a second, independent opinion.
+# Random games take about 2300 decisions at 4 seats (at most ~6000); games of the value bot about 330.
+# With the value bot in the other three seats, the value bot scores about its fair share (0.29 over 24 games) and
+# random play 0.
+# See docs/config.md for the training, self-play and evaluation settings.
+
+[simulator]
+kind = "pipe"
+command = ["games/catanatron/run.sh", "--stdio"]
+
+# The Catanatron bot behind `--player reference` and the reference opponents: random, weighted,
+# victory_point, value (default) or alphabeta (search, seconds per move; alphabeta_depth 1-4, default 2).
+[simulator.options]
+bot = "value"
+
+[settings.train]
+players = [2, 3, 4]                 # seats per game, sampled uniformly per game
+vps_to_win = 10
+map = "base"                        # base (random 19-tile board), mini (7 tiles), tournament (fixed board)
+trade_offers = 2                    # trade offers a seat may make per turn; 0 turns player trading off
+turn_limit = 1000                   # Catanatron's own limit; a game that reaches it has no winner
+
+[settings.eval]
+players = 4                         # one trained seat against three Catanatron bots, fair share 1/4
+vps_to_win = 10
+map = "base"
+trade_offers = 2
+turn_limit = 1000
+
+[seeds]
+train_start = 100000
+eval_start = 0
+eval_count = 500
+test_start = 90000
+test_count = 2400                   # reserved for final scoring with --seeds test
+
+[reward]
+win = 1.0                           # a seat's reward is its own score: 1 win, 0 loss
+loss = 0.0
+
+[hints]
+disable_groups = []                 # hint groups: production
+
+# Exact-snapshot lookahead would read the real dice, steals and development deck, and the adapter has no
+# `sample_hidden`, so there is no fair planning on this game. Keep it off for any reported number.
+[hints.lookahead]
+enabled = false
+
+[model]
+d_model = 128
+n_layers = 3
+n_heads = 4
+ff_mult = 2
+cat_dim = 16
+head_hidden = 256
+
+[train]
+device = "auto"
+actor_device = "auto"
+n_actors = 4
+envs_per_actor = 32                 # the adapter is single-threaded Python, about 10k decisions/s per process
+lr = 3e-4
+gamma = 0.999                       # a seat makes a few hundred decisions per game
+gae_lambda = 0.95
+entropy_coef = 0.01
+steps_per_update = 16384
+segment_steps = 32
+epochs = 2
+minibatch = 4096
+checkpoint_every = 25
+time_limit_minutes = 60.0
+
+[selfplay]
+current = 0.5
+snapshot = 0.3
+reference = 0.2
+snapshot_every = 10
+pool_size = 8
+
+[eval]
+device = "auto"
+games = 200
+envs = 16
+every = 25
+max_steps = 12000                   # random 4-seat games end by about 6000 decisions
+opponents = ["reference", "random"]
+
+[league]
+games = 40
+per_run = 8
+anchor = "reference"

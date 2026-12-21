@@ -1,0 +1,31 @@
+# Tic-tac-toe for AlphaArena, with an exact oracle. A standalone package (its own workspace and
+# Cargo.lock) so it builds without the root workspace manifest or lock file:
+#   cargo build --release --locked --manifest-path games/tic_tac_toe/Cargo.toml
+# The root workspace lists this directory under `exclude`.
+[package]
+name = "aa-tic-tac-toe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lib]
+name = "aa_tic_tac_toe"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "tic-tac-toe-server"
+path = "src/bin/tic-tac-toe-server.rs"
+
+[[bin]]
+name = "tic-tac-toe-oracle"
+path = "src/bin/tic-tac-toe-oracle.rs"
+
+[dependencies]
+aa-sim = { path = "../../crates/aa-sim" }
+serde_json = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

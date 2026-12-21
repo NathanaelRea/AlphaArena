@@ -1,0 +1,21 @@
+# Oracle evaluation case: tic-tac-toe (docs/oracles.md).
+schema_version = 1
+case_id = "tic_tac_toe"
+case_version = "1.0.0"
+game = "tic_tac_toe"
+config = "configs/tic_tac_toe.toml"
+manifest = "games/tic_tac_toe/Cargo.toml"      # standalone Rust package: simulator, server, oracle
+
+[oracle]
+kind = "command"
+exact = true
+command = ["games/tic_tac_toe/target/release/tic-tac-toe-oracle"]
+summary = "Complete minimax table of the game; cross-checked against the Python solver in benchmarks/oracles/oracles.py."
+action_label_offset = 0                        # outcome scalar probe_action is the cell index, also the label
+
+[probe]
+min_plies = 1
+max_plies = 7
+
+[counts]
+default = 500
