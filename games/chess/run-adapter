@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Starts the chess adapter in its own Python environment (games/chess/.venv, python-chess only).
+#   run-adapter --stdio | --socket PATH [--once]      Protocol v1 server (configs/chess.toml uses --stdio)
+#   run-adapter evaluate | openings | match ...       tools, see docs/chess.md
+# Create the environment once with:  uv sync --project games/chess
+set -euo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+export PYTHONPATH="$here${PYTHONPATH:+:$PYTHONPATH}"
+export AA_CHESS_ROOT="${AA_CHESS_ROOT:-$(cd "$here/../.." && pwd)}"
+if [[ -x "$here/.venv/bin/python" ]]; then
+    exec "$here/.venv/bin/python" -m aa_chess "$@"
+fi
+if command -v uv >/dev/null 2>&1; then
+    exec uv run --quiet --project "$here" python -m aa_chess "$@"
+fi
+echo "games/chess: no Python environment. Run: uv sync --project games/chess" >&2
+exit 127
