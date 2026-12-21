@@ -1,0 +1,35 @@
+# Hextrade league (three seats). Add `set = [...]` if the tracked runs use a non-default model shape:
+#   python3 -m benchmarks.league_history new NAME --config configs/hextrade.toml --run RUN  prints it.
+schema_version = 1
+league_id = "hextrade"
+config = "configs/hextrade.toml"
+set = []
+
+[schedule]
+every_updates = 25                 # train.checkpoint_every of configs/hextrade.toml
+
+[evaluation]
+games = 300                        # 100 per seat
+opponents = ["reference", "random"]
+
+[league]
+games = 30
+anchor = "reference"
+max_players = 6
+
+[promotion]
+opponent = "reference"
+max_games = 600                    # validation seeds 300..899
+batch = 150
+
+[[roster]]
+label = "reference"
+spec = "reference"
+
+[[roster]]
+label = "random"
+spec = "random"
+
+[[run]]
+label = "hextrade"
+path = "runs/hextrade"

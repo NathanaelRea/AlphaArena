@@ -485,6 +485,32 @@ def setting_cli_args(settings_eval: dict[str, Any]) -> list[str]:
     return args
 
 
+MODEL_KEYS = ("d_model", "n_layers", "n_heads", "cat_dim", "head_hidden", "ff_mult", "name_dim", "privileged_critic")
+
+
+def overrides_from_run(run_dir: Path) -> list[str]:
+    """`--set` overrides that rebuild a run's network: checkpoints do not carry their model shape."""
+    try:
+        config = json.loads((run_dir / "run.json").read_text())["config"]
+    except (OSError, KeyError, json.JSONDecodeError):
+        return []
+    out = []
+    for key in MODEL_KEYS:
+        value = config.get("model", {}).get(key)
+        if value is not None:
+            out.append(f"model.{key}={json.dumps(value)}")
+    history = config.get("history", {})
+    if history.get("enabled"):
+        out += ["history.enabled=true", f"history.length={history.get('length', 8)}",
+                f"history.repeat_field={json.dumps(bool(history.get('repeat_field', True)))}"]  # fmt: skip
+    hints = config.get("hints", {})
+    if "disable_groups" in hints:
+        out.append(f"hints.disable_groups={json.dumps(hints['disable_groups'])}")
+    if hints.get("lookahead", {}).get("enabled"):
+        out.append("hints.lookahead.enabled=true")
+    return out
+
+
 def set_override_args(overrides: list[str]) -> list[str]:
     args: list[str] = []
     for item in overrides:

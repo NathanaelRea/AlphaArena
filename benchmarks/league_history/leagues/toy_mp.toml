@@ -1,0 +1,37 @@
+# Gem market league. Train the tracked run with the README command, then evaluate as it trains:
+#   ./alphaarena train configs/toy_mp.toml --run-dir runs/market --set train.checkpoint_every=5
+#   python3 -m benchmarks.league_history tick benchmarks/league_history/leagues/toy_mp.toml --watch 60
+schema_version = 1
+league_id = "toy-mp"
+config = "configs/toy_mp.toml"
+set = []                           # --set overrides for every native call (model shape of the tracked runs)
+
+[schedule]
+every_updates = 5                  # evaluate checkpoints whose update is a multiple of this, and the newest
+
+[evaluation]
+games = 150                        # validation seeds 0..149 per checkpoint and opponent, 50 per seat
+opponents = ["reference", "random"]
+
+[league]
+games = 30                         # per table: 10 seeds in each of the 3 seat rotations
+anchor = "reference"               # rated 0
+max_players = 6                    # 20 tables of three
+
+[promotion]
+opponent = "reference"
+max_games = 150                    # validation seeds 150..299, never used by scheduled evaluation
+batch = 50
+delta = 0.03
+
+[[roster]]
+label = "reference"
+spec = "reference"
+
+[[roster]]
+label = "random"
+spec = "random"
+
+[[run]]
+label = "market"
+path = "runs/market"

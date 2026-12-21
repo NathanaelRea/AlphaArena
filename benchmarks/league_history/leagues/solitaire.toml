@@ -1,0 +1,32 @@
+# Klondike league (single player): no opponents, players are ranked on common deals.
+schema_version = 1
+league_id = "solitaire"
+config = "configs/solitaire.toml"
+set = []
+
+[schedule]
+every_updates = 25
+
+[evaluation]
+games = 400
+
+[league]
+games = 200                        # deals every league player plays
+anchor = "reference"
+max_players = 8                    # single-player leagues cost players x games, not tables
+
+[promotion]
+max_games = 600                    # validation seeds 400..999
+batch = 200
+
+[[roster]]
+label = "reference"
+spec = "reference"
+
+[[roster]]
+label = "random"
+spec = "random"
+
+[[run]]
+label = "solitaire"
+path = "runs/solitaire"
