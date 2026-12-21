@@ -1,0 +1,11 @@
+# The OpenSpiel adapter's own environment. AlphaArena's root project does not depend on it:
+# OpenSpiel is installed only here (games/openspiel/.venv), by `uv sync` or the `run` launcher.
+[project]
+name = "aa-openspiel"
+version = "0.1.0"
+description = "OpenSpiel games served over the AlphaArena simulator protocol"
+requires-python = ">=3.12,<3.13"
+dependencies = ["open_spiel>=1.6", "numpy>=1.26"]
+
+[tool.uv]
+package = false
