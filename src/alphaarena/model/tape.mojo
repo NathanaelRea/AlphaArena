@@ -107,6 +107,24 @@ def gemm_acc[
         if j + 4 <= n:
             _strip[4](c, ldc, a, a_row, a_col, b, ldb, m, j, k)
             j += 4
+    var rest = n - j
+    if rest > 0 and m >= 4:
+        # The last one to three columns: copied into four-wide, zero-padded blocks of B and C.
+        var bt = List[Float32](length=4 * k, fill=0)
+        var ct = List[Float32](length=4 * m, fill=0)
+        var bp = bt.unsafe_ptr()
+        var cp = ct.unsafe_ptr()
+        for p in range(k):
+            for q in range(rest):
+                bp[unsafe_offset=4 * p + q] = b[unsafe_offset=p * ldb + j + q]
+        for i in range(m):
+            for q in range(rest):
+                cp[unsafe_offset=4 * i + q] = c[unsafe_offset=i * ldc + j + q]
+        _strip[4](cp, 4, a, a_row, a_col, bp, 4, m, 0, k)
+        for i in range(m):
+            for q in range(rest):
+                c[unsafe_offset=i * ldc + j + q] = cp[unsafe_offset=4 * i + q]
+        return
     while j < n:
         for i in range(m):
             var total = c[unsafe_offset=i * ldc + j]
@@ -158,6 +176,56 @@ def transpose(w: Vec, rows: Int, cols: Int) -> Vec:
         for k in range(cols):
             target[unsafe_offset=k * rows + r] = source[unsafe_offset=r * cols + k]
     return result^
+
+
+def softmax_row[o: Origin[mut=True]](row: Pointer[Float32, o], n: Int, scale: Float32):
+    """row[j] = softmax(scale * row)[j] over n entries, in place."""
+    comptime V = SIMD[DType.float32, lanes]
+    var peak = V(row[unsafe_offset=0])
+    var j = 0
+    while j + lanes <= n:
+        peak = max(peak, row.unsafe_load[width=lanes](j))
+        j += lanes
+    var top = peak.reduce_max()
+    while j < n:
+        top = max(top, row[unsafe_offset=j])
+        j += 1
+    var shift = scale * top
+    var sums = V(0)
+    j = 0
+    while j + lanes <= n:
+        var e = exp(scale * row.unsafe_load[width=lanes](j) - shift)
+        row.unsafe_store(j, e)
+        sums += e
+        j += lanes
+    var total = sums.reduce_add()
+    while j < n:
+        var e = exp(scale * row[unsafe_offset=j] - shift)
+        row[unsafe_offset=j] = e
+        total += e
+        j += 1
+    var inv = 1 / total
+    j = 0
+    while j + lanes <= n:
+        row.unsafe_store(j, row.unsafe_load[width=lanes](j) * inv)
+        j += lanes
+    while j < n:
+        row[unsafe_offset=j] *= inv
+        j += 1
+
+
+def dot(a: Pointer[Float32, _], b: Pointer[Float32, _], n: Int) -> Float32:
+    """sum of a[i] * b[i] for i < n."""
+    var sums = SIMD[DType.float32, lanes](0)
+    var i = 0
+    while i + lanes <= n:
+        sums = a.unsafe_load[width=lanes](i).fma(b.unsafe_load[width=lanes](i), sums)
+        i += lanes
+    var total = sums.reduce_add()
+    while i < n:
+        total += a[unsafe_offset=i] * b[unsafe_offset=i]
+        i += 1
+    return total
 
 
 def row_dot(a: Vec, a_offset: Int, b: Vec, b_offset: Int, n: Int) -> Float32:
@@ -415,25 +483,56 @@ struct Tape(Movable):
         var y = output.unsafe_ptr()
         var wp = params[w].value.unsafe_ptr()
         var bp = params[b].value.unsafe_ptr()
+        comptime V = SIMD[DType.float32, lanes]
         for r in range(n):
             var base = r * width
-            var mean: Float32 = 0
-            for i in range(width):
-                mean += x[unsafe_offset=base + i]
+            var row = x.unsafe_offset(base)
+            var hr = h.unsafe_offset(base)
+            var yr = y.unsafe_offset(base)
+            var sums = V(0)
+            var i = 0
+            while i + lanes <= width:
+                sums += row.unsafe_load[width=lanes](i)
+                i += lanes
+            var mean = sums.reduce_add()
+            while i < width:
+                mean += row[unsafe_offset=i]
+                i += 1
             mean /= Float32(width)
-            var variance: Float32 = 0
-            for i in range(width):
-                var centered = x[unsafe_offset=base + i] - mean
-                h[unsafe_offset=base + i] = centered
+            var squares = V(0)
+            i = 0
+            while i + lanes <= width:
+                var centered = row.unsafe_load[width=lanes](i) - mean
+                hr.unsafe_store(i, centered)
+                squares = centered.fma(centered, squares)
+                i += lanes
+            var variance = squares.reduce_add()
+            while i < width:
+                var centered = row[unsafe_offset=i] - mean
+                hr[unsafe_offset=i] = centered
                 variance += centered * centered
+                i += 1
             var inv = 1 / sqrt(variance / Float32(width) + 0.00001)
             h[unsafe_offset=total + r] = inv
-            for i in range(width):
-                var normalized = h[unsafe_offset=base + i] * inv
-                h[unsafe_offset=base + i] = normalized
-                y[unsafe_offset=base + i] = (
+            i = 0
+            while i + lanes <= width:
+                var normalized = hr.unsafe_load[width=lanes](i) * inv
+                hr.unsafe_store(i, normalized)
+                yr.unsafe_store(
+                    i,
+                    normalized.fma(
+                        wp.unsafe_load[width=lanes](i),
+                        bp.unsafe_load[width=lanes](i),
+                    ),
+                )
+                i += lanes
+            while i < width:
+                var normalized = hr[unsafe_offset=i] * inv
+                hr[unsafe_offset=i] = normalized
+                yr[unsafe_offset=i] = (
                     normalized * wp[unsafe_offset=i] + bp[unsafe_offset=i]
                 )
+                i += 1
         _ = self.push(aux^)
         return self.push(output^, op_norm_rows, a, w, b, Float32(width))
 
@@ -462,18 +561,7 @@ struct Tape(Movable):
                 block, n, src.unsafe_offset(h * width), stride, 1, kp, n, n, n, width
             )
             for i in range(n):
-                var row = block.unsafe_offset(i * n)
-                var peak = scale * row[unsafe_offset=0]
-                for j in range(1, n):
-                    peak = max(peak, scale * row[unsafe_offset=j])
-                var denom: Float32 = 0
-                for j in range(n):
-                    var e = exp(scale * row[unsafe_offset=j] - peak)
-                    row[unsafe_offset=j] = e
-                    denom += e
-                var inv = 1 / denom
-                for j in range(n):
-                    row[unsafe_offset=j] *= inv
+                softmax_row(block.unsafe_offset(i * n), n, scale)
             gemm_acc(
                 output.unsafe_ptr().unsafe_offset(h * width),
                 d,
@@ -614,25 +702,53 @@ struct Tape(Movable):
                 var wp = params[b].value.unsafe_ptr()
                 var gw = grads[b].unsafe_ptr()
                 var gb = grads[c].unsafe_ptr()
+                comptime V = SIMD[DType.float32, lanes]
                 for r in range(rows):
                     var base = r * width
                     var inv = h[unsafe_offset=n + r]
-                    var total: Float32 = 0
-                    var product: Float32 = 0
-                    for i in range(width):
-                        var g = dy[unsafe_offset=base + i]
-                        var xh = h[unsafe_offset=base + i]
+                    var dyr = dy.unsafe_offset(base)
+                    var hr = h.unsafe_offset(base)
+                    var dxr = dx.unsafe_offset(base)
+                    var totals = V(0)
+                    var products = V(0)
+                    var i = 0
+                    while i + lanes <= width:
+                        var g = dyr.unsafe_load[width=lanes](i)
+                        var xh = hr.unsafe_load[width=lanes](i)
+                        gw.unsafe_store(i, g.fma(xh, gw.unsafe_load[width=lanes](i)))
+                        gb.unsafe_store(i, gb.unsafe_load[width=lanes](i) + g)
+                        var gh = g * wp.unsafe_load[width=lanes](i)
+                        totals += gh
+                        products = gh.fma(xh, products)
+                        i += lanes
+                    var total = totals.reduce_add()
+                    var product = products.reduce_add()
+                    while i < width:
+                        var g = dyr[unsafe_offset=i]
+                        var xh = hr[unsafe_offset=i]
                         gw[unsafe_offset=i] += g * xh
                         gb[unsafe_offset=i] += g
                         var gh = g * wp[unsafe_offset=i]
                         total += gh
                         product += gh * xh
-                    for i in range(width):
-                        var gh = dy[unsafe_offset=base + i] * wp[unsafe_offset=i]
-                        var xh = h[unsafe_offset=base + i]
-                        dx[unsafe_offset=base + i] += inv * (
-                            gh - (total + xh * product) / Float32(width)
+                        i += 1
+                    var mean_g = total / Float32(width)
+                    var mean_p = product / Float32(width)
+                    i = 0
+                    while i + lanes <= width:
+                        var gh = dyr.unsafe_load[width=lanes](i) * wp.unsafe_load[width=lanes](i)
+                        var xh = hr.unsafe_load[width=lanes](i)
+                        dxr.unsafe_store(
+                            i,
+                            dxr.unsafe_load[width=lanes](i)
+                            + inv * (gh - mean_g - xh * mean_p),
                         )
+                        i += lanes
+                    while i < width:
+                        var gh = dyr[unsafe_offset=i] * wp[unsafe_offset=i]
+                        var xh = hr[unsafe_offset=i]
+                        dxr[unsafe_offset=i] += inv * (gh - mean_g - xh * mean_p)
+                        i += 1
                 continue
             if op == op_attention_rows:
                 var d = b
@@ -683,18 +799,25 @@ struct Tape(Movable):
                     )
                     # dS = P (dP - rowsum(P dP)) * scale
                     for i in range(rows):
-                        var center: Float32 = 0
-                        for j in range(rows):
-                            center += (
-                                block[unsafe_offset=i * rows + j]
-                                * gp[unsafe_offset=i * rows + j]
+                        var p_row = block.unsafe_offset(i * rows)
+                        var g_row = gp.unsafe_offset(i * rows)
+                        var center = dot(p_row, g_row, rows)
+                        var j = 0
+                        while j + lanes <= rows:
+                            g_row.unsafe_store(
+                                j,
+                                p_row.unsafe_load[width=lanes](j)
+                                * (g_row.unsafe_load[width=lanes](j) - center)
+                                * s,
                             )
-                        for j in range(rows):
-                            gp[unsafe_offset=i * rows + j] = (
-                                block[unsafe_offset=i * rows + j]
-                                * (gp[unsafe_offset=i * rows + j] - center)
+                            j += lanes
+                        while j < rows:
+                            g_row[unsafe_offset=j] = (
+                                p_row[unsafe_offset=j]
+                                * (g_row[unsafe_offset=j] - center)
                                 * s
                             )
+                            j += 1
                     # dQ += dS K
                     gemm_acc(
                         dq.unsafe_offset(h * width),

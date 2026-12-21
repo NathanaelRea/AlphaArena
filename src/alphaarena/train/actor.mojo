@@ -1,7 +1,9 @@
 # Adapted from AlphaDefect (https://github.com/hmty-CHEN/AlphaDefect-Public, MIT, (c) 2026 Qiyue Chen), python/sts2rl/actor.py at 51b6ccb.
 """Collect complete, versioned games. An invalid game contributes no steps."""
 from std.math import isfinite
-from alphaarena.data import Json, Rng
+from std.sys import num_logical_cores
+from max.algorithm import parallelize
+from alphaarena.data import Json, Rng, Frame
 from alphaarena.sim import Sim
 from alphaarena.model import Net
 from alphaarena.hints import LookaheadHints, model_schema, lookahead_on
@@ -167,18 +169,83 @@ struct Worker(Movable):
         batch.bootstrapped += 1
         game.active = False
 
-    def advance(
-        mut self,
-        env: Int,
-        mut game: Game,
-        version: Int,
-        limit: Int,
-        mut batch: Batch,
-    ) raises -> Int:
+    def observe(mut self, env: Int, mut game: Game) raises -> Frame:
+        """The frame of the seat to play in `env`, with the hints and history a network seat
+        sees added."""
         var frame = self.sim.frame(env)
         var seat = frame.to_play
         if seat < 0 or seat >= len(game.seats):
             raise Error("invalid seat in training frame")
+        var kind = game.seats[seat]
+        if kind != REFERENCE and kind != RANDOM:
+            if self.hints:
+                self.hints.value().add(self.sim, env, frame)
+            game.history.augment(self.history, frame)
+        return frame^
+
+    def infer(
+        self,
+        frames: List[Frame],
+        queries: List[Int],
+        games: List[Game],
+        threads: Int,
+        mut logits: List[List[Float32]],
+        mut values: List[Float32],
+    ) raises:
+        """Network outputs for the frames of the envs in `queries`, with the current policy or
+        the job's checkpoint opponent, on up to `threads` threads. The forward pass only reads
+        the weights, so the outputs are the same as one at a time."""
+        var n = len(queries)
+        logits = List[List[Float32]](length=n, fill=List[Float32]())
+        values = List[Float32](length=n, fill=0)
+        if n == 0:
+            return
+        var errors = List[String](length=n, fill=String())
+
+        def work(i: Int) {
+            ref self,
+            ref frames,
+            ref queries,
+            ref games,
+            mut logits,
+            mut values,
+            mut errors,
+        }:
+            ref frame = frames[queries[i]]
+            var current = games[queries[i]].seats[frame.to_play] == CURRENT
+            try:
+                var forward = self.policy.forward_cpu(
+                    frame, False
+                ) if current else self.past.value().forward_cpu(frame, False)
+                var out = forward.outputs()
+                logits[i] = out[0].copy()
+                values[i] = out[1]
+            except error:
+                errors[i] = String(error)
+
+        if threads > 1 and n > 1:
+            parallelize(work, n, min(n, threads))
+        else:
+            for i in range(n):
+                work(i)
+        for error in errors:
+            if error:
+                raise Error(error)
+
+    def advance(
+        mut self,
+        env: Int,
+        mut game: Game,
+        var frame: Frame,
+        logits: List[Float32],
+        value: Float32,
+        version: Int,
+        limit: Int,
+        mut batch: Batch,
+    ) raises -> Int:
+        """Play the decision of `frame` (from `observe`) in `env`. A network seat's choice is
+        sampled from `logits`, and `value` is the current policy's estimate."""
+        var seat = frame.to_play
         var kind = game.seats[seat]
         var action: Int
         var count = 0
@@ -191,24 +258,18 @@ struct Worker(Movable):
             action = game.rng.rand(len(frame.action_id))
             game.history.record(self.history, frame, action)
         else:
-            if self.hints:
-                self.hints.value().add(self.sim, env, frame)
-            game.history.augment(self.history, frame)
-            var output = self.policy.predict(
-                frame
-            ) if kind == CURRENT else self.past.value().predict(frame)
-            var lp = log_probs(output[0])
+            var lp = log_probs(logits)
             action = sample(lp, game.rng)
             game.history.record(self.history, frame, action)
             if kind == CURRENT:
-                if not isfinite(output[1]):
+                if not isfinite(value):
                     raise Error("non-finite behavior value")
                 game.trajectories[seat].steps.append(
                     Step(
                         frame^,
                         action,
                         lp[action],
-                        Float64(output[1]),
+                        Float64(value),
                         version,
                         0,
                         0,
@@ -261,6 +322,16 @@ struct Worker(Movable):
             game.active = False
         return count
 
+    def threads(self) -> Int:
+        """Inference threads: `train.actor_threads`, or an even share of the logical cores among
+        `train.n_actors` actors when it is 0. A model on a GPU uses one."""
+        if self.policy.gpu:
+            return 1
+        var n = self.cfg.path("train.actor_threads").i()
+        if n > 0:
+            return n
+        return max(1, num_logical_cores() // max(1, self.cfg.path("train.n_actors").i()))
+
     def collect(mut self, job: Json) raises -> Batch:
         var version = job["version"].i()
         var metadata = self.policy.load(job["weights"].s(), False)
@@ -292,17 +363,54 @@ struct Worker(Movable):
             games.append(Game())
         var live = 0
         var collected = 0
+        var threads = self.threads()
+        var logits = List[List[Float32]]()
+        var values = List[Float32]()
         while live or collected < target:
+            # Each round every live env makes one decision. Games start and frames are read in
+            # env order, the network seats' forward passes run together, then each env samples
+            # and steps in order. A game starts only while the decisions recorded so far, counting
+            # those this round will add before its env, are short of the target.
+            var frames = List[Frame]()
+            var queries = List[Int]()
+            var projected = collected
             for env in range(width):
                 ref game = games[env]
                 if not game.active:
-                    if collected >= target:
+                    if projected >= target:
+                        frames.append(Frame())
                         continue
                     game.start(self.sim, env, seed, self.cfg, table)
                     batch.next_seed = seed + 1
                     seed += stride
                     live += 1
-                collected += self.advance(env, game, version, limit, batch)
+                var frame = self.observe(env, game)
+                var kind = game.seats[frame.to_play]
+                if kind != REFERENCE and kind != RANDOM:
+                    queries.append(env)
+                    projected += Int(kind == CURRENT)
+                frames.append(frame^)
+            self.infer(frames, queries, games, threads, logits, values)
+            var query = 0
+            for env in range(width):
+                ref game = games[env]
+                if not game.active:
+                    continue
+                var kind = game.seats[frames[env].to_play]
+                var network = kind != REFERENCE and kind != RANDOM
+                var scores = logits[query].copy() if network else List[Float32]()
+                var value = values[query] if network else Float32(0)
+                query += Int(network)
+                collected += self.advance(
+                    env,
+                    game,
+                    frames[env].copy(),
+                    scores,
+                    value,
+                    version,
+                    limit,
+                    batch,
+                )
                 if not game.active:
                     live -= 1
                 if batch.errors + batch.truncated >= max(32, batch.games * 4):
