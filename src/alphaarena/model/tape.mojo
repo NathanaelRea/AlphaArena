@@ -13,17 +13,17 @@ comptime op_join = 5
 comptime op_select = 6
 comptime op_linear = 7
 comptime op_activation = 8
-comptime op_normalize = 9
-comptime op_norm_affine = 10
 comptime op_gather = 14
-comptime op_attention = 15
 comptime op_gpu_linear = 16
 comptime op_cpu_linear = 17
-
-
 comptime op_norm_rows = 18
 comptime op_attention_rows = 19
 comptime op_mean_rows = 20
+comptime op_gather_params = 21
+comptime op_matmul = 22
+comptime op_gather_rows = 23
+comptime op_scatter_rows = 24
+comptime op_concat_rows = 25
 
 
 def _strip[
@@ -136,6 +136,30 @@ def add_into[
         i += 1
 
 
+def copy_into[
+    o: Origin[mut=True]
+](dst: Pointer[Float32, o], src: Pointer[Float32, _], n: Int):
+    """dst[i] = src[i]."""
+    var i = 0
+    while i + lanes <= n:
+        dst.unsafe_store(i, src.unsafe_load[width=lanes](i))
+        i += lanes
+    while i < n:
+        dst[unsafe_offset=i] = src[unsafe_offset=i]
+        i += 1
+
+
+def transpose(w: Vec, rows: Int, cols: Int) -> Vec:
+    """The cols x rows transpose of the row-major rows x cols matrix `w`."""
+    var result = zeros(rows * cols)
+    var source = w.unsafe_ptr()
+    var target = result.unsafe_ptr()
+    for r in range(rows):
+        for k in range(cols):
+            target[unsafe_offset=k * rows + r] = source[unsafe_offset=r * cols + k]
+    return result^
+
+
 def row_dot(a: Vec, a_offset: Int, b: Vec, b_offset: Int, n: Int) -> Float32:
     var av = a.unsafe_ptr()
     var bv = b.unsafe_ptr()
@@ -206,9 +230,8 @@ struct Tape(Movable):
         return self.push(params[p].value.copy(), op_parameter, p)
 
     def plus(mut self, a: Int, b: Int) -> Int:
-        var output = zeros(len(self.nodes[a].value))
-        for i in range(len(output)):
-            output[i] = self.nodes[a].value[i] + self.nodes[b].value[i]
+        var output = self.nodes[a].value.copy()
+        add_into(output.unsafe_ptr(), self.nodes[b].value.unsafe_ptr(), len(output))
         return self.push(output^, op_add, a, b)
 
     def scaled(mut self, a: Int, scale: Float32) -> Int:
@@ -248,46 +271,6 @@ struct Tape(Movable):
             )
         return self.push(output^, op_linear, x, w, bias)
 
-    def dense_batch(
-        mut self,
-        mut gpu: Optional[GpuWorkspace],
-        params: List[Parameter],
-        xs: List[Int],
-        w: Int,
-        bias: Int,
-    ) raises -> List[Int]:
-        var result = List[Int]()
-        if len(xs) == 0:
-            return result^
-        if not gpu:
-            return self.dense_rows(params, xs, w, bias)
-        var cols = len(self.nodes[xs[0]].value)
-        var rows = len(params[w].value) // cols
-        var x = self.pack(xs)
-        var b = zeros(rows) if bias < 0 else params[bias].value.copy()
-        var y = gpu.value().dense(self.nodes[x].value, params[w].value, b, cols)
-        var output = self.push(y^, op_gpu_linear, x, w, bias, Float32(cols))
-        for i in range(len(xs)):
-            result.append(self.slice(output, i * rows, rows))
-        return result^
-
-    def dense_rows(
-        mut self, params: List[Parameter], xs: List[Int], w: Int, bias: Int
-    ) -> List[Int]:
-        """`dense` for every node in `xs`, as one matrix product on the CPU."""
-        var cols = len(self.nodes[xs[0]].value)
-        var rows = len(params[w].value) // cols
-        var none = Optional[GpuWorkspace](None)
-        var output: Int
-        try:
-            output = self.linear_rows(none, params, self.pack(xs), w, bias, cols)
-        except:
-            output = -1  # unreachable: the CPU path does not raise
-        var result = List[Int]()
-        for i in range(len(xs)):
-            result.append(self.slice(output, i * rows, rows))
-        return result^
-
     def linear_rows(
         mut self,
         mut gpu: Optional[GpuWorkspace],
@@ -296,11 +279,12 @@ struct Tape(Movable):
         w: Int,
         bias: Int,
         cols: Int,
+        transposed: Vec,
     ) raises -> Int:
         """Y = X W^T + b for a node holding an n x cols matrix (row-major); returns n x rows.
 
-        On the CPU the weight is transposed once per call so the product runs as `gemm_acc`
-        with each weight row loaded once per block of four inputs.
+        `transposed` is W^T (cols x rows), so the CPU product runs as `gemm_acc` with each weight
+        row loaded once per block of four inputs. If it is empty, W is transposed here.
         """
         var rows = len(params[w].value) // cols
         var n = len(self.nodes[x].value) // cols
@@ -308,12 +292,6 @@ struct Tape(Movable):
             var b = zeros(rows) if bias < 0 else params[bias].value.copy()
             var y = gpu.value().dense(self.nodes[x].value, params[w].value, b, cols)
             return self.push(y^, op_gpu_linear, x, w, bias, Float32(cols))
-        var transposed = zeros(rows * cols)
-        var source = params[w].value.unsafe_ptr()
-        var wt = transposed.unsafe_ptr()
-        for r in range(rows):
-            for k in range(cols):
-                wt[unsafe_offset=k * rows + r] = source[unsafe_offset=r * cols + k]
         var y = zeros(n * rows)
         if bias >= 0:
             var bp = params[bias].value.unsafe_ptr()
@@ -321,19 +299,104 @@ struct Tape(Movable):
             for i in range(n):
                 for r in range(rows):
                     yp[unsafe_offset=i * rows + r] = bp[unsafe_offset=r]
-        gemm_acc(
-            y.unsafe_ptr(),
-            rows,
-            self.nodes[x].value.unsafe_ptr(),
-            cols,
-            1,
-            wt,
-            rows,
-            n,
-            rows,
-            cols,
-        )
+        if len(transposed) == rows * cols:
+            gemm_acc(
+                y.unsafe_ptr(),
+                rows,
+                self.nodes[x].value.unsafe_ptr(),
+                cols,
+                1,
+                transposed.unsafe_ptr(),
+                rows,
+                n,
+                rows,
+                cols,
+            )
+        else:
+            var local = transpose(params[w].value, rows, cols)
+            gemm_acc(
+                y.unsafe_ptr(),
+                rows,
+                self.nodes[x].value.unsafe_ptr(),
+                cols,
+                1,
+                local.unsafe_ptr(),
+                rows,
+                n,
+                rows,
+                cols,
+            )
         return self.push(y^, op_cpu_linear, x, w, bias, Float32(cols))
+
+    def gather_params(mut self, params: List[Parameter], ids: List[Int]) -> Int:
+        """The parameters `ids` (all of one width) stacked as the rows of one node."""
+        var offset = len(self.indices)
+        var width = len(params[ids[0]].value) if len(ids) else 0
+        var output = zeros(len(ids) * width)
+        var y = output.unsafe_ptr()
+        for j in range(len(ids)):
+            self.indices.append(ids[j])
+            copy_into(y.unsafe_offset(j * width), params[ids[j]].value.unsafe_ptr(), width)
+        return self.push(
+            output^, op_gather_params, offset, len(ids), scale=Float32(width)
+        )
+
+    def matmul(mut self, a: Int, b: Int, inner: Int) -> Int:
+        """A B for node `a` (m x inner) and node `b` (inner x n), both row-major."""
+        var m = len(self.nodes[a].value) // inner
+        var n = len(self.nodes[b].value) // inner
+        var output = zeros(m * n)
+        gemm_acc(
+            output.unsafe_ptr(),
+            n,
+            self.nodes[a].value.unsafe_ptr().unsafe_mut_cast[False](),
+            inner,
+            1,
+            self.nodes[b].value.unsafe_ptr().unsafe_mut_cast[False](),
+            n,
+            m,
+            n,
+            inner,
+        )
+        return self.push(output^, op_matmul, a, b, inner)
+
+    def gather_rows(mut self, a: Int, rows: List[Int], width: Int) -> Int:
+        """Rows `rows[j]` of node `a` (rows `width` wide), stacked in that order."""
+        var offset = len(self.indices)
+        var output = zeros(len(rows) * width)
+        var x = self.nodes[a].value.unsafe_ptr()
+        var y = output.unsafe_ptr()
+        for j in range(len(rows)):
+            self.indices.append(rows[j])
+            copy_into(y.unsafe_offset(j * width), x.unsafe_offset(rows[j] * width), width)
+        return self.push(
+            output^, op_gather_rows, a, offset, len(rows), Float32(width)
+        )
+
+    def scatter_rows(mut self, a: Int, m: Int, rows: List[Int], width: Int) -> Int:
+        """Node `a` with row j of node `m` added to its row `rows[j]` (rows `width` wide)."""
+        var offset = len(self.indices)
+        var output = self.nodes[a].value.copy()
+        var y = output.unsafe_ptr()
+        var x = self.nodes[m].value.unsafe_ptr()
+        for j in range(len(rows)):
+            self.indices.append(rows[j])
+            add_into(y.unsafe_offset(rows[j] * width), x.unsafe_offset(j * width), width)
+        return self.push(output^, op_scatter_rows, a, m, offset, Float32(width))
+
+    def concat_rows(mut self, a: Int, b: Int, width: Int) -> Int:
+        """Every `width`-wide row of node `a` followed by all of node `b`."""
+        var n = len(self.nodes[a].value) // width
+        var extra = len(self.nodes[b].value)
+        var stride = width + extra
+        var output = zeros(n * stride)
+        var x = self.nodes[a].value.unsafe_ptr()
+        var tail = self.nodes[b].value.unsafe_ptr()
+        var y = output.unsafe_ptr()
+        for i in range(n):
+            copy_into(y.unsafe_offset(i * stride), x.unsafe_offset(i * width), width)
+            copy_into(y.unsafe_offset(i * stride + width), tail, extra)
+        return self.push(output^, op_concat_rows, a, b, scale=Float32(width))
 
     def norm_rows(
         mut self, params: List[Parameter], a: Int, w: Int, b: Int, width: Int
@@ -455,28 +518,6 @@ struct Tape(Movable):
             i += 1
         return self.push(output^, op_activation, a)
 
-    def norm(mut self, params: List[Parameter], a: Int, w: Int, b: Int) -> Int:
-        var n = len(self.nodes[a].value)
-        var mean: Float32 = 0
-        for i in range(n):
-            mean += self.nodes[a].value[i]
-        mean /= Float32(n)
-        var normalized = zeros(n)
-        var variance: Float32 = 0
-        for i in range(n):
-            normalized[i] = self.nodes[a].value[i] - mean
-            variance += normalized[i] * normalized[i]
-        var inv = 1 / sqrt(variance / Float32(n) + 0.00001)
-        for i in range(n):
-            normalized[i] *= inv
-        var u = self.push(normalized^, op_normalize, a, scale=inv)
-        var output = zeros(n)
-        for i in range(n):
-            output[i] = (
-                self.nodes[u].value[i] * params[w].value[i] + params[b].value[i]
-            )
-        return self.push(output^, op_norm_affine, u, w, b)
-
     def pack(mut self, nodes: List[Int]) -> Int:
         var offset = len(self.indices)
         var output = Vec()
@@ -485,30 +526,6 @@ struct Tape(Movable):
             for i in range(len(self.nodes[nodes[j]].value)):
                 output.append(self.nodes[nodes[j]].value[i])
         return self.push(output^, op_gather, offset, len(nodes))
-
-    def attend(mut self, q: Int, k: Int, v: Int) -> Int:
-        var width = len(self.nodes[q].value)
-        var n = len(self.nodes[k].value) // width
-        var scale = 1 / sqrt(Float32(width))
-        var scores = zeros(n)
-        for j in range(n):
-            scores[j] = scale * row_dot(
-                self.nodes[q].value, 0, self.nodes[k].value, j * width, width
-            )
-        var maximum = scores[0]
-        for j in range(1, n):
-            maximum = max(maximum, scores[j])
-        var denom: Float32 = 0
-        for j in range(n):
-            scores[j] = exp(scores[j] - maximum)
-            denom += scores[j]
-        var output = zeros(width)
-        for j in range(n):
-            scores[j] /= denom
-            for i in range(width):
-                output[i] += scores[j] * self.nodes[v].value[j * width + i]
-        _ = self.push(scores^)
-        return self.push(output^, op_attention, q, k, v, scale=scale)
 
     def backward(
         mut self,
@@ -705,6 +722,102 @@ struct Tape(Movable):
                         rows,
                     )
                 continue
+            if op == op_gather_params:
+                var width = Int(s)
+                var dy = self.nodes[k].grad.unsafe_ptr().unsafe_mut_cast[False]()
+                for j in range(b):
+                    add_into(
+                        grads[self.indices[a + j]].unsafe_ptr(),
+                        dy.unsafe_offset(j * width),
+                        width,
+                    )
+                continue
+            if op == op_matmul:
+                var inner = c
+                var rows = len(self.nodes[a].value) // inner
+                var cols = len(self.nodes[b].value) // inner
+                var dy = self.nodes[k].grad.unsafe_ptr().unsafe_mut_cast[False]()
+                if self.nodes[a].op != op_constant:
+                    # dA += dC B^T: rows x cols times cols x inner.
+                    var bt = transpose(self.nodes[b].value, inner, cols)
+                    gemm_acc(
+                        self.nodes[a].grad.unsafe_ptr().unsafe_origin_cast[
+                            MutAnyOrigin
+                        ](),
+                        inner,
+                        dy,
+                        cols,
+                        1,
+                        bt.unsafe_ptr(),
+                        inner,
+                        rows,
+                        inner,
+                        cols,
+                    )
+                # dB += A^T dC: inner x rows times rows x cols.
+                gemm_acc(
+                    self.nodes[b].grad.unsafe_ptr().unsafe_origin_cast[
+                        MutAnyOrigin
+                    ](),
+                    cols,
+                    self.nodes[a].value.unsafe_ptr().unsafe_mut_cast[False](),
+                    1,
+                    inner,
+                    dy,
+                    cols,
+                    inner,
+                    cols,
+                    rows,
+                )
+                continue
+            if op == op_gather_rows:
+                var width = Int(s)
+                var dy = self.nodes[k].grad.unsafe_ptr().unsafe_mut_cast[False]()
+                var dx = self.nodes[a].grad.unsafe_ptr().unsafe_origin_cast[
+                    MutAnyOrigin
+                ]()
+                for j in range(c):
+                    add_into(
+                        dx.unsafe_offset(self.indices[b + j] * width),
+                        dy.unsafe_offset(j * width),
+                        width,
+                    )
+                continue
+            if op == op_scatter_rows:
+                var width = Int(s)
+                var dy = self.nodes[k].grad.unsafe_ptr().unsafe_mut_cast[False]()
+                add_into(
+                    self.nodes[a].grad.unsafe_ptr().unsafe_origin_cast[
+                        MutAnyOrigin
+                    ](),
+                    dy,
+                    n,
+                )
+                var dm = self.nodes[b].grad.unsafe_ptr().unsafe_origin_cast[
+                    MutAnyOrigin
+                ]()
+                for j in range(len(self.nodes[b].value) // width):
+                    add_into(
+                        dm.unsafe_offset(j * width),
+                        dy.unsafe_offset(self.indices[c + j] * width),
+                        width,
+                    )
+                continue
+            if op == op_concat_rows:
+                var width = Int(s)
+                var extra = len(self.nodes[b].value)
+                var stride = width + extra
+                var dy = self.nodes[k].grad.unsafe_ptr().unsafe_mut_cast[False]()
+                var da = self.nodes[a].grad.unsafe_ptr().unsafe_origin_cast[
+                    MutAnyOrigin
+                ]()
+                var db = self.nodes[b].grad.unsafe_ptr().unsafe_origin_cast[
+                    MutAnyOrigin
+                ]()
+                for i in range(n // max(1, stride)):
+                    add_into(da.unsafe_offset(i * width), dy.unsafe_offset(i * stride), width)
+                    add_into(db, dy.unsafe_offset(i * stride + width), extra)
+                continue
             if op == op_mean_rows:
                 var width = Int(s)
                 var rows = len(self.nodes[a].value) // width
@@ -769,46 +882,6 @@ struct Tape(Movable):
                         ]
                     offset += len(self.nodes[item].value)
                 continue
-            if op == op_attention:
-                var count = len(self.nodes[k - 1].value)
-                var center: Float32 = 0
-                for i in range(n):
-                    center += self.nodes[k].value[i] * self.nodes[k].grad[i]
-                for j in range(count):
-                    var probability = self.nodes[k - 1].value[j]
-                    var dp: Float32 = 0
-                    for i in range(n):
-                        dp += (
-                            self.nodes[c].value[j * n + i]
-                            * self.nodes[k].grad[i]
-                        )
-                        self.nodes[c].grad[j * n + i] += (
-                            probability * self.nodes[k].grad[i]
-                        )
-                    var ds = probability * (dp - center) * s
-                    for i in range(n):
-                        self.nodes[a].grad[i] += (
-                            ds * self.nodes[b].value[j * n + i]
-                        )
-                        self.nodes[b].grad[j * n + i] += (
-                            ds * self.nodes[a].value[i]
-                        )
-                continue
-            if op == op_normalize:
-                var sum: Float32 = 0
-                var sum_product: Float32 = 0
-                for i in range(n):
-                    sum += self.nodes[k].grad[i]
-                    sum_product += (
-                        self.nodes[k].grad[i] * self.nodes[k].value[i]
-                    )
-                for i in range(n):
-                    var g = self.nodes[k].grad[i]
-                    var x = self.nodes[k].value[i]
-                    self.nodes[a].grad[i] += s * (
-                        g - (sum + x * sum_product) / Float32(n)
-                    )
-                continue
             for i in range(n):
                 var g = self.nodes[k].grad[i]
                 if op == op_parameter:
@@ -858,7 +931,3 @@ struct Tape(Movable):
                         0.5 * (1 + erf(x * 0.7071067811865475))
                         + x * exp(-0.5 * x * x) * 0.3989422804014327
                     )
-                elif op == op_norm_affine:
-                    self.nodes[a].grad[i] += g * params[b].value[i]
-                    grads[b][i] += g * self.nodes[a].value[i]
-                    grads[c][i] += g

@@ -88,16 +88,21 @@ def main() raises:
     net.backward(f, [Float32(0.7), -0.4], 0.3)
     var epsilon: Float32 = 0.001
     for i in range(len(net.params)):
-        var original = net.params[i].value[0]
-        net.params[i].value[0] = original + epsilon
-        var plus = objective(net, f)
-        net.params[i].value[0] = original - epsilon
-        var minus = objective(net, f)
-        net.params[i].value[0] = original
-        try:
-            close((plus - minus) / (2 * epsilon), net.grads[i][0], 0.0004)
-        except e:
-            raise Error(String(net.params[i].name, ": ", e))
+        var size = len(net.params[i].value)
+        for j in [0, size // 2, size - 1]:
+            var original = net.params[i].value[j]
+            net.params[i].value[j] = original + epsilon
+            net.refresh()
+            var plus = objective(net, f)
+            net.params[i].value[j] = original - epsilon
+            net.refresh()
+            var minus = objective(net, f)
+            net.params[i].value[j] = original
+            net.refresh()
+            try:
+                close((plus - minus) / (2 * epsilon), net.grads[i][j], 0.0004)
+            except e:
+                raise Error(String(net.params[i].name, "[", j, "]: ", e))
 
     var path = temp_checkpoint("/tmp/alphaarena-model-test.aa")
     net.save(path, Json(12))
