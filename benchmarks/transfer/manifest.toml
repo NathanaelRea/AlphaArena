@@ -1,0 +1,195 @@
+# Cross-game transfer experiment manifest (see docs/transfer.md).
+#
+# One training recipe is chosen on the development games, frozen in a lock file, and then run
+# unchanged on the held-out and additional games. The lock covers the chosen profile and
+# recipe, game entries and configs, tracks, seeds, budgets and scoring rules.
+
+schema_version = 1
+manifest_version = "1.1.0"
+cli = "./alphaarena"
+
+# Training seeds for the replicas. Selection (dev) and transfer use different seeds so the
+# development numbers reported next to the held-out ones are not the ones the recipe was picked on.
+[seeds]
+selection_base = 1000
+transfer_base = 2000
+
+# ---------------------------------------------------------------------------------------------
+# Games. `config` defaults to configs/<id>.toml. `optional = true` marks a game whose simulator
+# needs a dependency that is not part of `make setup build`; `hint` is printed when it is missing.
+# `metric` is what a game is scored on: "score" (default: win rate, or the seat's share in a
+# multiplayer game) or the name of an outcome scalar, for games such as poker where chips matter and
+# wins do not. `budget_scale` multiplies the profile's env-step and time budgets for that game. Both
+# are declared here, before any held-out run, and are part of the frozen contract.
+# ---------------------------------------------------------------------------------------------
+[games.tic_tac_toe]
+split = "development"
+
+[games.connect_four]
+split = "development"
+
+[games.kuhn_poker]
+split = "development"
+metric = "return"
+optional = true
+hint = "OpenSpiel adapter: games/openspiel/run builds its own environment on first use (docs/openspiel.md)"
+
+[games.solitaire]
+split = "development"
+
+[games.hextrade]
+split = "development"
+
+[games.checkers]
+split = "held_out"
+optional = true
+hint = "OpenSpiel adapter: games/openspiel/run builds its own environment on first use (docs/openspiel.md)"
+
+[games.othello]
+split = "held_out"
+optional = true
+hint = "OpenSpiel adapter: games/openspiel/run builds its own environment on first use (docs/openspiel.md)"
+
+[games.leduc_poker]
+split = "held_out"
+metric = "return"
+optional = true
+hint = "OpenSpiel adapter: games/openspiel/run builds its own environment on first use (docs/openspiel.md)"
+
+[games.deckbuilder]
+split = "held_out"
+
+[games.catanatron]
+split = "held_out"
+optional = true
+hint = "uv sync --locked --project games/catanatron (docs/catanatron.md)"
+
+[games.chess]
+split = "additional"
+optional = true
+hint = "uv sync --project games/chess; the reference bot also needs Stockfish: games/chess/tools/fetch-stockfish.sh (docs/chess.md)"
+
+[games.blackjack]
+split = "additional"
+metric = "return"
+optional = true
+hint = "OpenSpiel adapter: games/openspiel/run builds its own environment on first use (docs/openspiel.md)"
+
+# ---------------------------------------------------------------------------------------------
+# Candidate recipes. The first one is the baseline; `freeze` keeps it unless another candidate
+# clears the selection rule on the development games. Overrides are `--set KEY=VALUE` strings
+# applied to training in every track.
+# ---------------------------------------------------------------------------------------------
+[recipes.ppo_default]
+description = "Each config's own PPO settings at the profile's model size and budget."
+overrides = []
+
+[recipes.ppo_explore]
+description = "Higher entropy bonus."
+overrides = ["train.entropy_coef=0.03"]
+
+[selection]
+track = "zero_knowledge"       # the track candidates are compared on
+min_gain = 0.02                # mean per-game improvement over the baseline recipe needed to replace it
+max_game_regression = 0.05     # a candidate that loses more than this on any development game is rejected
+
+# ---------------------------------------------------------------------------------------------
+# Tracks. Every track gets the same env-step and wall-time training budget per replica.
+# ---------------------------------------------------------------------------------------------
+[tracks.zero_knowledge]
+description = "PPO from scratch using the declared objective, public inputs and self-play without external opponents."
+
+[tracks.teacher]
+description = "Reference-bot demonstrations, behaviour cloning, then PPO with an imitation term. Teacher steps are charged to the env-step budget."
+teacher = "reference"
+teacher_fraction = 0.25        # share of the env-step budget spent on teacher-labelled games
+required_capabilities = ["reference_bot"]
+distill_overrides = ["distill.weight=0.5", "distill.labels_per_minibatch=32"]
+
+[tracks.search]
+description = "The zero-knowledge checkpoint of the same replica playing through the sampled-world rollout planner. Training budget is identical; search is extra inference cost and is reported as such."
+planner = "rollout"
+required_capabilities = ["sample_hidden", "snapshot_restore"]
+
+[budget]
+max_ratio = 1.25               # largest charged env steps over smallest, across a game's trained arms
+
+# ---------------------------------------------------------------------------------------------
+# Scoring.
+# ---------------------------------------------------------------------------------------------
+[normalization]
+# normalized = (score - random) / (reference - random), both anchors against the same opponent.
+min_gap = 0.05                 # below this reference-random gap the normalized score is not computed
+clip = [-1.0, 2.0]             # aggregates use the clipped value; the raw value is always reported
+
+[threshold]
+normalized = 0.5               # threshold score = random + 0.5 * (reference - random)
+fallback_gain = 0.10           # without a usable reference: threshold score = random + 0.10
+
+[regression]
+score_tolerance = 0.03
+steps_slowdown = 1.5           # warn when steps to threshold grow by this factor
+gap_tolerance = 0.10           # warn when the generalization gap worsens by this much
+
+# ---------------------------------------------------------------------------------------------
+# Profiles.
+# ---------------------------------------------------------------------------------------------
+[profiles.integration]
+description = "Single-replica end-to-end check of installed games. Use only for integration testing."
+replicas = 1
+env_steps = 256
+time_limit_minutes = 2.0
+eval_games = 12
+curve_every = 1
+curve_games = 12
+confirm = 1
+train_overrides = [
+  "train.device=cpu", "train.actor_device=cpu", "train.n_actors=1", "train.envs_per_actor=1",
+  "train.steps_per_update=128", "train.minibatch=64", "train.epochs=1",
+]
+model_overrides = ["model.d_model=32", "model.n_layers=1", "model.n_heads=2", "model.cat_dim=8", "model.head_hidden=64"]
+clone_epochs = 2
+plan_games = 12
+plan_worlds = 2
+plan_sim_steps = 8
+plan_depth = 2
+timeout_s = 900
+
+[profiles.quick]
+description = "Seconds per arm on CPU. Checks the pipeline, accounting and reports; the numbers carry no statistical weight."
+replicas = 2
+env_steps = 1536
+time_limit_minutes = 2.0
+eval_games = 24                # multiple of 12 so 2-, 3- and 4-player seat rotations stay balanced
+curve_every = 1                # background evaluation every N updates (learning curve)
+curve_games = 24
+confirm = 1                    # consecutive curve points at or above the threshold
+train_overrides = [
+  "train.device=cpu", "train.actor_device=cpu", "train.n_actors=1", "train.envs_per_actor=4",
+  "train.steps_per_update=256", "train.minibatch=64", "train.epochs=1",
+]
+model_overrides = ["model.d_model=32", "model.n_layers=1", "model.n_heads=2", "model.cat_dim=8", "model.head_hidden=64"]
+clone_epochs = 2
+plan_games = 12
+plan_worlds = 4
+plan_sim_steps = 24
+plan_depth = 2
+timeout_s = 900
+
+[profiles.full]
+description = "Opt-in. Each config's own model size, five replicas, two-million-step arms."
+replicas = 5
+env_steps = 2000000
+time_limit_minutes = 60.0
+eval_games = 600
+curve_every = 5
+curve_games = 240
+confirm = 2
+train_overrides = []
+model_overrides = []
+clone_epochs = 4
+plan_games = 120
+plan_worlds = 16
+plan_sim_steps = 256
+plan_depth = 8
+timeout_s = 14400

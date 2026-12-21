@@ -21,6 +21,8 @@ make build       # compile the Rust libraries, game servers and Mojo CLI
 ./alphaarena --help
 make test        # Rust, Mojo and end-to-end CLI tests
 make test-learning  # optional 20-update learning regression on CPU
+make test-oracles   # build and test the two solved games and their scoring tools
+make test-openspiel # test five OpenSpiel games, including poker exploitability
 make test-gpu       # optional device parity and optimizer checks
 make tools       # game benchmarks, balance tools and Solitaire search report
 ```
@@ -78,6 +80,21 @@ full test split with `eval`. A paired comparison can stop early.
 ./alphaarena compare configs/toy.toml --a runs/toy/checkpoints/latest.aa --b reference --seeds test --out runs/toy/final-vs-reference
 ```
 
+## Track playing strength
+
+The [persistent league](docs/league-history.md) archives checkpoints, tracks Elo against
+a fixed roster and tests promotion against the current champion on paired games.
+After training a multiplayer run, create a league and evaluate the available checkpoints.
+
+```bash
+python3 -m benchmarks.league_history new market --config configs/toy_mp.toml \
+    --run runs/market --roster reference --roster random --out runs/market-league.toml
+python3 -m benchmarks.league_history tick runs/market-league.toml
+```
+
+Open `runs/league-history/market/dashboard.html` for the results. Run `tick` again
+to process new checkpoints, or add `--watch 60` to check every minute while training.
+
 ## Devices and compatibility
 
 The default `auto` device uses CPU SIMD. To try GPU acceleration, run
@@ -107,6 +124,44 @@ on small models.
 | [Hextrade](games/hextrade) | `configs/hextrade.toml` | Three or four players, trading and acting-seat perspectives |
 
 Use `./alphaarena COMMAND --help` for options and `--set KEY=VALUE` for config overrides.
+
+### Check individual moves against perfect play
+
+The [oracle benchmarks](docs/oracles.md) grade Tic-Tac-Toe and Connect Four moves
+by whether they preserve the best achievable result. They also count missed wins
+and failures to block an immediate loss. Replace `reference` with a trained run
+directory to evaluate a model on the same validation positions.
+
+```bash
+python3 -m benchmarks.oracles build
+python3 -m benchmarks.oracles run tic_tac_toe --player reference --split validation --count 60
+python3 -m benchmarks.oracles run connect_four --player reference --split validation --count 60
+```
+
+### Optional external opponents
+
+The [OpenSpiel adapter](docs/openspiel.md) supports Kuhn poker, Leduc poker, Othello,
+checkers and blackjack. In poker, check the chip return and how much an opponent
+could gain by playing a best response. Lower exploitability is better. The launcher
+installs OpenSpiel in its own environment on first use.
+
+```bash
+./alphaarena train configs/kuhn_poker.toml --run-dir runs/kuhn
+./alphaarena eval configs/kuhn_poker.toml --player runs/kuhn --sample --opponent reference
+games/openspiel/run -m aa_openspiel.exploit configs/kuhn_poker.toml --player runs/kuhn --samples 1000
+```
+
+The [Catanatron adapter](docs/catanatron.md) runs independently of Hextrade. Its upstream bots
+receive the full game state, so their scores have an information-access caveat. The
+[chess adapter](docs/chess.md) supports Stockfish and paired openings with both colours.
+Install each adapter separately and check availability in the [transfer suite](docs/transfer.md).
+
+```bash
+uv sync --locked --project games/catanatron
+uv sync --locked --project games/chess
+games/chess/tools/fetch-stockfish.sh
+python3 benchmarks/transfer/cli.py status
+```
 
 | Commands | Purpose |
 |---|---|
