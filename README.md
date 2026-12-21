@@ -1,185 +1,83 @@
 # AlphaArena
 
-AlphaArena trains reinforcement learning agents for single-player and multiplayer turn-based games.
-A simulator describes its entities, fields and legal actions in a schema. AlphaArena builds a transformer
-from that schema, trains it with PPO, evaluates it on fixed seeds and tests proposed improvements in
-paired games. In multiplayer, one policy can play every seat through self-play.
+**Playtest your turn-based game. Look for dominant strategies and measure the impact of rule changes.**
 
-The native CLI, policy and value network, reverse-mode differentiation, PPO optimizer, training, evaluation,
-simulator clients and game tools are written in **Mojo**. The three example games and their shared
-simulator library are written in Rust. A small Rust library handles JSON, TOML and operating system
-calls. The executable does not require a Python interpreter or PyTorch.
+Connect your game’s simulator and let agents learn through self-play. You supply the rules, the moves each player can make and how to score a game. AlphaArena builds and trains the model for you.
 
-## Build on Linux
+[Connect your game](#connect-your-game) · [Run a balance test](#run-a-balance-test) · [Original AlphaDefect paper](https://arxiv.org/abs/2611.31076)
 
-Use a Rust toolchain with edition 2024 support, a C linker, GNU Make and `uv`. The integration tests
-also use Bash and `jq`. Remote actors use OpenSSL 3's `libcrypto.so.3`.
+## Does going first give you an advantage?
+
+In [Hextrade](games/hextrade#balance), a trading game for three or four players, the same bot played every seat. In four-player games, the first player took **35% of the score**. An even split would be 25%.
+
+Two changes brought that share down to **25.4%**. The last player placed their trading post first, and everyone except the first player received an extra starting card.
+
+![Hextrade board detail and first-player score before and after the setup change. The revised score is 0.4 percentage points above an even split.](docs/images/hextrade.svg)
+
+## Run a balance test
+
+On Linux, install [uv](https://docs.astral.sh/uv/), Rust with edition 2024 support, a C linker and GNU Make. From the repository root, run the Hextrade test with the current rules.
 
 ```bash
-make setup       # install Mojo 1.2 and its MAX libraries into .venv with uv
-make build       # compile the Rust libraries, game servers and Mojo CLI
-./alphaarena --help
-make test        # Rust, Mojo and end-to-end CLI tests
-make test-learning  # optional 20-update learning regression on CPU
-make test-oracles   # build and test the two solved games and their scoring tools
-make test-openspiel # test five OpenSpiel games, including poker exploitability
-make test-gpu       # optional device parity and optimizer checks
-make tools       # game benchmarks, balance tools and Solitaire search report
+make setup
+make build
+make target/release/hextrade-balance
+target/release/hextrade-balance --games 4000 --players 4 --rows ref_vs_ref
 ```
 
-Run commands from this directory so the example configs can find the shared libraries in
-`target/release`. Keep the toolchain environment in place for the native Modular runtime libraries.
-After changing Rust or Mojo sources, run `make build` again. Use `make -j3 test` to compile tests in
-parallel on machines with enough memory.
+Read the `per seat` column from left to right. Over 4,000 games, the four seats scored **25.4%, 25.1%, 25.0% and 24.6%**. Repeat with `--players 3` to see how the opening advantage changes with fewer players.
 
-## Train and evaluate a policy
+## Connect your game
 
-Start with the small Mojo card duel. This example trains for 20 updates on the CPU.
+If your game can already run without a UI, keep its rules in place. Write an [adapter](docs/simulator-onboarding.md) that starts a game from a seed, shows the current player’s view and legal moves, applies a chosen move and reports the final scores.
+
+Use the [Rust interface](crates/aa-sim/README.md) or implement the [simulator protocol](docs/protocol.md) in your language. If your adapter runs as a command, the [configuration](docs/config.md) can be this short.
+
+```toml
+[simulator]
+kind = "pipe"
+command = ["./my-game", "--stdio"]
+```
+
+Save the configuration as `configs/my-game.toml`. Check that the simulator gives consistent results, then train your first agent.
 
 ```bash
-./alphaarena check configs/toy.toml
+./alphaarena check configs/my-game.toml
+./alphaarena train configs/my-game.toml --run-dir runs/my-game --set train.total_updates=20
+./alphaarena eval configs/my-game.toml --player runs/my-game
+```
+
+## Test a strategy
+
+Suppose players keep winning by hoarding resources. Is hoarding too strong, or have their opponents missed a counter?
+
+1. **Vary the opposition.** Play the strategy against several opponents and rotate seats. Check whether the advantage survives a change in turn order.
+2. **Change one rule.** Try a lower hand limit. Replay the same starting positions with the same opponents to isolate the effect.
+3. **Train again.** Give agents a chance to adapt to the new rule, then test on fresh games. A strategy that beats every bot you tried may still have a counter.
+
+Try a [round robin](docs/cli.md#train-and-evaluate-a-policy) in Gem Market or [track a league](docs/league-history.md) as agents improve.
+
+## Tune difficulty
+
+In the [card duel](configs/toy.toml), each difficulty level gives enemies more health and damage. At level 1, a trained agent and a scripted bot both won about three games in four.
+
+![Three cards from the duel and win rates over 200 games. The trained agent won 75.5%, the scripted bot 74.5% and random play 15%.](docs/images/duel.svg)
+
+At level 2, the same agent won **50%** of games and the bot won **47%**. Both tests used the same 200 starting seeds and [one training run](https://github.com/NathanaelRea/AlphaArena/commit/66427a0ce7db33f51ec1f1bbebe333d68ee09755). Training results can vary.
+
+```bash
 ./alphaarena train configs/toy.toml --run-dir runs/toy --set train.total_updates=20
-./alphaarena eval configs/toy.toml --player runs/toy --csv runs/toy/heldout.csv
-./alphaarena eval configs/toy.toml --player reference
-./alphaarena compare configs/toy.toml --a runs/toy --b random --out runs/toy/vs-random
+for level in 1 2; do
+  for player in runs/toy reference random; do
+    ./alphaarena eval configs/toy.toml --player "$player" --settings difficulty="$level"
+  done
+done
 ```
 
-The run directory holds the resolved configuration and session history in `run.json`, one record per
-update in `metrics.jsonl`, background evaluations in `eval.jsonl`, and saved models in `checkpoints/`
-and `best/`. Evaluation uses the moving average weights by default. Resume with an absolute target
-version, or add `--run-dir` to continue in a separate directory.
+[CLI guide](docs/cli.md) · [Configuration](docs/config.md) · [Benchmarks](docs/benchmarks.md) · [Solitaire search results](docs/cli.md#how-much-does-search-help-in-solitaire)
 
-```bash
-./alphaarena train configs/toy.toml --resume runs/toy --set train.total_updates=30
-./alphaarena train configs/toy_mp.toml --run-dir runs/market --set train.total_updates=3
-./alphaarena league configs/toy_mp.toml --players runs/market reference random --games 12
-```
+## How it works
 
-## Optimize within a budget
+AlphaArena adapts [*AlphaDefect: Expert-Level AI for Slay the Spire 2*](https://arxiv.org/abs/2611.31076) to other turn-based games. The [Mojo engine](docs/architecture.md) builds a transformer from your game’s description and trains it with proximal policy optimization (PPO). In multiplayer games, one model can play every seat using only the information available to that player.
 
-After `make setup build`, use the Python standard-library experiment driver with the native CLI.
-
-```bash
-uv run alphaarena optimize configs/toy.toml --budget-hours 0.1 --objective win-rate \
-  --inference-budget-ms 10 --out runs/toy-opt --updates 2 --games 12
-```
-
-The [optimizer guide](docs/optimizer.md) covers screening, independent confirmation,
-resuming, deployment and explicitly reviewing a proposed config patch.
-See [planning](docs/planning.md), [teacher supervision](docs/teachers.md),
-[assistance](docs/assistance.md) and [cross-game validation](docs/cross-game-validation.md)
-for the individual experiments and their limits.
-
-## Final scoring
-
-Use validation seeds for tuning. Once you have chosen the settings, hints and checkpoint, score the
-full test split with `eval`. A paired comparison can stop early.
-
-```bash
-./alphaarena eval configs/toy.toml --player runs/toy/checkpoints/latest.aa --seeds test --json runs/toy/final.json
-./alphaarena compare configs/toy.toml --a runs/toy/checkpoints/latest.aa --b reference --seeds test --out runs/toy/final-vs-reference
-```
-
-## Track playing strength
-
-The [persistent league](docs/league-history.md) archives checkpoints, tracks Elo against
-a fixed roster and tests promotion against the current champion on paired games.
-After training a multiplayer run, create a league and evaluate the available checkpoints.
-
-```bash
-python3 -m benchmarks.league_history new market --config configs/toy_mp.toml \
-    --run runs/market --roster reference --roster random --out runs/market-league.toml
-python3 -m benchmarks.league_history tick runs/market-league.toml
-```
-
-Open `runs/league-history/market/dashboard.html` for the results. Run `tick` again
-to process new checkpoints, or add `--watch 60` to check every minute while training.
-
-## Devices and compatibility
-
-The default `auto` device uses CPU SIMD. To try GPU acceleration, run
-`./alphaarena check-gpu --quick` to compare predictions and gradients with the CPU, then pass
-`--set train.device=gpu` to training. You can select a device index with `gpu:0` or set
-`train.actor_device` and `eval.device` separately. The Mojo GPU kernels accelerate dense projections
-and their gradients. Other operations run on the CPU. Per-frame transfers can outweigh the speedup
-on small models.
-
-- The native `.aa` checkpoint format stores weights, optimizer state, moving averages and training
-  metadata. Old PyTorch `.pt` files cannot be loaded. Keep a multiplayer run's `pool/` alongside its
-  checkpoints to retain previous self-play opponents.
-- Actors collect complete games in synchronized jobs. PPO training and inference use float32.
-  Legacy `model.compile`, `model.bf16` and `model.attention` settings have no effect. Random number
-  streams and throughput differ from the earlier implementation.
-- External games can use the C ABI, stdio or a Unix socket. The two built-in Mojo games use
-  `simulator.kind = "mojo"`. The former Python module interface has been removed.
-
-## Games and commands
-
-| Game | Config | Focus |
-|---|---|---|
-| [Toy duel](configs/toy.toml) | `configs/toy.toml` | Small single-player CPU runs |
-| [Gem market](configs/toy_mp.toml) | `configs/toy_mp.toml` | Two to four players, self-play and opponent snapshots |
-| [Deckbuilder](games/deckbuilder) | `configs/deckbuilder.toml` | Card fights, hidden draw order and run-level choices |
-| [Solitaire](games/solitaire) | `configs/solitaire.toml` | Klondike, draw one or three, long games and hidden cards |
-| [Hextrade](games/hextrade) | `configs/hextrade.toml` | Three or four players, trading and acting-seat perspectives |
-
-Use `./alphaarena COMMAND --help` for options and `--set KEY=VALUE` for config overrides.
-
-### Check individual moves against perfect play
-
-The [oracle benchmarks](docs/oracles.md) grade Tic-Tac-Toe and Connect Four moves
-by whether they preserve the best achievable result. They also count missed wins
-and failures to block an immediate loss. Replace `reference` with a trained run
-directory to evaluate a model on the same validation positions.
-
-```bash
-python3 -m benchmarks.oracles build
-python3 -m benchmarks.oracles run tic_tac_toe --player reference --split validation --count 60
-python3 -m benchmarks.oracles run connect_four --player reference --split validation --count 60
-```
-
-### Optional external opponents
-
-The [OpenSpiel adapter](docs/openspiel.md) supports Kuhn poker, Leduc poker, Othello,
-checkers and blackjack. In poker, check the chip return and how much an opponent
-could gain by playing a best response. Lower exploitability is better. The launcher
-installs OpenSpiel in its own environment on first use.
-
-```bash
-./alphaarena train configs/kuhn_poker.toml --run-dir runs/kuhn
-./alphaarena eval configs/kuhn_poker.toml --player runs/kuhn --sample --opponent reference
-games/openspiel/run -m aa_openspiel.exploit configs/kuhn_poker.toml --player runs/kuhn --samples 1000
-```
-
-The [Catanatron adapter](docs/catanatron.md) runs independently of Hextrade. Its upstream bots
-receive the full game state, so their scores have an information-access caveat. The
-[chess adapter](docs/chess.md) supports Stockfish and paired openings with both colours.
-Install each adapter separately and check availability in the [transfer suite](docs/transfer.md).
-
-```bash
-uv sync --locked --project games/catanatron
-uv sync --locked --project games/chess
-games/chess/tools/fetch-stockfish.sh
-python3 benchmarks/transfer/cli.py status
-```
-
-| Commands | Purpose |
-|---|---|
-| `schema`, `check`, `bench`, `serve` | Inspect and validate a simulator, measure throughput or serve a game out of process |
-| `check-gpu` | Compare device predictions and derivatives |
-| `train`, `actor`, `checkpoint` | Train, connect remote workers or copy a model with a fresh optimizer |
-| `eval`, `compare`, `league` | Score a player, run a paired sequential test or fit round-robin ratings |
-| `sweep`, `plateau`, `report`, `trial` | Search settings, detect stalled training, review mistakes and test a proposed change |
-| `teacher-collect`, `teacher-check`, `teacher-rank`, `teacher-select`, `clone`, `distill-compare` | Label demonstrations, rank teachers, choose states to label and train students with [teachers](docs/teachers.md) |
-
-To add a game, start with the [simulator protocol](docs/protocol.md) and the
-[Rust game interface](crates/aa-sim/README.md). Copy a shipped config and run
-`./alphaarena check configs/your-game.toml` before training. See the
-[architecture](docs/architecture.md), [config reference](docs/config.md) and
-[improvement loop](docs/improvement-loop.md) for details. The [original requirements](docs/PRD.md)
-and recorded experiments in `docs/results/` describe the project's history.
-
-AlphaArena adapts work from [AlphaDefect](https://github.com/hmty-CHEN/AlphaDefect-Public) under the MIT
-license. [NOTICE.md](NOTICE.md) lists the adaptations. The checksummed upstream Python files in
-`third_party/alphadefect/` are retained solely for attribution and reference. They are excluded from
-the build and never imported.
+The project uses code adapted from Qiyue Chen’s [AlphaDefect](https://github.com/hmty-CHEN/AlphaDefect-Public). See [NOTICE.md](NOTICE.md) for the adapted components and the [upstream MIT license](third_party/alphadefect/LICENSE).
