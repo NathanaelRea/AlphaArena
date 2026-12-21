@@ -1,74 +1,83 @@
 # AlphaArena
 
-**Train reinforcement learning agents for turn-based games, from Solitaire to multiplayer self-play.**
+**Playtest your turn-based game. Look for dominant strategies and measure the impact of rule changes.**
 
-AlphaArena adapts the approach in [*AlphaDefect: Expert-Level AI for Slay the Spire 2*](https://arxiv.org/abs/2611.31076) to other games. Describe what a player can see and which moves are legal. AlphaArena builds a transformer from that description and trains it with proximal policy optimization (PPO).
+Connect your game’s simulator and let agents learn through self-play. You supply the rules, the moves each player can make and how to score a game. AlphaArena builds and trains the model for you.
 
-In the [card duel](configs/toy.toml) below, the agent learned to attack and block about as well as the scripted bot after **20 updates on CPU**. You can run the same experiment from the command line.
+[Connect your game](#connect-your-game) · [Run a balance test](#run-a-balance-test) · [Original AlphaDefect paper](https://arxiv.org/abs/2611.31076)
 
-![Three cards from the duel and win rates over 200 games. The trained agent won 75.5%, the scripted bot 74.5% and random play 15%.](docs/images/duel.svg)
+## Does going first give you an advantage?
 
-## Quick start
+In [Hextrade](games/hextrade#balance), a trading game for three or four players, the same bot played every seat. In four-player games, the first player took **35% of the score**. An even split would be 25%.
 
-On Linux, install [uv](https://docs.astral.sh/uv/), Rust with edition 2024 support, a C linker and GNU Make. Run these commands from the repository root. The build installs Mojo and its runtime libraries in `.venv`. No GPU is required.
+Two changes brought that share down to **25.4%**. The last player placed their trading post first, and everyone except the first player received an extra starting card.
+
+![Hextrade board detail and first-player score before and after the setup change. The revised score is 0.4 percentage points above an even split.](docs/images/hextrade.svg)
+
+## Run a balance test
+
+On Linux, install [uv](https://docs.astral.sh/uv/), Rust with edition 2024 support, a C linker and GNU Make. From the repository root, run the Hextrade test with the current rules.
 
 ```bash
 make setup
 make build
-./alphaarena check configs/toy.toml
-./alphaarena train configs/toy.toml --run-dir runs/toy --set train.total_updates=20
-./alphaarena eval configs/toy.toml --player runs/toy
-./alphaarena eval configs/toy.toml --player reference
-./alphaarena eval configs/toy.toml --player random
+make target/release/hextrade-balance
+target/release/hextrade-balance --games 4000 --players 4 --rows ref_vs_ref
 ```
 
-All three players face the same 200 validation games at difficulty 1. In one run at [`66427a0`](https://github.com/NathanaelRea/AlphaArena/commit/66427a0ce7db33f51ec1f1bbebe333d68ee09755), the agent won 151 games, the scripted bot won 149 and random play won 30. Training results can vary.
+Read the `per seat` column from left to right. Over 4,000 games, the four seats scored **25.4%, 25.1%, 25.0% and 24.6%**. Repeat with `--players 3` to see how the opening advantage changes with fewer players.
 
-Check `runs/toy/eval.jsonl` for the win rate every five updates. When you finish tuning, use `--seeds test` to score the agent on 2,400 fresh games.
+## Connect your game
 
-[CLI guide](docs/cli.md) · [Configuration](docs/config.md) · [Benchmarks](docs/benchmarks.md)
+If your game can already run without a UI, keep its rules in place. Write an [adapter](docs/simulator-onboarding.md) that starts a game from a seed, shows the current player’s view and legal moves, applies a chosen move and reports the final scores.
 
-## Multiplayer self-play
+Use the [Rust interface](crates/aa-sim/README.md) or implement the [simulator protocol](docs/protocol.md) in your language. If your adapter runs as a command, the [configuration](docs/config.md) can be this short.
 
-In [Gem Market](configs/toy_mp.toml), two to four players trade gems. Each player can see how many gems the others hold, but the colours stay hidden. One policy can play every seat, and saved versions can return as opponents.
+```toml
+[simulator]
+kind = "pipe"
+command = ["./my-game", "--stdio"]
+```
 
-Train a short run, then play a round robin against the scripted and random bots.
+Save the configuration as `configs/my-game.toml`. Check that the simulator gives consistent results, then train your first agent.
 
 ```bash
-./alphaarena train configs/toy_mp.toml --run-dir runs/market --set train.total_updates=3
-./alphaarena league configs/toy_mp.toml --players runs/market reference random --games 12
+./alphaarena check configs/my-game.toml
+./alphaarena train configs/my-game.toml --run-dir runs/my-game --set train.total_updates=20
+./alphaarena eval configs/my-game.toml --player runs/my-game
 ```
 
-For longer runs, the [league dashboard](docs/league-history.md) tracks Elo over time and tests each challenger against the current champion.
+## Test a strategy
 
-## How much does search help in Solitaire?
+Suppose players keep winning by hoarding resources. Is hoarding too strong, or have their opponents missed a counter?
 
-On **500 draw-three Klondike deals**, a trained agent won **77** games (15.4%). A separate search player won **169** (33.8%). Each card below represents one deal, grouped by outcome.
+1. **Vary the opposition.** Play the strategy against several opponents and rotate seats. Check whether the advantage survives a change in turn order.
+2. **Change one rule.** Try a lower hand limit. Replay the same starting positions with the same opponents to isolate the effect.
+3. **Train again.** Give agents a chance to adapt to the new rule, then test on fresh games. A strategy that beats every bot you tried may still have a counter.
 
-![Search alone won 112 deals, both players won 57, the agent alone won 20 and neither won 311.](docs/images/solitaire.svg)
+Try a [round robin](docs/cli.md#train-and-evaluate-a-policy) in Gem Market or [track a league](docs/league-history.md) as agents improve.
 
-The search player tried moves across eight possible arrangements of the hidden cards, using a scripted bot to play ahead. It spent more computation per move. The [original experiment](docs/results/solitaire-improvements.md) used the earlier Python implementation. Its checkpoint is incompatible with the current Mojo engine.
+## Tune difficulty
 
-[Solitaire rules and strategy](games/solitaire/README.md) · [Planning with hidden information](docs/planning.md)
+In the [card duel](configs/toy.toml), each difficulty level gives enemies more health and damage. At level 1, a trained agent and a scripted bot both won about three games in four.
 
-## More games
+![Three cards from the duel and win rates over 200 games. The trained agent won 75.5%, the scripted bot 74.5% and random play 15%.](docs/images/duel.svg)
 
-| Game | What you can measure |
-| --- | --- |
-| [Deckbuilder](games/deckbuilder) and [Hextrade](games/hextrade) | How card choices affect a run, or how a trading strategy fares against different opponents |
-| [Tic-Tac-Toe and Connect Four](docs/oracles.md) | Which moves give up a forced win or turn a draw into a loss |
-| [Kuhn and Leduc poker](docs/openspiel.md) | How much a best response can win against your policy |
-| [Chess](docs/chess.md) | Results against Stockfish from the same openings with both colours |
-| [Catanatron](docs/catanatron.md) | Performance against built-in bots that can see the full game state |
+At level 2, the same agent won **50%** of games and the bot won **47%**. Both tests used the same 200 starting seeds and [one training run](https://github.com/NathanaelRea/AlphaArena/commit/66427a0ce7db33f51ec1f1bbebe333d68ee09755). Training results can vary.
 
-The [OpenSpiel adapter](docs/openspiel.md) also supports Othello, checkers and blackjack. See the [transfer guide](docs/transfer.md) for optional dependencies.
+```bash
+./alphaarena train configs/toy.toml --run-dir runs/toy --set train.total_updates=20
+for level in 1 2; do
+  for player in runs/toy reference random; do
+    ./alphaarena eval configs/toy.toml --player "$player" --settings difficulty="$level"
+  done
+done
+```
 
-## Add your own game
+[CLI guide](docs/cli.md) · [Configuration](docs/config.md) · [Benchmarks](docs/benchmarks.md) · [Solitaire search results](docs/cli.md#how-much-does-search-help-in-solitaire)
 
-Start with the [simulator guide](docs/simulator-onboarding.md). A simulator sends the entities in play, their fields and the legal moves at each decision. For example, the [card duel](src/alphaarena/sim/toy.mojo) describes a card by its cost and power and lists each legal target for an attack.
+## How it works
 
-The [Mojo engine](docs/architecture.md) scores each move and estimates the value of the position. The native training loop runs without Python or PyTorch. You can link a [Rust simulator](crates/aa-sim/README.md) directly or connect another language over [standard input and output or a Unix socket](docs/protocol.md).
+AlphaArena adapts [*AlphaDefect: Expert-Level AI for Slay the Spire 2*](https://arxiv.org/abs/2611.31076) to other turn-based games. The [Mojo engine](docs/architecture.md) builds a transformer from your game’s description and trains it with proximal policy optimization (PPO). In multiplayer games, one model can play every seat using only the information available to that player.
 
-## Acknowledgements
-
-AlphaArena adapts code from Qiyue Chen’s [AlphaDefect](https://github.com/hmty-CHEN/AlphaDefect-Public). See [NOTICE.md](NOTICE.md) for the adapted components and the [upstream MIT license](third_party/alphadefect/LICENSE).
+The project uses code adapted from Qiyue Chen’s [AlphaDefect](https://github.com/hmty-CHEN/AlphaDefect-Public). See [NOTICE.md](NOTICE.md) for the adapted components and the [upstream MIT license](third_party/alphadefect/LICENSE).

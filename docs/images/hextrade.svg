@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="310" viewBox="0 0 960 310" font-family="Liberation Sans, Arial, sans-serif" fill="#f4f6ff">
+  <title>Hextrade first-player score with four identical bots, before and after setup changes</title>
+  <defs>
+    <radialGradient id="felt" cx="20%" cy="50%" r="55%">
+      <stop stop-color="#284560"/><stop offset="1" stop-color="#10192c"/>
+    </radialGradient>
+    <g id="tile">
+      <path d="M0 -49 42 -24V24L0 49 -42 24V-24Z" stroke="#10192c" stroke-width="4"/>
+      <path d="M0 -40 34 -20V20L0 40 -34 20V-20Z" stroke="#10192c" stroke-opacity=".3" fill="none"/>
+    </g>
+    <g id="post" stroke="#10192c" stroke-width="4" stroke-linejoin="round">
+      <path d="M-16 14V-5L0 -19 16 -5V14Z" fill="#fff5d9"/>
+      <path d="M0 14V2"/>
+    </g>
+  </defs>
+  <rect width="960" height="310" rx="16" fill="url(#felt)"/>
+  <g transform="translate(208 155)">
+    <use href="#tile" x="-43" y="-74" fill="#74dac5"/>
+    <use href="#tile" x="43" y="-74" fill="#ffab85"/>
+    <use href="#tile" x="-86" fill="#ffd77e"/>
+    <use href="#tile" fill="#aac5fc"/>
+    <use href="#tile" x="86" fill="#74dac5"/>
+    <use href="#tile" x="-43" y="74" fill="#ffab85"/>
+    <use href="#tile" x="43" y="74" fill="#ffd77e"/>
+    <g fill="#132039" font-size="25" text-anchor="middle" font-weight="bold">
+      <text x="-43" y="-65">4</text><text x="43" y="-65">6</text>
+      <text x="-86" y="9">5</text><text y="9">3</text><text x="86" y="9">2</text>
+      <text x="-43" y="83">2</text><text x="43" y="83">5</text>
+    </g>
+    <path d="M-86 49 -43 24 0 49 43 25" stroke="#132039" stroke-width="9" fill="none" stroke-linejoin="round" transform="translate(0 -1)"/>
+    <path d="M-86 49 -43 24 0 49 43 25" stroke="#fff5d9" stroke-width="4" fill="none" stroke-linejoin="round"/>
+    <use href="#post" x="-86" y="49"/><use href="#post" x="43" y="25"/>
+  </g>
+  <text x="405" y="57" font-size="17" letter-spacing="2" fill="#b7c7e1">HEXTRADE  /  FIRST PLAYER’S SCORE</text>
+  <g font-size="21">
+    <text x="405" y="112">Original setup</text><text x="405" y="202">Revised setup</text>
+    <g text-anchor="end" font-weight="bold">
+      <text x="905" y="112">35%</text><text x="905" y="202">25.4%</text>
+    </g>
+  </g>
+  <path d="M405 140h500M405 230h500" stroke="#293952" stroke-width="20"/>
+  <path d="M405 140h437.5" stroke="#ffab85" stroke-width="20"/>
+  <path d="M405 230h317.5" stroke="#79ead2" stroke-width="20"/>
+  <path d="M717.5 119V252" stroke="#fff" stroke-width="2" stroke-dasharray="5 4"/>
+  <text x="717.5" y="277" text-anchor="middle" font-size="18">25% fair share</text>
+</svg>

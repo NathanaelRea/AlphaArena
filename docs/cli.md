@@ -85,6 +85,16 @@ python3 -m benchmarks.league_history tick runs/market-league.toml
 Open `runs/league-history/market/dashboard.html` for the results. Run `tick` again
 to process new checkpoints, or add `--watch 60` to check every minute while training.
 
+## How much does search help in Solitaire?
+
+On **500 draw-three Klondike deals**, a trained agent won **77** games (15.4%). A separate search player won **169** (33.8%). Each card below represents one deal, grouped by outcome.
+
+![Search alone won 112 deals, both players won 57, the agent alone won 20 and neither won 311.](images/solitaire.svg)
+
+The search player tried moves across eight possible arrangements of the hidden cards, using a scripted bot to play ahead. It spent more computation per move. The [original experiment](results/solitaire-improvements.md) used the earlier Python implementation. Its checkpoint is incompatible with the current Mojo engine.
+
+[Solitaire rules and strategy](../games/solitaire/README.md) · [Planning with hidden information](planning.md)
+
 ## Devices and compatibility
 
 The default `auto` device uses CPU SIMD. To try GPU acceleration, run
