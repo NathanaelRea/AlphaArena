@@ -5,7 +5,8 @@ from alphaarena.data import Frame, Entities, Json
 from alphaarena.config import defaults, override_config
 from alphaarena.features import recipe_manifest
 from alphaarena.train.actor import Worker
-from alphaarena.train.learner import prepare, entropy_coef_at
+from alphaarena.train.learner import prepare, entropy_coef_at, normalize_values
+from alphaarena.model import Net
 from alphaarena.train.rollout import Step, Batch, Trajectory, Reward, gae
 
 
@@ -182,6 +183,43 @@ def test_entropy_schedules() raises:
         raise Error("exponential schedule to zero must be rejected")
 
 
+def test_value_norm() raises:
+    """Value normalization (`train.value_norm`): the first batch sets the value statistics, later
+    batches move them 10% of the way, and the standard deviation never falls below 0.05."""
+    var net = Net(
+        Json.parse(
+            '{"game":"test","name_lists":{},"entity_types":[{"name":"player","fields":[{"name":"hp","kind":"float"}]}],"action_types":[{"name":"go"}],"action_fields":[]}'
+        ),
+        Json.parse(
+            '{"model":{"d_model":8,"n_heads":2,"n_layers":1,"head_hidden":8,"cat_dim":4}}'
+        ),
+    )
+    var batch = Batch()
+    var traj = Trajectory(0, 1, 0, Json.obj())
+    for target in [Float64(0), 1, 1, 0]:
+        var step = item()
+        step.target = target
+        traj.steps.append(step^)
+    batch.trajectories.append(traj^)
+    var indices: List[Tuple[Int, Int]] = [(0, 0), (0, 1), (0, 2), (0, 3)]
+    var stats = Json.obj()
+    var std = normalize_values(net, batch, indices, stats)
+    close(net.value_stats()[0], 0.5, "first mean", 1e-6)
+    close(std, 0.5, "first std", 1e-6)
+    for i in range(4):
+        batch.trajectories[0].steps[i].target = 2
+    std = normalize_values(net, batch, indices, stats)
+    close(net.value_stats()[0], 0.65, "second mean", 1e-6)
+    # second moment 0.9 * (0.25 + 0.25) + 0.1 * 4 = 0.85, minus 0.65 squared
+    close(std, sqrt(0.85 - 0.65 * 0.65), "second std", 1e-6)
+    close(net.value_stats()[2], 2, "update count", 0)
+    for i in range(4):
+        batch.trajectories[0].steps[i].target = 0.65
+    for _ in range(200):
+        std = normalize_values(net, batch, indices, stats)
+    close(std, 0.05, "std floor", 1e-6)
+
+
 def test_recipe_manifest() raises:
     var control = defaults()
     var arm = override_config(
@@ -253,6 +291,7 @@ def main() raises:
     test_cut_bootstrap()
     test_segment_cut()
     test_entropy_schedules()
+    test_value_norm()
     test_recipe_manifest()
     test_toy_truncation()
     print("PPO recipe option checks passed")

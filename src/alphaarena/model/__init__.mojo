@@ -59,11 +59,15 @@ struct Forward(Movable):
     var tape: Tape
     var ids: Tuple[Int, Int]
     """The node holding every action's logit, and the value node."""
+    var value_shift: Float32
+    var value_scale: Float32
+    """The value is `value_shift + value_scale * ` the value node (see `Net.value_norm`)."""
 
     def outputs(self) -> Tuple[List[Float32], Float32]:
         return (
             self.tape.nodes[self.ids[0]].value.copy(),
-            self.tape.nodes[self.ids[1]].value[0],
+            self.value_shift
+            + self.value_scale * self.tape.nodes[self.ids[1]].value[0],
         )
 
 
@@ -99,6 +103,9 @@ struct Net(Movable):
     var private_out: Projection
     var policy: Head
     var value: Head
+    var value_norm: Int
+    """Parameter holding the value head's target mean, standard deviation and update count.
+    The head predicts (value - mean) / std; it stays (0, 1) unless train.value_norm is on."""
     var shape: String
     var signatures: Json
     var gpu: Optional[GpuWorkspace]
@@ -157,6 +164,7 @@ struct Net(Movable):
         self.private_out = Projection(-1, -1)
         self.policy = Head(Projection(-1, -1), Projection(-1, -1))
         self.value = Head(Projection(-1, -1), Projection(-1, -1))
+        self.value_norm = -1
         self.shape = String(
             d,
             "/",
@@ -283,6 +291,8 @@ struct Net(Movable):
             self.linear("value.hidden", 2 * d, hidden),
             self.linear("value.output", hidden, 1),
         )
+        self.value_norm = self.param("value_norm", 3)
+        self.params[self.value_norm].value[1] = 1
         for i in range(len(self.params)):
             self.ema.append(self.params[i].value.copy())
         self.refresh()
@@ -326,6 +336,34 @@ struct Net(Movable):
                 self.transposed[i] = transpose(
                     self.params[i].value, len(self.params[i].value) // cols, cols
                 )
+
+    def value_stats(self) -> Tuple[Float64, Float64, Float64]:
+        """The value head's target mean, standard deviation and update count."""
+        ref v = self.params[self.value_norm].value
+        return (Float64(v[0]), Float64(v[1]), Float64(v[2]))
+
+    def renormalize_value(mut self, mean: Float64, std: Float64):
+        """Make the value head predict (value - mean) / std from now on, rescaling its output
+        layer (PopArt) so that neither the weights nor their moving average change any
+        prediction."""
+        var w = self.value.output.w
+        var b = self.value.output.b
+        var s = self.value_norm
+        var weight = self.params[w].value.copy()
+        var bias = self.params[b].value.copy()
+        var stats = self.params[s].value.copy()
+        _rescale_output(weight, bias, stats, mean, std)
+        self.params[w].value = weight^
+        self.params[b].value = bias^
+        self.params[s].value = stats^
+        var shadow_weight = self.ema[w].copy()
+        var shadow_bias = self.ema[b].copy()
+        var shadow_stats = self.ema[s].copy()
+        _rescale_output(shadow_weight, shadow_bias, shadow_stats, mean, std)
+        self.ema[w] = shadow_weight^
+        self.ema[b] = shadow_bias^
+        self.ema[s] = shadow_stats^
+        self.refresh()
 
     def make_norm(mut self, name: String) -> Projection:
         return Projection(
@@ -820,7 +858,8 @@ struct Net(Movable):
             self.gpu = gpu^
             raise error
         self.gpu = gpu^
-        return Forward(tape^, ids^)
+        ref stats = self.params[self.value_norm].value
+        return Forward(tape^, ids^, stats[0], stats[1])
 
     def forward_cpu(
         self, frame: Frame, record: Bool, training: Bool = False
@@ -830,7 +869,8 @@ struct Net(Movable):
         var tape = Tape(record, training)
         var none = Optional[GpuWorkspace](None)
         var ids = self.run(frame, tape, none)
-        return Forward(tape^, ids^)
+        ref stats = self.params[self.value_norm].value
+        return Forward(tape^, ids^, stats[0], stats[1])
 
     def predict(
         mut self, frame: Frame, training: Bool = False
@@ -861,7 +901,7 @@ struct Net(Movable):
             raise Error("Gradient action count does not match frame")
         for i in range(len(d_logits)):
             t.nodes[ids[0]].grad[i] = d_logits[i]
-        t.nodes[ids[1]].grad[0] = d_value
+        t.nodes[ids[1]].grad[0] = d_value * forward.value_scale
         t.backward(self.params, self.grads, self.gpu)
 
     def propagate_into(
@@ -879,7 +919,7 @@ struct Net(Movable):
             raise Error("Gradient action count does not match frame")
         for i in range(len(d_logits)):
             t.nodes[ids[0]].grad[i] = d_logits[i]
-        t.nodes[ids[1]].grad[0] = d_value
+        t.nodes[ids[1]].grad[0] = d_value * forward.value_scale
         var none = Optional[GpuWorkspace](None)
         t.backward(self.params, grads, none)
 
@@ -1033,6 +1073,8 @@ struct Net(Movable):
                 initialize_zero = previous.has(key)
             if initialize_zero:
                 loaded[i].value = zeros(len(loaded[i].value))
+            if name == "value_norm":
+                loaded[i].value[1] = 1
             loaded[i].first = zeros(len(loaded[i].value))
             loaded[i].second = zeros(len(loaded[i].value))
             ema[i] = loaded[i].value.copy()
@@ -1043,6 +1085,57 @@ struct Net(Movable):
         self.step_count = step
         self.rng.state = rng
         return metadata^
+
+
+comptime SHAPE_KEYS = [
+    "d_model",
+    "n_heads",
+    "n_layers",
+    "ff_mult",
+    "head_hidden",
+    "name_dim",
+    "cat_dim",
+]
+"""The model settings a checkpoint's parameters depend on."""
+
+
+def checkpoint_shape(path: String, cfg: Json) raises -> Json:
+    """`cfg` with the model shape (SHAPE_KEYS) of the config saved in checkpoint `path`, so a
+    network can be built to load it without repeating the `--set model.*` overrides it was
+    trained with. Inputs (fields, hints, privileged critic) still come from `cfg`."""
+    var out = cfg.copy()
+    var stream = Stream(path, "rb")
+    if stream.get_text() != "AlphaArena Mojo 1":
+        return out^
+    _ = stream.get_text()
+    _ = stream.get_text()
+    var metadata = Json.parse(stream.get_text())
+    if metadata.kind() != "object":
+        return out^
+    var saved = metadata["config"]["model"]
+    if saved.kind() != "object":
+        return out^
+    var model = out["model"].copy()
+    for key in materialize[SHAPE_KEYS]():
+        if saved.has(key):
+            model.set(key, saved[key])
+    out.set("model", model)
+    return out^
+
+
+def _rescale_output(
+    mut weight: Vec, mut bias: Vec, mut stats: Vec, mean: Float64, std: Float64
+):
+    """Rescale a value output layer from the normalization in `stats` (mean, std, updates) to
+    (`mean`, `std`), keeping mean + std * (weight . h + bias) unchanged for every h."""
+    var old_mean = Float64(stats[0])
+    var old_std = Float64(stats[1])
+    for i in range(len(weight)):
+        weight[i] = Float32(Float64(weight[i]) * old_std / std)
+    bias[0] = Float32((old_std * Float64(bias[0]) + old_mean - mean) / std)
+    stats[0] = Float32(mean)
+    stats[1] = Float32(std)
+    stats[2] += 1
 
 
 def open_device(requested: String) raises -> Optional[GpuWorkspace]:

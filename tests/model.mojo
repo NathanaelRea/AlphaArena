@@ -1,7 +1,7 @@
 from std.math import isfinite
 from std.sys import argv
 from alphaarena.data import Frame, Entities, Json
-from alphaarena.model import Net
+from alphaarena.model import Net, checkpoint_shape
 from alphaarena.model.checkpoint import remove_temp, temp_checkpoint
 
 
@@ -14,6 +14,31 @@ def objective(mut net: Net, f: Frame) raises -> Float32:
     var p = net.predict(f)
     var logits = p[0].copy()
     return 0.7 * logits[0] - 0.4 * logits[1] + 0.3 * p[1]
+
+
+def check_gradients(mut net: Net, f: Frame) raises:
+    """Backward of `objective` against central finite differences at three elements of every
+    parameter. The value normalization statistics are constants of the head, not weights."""
+    net.backward(f, [Float32(0.7), -0.4], 0.3)
+    var epsilon: Float32 = 0.001
+    for i in range(len(net.params)):
+        if net.params[i].name == "value_norm":
+            continue
+        var size = len(net.params[i].value)
+        for j in [0, size // 2, size - 1]:
+            var original = net.params[i].value[j]
+            net.params[i].value[j] = original + epsilon
+            net.refresh()
+            var plus = objective(net, f)
+            net.params[i].value[j] = original - epsilon
+            net.refresh()
+            var minus = objective(net, f)
+            net.params[i].value[j] = original
+            net.refresh()
+            try:
+                close((plus - minus) / (2 * epsilon), net.grads[i][j], 0.0004)
+            except e:
+                raise Error(String(net.params[i].name, "[", j, "]: ", e))
 
 
 def test_gpu_workspace(schema: Json) raises:
@@ -85,24 +110,28 @@ def main() raises:
     if baseline[1] == changed[1]:
         raise Error("Privileged fields did not affect value")
 
-    net.backward(f, [Float32(0.7), -0.4], 0.3)
-    var epsilon: Float32 = 0.001
+    check_gradients(net, f)
+    # PopArt: renormalizing the value head keeps every prediction of the weights and of their
+    # moving average, and gradients still match finite differences of the denormalized value.
+    var shadow = Net(schema, cfg)
     for i in range(len(net.params)):
-        var size = len(net.params[i].value)
-        for j in [0, size // 2, size - 1]:
-            var original = net.params[i].value[j]
-            net.params[i].value[j] = original + epsilon
-            net.refresh()
-            var plus = objective(net, f)
-            net.params[i].value[j] = original - epsilon
-            net.refresh()
-            var minus = objective(net, f)
-            net.params[i].value[j] = original
-            net.refresh()
-            try:
-                close((plus - minus) / (2 * epsilon), net.grads[i][j], 0.0004)
-            except e:
-                raise Error(String(net.params[i].name, "[", j, "]: ", e))
+        shadow.params[i].value = net.ema[i].copy()
+    shadow.refresh()
+    var unscaled = net.predict(f)
+    var shadow_before = shadow.predict(f)
+    net.renormalize_value(0.3, 2.5)
+    for i in range(len(net.params)):
+        shadow.params[i].value = net.ema[i].copy()
+    shadow.refresh()
+    var after = net.predict(f)
+    var shadow_after = shadow.predict(f)
+    close(unscaled[1], after[1], 0.00001)
+    close(shadow_before[1], shadow_after[1], 0.00001)
+    var stats = net.value_stats()
+    if abs(stats[0] - 0.3) > 1e-6 or abs(stats[1] - 2.5) > 1e-6 or stats[2] != 1:
+        raise Error("value normalization statistics were not stored")
+    net.zero_grad()
+    check_gradients(net, f)
 
     var path = temp_checkpoint("/tmp/alphaarena-model-test.aa")
     net.save(path, Json(12))
@@ -111,6 +140,20 @@ def main() raises:
     if metadata.i() != 12:
         raise Error("Checkpoint metadata did not round trip")
     close(objective(net, f), objective(loaded, f), 0)
+
+    # A checkpoint carries its shape: a network for it can be built from a config of another
+    # size, as model players do.
+    var shaped = temp_checkpoint("/tmp/alphaarena-shape-test.aa")
+    var saved = Json.obj()
+    saved.set("config", cfg)
+    net.save(shaped, saved)
+    var other = Json.parse(
+        '{"model":{"d_model":16,"n_heads":4,"n_layers":2,"ff_mult":4,"head_hidden":32,"cat_dim":8,"name_dim":3}}'
+    )
+    var rebuilt = Net(schema, checkpoint_shape(shaped, other))
+    _ = rebuilt.load(shaped, False)
+    close(objective(net, f), objective(rebuilt, f), 0)
+    remove_temp(shaped)
 
     var grown = schema.copy()
     var attrs = grown["action_fields"]

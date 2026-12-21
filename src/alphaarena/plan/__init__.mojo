@@ -27,7 +27,7 @@ from std.collections import Dict
 from std.math import exp, sqrt
 from alphaarena.data import Frame, Json, Outcome, Rng, exists, now
 from alphaarena.hints import add_hints, lookahead_on, model_schema
-from alphaarena.model import Net
+from alphaarena.model import Net, checkpoint_shape
 from alphaarena.sim import Sim
 
 
@@ -336,7 +336,7 @@ struct Planner(Movable):
                 path = String(path, "/checkpoints/latest.aa")
             var net = Net(
                 model_schema(schema, cfg),
-                cfg,
+                checkpoint_shape(path, cfg),
                 device if device else cfg.path("eval.device").s("auto"),
             )
             var metadata = net.load(path, cfg.path("eval.use_ema").b(True))

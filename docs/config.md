@@ -457,6 +457,8 @@ The model is built from the schema (M1, M2). These keys set its size and overrid
 The network uses float32. CPU arithmetic uses SIMD. On GPU, dense projections and their gradients
 run on the device while other operations stay on the CPU. A checkpoint loads only into a network
 with the same `d_model`, `n_heads`, `ff_mult`, `head_hidden`, `n_layers`, `name_dim` and `cat_dim`.
+A model player (`eval`, `compare`, `league`, a planner's checkpoint continuation) takes these from the config
+saved in its checkpoint, so checkpoints trained with `--set model.*` overrides play each other without repeating them.
 Parameters are matched by name (M3): an input parameter the checkpoint lacks (a new field, action type or
 slot) starts at zero weight, and parameters the network no longer has are ignored. A checkpoint is refused
 (M4) when an entity or action type uses a different name list, a slot points at a different entity type,
@@ -492,6 +494,7 @@ hint fields that may be off).
 | `entropy_schedule` | string | `"linear"` | Shape of the decay from `entropy_coef` to `entropy_coef_final`: `linear`, `cosine` (slow, fast, slow) or `exponential` (geometric; both weights must be positive). |
 | `entropy_decay_end` | int | omitted | Global PPO update that first uses the final weight. Required with `entropy_coef_final` and must be greater than `entropy_decay_start`. |
 | `value_coef` | float | `0.5` | Value loss weight. |
+| `value_norm` | bool | `false` | Normalize value targets (PopArt): the value head predicts (return - mean) / std, with the mean and standard deviation of the targets tracked across updates (10% of the way to each batch's), and its output layer rescaled whenever they change so that no prediction moves. The value loss is measured in those standard deviations. Checkpoints keep the statistics. |
 | `max_grad_norm` | float | `1.0` | Gradient norm clip. |
 | `steps_per_update` | int | `16384` | Current-policy decisions collected per PPO update. |
 | `epochs` | int | `2` | Passes over each update's data. |
