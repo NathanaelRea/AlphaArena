@@ -255,6 +255,31 @@ recorded as `failed` with the command's last error line, and the run continues.
 Different profiles, frozen contracts, shared game schemas or primary opponents make reports incomparable (exit 2).
 `--fail-on-regression` exits 1 on any regression, and `--strict` makes warnings fail too.
 
+## Exploring candidate recipes (`explore.py`)
+
+The full profile costs hours per recipe and game. `benchmarks/transfer/explore.py` is the cheaper
+loop that finds a candidate worth putting in `[recipes.*]`: it trains arms (lists of `--set`
+overrides) on chosen games and seeds with the zero-knowledge track's own overrides, scores each
+checkpoint once at the end on the validation seeds, and adds the exact measures the repository
+has: outcome-preserving move accuracy against the solved-position oracles (`tic_tac_toe`,
+`connect_four`, see [oracles](oracles.md)) and exploitability (`kuhn_poker`, `leduc_poker`; greedy
+play is exact, sampled play an upper estimate). It draws no learning curves and checks no budgets.
+
+```bash
+python3 benchmarks/transfer/explore.py grid SPEC.json --out runs/explore/NAME --jobs 3
+python3 benchmarks/transfer/explore.py table runs/explore/NAME     # mean ± sd over seeds per arm
+python3 benchmarks/transfer/explore.py arena runs/explore/NAME     # arms play each other, same seed
+```
+
+The spec format is at the top of the script. An arm can name its own `alphaarena` build, so two
+builds can be compared on equal terms; the probes run that build too (`./alphaarena` runs
+`$ALPHAARENA_BIN` when it is set). Model players read their network shape from their checkpoint,
+so arms with different `model.*` overrides can meet in the arena.
+
+Use seeds outside `seeds.selection_base` and `seeds.transfer_base` for exploration, and run
+held-out games only with a recipe that is already fixed. The results in
+[docs/results/value-normalization.md](results/value-normalization.md) were produced this way.
+
 ## Profiles
 
 | | `integration` | `quick` | `full` |

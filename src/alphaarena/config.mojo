@@ -196,7 +196,8 @@ def defaults() raises -> Json:
   "total_updates": 0,
   "truncation": "discard",
   "total_env_steps": 0,
-  "value_coef": 0.5
+  "value_coef": 0.5,
+  "value_norm": false
  }
 }
 """

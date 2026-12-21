@@ -43,6 +43,7 @@ def parallel_minibatch(
     clip: Float64,
     entropy: Float64,
     value_coef: Float64,
+    value_scale: Float64,
     mut local: List[List[Vec]],
     mut acc: Array[Float64, 5],
 ) raises -> Bool:
@@ -71,6 +72,7 @@ def parallel_minibatch(
         var clip,
         var entropy,
         var value_coef,
+        var value_scale,
     }:
         ref grads = local[w]
         for i in range(len(grads)):
@@ -92,6 +94,7 @@ def parallel_minibatch(
                     entropy,
                     value_coef,
                     size,
+                    value_scale,
                 )
                 if (
                     not isfinite(loss.policy)
@@ -156,6 +159,32 @@ def entropy_coef_at(tc: Json, update: Int) -> Float64:
     return first + (last - first) * progress
 
 
+def normalize_values(
+    mut net: Net, batch: Batch, indices: List[Tuple[Int, Int]], mut stats: Json
+) -> Float64:
+    """Value normalization (`train.value_norm`): move the value head's target statistics 10% of
+    the way to this batch's (all the way on the first update) and return the new standard
+    deviation."""
+    var n = Float64(max(1, len(indices)))
+    var total = Float64(0)
+    var squares = Float64(0)
+    for pair in indices:
+        var t = batch.trajectories[pair[0]].steps[pair[1]].target
+        total += t
+        squares += t * t
+    var old = net.value_stats()
+    var rate = Float64(1) if old[2] == 0 else Float64(0.1)
+    var mean = (1 - rate) * old[0] + rate * total / n
+    var second = (1 - rate) * (old[1] * old[1] + old[0] * old[0]) + rate * (
+        squares / n
+    )
+    var std = sqrt(max(second - mean * mean, Float64(0.0025)))
+    net.renormalize_value(mean, std)
+    stats.set("value_norm_mean", Json(mean))
+    stats.set("value_norm_std", Json(std))
+    return std
+
+
 @fieldwise_init
 struct Loss(Copyable, Movable):
     var policy: Float64
@@ -175,7 +204,10 @@ def objective(
     entropy_coef: Float64,
     value_coef: Float64,
     size: Int,
+    value_scale: Float64 = 1,
 ) raises -> Loss:
+    """The clipped PPO loss of one step and its gradients with respect to the logits and the
+    value. The value error is measured in units of `value_scale` (train.value_norm)."""
     var lp = log_probs(logits)
     var d = lp[step.action] - step.logp
     var a = step.advantage
@@ -196,7 +228,7 @@ def objective(
         if not flat:
             g += pi * (Float64(i == step.action) - p)
         grad.append(Float32(g / Float64(size)))
-    var diff = value - step.target
+    var diff = (value - step.target) / value_scale
     return Loss(
         pi,
         diff * diff,
@@ -204,7 +236,7 @@ def objective(
         expm1(d) - d,
         Float64(low or high),
         grad^,
-        Float32(2 * value_coef * diff / Float64(size)),
+        Float32(2 * value_coef * diff / (value_scale * Float64(size))),
     )
 
 
@@ -319,6 +351,9 @@ def update(
     var imitate = distiller.active(version)
     distiller.begin()
     var indices = prepare(batch, reward, version, tc, stats)
+    var value_scale = Float64(1)
+    if tc["value_norm"].b() and len(indices):
+        value_scale = normalize_values(net, batch, indices, stats)
     var entropy = entropy_coef_at(tc, version + 1)
     var clip = tc["clip"].f()
     var value_coef = tc["value_coef"].f()
@@ -355,6 +390,7 @@ def update(
                     clip,
                     entropy,
                     value_coef,
+                    value_scale,
                     local,
                     acc,
                 )
@@ -371,6 +407,7 @@ def update(
                     entropy,
                     value_coef,
                     size,
+                    value_scale,
                 )
                 if (
                     not isfinite(loss.policy)

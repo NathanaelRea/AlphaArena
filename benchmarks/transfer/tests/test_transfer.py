@@ -18,7 +18,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "benchmarks"))
 
-from transfer import cli, contract, engine, probe, report, stats  # noqa: E402
+from transfer import cli, contract, engine, explore, probe, report, stats  # noqa: E402
 from transfer.contract import ContractError  # noqa: E402
 
 DEVELOPMENT = ["tic_tac_toe", "connect_four", "kuhn_poker", "solitaire", "hextrade"]
@@ -618,6 +618,37 @@ class TestCommands(unittest.TestCase):
             self.assertIn(f"configs/{game}.toml", text)
         self.assertIn("teacher-collect", text)
         self.assertIn("rollout:RUN/zero_knowledge/r0", text)
+
+
+class TestExplore(unittest.TestCase):
+    """`explore.py` must train exactly like the zero-knowledge track, so its recipes can be frozen."""
+
+    spec = {
+        "budget": {"env_steps": 1000, "minutes": 5},
+        "game_budget": {"hextrade": {"minutes": 9}},
+        "threads": 4,
+        "train": ["train.actor_threads=2"],
+        "arms": {"base": [], "wide": ["train.epochs=4", "model.d_model=64"]},
+        "binary": {"wide": "target/other/alphaarena"},
+    }
+    facts = {"metric": "return", "disabled_hints": ["previews"]}
+
+    def test_training_uses_the_zero_knowledge_overrides_and_the_game_budget(self) -> None:
+        argv = explore.train_argv(self.spec, "hextrade", "wide", 3, self.facts, Path("RUN"))
+        sets = [argv[i + 1] for i, a in enumerate(argv) if a == "--set"]
+        recipe = engine.game_recipe({"overrides": ["train.actor_threads=2", "train.epochs=4", "model.d_model=64"]}, "return", ["previews"])
+        self.assertEqual(sets[: len(engine.train_overrides({}, recipe))], engine.train_overrides({}, recipe))
+        for expected in ("train.seed=3", "train.total_env_steps=1000", "train.time_limit_minutes=9.0", "train.learner_threads=4", "selfplay.reference=0.0"):
+            self.assertIn(expected, sets)
+        self.assertEqual(argv[0], str(REPO_ROOT / "target" / "other" / "alphaarena"))
+        self.assertEqual(explore.binary_for(self.spec, "base"), str(REPO_ROOT / "alphaarena"))
+
+    def test_evaluation_rebuilds_inputs_without_training_settings(self) -> None:
+        inputs = explore.eval_inputs(self.spec, "othello", "wide", self.facts)
+        self.assertIn("model.d_model=64", inputs)
+        self.assertIn('hints.disable_groups=["previews"]', inputs)
+        self.assertIn("hints.lookahead.enabled=false", inputs)
+        self.assertFalse(any(o.startswith(("train.", "selfplay.", "reward.")) for o in inputs))
 
 
 @unittest.skipUnless((REPO_ROOT / "target" / "release" / "alphaarena").is_file(), "alphaarena is not built (make build)")

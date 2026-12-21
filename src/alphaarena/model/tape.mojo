@@ -215,7 +215,7 @@ def softmax_row[o: Origin[mut=True]](row: Pointer[Float32, o], n: Int, scale: Fl
 
 
 def dot(a: Pointer[Float32, _], b: Pointer[Float32, _], n: Int) -> Float32:
-    """sum of a[i] * b[i] for i < n."""
+    """Sum of a[i] * b[i] for i < n."""
     var sums = SIMD[DType.float32, lanes](0)
     var i = 0
     while i + lanes <= n:
