@@ -1,0 +1,22 @@
+# Oracle evaluation case: Connect Four (docs/oracles.md).
+schema_version = 1
+case_id = "connect_four"
+case_version = "1.0.0"
+game = "connect_four"
+config = "configs/connect_four.toml"
+manifest = "games/connect_four/Cargo.toml"     # standalone Rust package: simulator, server, oracle
+
+[oracle]
+kind = "command"
+exact = true
+command = ["games/connect_four/target/release/connect-four-oracle"]
+summary = "Exact solver (alpha-beta over bitboards with a transposition table, after Pascal Pons); win/draw/loss of every move."
+action_label_offset = 1                        # outcome scalar probe_action is a 0-based column; labels are 1..7
+
+# Probe positions have this many stones. Fewer than 8 makes the solver slow (seconds per position).
+[probe]
+min_plies = 8
+max_plies = 36
+
+[counts]
+default = 500                                  # positions per run unless --count is given

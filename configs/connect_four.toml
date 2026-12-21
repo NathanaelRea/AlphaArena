@@ -1,0 +1,81 @@
+# Connect Four (games/connect_four): 7x6, two seats, perfect information, with an exact solver.
+# Rules, settings, scalars: games/connect_four/README.md. Oracle evaluation on held-out positions:
+# docs/oracles.md (`python3 -m benchmarks.oracles run connect_four --player ...`).
+# The game is a standalone Rust package. Build it with
+#   cargo build --release --locked --manifest-path games/connect_four/Cargo.toml
+# Reference bot (one-move tactics, not exact) against random play scores about 0.97.
+# See docs/config.md for every key.
+
+[simulator]
+kind = "capi"
+library = "games/connect_four/target/release/libaa_connect_four.so"
+# For a pipe: kind = "pipe", command = ["games/connect_four/target/release/connect-four-server", "--stdio"].
+
+[settings.train]
+opening_plies = [0, 0, 2, 4, 6]     # seeded openings, drawn from train-split positions only
+
+[settings.eval]
+opening_plies = 0
+# Oracle probes are switched on per evaluation: --settings probe=validation (or test).
+
+[seeds]
+train_start = 100000
+eval_start = 0
+eval_count = 500
+test_start = 90000
+test_count = 2400                   # reserved for final scoring with --seeds test
+
+[reward]
+win = 1.0                           # a seat's reward is its score: 1 win, 0.5 draw, 0 loss
+loss = 0.0
+
+[hints]
+disable_groups = ["tactics"]        # action fields `win` and `loses`: off, so tactics must be learned
+
+[model]
+d_model = 96
+n_layers = 3
+n_heads = 4
+ff_mult = 2
+cat_dim = 8
+head_hidden = 192
+
+[train]
+device = "auto"
+actor_device = "auto"
+n_actors = 4
+envs_per_actor = 64
+lr = 3e-4
+gamma = 1.0                         # at most 42 plies, 21 per seat
+steps_per_update = 8192
+epochs = 2
+minibatch = 1024
+checkpoint_every = 10
+time_limit_minutes = 30.0
+
+[selfplay]
+current = 0.6
+snapshot = 0.3
+reference = 0.1
+snapshot_every = 5
+pool_size = 8
+
+[eval]
+games = 500
+envs = 32
+every = 5
+device = "auto"
+max_steps = 64
+opponents = ["reference", "random"]
+
+[league]
+games = 40
+per_run = 6
+anchor = "reference"
+
+[loop]
+plateau_margin = 0.04
+plateau_window = 25
+report_games = 50
+report_top = 20
+trial_updates = 50
