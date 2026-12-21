@@ -104,6 +104,8 @@ split, and the game ends after one move. The frame is exactly a normal frame, so
 tell a probe from a game. The moved seat scores 1 if the move kept the result, and the outcome
 scalars `probe_*` carry the move and its grade (`games/*/README.md`). This is how checkpoints are
 evaluated without any change to AlphaArena: it is an ordinary `alphaarena eval` with one setting.
+Only the real game ends after the probed move. The worlds a planner searches (`sample_hidden`) are
+the same position played on as an ordinary game, so a planner's look-ahead cannot read the grade.
 
 ```bash
 ./alphaarena eval configs/connect_four.toml --player runs/my-run --settings probe=validation --seeds 500

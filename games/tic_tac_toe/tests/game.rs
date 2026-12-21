@@ -125,7 +125,9 @@ fn probes_hide_nothing_and_planning_calls_keep_the_position() {
     sim.sample_many(&[0], &[123], &mut sampled).unwrap();
     assert_eq!(sampled[0], 1);
     assert_eq!(sim.encode_frames(&[0]).unwrap(), before);
-    assert!(sim.describe(0).unwrap().contains("probe"));
+    // The world is an ordinary game from the same position; the real game stays a probe.
+    assert!(!sim.describe(0).unwrap().contains("probe"));
+    assert!(sim.describe(1).unwrap().contains("probe"));
     // The hint fields say what the oracle's tactical flags say.
     let g = sim.game(0).unwrap().unwrap().clone();
     let v = Verdict::of(&g.pos);
@@ -134,4 +136,12 @@ fn probes_hide_nothing_and_planning_calls_keep_the_position() {
         assert_eq!(f.action_fields(i)[0] == 1.0, v.wins >> col & 1 == 1);
         assert_eq!(f.action_fields(i)[1] == 1.0, v.allows >> col & 1 == 1);
     }
+    // A planner plays out its candidate moves in worlds like this one: the move must not end the
+    // game with the oracle's grade, as it does in the real probe game.
+    let after = g.pos.after(g.pos.legal().next().unwrap());
+    assert!(!after.is_over(), "the test needs a move that does not end the game");
+    let s = step(&mut sim, 0, 0);
+    assert!(!s.done);
+    assert_eq!(scalar(&s, 0, "probe") + scalar(&s, 1, "probe"), 0.0);
+    assert!(step(&mut sim, 1, 0).done, "the real game still ends after the probed move");
 }

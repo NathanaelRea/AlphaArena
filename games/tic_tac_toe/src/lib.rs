@@ -268,9 +268,11 @@ impl aa_sim::Game for TicTacToe {
         TicTacToe::describe(self)
     }
 
-    /// Nothing is hidden and there is no chance after the reset: the only world is this one.
+    /// Nothing is hidden and there is no chance after the reset: the only world is this one, played
+    /// on as an ordinary game. A probe ends only the real game, so a planner that plays out its
+    /// candidate moves in sampled worlds cannot read the oracle's grade of them.
     fn sample_hidden(&self, _rng: &mut Rng) -> Option<Self> {
-        Some(self.clone())
+        Some(TicTacToe { probe: None, ..self.clone() })
     }
 
     fn state_key(&self) -> u64 {
