@@ -3,7 +3,7 @@ from std.math import sqrt, log, exp, isfinite, round
 from alphaarena.data import Json, Frame, Entities, Rng, Args, now, write_text
 from .gpu import DeviceContext, GpuWorkspace
 from .checkpoint import Stream, temp_checkpoint, replace_checkpoint, remove_temp
-from .tape import Tape, Vec, Parameter, zeros
+from .tape import Tape, Vec, Parameter, zeros, transpose
 
 
 @fieldwise_init
@@ -57,17 +57,27 @@ struct Forward(Movable):
     """
 
     var tape: Tape
-    var ids: Tuple[List[Int], Int]
+    var ids: Tuple[Int, Int]
+    """The node holding every action's logit, and the value node."""
 
     def outputs(self) -> Tuple[List[Float32], Float32]:
-        var logits = zeros(len(self.ids[0]))
-        for i in range(len(logits)):
-            logits[i] = self.tape.nodes[self.ids[0][i]].value[0]
-        return (logits^, self.tape.nodes[self.ids[1]].value[0])
+        return (
+            self.tape.nodes[self.ids[0]].value.copy(),
+            self.tape.nodes[self.ids[1]].value[0],
+        )
 
 
 struct Net(Movable):
+    """The entity transformer. Code that writes `params` directly, rather than through `update`
+    or `load`, must call `refresh` before the next forward pass."""
+
     var params: List[Parameter]
+    var grads: List[Vec]
+    """Gradient accumulators, one per parameter (same layout as `params`)."""
+    var widths: List[Int]
+    """Input width of each linear weight; 0 for other parameters."""
+    var transposed: List[Vec]
+    """Each linear weight transposed (input-major), for the CPU matrix products."""
     var ema: List[Vec]
     var rng: Rng
     var step_count: Int
@@ -123,6 +133,9 @@ struct Net(Movable):
             cfg.path("train.device").s("auto") if device == "" else device
         )
         self.params = []
+        self.grads = []
+        self.widths = []
+        self.transposed = []
         self.ema = []
         self.rng = Rng(cfg.path("train.seed").i())
         self.step_count = 0
@@ -272,6 +285,7 @@ struct Net(Movable):
         )
         for i in range(len(self.params)):
             self.ema.append(self.params[i].value.copy())
+        self.refresh()
 
     def param(
         mut self,
@@ -285,9 +299,10 @@ struct Net(Movable):
             w[i] = center
             if spread != 0:
                 w[i] += spread * Float32(2 * self.rng.uniform() - 1)
-        self.params.append(
-            Parameter(name.copy(), w^, zeros(size), zeros(size), zeros(size))
-        )
+        self.params.append(Parameter(name.copy(), w^, zeros(size), zeros(size)))
+        self.grads.append(zeros(size))
+        self.widths.append(0)
+        self.transposed.append(Vec())
         return len(self.params) - 1
 
     def linear(
@@ -300,7 +315,17 @@ struct Net(Movable):
     ) -> Projection:
         var init = spread if spread >= 0 else 1 / sqrt(Float32(cols))
         var w = self.param(name + ".weight", cols * rows, init)
+        self.widths[w] = cols
         return Projection(w, self.param(name + ".bias", rows) if bias else -1)
+
+    def refresh(mut self):
+        """Recompute `transposed` from the current weights."""
+        for i in range(len(self.params)):
+            var cols = self.widths[i]
+            if cols > 0:
+                self.transposed[i] = transpose(
+                    self.params[i].value, len(self.params[i].value) // cols, cols
+                )
 
     def make_norm(mut self, name: String) -> Projection:
         return Projection(
@@ -418,18 +443,6 @@ struct Net(Movable):
     def affine(self, mut t: Tape, x: Int, p: Projection) -> Int:
         return t.dense(self.params, x, p.w, p.b)
 
-    def names(
-        self, mut t: Tape, x: Int, id: Int, owner: Owner, projection: Projection
-    ) -> Int:
-        if len(owner.names) == 0:
-            return x
-        var y = t.weight(
-            self.params, owner.names[min(max(0, id), len(owner.names) - 1)]
-        )
-        if projection.w >= 0:
-            y = self.affine(t, y, projection)
-        return t.plus(x, y)
-
     def features(
         self,
         mut t: Tape,
@@ -473,98 +486,180 @@ struct Net(Movable):
         var m = t.push(mask^)
         return t.times(x, m)
 
-    def encode_layer(
-        mut self, mut t: Tape, x: List[Int], var layer: Layer, mut rng: Rng
-    ) raises -> List[Int]:
-        var normalized = List[Int]()
-        for i in range(len(x)):
-            normalized.append(
-                t.norm(self.params, x[i], layer.norm1.w, layer.norm1.b)
-            )
-        var qkv = t.dense_batch(
-            self.gpu, self.params, normalized, layer.qkv.w, layer.qkv.b
+    def project(
+        self,
+        mut t: Tape,
+        mut gpu: Optional[GpuWorkspace],
+        x: Int,
+        p: Projection,
+        cols: Int,
+    ) raises -> Int:
+        """The linear layer `p` applied to every `cols`-wide row of node `x`."""
+        return t.linear_rows(
+            gpu, self.params, x, p.w, p.b, cols, self.transposed[p.w]
         )
-        var channels = List[List[Int]](length=len(x), fill=List[Int]())
-        var width = self.d // self.heads
-        for h in range(self.heads):
-            var keys = List[Int]()
-            var values = List[Int]()
-            for i in range(len(x)):
-                keys.append(t.slice(qkv[i], self.d + h * width, width))
-                values.append(t.slice(qkv[i], 2 * self.d + h * width, width))
-            var k = t.pack(keys)
-            var v = t.pack(values)
-            for i in range(len(x)):
-                var q = t.slice(qkv[i], h * width, width)
-                channels[i].append(t.attend(q, k, v))
-        var contexts = List[Int]()
-        for i in range(len(x)):
-            contexts.append(t.pack(channels[i]))
-        var messages = t.dense_batch(
-            self.gpu, self.params, contexts, layer.out_proj.w, layer.out_proj.b
-        )
-        var residual = List[Int]()
-        normalized.clear()
-        for i in range(len(x)):
-            var a = t.plus(x[i], self.drop(t, messages[i], rng))
-            residual.append(a)
-            normalized.append(
-                t.norm(self.params, a, layer.norm2.w, layer.norm2.b)
-            )
-        var hidden = t.dense_batch(
-            self.gpu, self.params, normalized, layer.ff1.w, layer.ff1.b
-        )
-        for i in range(len(hidden)):
-            hidden[i] = self.drop(t, t.gelu(hidden[i]), rng)
-        var output = t.dense_batch(
-            self.gpu, self.params, hidden, layer.ff2.w, layer.ff2.b
-        )
-        var result = List[Int]()
-        for i in range(len(x)):
-            result.append(t.plus(residual[i], self.drop(t, output[i], rng)))
-        return result^
 
-    def head_batch(
-        mut self, mut t: Tape, xs: List[Int], var h: Head
-    ) raises -> List[Int]:
-        var hidden = t.dense_batch(
-            self.gpu, self.params, xs, h.hidden.w, h.hidden.b
+    def encode_layer(
+        self,
+        mut t: Tape,
+        x: Int,
+        layer: Layer,
+        mut rng: Rng,
+        mut gpu: Optional[GpuWorkspace],
+    ) raises -> Int:
+        """One pre-norm transformer layer over `x`, a node holding every token as a row."""
+        var d = self.d
+        var h = t.norm_rows(self.params, x, layer.norm1.w, layer.norm1.b, d)
+        var qkv = self.project(t, gpu, h, layer.qkv, d)
+        var context = t.attention_rows(qkv, d, self.heads)
+        var message = self.project(t, gpu, context, layer.out_proj, d)
+        var residual = t.plus(x, self.drop(t, message, rng))
+        var normalized = t.norm_rows(
+            self.params, residual, layer.norm2.w, layer.norm2.b, d
         )
-        for i in range(len(hidden)):
-            hidden[i] = t.gelu(hidden[i])
-        return t.dense_batch(
-            self.gpu, self.params, hidden, h.output.w, h.output.b
+        var hidden = self.drop(
+            t, t.gelu(self.project(t, gpu, normalized, layer.ff1, d)), rng
         )
+        var output = self.project(
+            t, gpu, hidden, layer.ff2, self.widths[layer.ff2.w]
+        )
+        return t.plus(residual, self.drop(t, output, rng))
 
     def head(self, mut t: Tape, x: Int, h: Head) -> Int:
         var a = t.gelu(self.affine(t, x, h.hidden))
         return self.affine(t, a, h.output)
 
+    def embed(
+        self,
+        mut t: Tape,
+        tags: List[Int],
+        names: List[Int],
+        fields: List[FieldInput],
+        raw: Vec,
+        width: Int,
+        name_proj: Projection,
+    ) raises -> Int:
+        """Input embeddings of `len(tags)` rows (entities or actions) as one n x d node.
+
+        Row i is its type tag `tags[i]`, plus its projected name parameter `names[i]` (none if
+        negative), plus the projections of its public scalar and categorical fields, read from
+        `raw[i * width + column]`. Reference fields are left to the caller.
+        """
+        var count = len(tags)
+        var cpu = Optional[GpuWorkspace](None)
+        var x = t.gather_params(self.params, tags)
+        var named = List[Int]()
+        var name_rows = List[Int]()
+        for i in range(count):
+            if names[i] >= 0:
+                named.append(i)
+                name_rows.append(names[i])
+        if len(named) > 0:
+            var y = t.gather_params(self.params, name_rows)
+            if name_proj.w >= 0:
+                y = self.project(t, cpu, y, name_proj, self.name_width)
+            x = t.plus(x, y) if len(named) == count else t.scatter_rows(
+                x, y, named, self.d
+            )
+        var scalars = List[Int]()
+        for f in range(len(fields)):
+            ref field = fields[f]
+            if (
+                not field.privileged
+                and field.kind != "ref"
+                and field.kind != "cat"
+            ):
+                scalars.append(f)
+        if len(scalars) > 0:
+            # Scalar fields: an n x fields matrix of normalized values times the stacked
+            # projections (each d x 1, so one row of d).
+            var values = zeros(count * len(scalars))
+            var weights = List[Int]()
+            for j in range(len(scalars)):
+                ref field = fields[scalars[j]]
+                weights.append(field.projection.w)
+                var scaled = field.norm != "none"
+                var logarithm = field.norm == "log1p" or field.norm == "symlog"
+                for i in range(count):
+                    var v = raw[i * width + field.column]
+                    if scaled:
+                        v /= field.scale
+                    if logarithm:
+                        var sign: Float32 = -1 if v < 0 else 1
+                        v = sign * log(1 + abs(v))
+                    values[i * len(scalars) + j] = v
+            x = t.plus(
+                x,
+                t.matmul(
+                    t.push(values^),
+                    t.gather_params(self.params, weights),
+                    len(scalars),
+                ),
+            )
+        for f in range(len(fields)):
+            ref field = fields[f]
+            if field.privileged or field.kind != "cat" or len(field.rows) == 0:
+                continue
+            var rows = List[Int]()
+            for i in range(count):
+                var id = Int(round(raw[i * width + field.column]))
+                rows.append(field.rows[min(max(0, id), len(field.rows) - 1)])
+            x = t.plus(
+                x,
+                self.project(
+                    t,
+                    cpu,
+                    t.gather_params(self.params, rows),
+                    field.projection,
+                    self.cat_width,
+                ),
+            )
+        return x
+
     def run(
-        mut self, frame: Frame, mut t: Tape
-    ) raises -> Tuple[List[Int], Int]:
-        var x = List[Int]()
+        self, frame: Frame, mut t: Tape, mut gpu: Optional[GpuWorkspace]
+    ) raises -> Tuple[Int, Int]:
+        var d = self.d
+        var cpu = Optional[GpuWorkspace](None)
         var starts = List[Int]()
         var n = len(self.entities)
         if len(frame.entities) != n:
             raise Error("Frame entity layout does not match model schema")
+        var blocks = List[Int]()
+        var total = 0
         for ty in range(n):
             ref e = frame.entities[ty]
             ref owner = self.entities[ty]
-            starts.append(len(x))
+            starts.append(total)
             if len(e.fields) != len(e.ids) * owner.width:
                 raise Error("Frame entity fields do not match model schema")
-            for i in range(len(e.ids)):
-                var base = t.weight(self.params, owner.tag)
-                var named = self.names(
-                    t, base, e.ids[i], owner, self.entity_name_proj
+            var count = len(e.ids)
+            total += count
+            if count == 0:
+                continue
+            var tags = List[Int](length=count, fill=owner.tag)
+            var names = List[Int](length=count, fill=-1)
+            if len(owner.names) > 0:
+                for i in range(count):
+                    names[i] = owner.names[
+                        min(max(0, e.ids[i]), len(owner.names) - 1)
+                    ]
+            blocks.append(
+                self.embed(
+                    t,
+                    tags,
+                    names,
+                    owner.fields,
+                    e.fields,
+                    owner.width,
+                    self.entity_name_proj,
                 )
-                x.append(
-                    self.features(
-                        t, named, e.fields, i * owner.width, owner.fields, False
-                    )
-                )
-        var initial = x.copy()
+            )
+        # Every entity token, before and after the reference fields exchange messages: each
+        # public reference adds a projection of its target to its source and a reverse
+        # projection of its source to its target, both from the unmixed embeddings.
+        var initial = t.pack(blocks) if len(blocks) != 1 else blocks[0]
+        var mixed = initial
         for ty in range(n):
             ref e = frame.entities[ty]
             ref owner = self.entities[ty]
@@ -572,30 +667,33 @@ struct Net(Movable):
                 ref field = owner.fields[f]
                 if field.kind != "ref" or field.privileged:
                     continue
+                var sources = List[Int]()
+                var targets = List[Int]()
                 for i in range(len(e.ids)):
                     var id = Int(
                         round(e.fields[i * owner.width + field.column])
                     )
                     if id < 0 or id >= len(frame.entities[field.target].ids):
                         continue
-                    var src = starts[ty] + i
-                    var dst = starts[field.target] + id
-                    x[src] = t.plus(
-                        x[src], self.affine(t, initial[dst], field.projection)
-                    )
-                    x[dst] = t.plus(
-                        x[dst], self.affine(t, initial[src], field.reverse)
-                    )
-        x.append(t.weight(self.params, self.step_token))
+                    sources.append(starts[ty] + i)
+                    targets.append(starts[field.target] + id)
+                if len(sources) == 0:
+                    continue
+                var forward = self.project(
+                    t, cpu, t.gather_rows(initial, targets, d), field.projection, d
+                )
+                mixed = t.scatter_rows(mixed, forward, sources, d)
+                var reverse = self.project(
+                    t, cpu, t.gather_rows(initial, sources, d), field.reverse, d
+                )
+                mixed = t.scatter_rows(mixed, reverse, targets, d)
+        var step = t.weight(self.params, self.step_token)
+        var rows = t.pack([mixed, step]) if total > 0 else step
         var rng = self.rng.copy()
         for layer in range(len(self.layers)):
-            x = self.encode_layer(t, x, self.layers[layer], rng)
-        var pooled = t.push(zeros(self.d))
-        for i in range(len(x)):
-            x[i] = t.norm(self.params, x[i], self.norm.w, self.norm.b)
-            pooled = t.plus(pooled, x[i])
-        pooled = t.scaled(pooled, 1 / Float32(len(x)))
-        var actions = List[Int]()
+            rows = self.encode_layer(t, rows, self.layers[layer], rng, gpu)
+        rows = t.norm_rows(self.params, rows, self.norm.w, self.norm.b, d)
+        var pooled = t.mean_rows(rows, d)
         var count = len(frame.action_type)
         if (
             len(frame.action_id) != count
@@ -603,43 +701,79 @@ struct Net(Movable):
             or len(frame.action_fields) != count * self.action_width
         ):
             raise Error("Frame actions do not match model schema")
-        for i in range(count):
-            var ty = frame.action_type[i]
-            if ty < 0 or ty >= len(self.actions):
-                raise Error("Invalid action type")
-            ref owner = self.actions[ty]
-            var a = t.weight(self.params, owner.tag)
-            a = self.names(
-                t, a, frame.action_id[i], owner, self.action_name_proj
-            )
-            a = self.features(
-                t,
-                a,
-                frame.action_fields,
-                i * self.action_width,
-                owner.fields,
-                False,
-            )
-            for j in range(len(owner.slots)):
-                ref slot = owner.slots[j]
-                var id = frame.action_slots[i * self.slots + j]
-                if id < 0 or id >= len(frame.entities[slot.target].ids):
-                    continue
-                a = t.plus(
-                    a,
-                    self.affine(
-                        t, x[starts[slot.target] + id], slot.projection
-                    ),
+        var logits: Int
+        if count == 0:
+            logits = t.push(Vec())
+        else:
+            var tags = List[Int]()
+            var names = List[Int]()
+            for i in range(count):
+                var ty = frame.action_type[i]
+                if ty < 0 or ty >= len(self.actions):
+                    raise Error("Invalid action type")
+                ref owner = self.actions[ty]
+                tags.append(owner.tag)
+                names.append(
+                    owner.names[
+                        min(max(0, frame.action_id[i]), len(owner.names) - 1)
+                    ] if len(owner.names) > 0 else -1
                 )
-            actions.append(t.concat(a, pooled))
-        var priv = t.push(zeros(self.d))
-        var ones = t.push(List[Float32](length=self.d, fill=1))
+            var actions = self.embed(
+                t,
+                tags,
+                names,
+                self.actions[0].fields,
+                frame.action_fields,
+                self.action_width,
+                self.action_name_proj,
+            )
+            # Slots: each (action type, slot) projects the final tokens it refers to.
+            for ty in range(len(self.actions)):
+                ref owner = self.actions[ty]
+                for j in range(len(owner.slots)):
+                    ref slot = owner.slots[j]
+                    var chosen = List[Int]()
+                    var tokens = List[Int]()
+                    for i in range(count):
+                        if frame.action_type[i] != ty:
+                            continue
+                        var id = frame.action_slots[i * self.slots + j]
+                        if id < 0 or id >= len(frame.entities[slot.target].ids):
+                            continue
+                        chosen.append(i)
+                        tokens.append(starts[slot.target] + id)
+                    if len(chosen) == 0:
+                        continue
+                    var y = self.project(
+                        t, cpu, t.gather_rows(rows, tokens, d), slot.projection, d
+                    )
+                    actions = t.scatter_rows(actions, y, chosen, d)
+            var hidden = t.gelu(
+                self.project(
+                    t,
+                    gpu,
+                    t.concat_rows(actions, pooled, d),
+                    self.policy.hidden,
+                    2 * d,
+                )
+            )
+            logits = self.project(
+                t,
+                gpu,
+                hidden,
+                self.policy.output,
+                self.widths[self.policy.output.w],
+            )
+        # The privileged critic input: per entity, its privileged fields and references, gated
+        # by its final token; averaged per type and summed over types.
+        var priv = t.push(zeros(d))
+        var ones = t.push(List[Float32](length=d, fill=1))
         for ty in range(n):
             ref owner = self.entities[ty]
             ref e = frame.entities[ty]
             if owner.private_bias < 0 or len(e.ids) == 0:
                 continue
-            var subtotal = t.push(zeros(self.d))
+            var subtotal = t.push(zeros(d))
             for i in range(len(e.ids)):
                 var p = t.weight(self.params, owner.private_bias)
                 p = self.features(
@@ -654,12 +788,15 @@ struct Net(Movable):
                         p = t.plus(
                             p,
                             self.affine(
-                                t, initial[starts[f.target] + id], f.projection
+                                t,
+                                t.slice(
+                                    initial, (starts[f.target] + id) * d, d
+                                ),
+                                f.projection,
                             ),
                         )
-                var gate = t.plus(
-                    ones, self.affine(t, x[starts[ty] + i], self.gate)
-                )
+                var token = t.slice(rows, (starts[ty] + i) * d, d)
+                var gate = t.plus(ones, self.affine(t, token, self.gate))
                 subtotal = t.plus(subtotal, t.times(p, gate))
             priv = t.plus(priv, t.scaled(subtotal, 1 / Float32(len(e.ids))))
         var v = self.head(
@@ -667,13 +804,32 @@ struct Net(Movable):
             t.concat(pooled, self.affine(t, priv, self.private_out)),
             self.value,
         )
-        return (self.head_batch(t, actions, self.policy), v)
+        return (logits, v)
 
     def forward(
         mut self, frame: Frame, record: Bool, training: Bool = False
     ) raises -> Forward:
+        if not self.gpu:
+            return self.forward_cpu(frame, record, training)
         var tape = Tape(record, training)
-        var ids = self.run(frame, tape)
+        var gpu = Optional[GpuWorkspace](self.gpu.take())
+        var ids: Tuple[Int, Int]
+        try:
+            ids = self.run(frame, tape, gpu)
+        except error:
+            self.gpu = gpu^
+            raise error
+        self.gpu = gpu^
+        return Forward(tape^, ids^)
+
+    def forward_cpu(
+        self, frame: Frame, record: Bool, training: Bool = False
+    ) raises -> Forward:
+        """The forward pass on the CPU. It reads the parameters only, so several threads can
+        run it at once while nothing updates the weights."""
+        var tape = Tape(record, training)
+        var none = Optional[GpuWorkspace](None)
+        var ids = self.run(frame, tape, none)
         return Forward(tape^, ids^)
 
     def predict(
@@ -701,23 +857,42 @@ struct Net(Movable):
     ) raises:
         ref t = forward.tape
         ref ids = forward.ids
-        if not t.training or len(d_logits) != len(ids[0]):
+        if not t.training or len(d_logits) != len(t.nodes[ids[0]].value):
             raise Error("Gradient action count does not match frame")
         for i in range(len(d_logits)):
-            t.nodes[ids[0][i]].grad[0] = d_logits[i]
+            t.nodes[ids[0]].grad[i] = d_logits[i]
         t.nodes[ids[1]].grad[0] = d_value
-        t.backward(self.params, self.gpu)
+        t.backward(self.params, self.grads, self.gpu)
+
+    def propagate_into(
+        self,
+        var forward: Forward,
+        d_logits: List[Float32],
+        d_value: Float32,
+        mut grads: List[Vec],
+    ) raises:
+        """Backward pass of a `forward_cpu` result into `grads` (laid out like `self.grads`).
+        It reads the parameters only, so threads can each fill their own `grads`."""
+        ref t = forward.tape
+        ref ids = forward.ids
+        if not t.training or len(d_logits) != len(t.nodes[ids[0]].value):
+            raise Error("Gradient action count does not match frame")
+        for i in range(len(d_logits)):
+            t.nodes[ids[0]].grad[i] = d_logits[i]
+        t.nodes[ids[1]].grad[0] = d_value
+        var none = Optional[GpuWorkspace](None)
+        t.backward(self.params, grads, none)
 
     def zero_grad(mut self):
-        for i in range(len(self.params)):
-            for j in range(len(self.params[i].grad)):
-                self.params[i].grad[j] = 0
+        for i in range(len(self.grads)):
+            for j in range(len(self.grads[i])):
+                self.grads[i][j] = 0
 
     def update(mut self, lr: Float64, max_grad_norm: Float64) raises -> Float64:
         var sum: Float64 = 0
-        for i in range(len(self.params)):
-            for j in range(len(self.params[i].grad)):
-                var g = Float64(self.params[i].grad[j])
+        for i in range(len(self.grads)):
+            for j in range(len(self.grads[i])):
+                var g = Float64(self.grads[i][j])
                 sum += g * g
         var norm = sqrt(sum)
         if not isfinite(norm):
@@ -734,8 +909,9 @@ struct Net(Movable):
         )
         for i in range(len(self.params)):
             ref p = self.params[i]
+            ref grad = self.grads[i]
             for j in range(len(p.value)):
-                var g = scale * p.grad[j]
+                var g = scale * grad[j]
                 p.first[j] = 0.9 * p.first[j] + 0.1 * g
                 p.second[j] = 0.999 * p.second[j] + 0.001 * g * g
                 p.value[j] -= (
@@ -743,7 +919,8 @@ struct Net(Movable):
                     * (p.first[j] / c1)
                     / (sqrt(p.second[j] / c2) + 0.00001)
                 )
-                p.grad[j] = 0
+                grad[j] = 0
+        self.refresh()
         return norm
 
     def reset_optimizer(mut self):
@@ -829,7 +1006,6 @@ struct Net(Movable):
                 loaded[idx].value = shadow.copy() if use_ema else value^
                 loaded[idx].first = first^
                 loaded[idx].second = second^
-                loaded[idx].grad = zeros(size)
                 ema[idx] = shadow^
         stream.finish_read()
         for i in range(len(loaded)):
@@ -859,9 +1035,10 @@ struct Net(Movable):
                 loaded[i].value = zeros(len(loaded[i].value))
             loaded[i].first = zeros(len(loaded[i].value))
             loaded[i].second = zeros(len(loaded[i].value))
-            loaded[i].grad = zeros(len(loaded[i].value))
             ema[i] = loaded[i].value.copy()
         self.params = loaded^
+        self.zero_grad()
+        self.refresh()
         self.ema = ema^
         self.step_count = step
         self.rng.state = rng
@@ -918,10 +1095,10 @@ def check_gpu(args: Args) raises -> Int:
         cpu.backward(frame, [Float32(1), -1], 0.5)
         other.backward(frame, [Float32(1), -1], 0.5)
         var gradient_error: Float32 = 0
-        for i in range(len(cpu.params)):
-            for j in range(len(cpu.params[i].grad)):
-                var ga = cpu.params[i].grad[j]
-                var gb = other.params[i].grad[j]
+        for i in range(len(cpu.grads)):
+            for j in range(len(cpu.grads[i])):
+                var ga = cpu.grads[i][j]
+                var gb = other.grads[i][j]
                 if not isfinite(ga) or not isfinite(gb):
                     raise Error("Nonfinite gradient in CPU/GPU check")
                 gradient_error = max(gradient_error, abs(ga - gb))

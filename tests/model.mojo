@@ -48,9 +48,9 @@ def test_gpu_workspace(schema: Json) raises:
         close(cpu_pred[1], gpu_pred[1])
         cpu.backward(frame, gradient, 0.125)
         gpu.backward(frame, gradient, 0.125)
-        for i in range(len(cpu.params)):
-            for j in range(len(cpu.params[i].grad)):
-                close(cpu.params[i].grad[j], gpu.params[i].grad[j], 0.00002)
+        for i in range(len(cpu.grads)):
+            for j in range(len(cpu.grads[i])):
+                close(cpu.grads[i][j], gpu.grads[i][j], 0.00002)
         var cpu_norm = cpu.update(0.001, 1)
         var gpu_norm = gpu.update(0.001, 1)
         close(Float32(cpu_norm), Float32(gpu_norm), 0.00002)
@@ -88,16 +88,21 @@ def main() raises:
     net.backward(f, [Float32(0.7), -0.4], 0.3)
     var epsilon: Float32 = 0.001
     for i in range(len(net.params)):
-        var original = net.params[i].value[0]
-        net.params[i].value[0] = original + epsilon
-        var plus = objective(net, f)
-        net.params[i].value[0] = original - epsilon
-        var minus = objective(net, f)
-        net.params[i].value[0] = original
-        try:
-            close((plus - minus) / (2 * epsilon), net.params[i].grad[0], 0.0004)
-        except e:
-            raise Error(String(net.params[i].name, ": ", e))
+        var size = len(net.params[i].value)
+        for j in [0, size // 2, size - 1]:
+            var original = net.params[i].value[j]
+            net.params[i].value[j] = original + epsilon
+            net.refresh()
+            var plus = objective(net, f)
+            net.params[i].value[j] = original - epsilon
+            net.refresh()
+            var minus = objective(net, f)
+            net.params[i].value[j] = original
+            net.refresh()
+            try:
+                close((plus - minus) / (2 * epsilon), net.grads[i][j], 0.0004)
+            except e:
+                raise Error(String(net.params[i].name, "[", j, "]: ", e))
 
     var path = temp_checkpoint("/tmp/alphaarena-model-test.aa")
     net.save(path, Json(12))

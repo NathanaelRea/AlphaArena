@@ -507,7 +507,8 @@ hint fields that may be off).
 | `time_limit_minutes` | float | `0.0` | Stop after this long (wall-clock time of this session); `0` = no limit. |
 | `checkpoint_every` | int | `25` | Save a checkpoint every N updates (and on stop). |
 | `seed` | int | `0` | Seed for the trainer's own randomness (minibatch order, actors' sampling and seat assignment). |
-| `learner_threads`, `actor_threads` | int | `0` | Legacy settings with no effect on native execution. Use `n_actors` to control local worker processes. |
+| `learner_threads` | int | `0` | CPU threads for the PPO update: each minibatch's samples are split between threads, each accumulating its own gradient, and the sums are added in a fixed order, so a given thread count is deterministic. `0` = all logical cores. With `device = "gpu"` the learner runs on one thread. |
+| `actor_threads` | int | `0` | Threads each local actor uses for the forward passes of one round of decisions (one per live game); the games still start, sample and step in env order, so results do not depend on it. `0` = the logical cores divided by `n_actors`. A model on a GPU uses one. |
 | `bridge` | table | | Remote actors, below. |
 
 **How an update works** (adapted from AlphaDefect's learner and actor). Training proceeds in versions, and

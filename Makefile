@@ -39,6 +39,9 @@ target/release/%-balance: games/%/tools/balance.mojo $(SOURCES) target/release/.
 target/release/solitaire-search-report: games/solitaire/tools/search.mojo $(SOURCES) target/release/.arena-rust
 	$(BUILD) $< -o $@
 
+target/release/model-speed: benchmarks/speed/model.mojo $(SOURCES) target/release/.arena-rust
+	$(BUILD) $< -o $@
+
 target/tests/%: tests/%.mojo $(SOURCES) target/release/.arena-rust
 	mkdir -p target/tests
 	$(BUILD) $< -o $@

@@ -115,11 +115,19 @@ third_party/alphadefect/   AlphaDefect sources at 51b6ccb, unchanged, for refere
    `[model.fields]` or `[hints] disable_groups`. Every parameter has a stable name (such as
    `entity_type:card` or `slot:play_card.target`); checkpoints store those names.
 3. `net.predict(frame)` returns one raw logit per legal action and one value. The forward pass records
-   on a tape for the backward pass. CPU operations use SIMD. Dense projections and their gradients
-   can run on the GPU.
+   on a tape for the backward pass. It works on whole matrices: each entity type's rows are embedded
+   at once (gathered tag, name and category rows, scalar fields times stacked projections), reference
+   fields exchange messages by gathering and scattering rows, every transformer layer and the policy
+   head are matrix products over all tokens or all actions, and attention is one product per head.
+   CPU products use a blocked SIMD kernel against weights the net keeps transposed (`Net.refresh`
+   rebuilds them after `update` and `load`). The value head's privileged inputs are still computed
+   per entity. Dense projections and their gradients can run on the GPU.
 4. Training (`alphaarena train`) proceeds in versions. Actor jobs play games with the weights of one
    version and send back the current policy's decisions as binary frames, with behaviour log-probs,
-   values and the version that chose them. Local actors are long-lived child processes of the same
+   values and the version that chose them. An actor advances all of its live games one decision per
+   round: it reads their frames in env order, runs the network seats' forward passes on several threads
+   (`train.actor_threads`), then samples and steps each game in env order, so the games it plays do not
+   depend on the thread count. Local actors are long-lived child processes of the same
    executable talking over pipes; remote actors (`alphaarena actor`) connect over TCP; both use the same
    binary batch format. Games are played to the end; each seat's returns are computed over its whole game and its
    steps are split into segments for learning. The learner runs PPO on them, updates the EMA, saves

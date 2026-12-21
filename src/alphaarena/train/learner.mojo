@@ -1,10 +1,138 @@
 # Adapted from AlphaDefect (https://github.com/hmty-CHEN/AlphaDefect-Public, MIT, (c) 2026 Qiyue Chen), python/sts2rl/train.py at 51b6ccb.
 """Clipped PPO, with behavior values and log probabilities held fixed for all epochs."""
 from std.math import exp, log, sqrt, isfinite, expm1, log1p, cos, pi
+from std.sys import num_logical_cores
+from max.algorithm import parallelize
 from alphaarena.data import Json, Rng
 from alphaarena.model import Net
+from alphaarena.model.tape import Vec, zeros
 from alphaarena.teacher.distill import Distiller
 from .rollout import Step, Batch, Reward, gae, log_probs
+
+
+def learner_threads(tc: Json, net: Net) -> Int:
+    """Threads for the gradient of one minibatch: `train.learner_threads`, or every logical core
+    when it is 0. A model on a GPU uses one thread.
+
+    The threads come from the Mojo runtime's pool, which a process copied by a bare `fork` (without
+    exec) does not have: such a process must train with `train.learner_threads = 1`."""
+    if net.gpu:
+        return 1
+    var n = tc["learner_threads"].i()
+    return n if n > 0 else max(1, num_logical_cores())
+
+
+def gradient_buffers(net: Net, threads: Int) -> List[List[Vec]]:
+    var buffers = List[List[Vec]]()
+    if threads < 2:
+        return buffers^
+    for _ in range(threads):
+        var g = List[Vec]()
+        for i in range(len(net.grads)):
+            g.append(zeros(len(net.grads[i])))
+        buffers.append(g^)
+    return buffers^
+
+
+def parallel_minibatch(
+    mut net: Net,
+    batch: Batch,
+    indices: List[Tuple[Int, Int]],
+    start: Int,
+    size: Int,
+    clip: Float64,
+    entropy: Float64,
+    value_coef: Float64,
+    mut local: List[List[Vec]],
+    mut acc: Array[Float64, 5],
+) raises -> Bool:
+    """The PPO gradient of one minibatch, summed into `net.grads` by `len(local)` threads.
+
+    Worker `w` takes samples `start + w`, `start + w + workers`, ... into its own buffers, which
+    are then added in worker order, so the result does not depend on thread scheduling. Returns
+    False, like the serial loop, when a sample's loss is not finite.
+    """
+    var workers = min(len(local), size)
+    var sums = List[Float64](length=5 * workers, fill=0)
+    var failed = List[Bool](length=workers, fill=False)
+    var errors = List[String](length=workers, fill=String())
+
+    def work(w: Int) {
+        ref net,
+        ref batch,
+        ref indices,
+        mut local,
+        mut sums,
+        mut failed,
+        mut errors,
+        var start,
+        var size,
+        var workers,
+        var clip,
+        var entropy,
+        var value_coef,
+    }:
+        ref grads = local[w]
+        for i in range(len(grads)):
+            var g = grads[i].unsafe_ptr()
+            for k in range(len(grads[i])):
+                g[unsafe_offset=k] = 0
+        var j = start + w
+        try:
+            while j < start + size:
+                var pair = indices[j]
+                ref step = batch.trajectories[pair[0]].steps[pair[1]]
+                var forward = net.forward_cpu(step.frame, True)
+                var out = forward.outputs()
+                var loss = objective(
+                    step,
+                    out[0],
+                    Float64(out[1]),
+                    clip,
+                    entropy,
+                    value_coef,
+                    size,
+                )
+                if (
+                    not isfinite(loss.policy)
+                    or not isfinite(loss.value)
+                    or not isfinite(loss.kl)
+                ):
+                    failed[w] = True
+                    return
+                net.propagate_into(forward^, loss.d_logits, loss.d_value, grads)
+                sums[5 * w] += loss.policy
+                sums[5 * w + 1] += loss.value
+                sums[5 * w + 2] += loss.entropy
+                sums[5 * w + 3] += loss.kl
+                sums[5 * w + 4] += loss.clipped
+                j += workers
+        except error:
+            errors[w] = String(error)
+            failed[w] = True
+
+    parallelize(work, workers, workers)
+    for w in range(workers):
+        if errors[w]:
+            raise Error(errors[w])
+    for w in range(workers):
+        if failed[w]:
+            return False
+    var count = len(net.grads)
+
+    def reduce(i: Int) {mut net, ref local, var workers}:
+        var n = len(net.grads[i])
+        var dst = net.grads[i].unsafe_ptr()
+        for w in range(workers):
+            var src = local[w][i].unsafe_ptr()
+            for k in range(n):
+                dst[unsafe_offset=k] += src[unsafe_offset=k]
+
+    parallelize(reduce, count, min(count, len(local)))
+    for w in range(workers):
+        for k in range(5):
+            acc[k] += sums[5 * w + k]
+    return True
 
 
 def entropy_coef_at(tc: Json, update: Int) -> Float64:
@@ -201,6 +329,7 @@ def update(
     var count = 0
     var skipped = 0
     var complete = 0
+    var local = gradient_buffers(net, learner_threads(tc, net))
     for epoch in range(epochs):
         if not len(indices):
             break
@@ -216,7 +345,20 @@ def update(
             net.zero_grad()
             var acc = Array[Float64, 5](fill=0)
             var good = True
-            for j in range(start, start + size):
+            if len(local) > 1:
+                good = parallel_minibatch(
+                    net,
+                    batch,
+                    indices,
+                    start,
+                    size,
+                    clip,
+                    entropy,
+                    value_coef,
+                    local,
+                    acc,
+                )
+            for j in range(start, start + size if len(local) < 2 else start):
                 var pair = indices[j]
                 ref step = batch.trajectories[pair[0]].steps[pair[1]]
                 var forward = net.forward(step.frame, True)

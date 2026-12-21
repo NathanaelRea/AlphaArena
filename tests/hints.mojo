@@ -899,6 +899,7 @@ def test_checkpoint_without_hints_loads_with_hints_on() raises:
         for j in range(len(net0.params[i].value)):
             net0.params[i].value[j] += Float32(0.05 * (2.0 * rng.uniform() - 1.0))
         net0.ema[i] = net0.params[i].value.copy()
+    net0.refresh()
 
     var path = temp_checkpoint("/tmp/aa-hints-ckpt-test.aa")
     net0.save(path, Json(1))
