@@ -5,7 +5,8 @@ from std.sys import num_logical_cores
 from max.algorithm import parallelize
 from alphaarena.data import Json, Rng, Frame
 from alphaarena.sim import Sim
-from alphaarena.model import Net
+from alphaarena.model import Net, FramePointer, frame_pointer
+from alphaarena.model.gpu import limit_device_memory
 from alphaarena.hints import LookaheadHints, model_schema, lookahead_on
 from alphaarena.features.history import HistorySpec, GameHistory
 from alphaarena.eval.play import players_of, sample_settings
@@ -129,6 +130,7 @@ struct Worker(Movable):
         self.cfg = cfg.copy()
         self.sim = Sim(cfg, cfg.path("train.envs_per_actor").i())
         self.schema = model_schema(self.sim.schema, cfg)
+        limit_device_memory(cfg.path("train.actor_device_memory_mb").i(512))
         self.policy = Net(
             self.schema, cfg, cfg.path("train.actor_device").s("auto")
         )
@@ -182,6 +184,48 @@ struct Worker(Movable):
                 self.hints.value().add(self.sim, env, frame)
             game.history.augment(self.history, frame)
         return frame^
+
+    def infer_device(
+        mut self,
+        frames: List[Frame],
+        queries: List[Int],
+        games: List[Game],
+        threads: Int,
+        mut logits: List[List[Float32]],
+        mut values: List[Float32],
+    ) raises:
+        """`infer` with the networks on a GPU: the frames of each network go to the device
+        together, as many at a time as fit its memory."""
+        var n = len(queries)
+        logits = List[List[Float32]](length=n, fill=List[Float32]())
+        values = List[Float32](length=n, fill=0)
+        for current in [True, False]:
+            var pointers = List[FramePointer]()
+            var slots = List[Int]()
+            for i in range(n):
+                ref frame = frames[queries[i]]
+                if (games[queries[i]].seats[frame.to_play] == CURRENT) == current:
+                    pointers.append(frame_pointer(frame))
+                    slots.append(i)
+            var first = 0
+            while first < len(pointers):
+                var end = (
+                    self.policy.batch_end(pointers, first) if current else self.past.value().batch_end(
+                        pointers, first
+                    )
+                )
+                var part = List[FramePointer]()
+                for j in range(first, end):
+                    part.append(pointers[j])
+                var staged = (
+                    self.policy.forward_batch(part, False, threads) if current else self.past.value().forward_batch(
+                        part, False, threads
+                    )
+                )
+                for j in range(first, end):
+                    logits[slots[j]] = staged.logits[j - first].copy()
+                    values[slots[j]] = staged.values[j - first]
+                first = end
 
     def infer(
         self,
@@ -324,9 +368,8 @@ struct Worker(Movable):
 
     def threads(self) -> Int:
         """Inference threads: `train.actor_threads`, or an even share of the logical cores among
-        `train.n_actors` actors when it is 0. A model on a GPU uses one."""
-        if self.policy.gpu:
-            return 1
+        `train.n_actors` actors when it is 0. With a model on a GPU they run each frame's
+        embeddings and value head."""
         var n = self.cfg.path("train.actor_threads").i()
         if n > 0:
             return n
@@ -390,7 +433,10 @@ struct Worker(Movable):
                     queries.append(env)
                     projected += Int(kind == CURRENT)
                 frames.append(frame^)
-            self.infer(frames, queries, games, threads, logits, values)
+            if self.policy.gpu:
+                self.infer_device(frames, queries, games, threads, logits, values)
+            else:
+                self.infer(frames, queries, games, threads, logits, values)
             var query = 0
             for env in range(width):
                 ref game = games[env]

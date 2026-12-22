@@ -160,6 +160,7 @@ def defaults() raises -> Json:
  },
  "train": {
   "actor_device": "auto",
+  "actor_device_memory_mb": 512,
   "actor_threads": 0,
   "bridge": {
    "bind": "0.0.0.0",
@@ -171,6 +172,7 @@ def defaults() raises -> Json:
   "checkpoint_every": 25,
   "clip": 0.2,
   "device": "auto",
+  "device_memory_mb": 2048,
   "ema_decay": 0.99,
   "entropy_coef": 0.01,
   "entropy_coef_final": null,

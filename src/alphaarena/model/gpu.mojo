@@ -1,223 +1,2530 @@
+"""The batched GPU engine: the transformer trunk and the policy head for many frames at once.
+
+The CPU builds each frame's input embeddings and its value head (model/__init__.mojo). Everything
+between them runs here on whole batches: the tokens of all frames are packed into one matrix,
+attention is restricted to each frame's own rows by per-token offsets, and the weights stay on
+the device between updates.
+
+Every reduction runs in a fixed order (fixed accumulators per thread, fixed segments summed in
+order), with no atomics, so a run with the same batches gives the same bits every time.
+
+How the kernels are shaped. On the device a kernel's time follows the number of loop steps each
+thread runs one after another, not the total work, so every kernel keeps its loops short and
+does as much as it can per step: matrix products hold a block of outputs in registers (four
+inputs by eight outputs per thread), sums run eight independent accumulators, long sums are
+cut into segments reduced by a second kernel, and anything elementwise is one thread per
+element.
+"""
 from max.gpu import block_idx, block_dim, thread_idx
 from max.gpu.host import DeviceContext, DeviceBuffer, HostBuffer
+from std.math import exp, sqrt, erf
+from std.os import getenv, setenv
 from std.sys import simd_width_of
+from std.time import perf_counter_ns
+
+comptime FP = Pointer[Float32, ImmutAnyOrigin]
+comptime FM = Pointer[Float32, MutAnyOrigin]
+comptime IP = Pointer[Int32, ImmutAnyOrigin]
+comptime FBuf = DeviceBuffer[DType.float32]
+comptime IBuf = DeviceBuffer[DType.int32]
+comptime BLOCK = 64
+comptime PART_FLOATS = 4194304
+"""The room a weight gradient's per-segment sums may take before its segments grow."""
+comptime SUM_SEG = 64
+"""Rows per segment of a column sum."""
 
 
-# Inputs and outputs are batch-major. Weights are output-major.
-def dense_kernel(
-    dst: Pointer[Float32, MutAnyOrigin],
-    x: Pointer[Float32, ImmutAnyOrigin],
-    w: Pointer[Float32, ImmutAnyOrigin],
-    bias: Pointer[Float32, ImmutAnyOrigin],
+@always_inline
+def gid() -> Int32:
+    return Int32(block_idx.x * block_dim.x + thread_idx.x)
+
+
+def tile(n: Int) -> Int:
+    """The widest register tile (8, 4 or 1) that divides `n`."""
+    if n % 8 == 0:
+        return 8
+    if n % 4 == 0:
+        return 4
+    return 1
+
+
+# ---- Kernels. Matrices are row-major. `wt` is a weight stored input-major (cols x rows). ----
+
+
+def k_linear[
+    TR: Int, TC: Int
+](
+    y: FM,
+    x: FP,
+    wt: FP,
+    bias: FP,
+    res: FP,
     rows: Int32,
     cols: Int32,
     batch: Int32,
+    mode: Int32,
 ):
-    var index = Int32(block_idx.x * block_dim.x + thread_idx.x)
-    if index >= batch * rows:
+    """y[n, r] = base + sum over c of x[n, c] * wt[c, r]. The base is the bias (mode 0), zero
+    (mode 1) or bias + res[n, r] (mode 3). A thread computes four inputs by TR outputs; TC
+    divides cols.
+    """
+    comptime V = SIMD[DType.float32, TR]
+    var index = gid()
+    var rg = rows // Int32(TR)
+    var groups = (batch + 3) // 4
+    if index >= groups * rg:
         return
-    var item = index // rows
-    var row = index % rows
-    var total = bias[unsafe_offset=row]
-    for col in range(cols):
-        total += (
-            x[unsafe_offset=item * cols + col]
-            * w[unsafe_offset=row * cols + col]
+    var g = index // rg
+    var row = (index % rg) * Int32(TR)
+    var i0 = g * 4
+    var i1 = min(i0 + 1, batch - 1)
+    var i2 = min(i0 + 2, batch - 1)
+    var i3 = min(i0 + 3, batch - 1)
+    var t0 = V(0)
+    var t1 = V(0)
+    var t2 = V(0)
+    var t3 = V(0)
+    # The inputs are read TC columns at a time: one wide load costs far less than TC narrow ones.
+    var col: Int32 = 0
+    while col < cols:
+        var x0 = x.unsafe_load[width=TC](i0 * cols + col)
+        var x1 = x.unsafe_load[width=TC](i1 * cols + col)
+        var x2 = x.unsafe_load[width=TC](i2 * cols + col)
+        var x3 = x.unsafe_load[width=TC](i3 * cols + col)
+        comptime for k in range(TC):
+            var wv = wt.unsafe_load[width=TR]((col + Int32(k)) * rows + row)
+            t0 += x0[k] * wv
+            t1 += x1[k] * wv
+            t2 += x2[k] * wv
+            t3 += x3[k] * wv
+        col += Int32(TC)
+    if mode != 1:
+        var b = bias.unsafe_load[width=TR](row)
+        t0 += b
+        t1 += b
+        t2 += b
+        t3 += b
+    if mode == 3:
+        t0 += res.unsafe_load[width=TR](i0 * rows + row)
+        t1 += res.unsafe_load[width=TR](i1 * rows + row)
+        t2 += res.unsafe_load[width=TR](i2 * rows + row)
+        t3 += res.unsafe_load[width=TR](i3 * rows + row)
+    y.unsafe_store(i0 * rows + row, t0)
+    if i0 + 1 < batch:
+        y.unsafe_store(i1 * rows + row, t1)
+    if i0 + 2 < batch:
+        y.unsafe_store(i2 * rows + row, t2)
+    if i0 + 3 < batch:
+        y.unsafe_store(i3 * rows + row, t3)
+
+
+def k_wgrad_seg[
+    TR: Int, TC: Int
+](part: FM, dy: FP, x: FP, rows: Int32, cols: Int32, batch: Int32, seg: Int32):
+    """part[s, r, c] = sum over the rows n of segment s (`seg` rows) of dy[n, r] * x[n, c].
+    """
+    comptime V = SIMD[DType.float32, TC]
+    var index = gid()
+    var cg = cols // Int32(TC)
+    var rg = rows // Int32(TR)
+    var segs = (batch + seg - 1) // seg
+    if index >= rg * cg * segs:
+        return
+    var s = index // (rg * cg)
+    var rem = index % (rg * cg)
+    var row = (rem // cg) * Int32(TR)
+    var col = (rem % cg) * Int32(TC)
+    var acc = Array[V, TR](fill=V(0))
+    for n in range(s * seg, min(batch, (s + 1) * seg)):
+        var xv = x.unsafe_load[width=TC](n * cols + col)
+        var dv = dy.unsafe_load[width=TR](n * rows + row)
+        comptime for t in range(TR):
+            acc[t] += dv[t] * xv
+    comptime for t in range(TR):
+        part.unsafe_store(
+            s * rows * cols + (row + Int32(t)) * cols + col, acc[t]
         )
-    dst[unsafe_offset=index] = total
 
 
-def dense_input_gradient(
-    dst: Pointer[Float32, MutAnyOrigin],
-    dy: Pointer[Float32, ImmutAnyOrigin],
-    w: Pointer[Float32, ImmutAnyOrigin],
-    rows: Int32,
-    cols: Int32,
-    batch: Int32,
+def k_reduce(dst: FM, part: FP, size: Int32, segs: Int32):
+    """dst[e] += the sum over segments s of part[s, e], with four accumulators (s mod 4)
+    added as (0 + 1) + (2 + 3)."""
+    var e = gid()
+    if e >= size:
+        return
+    var a0: Float32 = 0
+    var a1: Float32 = 0
+    var a2: Float32 = 0
+    var a3: Float32 = 0
+    var s: Int32 = 0
+    while s + 4 <= segs:
+        a0 += part[unsafe_offset=s * size + e]
+        a1 += part[unsafe_offset=(s + 1) * size + e]
+        a2 += part[unsafe_offset=(s + 2) * size + e]
+        a3 += part[unsafe_offset=(s + 3) * size + e]
+        s += 4
+    if s < segs:
+        a0 += part[unsafe_offset=s * size + e]
+    if s + 1 < segs:
+        a1 += part[unsafe_offset=(s + 1) * size + e]
+    if s + 2 < segs:
+        a2 += part[unsafe_offset=(s + 2) * size + e]
+    dst[unsafe_offset=e] += (a0 + a1) + (a2 + a3)
+
+
+def k_colsum_seg[TW: Int](part: FM, dy: FP, rows: Int32, batch: Int32):
+    """part[s, r] = sum over the rows n of segment s (SUM_SEG rows) of dy[n, r].
+    """
+    comptime V = SIMD[DType.float32, TW]
+    var index = gid()
+    var seg = Int32(SUM_SEG)
+    var rg = rows // Int32(TW)
+    var segs = (batch + seg - 1) // seg
+    if index >= segs * rg:
+        return
+    var s = index // rg
+    var row = (index % rg) * Int32(TW)
+    var acc = V(0)
+    for n in range(s * seg, min(batch, (s + 1) * seg)):
+        acc += dy.unsafe_load[width=TW](n * rows + row)
+    part.unsafe_store(s * rows + row, acc)
+
+
+def k_row_stats[TW: Int](mean: FM, inv: FM, x: FP, width: Int32, count: Int32):
+    """Per row of x: its mean and 1 / sqrt(variance + 1e-5)."""
+    comptime V = SIMD[DType.float32, TW]
+    var r = gid()
+    if r >= count:
+        return
+    var base = r * width
+    var acc = V(0)
+    var i: Int32 = 0
+    while i < width:
+        acc += x.unsafe_load[width=TW](base + i)
+        i += Int32(TW)
+    var m = acc.reduce_add() / Float32(width)
+    acc = V(0)
+    i = 0
+    while i < width:
+        var c = x.unsafe_load[width=TW](base + i) - m
+        acc += c * c
+        i += Int32(TW)
+    mean[unsafe_offset=r] = m
+    inv[unsafe_offset=r] = 1 / sqrt(acc.reduce_add() / Float32(width) + 0.00001)
+
+
+def k_norm_apply(
+    y: FM,
+    hat: FM,
+    mean: FP,
+    inv: FP,
+    x: FP,
+    w: FP,
+    b: FP,
+    width: Int32,
+    count: Int32,
 ):
-    var index = Int32(block_idx.x * block_dim.x + thread_idx.x)
-    if index >= batch * cols:
+    """Layer normalization given `k_row_stats`: hat is the normalized row, y = hat * w + b.
+    """
+    var e = gid()
+    if e >= count * width:
         return
-    var item = index // cols
-    var col = index % cols
-    var total: Float32 = 0
-    for row in range(rows):
-        total += (
-            dy[unsafe_offset=item * rows + row]
-            * w[unsafe_offset=row * cols + col]
-        )
-    dst[unsafe_offset=index] = total
+    var r = e // width
+    var i = e % width
+    var h = (x[unsafe_offset=e] - mean[unsafe_offset=r]) * inv[unsafe_offset=r]
+    hat[unsafe_offset=e] = h
+    y[unsafe_offset=e] = h * w[unsafe_offset=i] + b[unsafe_offset=i]
 
 
-def dense_weight_gradient(
-    dst: Pointer[Float32, MutAnyOrigin],
-    dy: Pointer[Float32, ImmutAnyOrigin],
-    x: Pointer[Float32, ImmutAnyOrigin],
-    rows: Int32,
-    cols: Int32,
-    batch: Int32,
+def k_norm_bwd_stats[
+    TW: Int
+](mg: FM, mp: FM, dy: FP, hat: FP, w: FP, width: Int32, count: Int32):
+    """Per row: the means of dy * w and of dy * w * hat."""
+    comptime V = SIMD[DType.float32, TW]
+    var r = gid()
+    if r >= count:
+        return
+    var base = r * width
+    var total = V(0)
+    var product = V(0)
+    var i: Int32 = 0
+    while i < width:
+        var gh = dy.unsafe_load[width=TW](base + i) * w.unsafe_load[width=TW](i)
+        total += gh
+        product += gh * hat.unsafe_load[width=TW](base + i)
+        i += Int32(TW)
+    mg[unsafe_offset=r] = total.reduce_add() / Float32(width)
+    mp[unsafe_offset=r] = product.reduce_add() / Float32(width)
+
+
+def k_norm_bwd_apply(
+    dx: FM,
+    dy: FP,
+    hat: FP,
+    inv: FP,
+    w: FP,
+    mg: FP,
+    mp: FP,
+    base: FP,
+    width: Int32,
+    count: Int32,
+    use_base: Int32,
 ):
-    var index = Int32(block_idx.x * block_dim.x + thread_idx.x)
-    if index >= rows * cols:
+    """dx = (base if use_base) + the gradient of a layer normalization's input given dy.
+    """
+    var e = gid()
+    if e >= count * width:
         return
-    var row = index // cols
-    var col = index % cols
-    var total: Float32 = 0
-    for item in range(batch):
-        total += (
-            dy[unsafe_offset=item * rows + row]
-            * x[unsafe_offset=item * cols + col]
+    var r = e // width
+    var i = e % width
+    var gh = dy[unsafe_offset=e] * w[unsafe_offset=i]
+    var g = inv[unsafe_offset=r] * (
+        gh - mg[unsafe_offset=r] - hat[unsafe_offset=e] * mp[unsafe_offset=r]
+    )
+    if use_base != 0:
+        g += base[unsafe_offset=e]
+    dx[unsafe_offset=e] = g
+
+
+def k_normgrad_seg[
+    TW: Int
+](pw: FM, pb: FM, dy: FP, hat: FP, width: Int32, count: Int32):
+    """Per segment (SUM_SEG rows): pw[s, i] = sum of dy * hat, pb[s, i] = sum of dy.
+    """
+    comptime V = SIMD[DType.float32, TW]
+    var index = gid()
+    var seg = Int32(SUM_SEG)
+    var cg = width // Int32(TW)
+    var segs = (count + seg - 1) // seg
+    if index >= segs * cg:
+        return
+    var s = index // cg
+    var i = (index % cg) * Int32(TW)
+    var gw = V(0)
+    var gb = V(0)
+    for r in range(s * seg, min(count, (s + 1) * seg)):
+        var g = dy.unsafe_load[width=TW](r * width + i)
+        gw += g * hat.unsafe_load[width=TW](r * width + i)
+        gb += g
+    pw.unsafe_store(s * width + i, gw)
+    pb.unsafe_store(s * width + i, gb)
+
+
+# Attention. A frame with n tokens keeps, per head, an n x np matrix of scores (np is n
+# rounded up to a multiple of 8) at tprob[token] + (head * n + row) * np. The kernels' time
+# goes to sweeping these matrices, so they sweep them as few times as they can: the scores are
+# stored raw, with each row's largest score and the reciprocal of its sum of exponentials
+# (`stat`, two floats per token and head), and each kernel that needs the probabilities
+# computes them as it reads: p = exp(scale * (score - largest)) * reciprocal.
+#
+# Keys and values are first packed head by head with the token index last ("transposed"), so
+# that eight neighbouring tokens load as one vector: at tkt[token] + (head * width + p) * np +
+# local.
+
+
+def k_attn_pack(
+    kt: FM,
+    qkv: FP,
+    tstart: IP,
+    tcount: IP,
+    tkt: IP,
+    d: Int32,
+    heads: Int32,
+    tokens: Int32,
+    part: Int32,
+):
+    """Transpose part 1 (keys) or 2 (values) of qkv, frame by frame."""
+    var index = gid()
+    if index >= tokens * d:
+        return
+    var j = index // d
+    var c = index % d
+    var n = tcount[unsafe_offset=j]
+    var np = (n + 7) // 8 * 8
+    var local = j - tstart[unsafe_offset=j]
+    kt[unsafe_offset=tkt[unsafe_offset=j] + c * np + local] = qkv[
+        unsafe_offset=j * 3 * d + part * d + c
+    ]
+
+
+def k_attn_scores[
+    TP: Int
+](
+    s: FM,
+    tmax: FM,
+    a: FP,
+    bt: FP,
+    grow: IP,
+    tstart: IP,
+    tcount: IP,
+    tprob: IP,
+    tkt: IP,
+    d: Int32,
+    heads: Int32,
+    groups: Int32,
+    tiles: Int32,
+):
+    """s[i, j] = sum over p of a[i, head, p] * bt[head, p, j], for the tokens i and j of one
+    frame: the queries in `a` (3 d floats per token) times the packed keys. A thread computes
+    four rows i (a group) by eight columns j, and writes the largest of each row's eight
+    scores to tmax (an eighth the size of s)."""
+    comptime V = SIMD[DType.float32, 8]
+    var index = gid()
+    if index >= groups * heads * tiles:
+        return
+    var t = index % tiles
+    var gh = index // tiles
+    var h = gh % heads
+    var i0 = grow[unsafe_offset=gh // heads]
+    var n = tcount[unsafe_offset=i0]
+    if t * 8 >= n:
+        return
+    var np = (n + 7) // 8 * 8
+    var width = d // heads
+    var first = tstart[unsafe_offset=i0]
+    var last = first + n - 1
+    var i1 = min(i0 + 1, last)
+    var i2 = min(i0 + 2, last)
+    var i3 = min(i0 + 3, last)
+    var at = tkt[unsafe_offset=i0] + h * width * np + t * 8
+    var off = h * width
+    var acc = Array[V, 4](fill=V(0))
+    var p: Int32 = 0
+    while p < width:
+        var a0 = a.unsafe_load[width=TP](i0 * 3 * d + off + p)
+        var a1 = a.unsafe_load[width=TP](i1 * 3 * d + off + p)
+        var a2 = a.unsafe_load[width=TP](i2 * 3 * d + off + p)
+        var a3 = a.unsafe_load[width=TP](i3 * 3 * d + off + p)
+        comptime for k in range(TP):
+            var bv = bt.unsafe_load[width=8](at + (p + Int32(k)) * np)
+            acc[0] += a0[k] * bv
+            acc[1] += a1[k] * bv
+            acc[2] += a2[k] * bv
+            acc[3] += a3[k] * bv
+        p += Int32(TP)
+    var row = tprob[unsafe_offset=i0] + (h * n + i0 - first) * np + t * 8
+    comptime for r in range(4):
+        if i0 + Int32(r) <= last:
+            var top = acc[r][0]
+            comptime for k in range(1, 8):
+                if t * 8 + Int32(k) < n:
+                    top = max(top, acc[r][k])
+            s.unsafe_store(row + Int32(r) * np, acc[r])
+            tmax[unsafe_offset=(row + Int32(r) * np) // 8] = top
+
+
+def k_attn_largest(
+    stat: FM,
+    tmax: FP,
+    tstart: IP,
+    tcount: IP,
+    tprob: IP,
+    heads: Int32,
+    tokens: Int32,
+):
+    """stat[token, head][0] = the largest score of the row, from the tiles' largest.
+    """
+    var index = gid()
+    if index >= tokens * heads:
+        return
+    var i = index // heads
+    var h = index % heads
+    var n = tcount[unsafe_offset=i]
+    var np = (n + 7) // 8 * 8
+    var base = (
+        tprob[unsafe_offset=i] + (h * n + i - tstart[unsafe_offset=i]) * np
+    ) // 8
+    var top = tmax[unsafe_offset=base]
+    for t in range(Int32(1), np // 8):
+        top = max(top, tmax[unsafe_offset=base + t])
+    stat[unsafe_offset=2 * index] = top
+
+
+def k_attn_context[
+    TP: Int
+](
+    dst: FM,
+    stat: FM,
+    s: FP,
+    qkv: FP,
+    grow: IP,
+    tstart: IP,
+    tcount: IP,
+    tprob: IP,
+    d: Int32,
+    heads: Int32,
+    groups: Int32,
+    scale: Float32,
+):
+    """dst[i, head, p] = sum over j of softmax(scale * s[i])[j] * value[j, head, p], and
+    stat[i, head][1] = 1 / the sum over j of exp(scale * (s[i, j] - stat[i, head][0])). A
+    thread computes four rows i by TP columns p."""
+    comptime V = SIMD[DType.float32, TP]
+    var index = gid()
+    var width = d // heads
+    var pg = width // Int32(TP)
+    if index >= groups * heads * pg:
+        return
+    var p = (index % pg) * Int32(TP)
+    var gh = index // pg
+    var h = gh % heads
+    var i0 = grow[unsafe_offset=gh // heads]
+    var n = tcount[unsafe_offset=i0]
+    var np = (n + 7) // 8 * 8
+    var first = tstart[unsafe_offset=i0]
+    var last = first + n - 1
+    var base = tprob[unsafe_offset=i0] + h * n * np
+    var rows = Array[Int32, 4](fill=i0)
+    comptime for r in range(1, 4):
+        rows[r] = min(i0 + Int32(r), last)
+    var top = Array[Float32, 4](fill=0)
+    comptime for r in range(4):
+        top[r] = stat[unsafe_offset=2 * (rows[r] * heads + h)]
+    var at = first * 3 * d + 2 * d + h * width + p
+    var acc = Array[V, 4](fill=V(0))
+    var total = Array[Float32, 4](fill=0)
+    var j: Int32 = 0
+    while j < n:
+        var e = Array[SIMD[DType.float32, 8], 4](fill=SIMD[DType.float32, 8](0))
+        comptime for r in range(4):
+            e[r] = exp(
+                scale
+                * (
+                    s.unsafe_load[width=8](base + (rows[r] - first) * np + j)
+                    - top[r]
+                )
+            )
+        comptime for k in range(8):
+            if j + Int32(k) < n:
+                var v = qkv.unsafe_load[width=TP](at + (j + Int32(k)) * 3 * d)
+                comptime for r in range(4):
+                    acc[r] += e[r][k] * v
+                    total[r] += e[r][k]
+        j += 8
+    comptime for r in range(4):
+        if i0 + Int32(r) <= last:
+            var inv = 1 / total[r]
+            dst.unsafe_store((i0 + Int32(r)) * d + h * width + p, acc[r] * inv)
+            if p == 0:
+                stat[unsafe_offset=2 * ((i0 + Int32(r)) * heads + h) + 1] = inv
+
+
+def k_attn_center[
+    TW: Int
+](center: FM, dc: FP, context: FP, d: Int32, heads: Int32, tokens: Int32):
+    """center[token, head] = dc . context over the head's columns. It equals the sum over j of
+    p[i, j] * dp[i, j], which the softmax's backward pass subtracts, without a sweep of the
+    matrices."""
+    comptime V = SIMD[DType.float32, TW]
+    var index = gid()
+    if index >= tokens * heads:
+        return
+    var width = d // heads
+    var at = (index // heads) * d + (index % heads) * width
+    var acc = V(0)
+    var p: Int32 = 0
+    while p < width:
+        acc += dc.unsafe_load[width=TW](at + p) * context.unsafe_load[width=TW](
+            at + p
         )
-    dst[unsafe_offset=index] = total
+        p += Int32(TW)
+    center[unsafe_offset=index] = acc.reduce_add()
 
 
-# One reusable pinned host buffer and one device buffer per model. A projection
-# stages its inputs in a contiguous range and downloads its outputs in one copy.
-# Round every region to a cache line so sub-buffer pointers stay aligned.
+def k_attn_dscores[
+    TP: Int
+](
+    ds: FM,
+    s: FP,
+    stat: FP,
+    center: FP,
+    a: FP,
+    bt: FP,
+    grow: IP,
+    tstart: IP,
+    tcount: IP,
+    tprob: IP,
+    tkt: IP,
+    d: Int32,
+    heads: Int32,
+    groups: Int32,
+    tiles: Int32,
+    scale: Float32,
+):
+    """The gradient of the scores: ds[i, j] = p[i, j] * (dp[i, j] - center[i]) * scale, where
+    dp[i, j] = sum over p of a[i, head, p] * bt[head, p, j] is the gradient of the
+    probabilities (`a` the context's gradient, d floats per token; `bt` the packed values).
+    A thread computes four rows i by eight columns j."""
+    comptime V = SIMD[DType.float32, 8]
+    var index = gid()
+    if index >= groups * heads * tiles:
+        return
+    var t = index % tiles
+    var gh = index // tiles
+    var h = gh % heads
+    var i0 = grow[unsafe_offset=gh // heads]
+    var n = tcount[unsafe_offset=i0]
+    if t * 8 >= n:
+        return
+    var np = (n + 7) // 8 * 8
+    var width = d // heads
+    var first = tstart[unsafe_offset=i0]
+    var last = first + n - 1
+    var i1 = min(i0 + 1, last)
+    var i2 = min(i0 + 2, last)
+    var i3 = min(i0 + 3, last)
+    var at = tkt[unsafe_offset=i0] + h * width * np + t * 8
+    var off = h * width
+    var acc = Array[V, 4](fill=V(0))
+    var p: Int32 = 0
+    while p < width:
+        var a0 = a.unsafe_load[width=TP](i0 * d + off + p)
+        var a1 = a.unsafe_load[width=TP](i1 * d + off + p)
+        var a2 = a.unsafe_load[width=TP](i2 * d + off + p)
+        var a3 = a.unsafe_load[width=TP](i3 * d + off + p)
+        comptime for k in range(TP):
+            var bv = bt.unsafe_load[width=8](at + (p + Int32(k)) * np)
+            acc[0] += a0[k] * bv
+            acc[1] += a1[k] * bv
+            acc[2] += a2[k] * bv
+            acc[3] += a3[k] * bv
+        p += Int32(TP)
+    var row = tprob[unsafe_offset=i0] + (h * n + i0 - first) * np + t * 8
+    comptime for r in range(4):
+        if i0 + Int32(r) <= last:
+            var which = (i0 + Int32(r)) * heads + h
+            var st = stat.unsafe_load[width=2](2 * which)
+            var at_row = row + Int32(r) * np
+            var prob = (
+                exp(scale * (s.unsafe_load[width=8](at_row) - st[0])) * st[1]
+            )
+            ds.unsafe_store(
+                at_row, prob * (acc[r] - center[unsafe_offset=which]) * scale
+            )
+
+
+def k_attn_rows[
+    TP: Int
+](
+    dst: FM,
+    m: FP,
+    src: FP,
+    grow: IP,
+    tstart: IP,
+    tcount: IP,
+    tprob: IP,
+    d: Int32,
+    heads: Int32,
+    groups: Int32,
+    dst_stride: Int32,
+    src_offset: Int32,
+):
+    """dst[i, head, p] = sum over j of m[i, j] * src[j, src_offset + head, p]: the scores-shaped
+    matrix m times per-token vectors of qkv layout (3 d per token). A thread computes four
+    rows i by TP columns p."""
+    comptime V = SIMD[DType.float32, TP]
+    var index = gid()
+    var width = d // heads
+    var pg = width // Int32(TP)
+    if index >= groups * heads * pg:
+        return
+    var p = (index % pg) * Int32(TP)
+    var gh = index // pg
+    var h = gh % heads
+    var i0 = grow[unsafe_offset=gh // heads]
+    var n = tcount[unsafe_offset=i0]
+    var np = (n + 7) // 8 * 8
+    var first = tstart[unsafe_offset=i0]
+    var last = first + n - 1
+    var base = tprob[unsafe_offset=i0] + h * n * np
+    var r0 = base + (i0 - first) * np
+    var r1 = base + (min(i0 + 1, last) - first) * np
+    var r2 = base + (min(i0 + 2, last) - first) * np
+    var r3 = base + (min(i0 + 3, last) - first) * np
+    var at = first * 3 * d + src_offset + h * width + p
+    var t0 = V(0)
+    var t1 = V(0)
+    var t2 = V(0)
+    var t3 = V(0)
+    # The rows of m are read eight columns at a time (they are padded to a multiple of eight);
+    # the columns past the frame's last token are skipped.
+    var j: Int32 = 0
+    while j < n:
+        var m0 = m.unsafe_load[width=8](r0 + j)
+        var m1 = m.unsafe_load[width=8](r1 + j)
+        var m2 = m.unsafe_load[width=8](r2 + j)
+        var m3 = m.unsafe_load[width=8](r3 + j)
+        comptime for k in range(8):
+            if j + Int32(k) < n:
+                var v = src.unsafe_load[width=TP](at + (j + Int32(k)) * 3 * d)
+                t0 += m0[k] * v
+                t1 += m1[k] * v
+                t2 += m2[k] * v
+                t3 += m3[k] * v
+        j += 8
+    var o = i0 * dst_stride + h * width + p
+    dst.unsafe_store(o, t0)
+    if i0 + 1 <= last:
+        dst.unsafe_store(o + dst_stride, t1)
+    if i0 + 2 <= last:
+        dst.unsafe_store(o + 2 * dst_stride, t2)
+    if i0 + 3 <= last:
+        dst.unsafe_store(o + 3 * dst_stride, t3)
+
+
+def k_attn_cols[
+    TP: Int
+](
+    dst: FM,
+    m: FP,
+    src: FP,
+    grow: IP,
+    tstart: IP,
+    tcount: IP,
+    tprob: IP,
+    d: Int32,
+    heads: Int32,
+    groups: Int32,
+    dst_offset: Int32,
+    src_stride: Int32,
+    stat: FP,
+    scale: Float32,
+    soft: Int32,
+):
+    """dst[j, dst_offset + head, p] = sum over i of m[i, j] * src[i, head, p]: the transpose
+    of the scores-shaped matrix m times per-token vectors (`src_stride` floats per token),
+    into qkv layout. With `soft`, m holds raw scores and their probabilities are used. A
+    thread computes four columns j by TP columns p."""
+    comptime V = SIMD[DType.float32, TP]
+    var index = gid()
+    var width = d // heads
+    var pg = width // Int32(TP)
+    if index >= groups * heads * pg:
+        return
+    var p = (index % pg) * Int32(TP)
+    var gh = index // pg
+    var h = gh % heads
+    var j0 = grow[unsafe_offset=gh // heads]
+    var n = tcount[unsafe_offset=j0]
+    var np = (n + 7) // 8 * 8
+    var first = tstart[unsafe_offset=j0]
+    var last = first + n - 1
+    var column = tprob[unsafe_offset=j0] + h * n * np + j0 - first
+    var at = first * src_stride + h * width + p
+    var t0 = V(0)
+    var t1 = V(0)
+    var t2 = V(0)
+    var t3 = V(0)
+    for i in range(n):
+        var v = src.unsafe_load[width=TP](at + i * src_stride)
+        var c = m.unsafe_load[width=4](column + i * np)
+        if soft != 0:
+            var st = stat.unsafe_load[width=2](2 * ((first + i) * heads + h))
+            c = exp(scale * (c - st[0])) * st[1]
+        t0 += c[0] * v
+        t1 += c[1] * v
+        t2 += c[2] * v
+        t3 += c[3] * v
+    var o = j0 * 3 * d + dst_offset + h * width + p
+    dst.unsafe_store(o, t0)
+    if j0 + 1 <= last:
+        dst.unsafe_store(o + 3 * d, t1)
+    if j0 + 2 <= last:
+        dst.unsafe_store(o + 6 * d, t2)
+    if j0 + 3 <= last:
+        dst.unsafe_store(o + 9 * d, t3)
+
+
+def k_gelu(a: FM, z: FP, count: Int32):
+    var i = gid()
+    if i < count:
+        var v = z[unsafe_offset=i]
+        a[unsafe_offset=i] = v * 0.5 * (1 + erf(v * 0.7071067811865475))
+
+
+def k_gelu_bwd(dz: FM, da: FP, z: FP, count: Int32):
+    var i = gid()
+    if i < count:
+        var v = z[unsafe_offset=i]
+        dz[unsafe_offset=i] = da[unsafe_offset=i] * (
+            0.5 * (1 + erf(v * 0.7071067811865475))
+            + v * exp(-0.5 * v * v) * 0.3989422804014327
+        )
+
+
+def k_seg_sum[
+    TW: Int
+](
+    dst: FM,
+    x: FP,
+    start: IP,
+    count: IP,
+    width: Int32,
+    frames: Int32,
+    stride: Int32,
+    offset: Int32,
+    mean: Int32,
+    accumulate: Int32,
+):
+    """dst[f, c] (+)= the sum (or mean) of x[i, offset + c] over the rows i of frame f.
+    """
+    comptime V = SIMD[DType.float32, TW]
+    var index = gid()
+    var cg = width // Int32(TW)
+    if index >= frames * cg:
+        return
+    var f = index // cg
+    var c = (index % cg) * Int32(TW)
+    var n = count[unsafe_offset=f]
+    var first = start[unsafe_offset=f]
+    var acc = V(0)
+    for i in range(n):
+        acc += x.unsafe_load[width=TW]((first + i) * stride + offset + c)
+    if mean != 0:
+        acc *= 1 / Float32(max(n, 1))
+    if accumulate != 0:
+        acc += dst.unsafe_load[width=TW](f * width + c)
+    dst.unsafe_store(f * width + c, acc)
+
+
+def k_pool_bwd(
+    dx: FM, dp: FP, tframe: IP, tcount: IP, width: Int32, tokens: Int32
+):
+    """dx[i, c] += dp[frame of i, c] / the frame's token count."""
+    var index = gid()
+    if index >= tokens * width:
+        return
+    var i = index // width
+    var c = index % width
+    var scale = 1 / Float32(tcount[unsafe_offset=i])
+    dx[unsafe_offset=index] += (
+        dp[unsafe_offset=tframe[unsafe_offset=i] * width + c] * scale
+    )
+
+
+def k_concat(
+    dst: FM, act: FP, pooled: FP, aframe: IP, d: Int32, actions: Int32
+):
+    """dst[a] = the action's row followed by its frame's pooled row."""
+    var index = gid()
+    if index >= actions * 2 * d:
+        return
+    var a = index // (2 * d)
+    var c = index % (2 * d)
+    if c < d:
+        dst[unsafe_offset=index] = act[unsafe_offset=a * d + c]
+    else:
+        dst[unsafe_offset=index] = pooled[
+            unsafe_offset=aframe[unsafe_offset=a] * d + c - d
+        ]
+
+
+def k_split(dst: FM, x: FP, d: Int32, actions: Int32):
+    """dst[a, c] = x[a, c] for the first d of x's 2 d columns."""
+    var index = gid()
+    if index >= actions * d:
+        return
+    var a = index // d
+    var c = index % d
+    dst[unsafe_offset=index] = x[unsafe_offset=a * 2 * d + c]
+
+
+def k_copy(dst: FM, x: FP, count: Int32):
+    var i = gid()
+    if i < count:
+        dst[unsafe_offset=i] = x[unsafe_offset=i]
+
+
+def k_gather(dst: FM, x: FP, rows: IP, width: Int32, count: Int32):
+    """dst[j] = x[rows[j]]."""
+    var index = gid()
+    if index >= count * width:
+        return
+    var j = index // width
+    dst[unsafe_offset=index] = x[
+        unsafe_offset=rows[unsafe_offset=j] * width + index % width
+    ]
+
+
+def k_scatter(
+    dst: FM,
+    t: FP,
+    ptr: IP,
+    perm: IP,
+    target: IP,
+    width: Int32,
+    unique: Int32,
+):
+    """dst[target[u], c] += the sum of t[perm[k], c] for k in ptr[u] .. ptr[u + 1], in order.
+    The targets are distinct, so no two threads write the same element."""
+    var index = gid()
+    if index >= unique * width:
+        return
+    var u = index // width
+    var c = index % width
+    var acc: Float32 = 0
+    for k in range(ptr[unsafe_offset=u], ptr[unsafe_offset=u + 1]):
+        acc += t[unsafe_offset=perm[unsafe_offset=k] * width + c]
+    dst[unsafe_offset=target[unsafe_offset=u] * width + c] += acc
+
+
+# ---- Launch helpers: pick the register tile that fits the shape. ----
+
+
+def segment(batch: Int, size: Int) -> Int:
+    """Rows per segment of the gradient of a weight of `size` elements over `batch` rows: 64,
+    doubling up to 512 while the per-segment sums would take more than PART_FLOATS. Short
+    segments keep every thread's loop short and the device full on small batches.
+    """
+    var seg = 64
+    while seg < 512 and (batch + seg - 1) // seg * size > PART_FLOATS:
+        seg *= 2
+    return seg
+
+
+def segment_floats(batch: Int, size: Int) -> Int:
+    """Room for the per-segment sums of that gradient over `batch` rows or fewer, in floats.
+    """
+    var shortest = (batch + 63) // 64 * size
+    if shortest <= PART_FLOATS:
+        return shortest
+    return max(PART_FLOATS, (batch + 511) // 512 * size)
+
+
+def grid(n: Int) -> Int:
+    return (n + BLOCK - 1) // BLOCK
+
+
+def linear(
+    ctx: DeviceContext,
+    y: FBuf,
+    x: FBuf,
+    wt: FBuf,
+    bias: FBuf,
+    res: FBuf,
+    rows: Int,
+    cols: Int,
+    batch: Int,
+    mode: Int,
+) raises:
+    if batch == 0:
+        return
+    var tr = tile(rows)
+    var tc = tile(cols)
+    comptime for TR in [1, 4, 8]:
+        comptime for TC in [1, 4, 8]:
+            if tr == TR and tc == TC:
+                ctx.enqueue_function[k_linear[TR, TC]](
+                    y,
+                    x,
+                    wt,
+                    bias,
+                    res,
+                    Int32(rows),
+                    Int32(cols),
+                    Int32(batch),
+                    Int32(mode),
+                    grid_dim=grid((batch + 3) // 4 * (rows // TR)),
+                    block_dim=BLOCK,
+                )
+
+
+def weight_grad(
+    ctx: DeviceContext,
+    dw: FBuf,
+    part: FBuf,
+    dy: FBuf,
+    x: FBuf,
+    rows: Int,
+    cols: Int,
+    batch: Int,
+) raises:
+    """dw[r, c] += sum over n of dy[n, r] * x[n, c]."""
+    if batch == 0:
+        return
+    var tr = tile(rows)
+    var tc = tile(cols)
+    var seg = segment(batch, rows * cols)
+    var segs = (batch + seg - 1) // seg
+    comptime for TR in [1, 4, 8]:
+        comptime for TC in [1, 4, 8]:
+            if tr == TR and tc == TC:
+                ctx.enqueue_function[k_wgrad_seg[TR, TC]](
+                    part,
+                    dy,
+                    x,
+                    Int32(rows),
+                    Int32(cols),
+                    Int32(batch),
+                    Int32(seg),
+                    grid_dim=grid((rows // TR) * (cols // TC) * segs),
+                    block_dim=BLOCK,
+                )
+    ctx.enqueue_function[k_reduce](
+        dw,
+        part,
+        Int32(rows * cols),
+        Int32(segs),
+        grid_dim=grid(rows * cols),
+        block_dim=BLOCK,
+    )
+
+
+def bias_grad(
+    ctx: DeviceContext, db: FBuf, part: FBuf, dy: FBuf, rows: Int, batch: Int
+) raises:
+    """db[r] += sum over n of dy[n, r]."""
+    if batch == 0:
+        return
+    var segs = (batch + SUM_SEG - 1) // SUM_SEG
+    var tw = tile(rows)
+    comptime for TW in [1, 4, 8]:
+        if tw == TW:
+            ctx.enqueue_function[k_colsum_seg[TW]](
+                part,
+                dy,
+                Int32(rows),
+                Int32(batch),
+                grid_dim=grid(segs * (rows // TW)),
+                block_dim=BLOCK,
+            )
+    ctx.enqueue_function[k_reduce](
+        db, part, Int32(rows), Int32(segs), grid_dim=grid(rows), block_dim=BLOCK
+    )
+
+
+@fieldwise_init
+struct GpuPlan(Copyable, Movable):
+    """The parameters the engine runs, by index into `Net.params`."""
+
+    var d: Int
+    var heads: Int
+    var hidden: Int
+    var layers: List[List[Int]]
+    """Per layer: norm1 w, b; qkv w, b; out w, b; norm2 w, b; ff1 w, b; ff2 w, b."""
+    var norm_w: Int
+    var norm_b: Int
+    var hidden_w: Int
+    var hidden_b: Int
+    var output_w: Int
+    var output_b: Int
+    var slots: List[Int]
+    """The weight of each (action type, slot) projection, in a fixed order."""
+    var links: List[Int]
+    """The weights of the reference fields' projections, two per public reference field in
+    schema order: target to source, then source to target."""
+    var sizes: List[Int]
+    """The length of every parameter of the network."""
+
+
+struct GpuLayout(Movable):
+    """The shape of one batch: per frame its token and action counts, and per projection that
+    connects rows (first the plan's slots, then its links) the pairs it connects, as rows of
+    the packed batch. A slot adds a projection of token `source` to action `target`; a link
+    adds a projection of token `source` to token `target`."""
+
+    var tokens: List[Int]
+    var actions: List[Int]
+    var targets: List[List[Int]]
+    var sources: List[List[Int]]
+
+    def __init__(out self, sets: Int):
+        self.tokens = []
+        self.actions = []
+        self.targets = []
+        self.sources = []
+        for _ in range(sets):
+            self.targets.append(List[Int]())
+            self.sources.append(List[Int]())
+
+
+comptime DEVICE_LIMIT = "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE"
+comptime HOST_LIMIT = "MODULAR_DEVICE_CONTEXT_HOST_MEMORY_MANAGER_SIZE"
+comptime DEFAULT_MEMORY_MB = 1024
+
+
+def limit_device_memory(megabytes: Int, replace: Bool = True):
+    """Cap the GPU memory this process reserves: `megabytes` on the device and a quarter of
+    that in pinned host memory. Call it before the process opens a device.
+
+    The runtime's memory manager reserves its whole cap as soon as a device is opened, and by
+    default the cap is nearly all of the device's memory, for every process. Each engine then
+    carves its batches out of fixed arenas inside the cap (see `GpuEngine.reserve`), so a
+    process never grows past it. With `replace` false a cap already set is kept.
+    """
+    var size = max(megabytes, 64) * 1048576
+    _ = setenv(DEVICE_LIMIT, String(size), replace)
+    _ = setenv(HOST_LIMIT, String(max(size // 4, 67108864)), replace)
+
+
+def device_memory_limit() -> Int:
+    """The process's device memory cap in bytes (`limit_device_memory`)."""
+    var text = getenv(DEVICE_LIMIT)
+    var size = 0
+    try:
+        size = Int(text)
+    except error:
+        size = 0
+    return size if size > 0 else DEFAULT_MEMORY_MB * 1048576
+
+
+# Device float buffers, by slot.
+comptime F_A = 0
+comptime F_B = 1
+comptime F_C = 2
+comptime F_HATF = 3
+comptime F_INVF = 4
+comptime F_ROWS = 5
+comptime F_POOLED = 6
+comptime F_ACT = 7
+comptime F_XCAT = 8
+comptime F_ZH = 9
+comptime F_AH = 10
+comptime F_LOGITS = 11
+comptime F_G = 12
+comptime F_GR = 13
+comptime F_T1 = 14
+comptime F_T2 = 15
+comptime F_DH = 16
+comptime F_DC = 17
+comptime F_DQKV = 18
+comptime F_DS = 19
+comptime F_PART = 20
+comptime F_PART2 = 21
+comptime F_DLOG = 22
+comptime F_DAH = 23
+comptime F_DZH = 24
+comptime F_DXCAT = 25
+comptime F_DACT = 26
+comptime F_T = 27
+comptime F_DPOOLED = 28
+comptime F_DROWS = 29
+comptime F_KT = 30
+comptime F_MEAN = 31
+comptime F_S1 = 32
+comptime F_S2 = 33
+comptime F_XG = 34
+comptime F_DYG = 35
+comptime F_X0 = 36
+comptime F_DX0 = 37
+comptime F_TMAX = 38
+comptime F_CENTER = 39
+comptime F_LAYER = 40
+comptime L_HAT1 = 0
+comptime L_INV1 = 1
+comptime L_H1 = 2
+comptime L_QKV = 3
+comptime L_PROBS = 4
+comptime L_CTX = 5
+comptime L_HAT2 = 6
+comptime L_INV2 = 7
+comptime L_H2 = 8
+comptime L_Z = 9
+comptime L_ACT = 10
+comptime L_STAT = 11
+comptime L_COUNT = 12
+
+# Index arrays of a batch (`GpuEngine.int_at`) and the parts of a slot projection's arrays.
+comptime I_TSTART = 0
+comptime I_TCOUNT = 1
+comptime I_TPROB = 2
+comptime I_TFRAME = 3
+comptime I_FSTART = 4
+comptime I_FCOUNT = 5
+comptime I_ASTART = 6
+comptime I_ACOUNT = 7
+comptime I_AFRAME = 8
+comptime I_TKT = 9
+comptime I_GROW = 10
+# The index arrays of one set of pairs: each pair's target and source row, then the pairs
+# grouped by source and by target (a permutation, the groups' bounds and each group's row).
+comptime S_TARGET = 0
+comptime S_SOURCE = 1
+comptime S_BY_SOURCE = 2
+comptime S_SOURCE_PTR = 3
+comptime S_SOURCE_ROW = 4
+comptime S_BY_TARGET = 5
+comptime S_TARGET_PTR = 6
+comptime S_TARGET_ROW = 7
+comptime S_PARTS = 8
+
+
 def aligned(n: Int) -> Int:
     return (n + 15) // 16 * 16
 
 
-def staging_copy[
-    dst_origin: Origin[mut=True]
-](dst: Pointer[Float32, dst_origin], src: Pointer[Float32, _], n: Int):
+comptime STAGES = [
+    "fwd upload",
+    "fwd norm",
+    "fwd linear",
+    "fwd attention",
+    "fwd gelu",
+    "fwd pool+policy",
+    "fwd download",
+    "bwd upload",
+    "bwd policy",
+    "bwd dense",
+    "bwd gelu",
+    "bwd norm",
+    "bwd attention",
+    "bwd download",
+    "fwd references",
+    "bwd references",
+]
+
+comptime PHASES = [
+    "layout",
+    "embed (CPU)",
+    "device forward",
+    "value head (CPU)",
+    "value head backward (CPU)",
+    "device backward",
+    "embed backward (CPU)",
+]
+
+# Pinned host float buffers, by slot.
+comptime H_X0 = 0
+comptime H_ACT = 1
+comptime H_ROWS = 2
+comptime H_POOLED = 3
+comptime H_LOGITS = 4
+comptime H_DROWS = 5
+comptime H_DPOOLED = 6
+comptime H_DLOG = 7
+comptime H_COUNT = 8
+
+
+def host_copy[
+    o: Origin[mut=True]
+](dst: Pointer[Float32, o], src: Pointer[Float32, _], n: Int):
     comptime width = simd_width_of[DType.float32]()
-    var prefix = n // width * width
-    for i in range(0, prefix, width):
+    var i = 0
+    while i + width <= n:
         dst.unsafe_store(i, src.unsafe_load[width=width](i))
-    for i in range(prefix, n):
+        i += width
+    while i < n:
         dst[unsafe_offset=i] = src[unsafe_offset=i]
+        i += 1
 
 
-struct GpuWorkspace(Movable):
+struct GpuEngine(Movable):
     var ctx: DeviceContext
-    var device: Optional[DeviceBuffer[DType.float32]]
-    var host: Optional[HostBuffer[DType.float32]]
+    var plan: GpuPlan
+    var offsets: List[Int]
+    """Where each parameter starts in the parameter, transpose and gradient arenas."""
+    var total: Int
+    var dirty: Bool
+    """The device weights are older than the network's."""
     var capacity: Int
+    """Floats in the device arena every batch is carved from. A batch that needs more must be
+    split (`fits`). Two engines fit one process's memory cap."""
+    var arena: List[FBuf]
+    """The device arena, the pinned host arena (an eighth as large) and the index arenas (a
+    sixteenth), allocated once, at the first batch."""
+    var host_arena: List[HostBuffer[DType.float32]]
+    var weights: FBuf
+    var transposes: FBuf
+    var grads: FBuf
+    var host_weights: HostBuffer[DType.float32]
+    var host_transposes: HostBuffer[DType.float32]
+    var host_grads: HostBuffer[DType.float32]
+    var fbuf: List[FBuf]
+    """The current batch's device buffers (F_*): slices of the arena."""
+    var host_at: List[Int]
+    """Where the current batch's host buffers (H_*) start in the host arena."""
+    var ints: List[IBuf]
+    var host_ints: List[HostBuffer[DType.int32]]
+    # The current batch.
+    var frames: Int
+    var tokens: Int
+    var actions: Int
+    var probs: Int
+    var groups: Int
+    """Runs of up to four neighbouring tokens of one frame (I_GROW holds each one's first)."""
+    var tiles: Int
+    """Eight-token tiles across the widest frame."""
+    var token_at: List[Int]
+    """First token row of each frame, and the total."""
+    var action_at: List[Int]
+    """First action row of each frame, and the total."""
+    var int_at: List[Int]
+    """Where each index array (I_*) starts in `ints`."""
+    var set_at: List[Int]
+    """Per set of pairs (slots, then links): where its index arrays start in `ints`."""
+    var set_pairs: List[Int]
+    var set_sources: List[Int]
+    """Distinct source rows, and distinct target rows, of each set."""
+    var set_targets: List[Int]
+    var final: Int
+    """The buffer slot holding the trunk's output before the last normalization."""
+    var seconds: List[Float64]
+    """Time spent so far, by phase (PHASES), for benchmarks."""
+    var trace: Bool
+    """Synchronize after every group of kernels and time it into `detail` (STAGES). Slower."""
+    var detail: List[Float64]
+    var last: Int
 
-    def __init__(out self, var ctx: DeviceContext):
+    def __init__(out self, var ctx: DeviceContext, plan: GpuPlan) raises:
         self.ctx = ctx^
-        self.device = None
-        self.host = None
-        self.capacity = 0
+        self.plan = plan.copy()
+        self.offsets = []
+        var total = 0
+        for size in plan.sizes:
+            self.offsets.append(total)
+            total += (size + 15) // 16 * 16
+        self.total = max(total, 16)
+        self.dirty = True
+        self.capacity = device_memory_limit() // 10
+        self.arena = []
+        self.host_arena = []
+        self.weights = self.ctx.enqueue_create_buffer[DType.float32](self.total)
+        self.transposes = self.ctx.enqueue_create_buffer[DType.float32](
+            self.total
+        )
+        self.grads = self.ctx.enqueue_create_buffer[DType.float32](self.total)
+        self.host_weights = self.ctx.enqueue_create_host_buffer[DType.float32](
+            self.total
+        )
+        self.host_transposes = self.ctx.enqueue_create_host_buffer[
+            DType.float32
+        ](self.total)
+        self.host_grads = self.ctx.enqueue_create_host_buffer[DType.float32](
+            self.total
+        )
+        self.fbuf = []
+        self.host_at = []
+        self.ints = []
+        self.host_ints = []
+        self.frames = 0
+        self.tokens = 0
+        self.actions = 0
+        self.probs = 0
+        self.groups = 0
+        self.tiles = 0
+        self.token_at = []
+        self.action_at = []
+        self.int_at = []
+        self.set_at = []
+        self.set_pairs = []
+        self.set_sources = []
+        self.set_targets = []
+        self.final = F_A
+        self.seconds = List[Float64](length=7, fill=0)
+        self.trace = False
+        self.detail = List[Float64](length=16, fill=0)
+        self.last = 0
+        self.grads.enqueue_fill(Float32(0))
 
-    def reserve(mut self, size: Int) raises:
-        if size > self.capacity:
-            var grown = max(size, 2 * self.capacity)
-            var host = self.ctx.enqueue_create_host_buffer[DType.float32](grown)
-            var device = self.ctx.enqueue_create_buffer[DType.float32](grown)
-            self.host = host^
-            self.device = device^
-            self.capacity = grown
+    def mark(mut self, stage: Int) raises:
+        """With `trace`, charge the time since the last mark to `stage`."""
+        if self.trace:
+            self.ctx.synchronize()
+            var t = Int(perf_counter_ns())
+            if stage >= 0:
+                self.detail[stage] += Float64(t - self.last) / 1e9
+            self.last = t
 
-    def stage(self, data: List[Float32], offset: Int) raises:
-        var target = self.host.value().unsafe_ptr().unsafe_offset(offset)
-        staging_copy(target, data.unsafe_ptr(), len(data))
+    def share(mut self, engines: Int):
+        """Size the arenas for a process that runs `engines` engines (two unless told): together
+        they take four fifths of the process's memory cap. Call it before the first batch.
+        """
+        if len(self.arena) == 0:
+            self.capacity = device_memory_limit() // (5 * max(engines, 1))
 
-    def collect(self, offset: Int, size: Int) raises -> List[Float32]:
-        var data = List[Float32](length=size, fill=0)
-        var source = self.host.value().unsafe_ptr().unsafe_offset(offset)
-        staging_copy(data.unsafe_ptr(), source, size)
-        return data^
-
-    def buffer(
-        self, offset: Int, size: Int
-    ) raises -> DeviceBuffer[DType.float32]:
-        return self.device.value().create_sub_buffer[DType.float32](
-            offset, size
+    def reserve(mut self) raises:
+        """Allocate the arenas, once."""
+        if len(self.arena):
+            return
+        self.arena.append(
+            self.ctx.enqueue_create_buffer[DType.float32](self.capacity)
+        )
+        self.host_arena.append(
+            self.ctx.enqueue_create_host_buffer[DType.float32](
+                self.capacity // 8
+            )
+        )
+        self.ints.append(
+            self.ctx.enqueue_create_buffer[DType.int32](self.capacity // 16)
+        )
+        self.host_ints.append(
+            self.ctx.enqueue_create_host_buffer[DType.int32](
+                self.capacity // 16
+            )
         )
 
-    def upload(self, size: Int) raises:
-        var src = self.host.value().create_sub_buffer[DType.float32](0, size)
-        self.ctx.enqueue_copy(self.buffer(0, size), src)
+    def sizes(
+        self, frames: Int, tokens: Int, actions: Int, probs: Int
+    ) -> List[Int]:
+        """The length of every device buffer (F_*) for a batch of this shape."""
+        var d = self.plan.d
+        var hidden = self.plan.hidden
+        var layers = len(self.plan.layers)
+        var ff = self.plan.sizes[self.plan.layers[0][9]] if layers else d
+        var nd = tokens * d
+        var out = List[Int](length=F_LAYER + L_COUNT * layers, fill=0)
+        for slot in [
+            F_A,
+            F_B,
+            F_C,
+            F_HATF,
+            F_ROWS,
+            F_G,
+            F_GR,
+            F_DH,
+            F_DC,
+            F_DROWS,
+        ]:
+            out[slot] = nd
+        var linked = tokens if len(self.plan.links) else 0
+        out[F_X0] = linked * d
+        out[F_DX0] = linked * d
+        for slot in [F_INVF, F_MEAN, F_S1, F_S2]:
+            out[slot] = tokens
+        out[F_KT] = (tokens + 7 * frames) * d
+        out[F_POOLED] = frames * d
+        out[F_DPOOLED] = frames * d
+        out[F_T1] = tokens * ff
+        out[F_T2] = tokens * ff
+        out[F_DQKV] = 3 * nd
+        out[F_DS] = probs
+        out[F_TMAX] = probs // 8
+        out[F_CENTER] = tokens * self.plan.heads
+        for slot in [F_ACT, F_DACT]:
+            out[slot] = actions * d
+        for slot in [F_T, F_XG, F_DYG]:
+            out[slot] = max(actions, linked) * d
+        out[F_XCAT] = 2 * actions * d
+        out[F_DXCAT] = 2 * actions * d
+        for slot in [F_ZH, F_AH, F_DAH, F_DZH]:
+            out[slot] = actions * hidden
+        out[F_LOGITS] = actions
+        out[F_DLOG] = actions
+        var sums = (tokens + SUM_SEG - 1) // SUM_SEG
+        var action_sums = (actions + SUM_SEG - 1) // SUM_SEG
+        var part = sums * d
+        for size in [3 * d * d, ff * d, d * d]:
+            part = max(part, segment_floats(tokens, size))
+        for size in [hidden * 2 * d, hidden, d * d]:
+            part = max(part, segment_floats(actions, size))
+        out[F_PART] = part
+        out[F_PART2] = max(sums * max(3 * d, ff), action_sums * hidden)
+        for l in range(layers):
+            var base = F_LAYER + l * L_COUNT
+            for slot in [L_HAT1, L_H1, L_CTX, L_HAT2, L_H2]:
+                out[base + slot] = nd
+            out[base + L_INV1] = tokens
+            out[base + L_INV2] = tokens
+            out[base + L_QKV] = 3 * nd
+            out[base + L_PROBS] = probs
+            out[base + L_STAT] = 2 * tokens * self.plan.heads
+            out[base + L_Z] = tokens * ff
+            out[base + L_ACT] = tokens * ff
+        return out^
 
-    def download(self, offset: Int, size: Int) raises:
-        var dst = self.host.value().create_sub_buffer[DType.float32](
-            offset, size
+    def host_sizes(self, frames: Int, tokens: Int, actions: Int) -> List[Int]:
+        """The length of every host buffer (H_*) for a batch of this shape."""
+        var d = self.plan.d
+        var out = List[Int](length=H_COUNT, fill=0)
+        for slot in [H_X0, H_ROWS, H_DROWS]:
+            out[slot] = tokens * d
+        out[H_ACT] = actions * d
+        out[H_POOLED] = frames * d
+        out[H_DPOOLED] = frames * d
+        out[H_LOGITS] = actions
+        out[H_DLOG] = actions
+        return out^
+
+    def fits(
+        self, frames: Int, tokens: Int, actions: Int, probs: Int, pairs: Int
+    ) -> Bool:
+        """Whether a batch of this shape, with at most `pairs` slot and link pairs, fits the
+        arenas. `probs` is the sum of `score_floats` over its frames."""
+        var floats = 0
+        for size in self.sizes(frames, tokens, actions, probs):
+            floats += aligned(size)
+        var host = 0
+        for size in self.host_sizes(frames, tokens, actions):
+            host += aligned(size)
+        var ints = (
+            6 * aligned(tokens)
+            + 5 * aligned(frames)
+            + aligned(actions)
+            + S_PARTS * pairs
+            + S_PARTS * 16 * (len(self.plan.slots) + len(self.plan.links))
         )
-        self.ctx.enqueue_copy(dst, self.buffer(offset, size))
+        return (
+            floats <= self.capacity
+            and host <= self.capacity // 8
+            and ints <= self.capacity // 16
+        )
+
+    def score_floats(self, tokens: Int) -> Int:
+        """The attention scores of one layer for a frame of `tokens` tokens: per head a
+        row per token, each padded to a multiple of eight."""
+        return self.plan.heads * tokens * ((tokens + 7) // 8 * 8)
+
+    def host(self, slot: Int) -> FM:
+        """The pinned host buffer `slot` of the current batch: the caller fills H_X0, H_ACT (and
+        for the backward pass H_DROWS, H_DPOOLED, H_DLOG) and reads the others.
+        """
+        return (
+            self.host_arena[0]
+            .unsafe_ptr()
+            .unsafe_mut_cast[True]()
+            .unsafe_origin_cast[MutAnyOrigin]()
+            .unsafe_offset(self.host_at[slot])
+        )
+
+    def weight(self, p: Int) raises -> FBuf:
+        return self.weights.create_sub_buffer[DType.float32](
+            self.offsets[p], self.plan.sizes[p]
+        )
+
+    def transposed(self, p: Int) raises -> FBuf:
+        return self.transposes.create_sub_buffer[DType.float32](
+            self.offsets[p], self.plan.sizes[p]
+        )
+
+    def grad(self, p: Int) raises -> FBuf:
+        return self.grads.create_sub_buffer[DType.float32](
+            self.offsets[p], self.plan.sizes[p]
+        )
+
+    def index(self, section: Int, size: Int) raises -> IBuf:
+        """The index array `section` (I_*) of the current batch."""
+        return self.ints[0].create_sub_buffer[DType.int32](
+            self.int_at[section], max(size, 1)
+        )
+
+    def set_section(self, s: Int, part: Int) -> Int:
+        """Where part S_* of set `s`'s index arrays starts in `ints`."""
+        return self.set_at[s] + part * aligned(self.set_pairs[s] + 1)
+
+    def set_index(self, s: Int, part: Int, size: Int) raises -> IBuf:
+        return self.ints[0].create_sub_buffer[DType.int32](
+            self.set_section(s, part), max(size, 1)
+        )
+
+    def upload(self, host: Int, device: Int, size: Int) raises:
+        if size > 0:
+            self.ctx.enqueue_copy(
+                self.fbuf[device].create_sub_buffer[DType.float32](0, size),
+                self.host_arena[0].create_sub_buffer[DType.float32](
+                    self.host_at[host], size
+                ),
+            )
+
+    def download(self, device: Int, host: Int, size: Int) raises:
+        if size > 0:
+            self.ctx.enqueue_copy(
+                self.host_arena[0].create_sub_buffer[DType.float32](
+                    self.host_at[host], size
+                ),
+                self.fbuf[device].create_sub_buffer[DType.float32](0, size),
+            )
+
+    def owned(self) -> List[Int]:
+        """The parameters whose gradients the engine computes."""
+        var out = List[Int]()
+        for layer in self.plan.layers:
+            for p in layer:
+                out.append(p)
+        for p in [
+            self.plan.norm_w,
+            self.plan.norm_b,
+            self.plan.hidden_w,
+            self.plan.hidden_b,
+            self.plan.output_w,
+            self.plan.output_b,
+        ]:
+            out.append(p)
+        for p in self.plan.slots:
+            out.append(p)
+        for p in self.plan.links:
+            out.append(p)
+        return out^
+
+    def stage_weight(
+        mut self, p: Int, value: List[Float32], transposed: List[Float32]
+    ):
+        """Stage parameter `p` (and its transpose, for a linear weight) for `commit_weights`.
+        """
+        host_copy(
+            self.host_weights.unsafe_ptr().unsafe_offset(self.offsets[p]),
+            value.unsafe_ptr(),
+            len(value),
+        )
+        if len(transposed) == len(value):
+            host_copy(
+                self.host_transposes.unsafe_ptr().unsafe_offset(
+                    self.offsets[p]
+                ),
+                transposed.unsafe_ptr(),
+                len(value),
+            )
+
+    def commit_weights(mut self) raises:
+        """Copy the staged weights to the device."""
+        self.ctx.enqueue_copy(self.weights, self.host_weights)
+        self.ctx.enqueue_copy(self.transposes, self.host_transposes)
+        self.dirty = False
+
+    def zero_grads(self) raises:
+        self.grads.enqueue_fill(Float32(0))
+
+    def add_grads(self, mut grads: List[List[Float32]]) raises:
+        """Add the device's accumulated gradients to `grads` (laid out like `Net.grads`).
+        """
+        self.ctx.enqueue_copy(self.host_grads, self.grads)
         self.ctx.synchronize()
+        var g = self.host_grads.unsafe_ptr()
+        for p in self.owned():
+            var dst = grads[p].unsafe_ptr()
+            var src = g.unsafe_offset(self.offsets[p])
+            for i in range(len(grads[p])):
+                dst[unsafe_offset=i] += src[unsafe_offset=i]
 
-    def dense(
-        mut self,
-        x: List[Float32],
-        w: List[Float32],
-        b: List[Float32],
-        cols: Int,
-    ) raises -> List[Float32]:
-        var rows = len(b)
-        var batch = len(x) // cols
-        var n = batch * rows
-        var at_w = aligned(len(x))
-        var at_b = at_w + aligned(len(w))
-        var at_y = at_b + aligned(rows)
-        self.reserve(at_y + n)
-        self.stage(x, 0)
-        self.stage(w, at_w)
-        self.stage(b, at_b)
-        self.upload(at_b + rows)
-        var gx = self.buffer(0, len(x))
-        var gw = self.buffer(at_w, len(w))
-        var gb = self.buffer(at_b, rows)
-        var gy = self.buffer(at_y, n)
-        self.ctx.enqueue_function[dense_kernel](
-            gy,
-            gx,
-            gw,
-            gb,
-            Int32(rows),
-            Int32(cols),
-            Int32(batch),
-            grid_dim=(n + 127) // 128,
-            block_dim=128,
+    def begin(mut self, layout: GpuLayout) raises:
+        """Lay out a batch: size the buffers and upload its index arrays. The caller then fills
+        H_X0 (each frame's input tokens at `token_at`) and H_ACT (action rows at `action_at`).
+        """
+        var d = self.plan.d
+        var heads = self.plan.heads
+        var hidden = self.plan.hidden
+        var frames = len(layout.tokens)
+        self.frames = frames
+        self.token_at = []
+        self.action_at = []
+        var tokens = 0
+        var actions = 0
+        var probs = 0
+        for f in range(frames):
+            self.token_at.append(tokens)
+            self.action_at.append(actions)
+            tokens += layout.tokens[f]
+            actions += layout.actions[f]
+            probs += self.score_floats(layout.tokens[f])
+        self.token_at.append(tokens)
+        self.action_at.append(actions)
+        self.tokens = tokens
+        self.actions = actions
+        self.probs = probs
+        # Index arrays, each starting on a 16-entry boundary: four per token, four per frame,
+        # one per action, then per slot projection its pairs and their grouping by token.
+        var count = 0
+        self.int_at = []
+        var runs = 0
+        for n in layout.tokens:
+            runs += (n + 3) // 4
+        self.groups = runs
+        for size in [
+            tokens,
+            tokens,
+            tokens,
+            tokens,
+            frames,
+            frames,
+            frames,
+            frames,
+            actions,
+            tokens,
+            runs,
+        ]:
+            self.int_at.append(count)
+            count += aligned(size)
+        self.set_at = []
+        self.set_pairs = []
+        self.set_sources = []
+        self.set_targets = []
+        for s in range(len(layout.sources)):
+            var pairs = len(layout.sources[s])
+            self.set_at.append(count)
+            self.set_pairs.append(pairs)
+            count += S_PARTS * aligned(pairs + 1)
+        self.reserve()
+        # Carve the batch's buffers out of the arenas.
+        var sizes = self.sizes(frames, tokens, actions, probs)
+        var host_sizes = self.host_sizes(frames, tokens, actions)
+        var at = 0
+        for size in sizes:
+            at += aligned(size)
+        var host = 0
+        for size in host_sizes:
+            host += aligned(size)
+        if (
+            at > self.capacity
+            or host > self.capacity // 8
+            or count > self.capacity // 16
+        ):
+            raise Error(
+                String(
+                    "A batch of ",
+                    frames,
+                    " frames (",
+                    tokens,
+                    (
+                        " tokens) does not fit the device memory; raise"
+                        " train.device_memory_mb or"
+                        " train.actor_device_memory_mb"
+                    ),
+                )
+            )
+        self.fbuf = []
+        at = 0
+        for size in sizes:
+            self.fbuf.append(
+                self.arena[0].create_sub_buffer[DType.float32](
+                    at, max(size, 16)
+                )
+            )
+            at += aligned(size)
+        self.host_at = []
+        host = 0
+        for size in host_sizes:
+            self.host_at.append(host)
+            host += aligned(size)
+        var ip = self.host_ints[0].unsafe_ptr()
+        var prob_at = 0
+        var packed_at = 0
+        var run = 0
+        self.tiles = 0
+        for f in range(frames):
+            var n = layout.tokens[f]
+            var padded = (n + 7) // 8 * 8
+            var first = self.token_at[f]
+            for i in range(n):
+                ip[unsafe_offset=self.int_at[I_TSTART] + first + i] = Int32(
+                    first
+                )
+                ip[unsafe_offset=self.int_at[I_TCOUNT] + first + i] = Int32(n)
+                ip[unsafe_offset=self.int_at[I_TPROB] + first + i] = Int32(
+                    prob_at
+                )
+                ip[unsafe_offset=self.int_at[I_TFRAME] + first + i] = Int32(f)
+                ip[unsafe_offset=self.int_at[I_TKT] + first + i] = Int32(
+                    packed_at
+                )
+            for i in range(0, n, 4):
+                ip[unsafe_offset=self.int_at[I_GROW] + run] = Int32(first + i)
+                run += 1
+            prob_at += heads * n * padded
+            packed_at += d * padded
+            self.tiles = max(self.tiles, padded // 8)
+            ip[unsafe_offset=self.int_at[I_FSTART] + f] = Int32(first)
+            ip[unsafe_offset=self.int_at[I_FCOUNT] + f] = Int32(n)
+            ip[unsafe_offset=self.int_at[I_ASTART] + f] = Int32(
+                self.action_at[f]
+            )
+            ip[unsafe_offset=self.int_at[I_ACOUNT] + f] = Int32(
+                layout.actions[f]
+            )
+            for a in range(layout.actions[f]):
+                ip[
+                    unsafe_offset=self.int_at[I_AFRAME] + self.action_at[f] + a
+                ] = Int32(f)
+        var group_of = List[Int](length=max(tokens, actions) + 1, fill=-1)
+        for s in range(len(layout.sources)):
+            var pairs = self.set_pairs[s]
+            var target = self.set_section(s, S_TARGET)
+            var source = self.set_section(s, S_SOURCE)
+            for j in range(pairs):
+                ip[unsafe_offset=target + j] = Int32(layout.targets[s][j])
+                ip[unsafe_offset=source + j] = Int32(layout.sources[s][j])
+            # Group the pairs by source row and by target row, keeping their order.
+            for side in range(2):
+                var rows = (
+                    layout.sources[s].copy() if side
+                    == 0 else layout.targets[s].copy()
+                )
+                var perm = self.set_section(s, S_BY_SOURCE + 3 * side)
+                var ptr = self.set_section(s, S_SOURCE_PTR + 3 * side)
+                var row = self.set_section(s, S_SOURCE_ROW + 3 * side)
+                var unique = 0
+                var bounds = List[Int]()
+                bounds.append(0)
+                for j in range(pairs):
+                    if group_of[rows[j]] < 0:
+                        ip[unsafe_offset=row + unique] = Int32(rows[j])
+                        group_of[rows[j]] = unique
+                        unique += 1
+                        bounds.append(0)
+                    bounds[group_of[rows[j]] + 1] += 1
+                for u in range(unique):
+                    bounds[u + 1] += bounds[u]
+                for u in range(unique + 1):
+                    ip[unsafe_offset=ptr + u] = Int32(bounds[u])
+                for j in range(pairs):
+                    var g = group_of[rows[j]]
+                    ip[unsafe_offset=perm + bounds[g]] = Int32(j)
+                    bounds[g] += 1
+                for j in range(pairs):
+                    group_of[rows[j]] = -1
+                if side == 0:
+                    self.set_sources.append(unique)
+                else:
+                    self.set_targets.append(unique)
+        if count > 0:
+            self.ctx.enqueue_copy(
+                self.ints[0].create_sub_buffer[DType.int32](0, count),
+                self.host_ints[0].create_sub_buffer[DType.int32](0, count),
+            )
+
+    def norm(self, y: Int, hat: Int, inv: Int, x: Int, w: Int, b: Int) raises:
+        var d = self.plan.d
+        var tw = tile(d)
+        comptime for TW in [1, 4, 8]:
+            if tw == TW:
+                self.ctx.enqueue_function[k_row_stats[TW]](
+                    self.fbuf[F_MEAN],
+                    self.fbuf[inv],
+                    self.fbuf[x],
+                    Int32(d),
+                    Int32(self.tokens),
+                    grid_dim=grid(self.tokens),
+                    block_dim=BLOCK,
+                )
+        self.ctx.enqueue_function[k_norm_apply](
+            self.fbuf[y],
+            self.fbuf[hat],
+            self.fbuf[F_MEAN],
+            self.fbuf[inv],
+            self.fbuf[x],
+            self.weight(w),
+            self.weight(b),
+            Int32(d),
+            Int32(self.tokens),
+            grid_dim=grid(self.tokens * d),
+            block_dim=BLOCK,
         )
-        self.download(at_y, n)
-        return self.collect(at_y, n)
 
-    def backward(
-        mut self,
-        dy: List[Float32],
-        x: List[Float32],
-        w: List[Float32],
+    def norm_backward(
+        self,
+        dx: Int,
+        dy: Int,
+        hat: Int,
+        inv: Int,
+        w: Int,
+        b: Int,
+        base: Int,
+        use_base: Bool,
+    ) raises:
+        """Gradients of a normalization's weight and bias, then of its input into `dx`.
+        """
+        var d = self.plan.d
+        var tw = tile(d)
+        var segs = (self.tokens + SUM_SEG - 1) // SUM_SEG
+        comptime for TW in [1, 4, 8]:
+            if tw == TW:
+                self.ctx.enqueue_function[k_normgrad_seg[TW]](
+                    self.fbuf[F_PART],
+                    self.fbuf[F_PART2],
+                    self.fbuf[dy],
+                    self.fbuf[hat],
+                    Int32(d),
+                    Int32(self.tokens),
+                    grid_dim=grid(segs * (d // TW)),
+                    block_dim=BLOCK,
+                )
+                self.ctx.enqueue_function[k_norm_bwd_stats[TW]](
+                    self.fbuf[F_S1],
+                    self.fbuf[F_S2],
+                    self.fbuf[dy],
+                    self.fbuf[hat],
+                    self.weight(w),
+                    Int32(d),
+                    Int32(self.tokens),
+                    grid_dim=grid(self.tokens),
+                    block_dim=BLOCK,
+                )
+        self.ctx.enqueue_function[k_reduce](
+            self.grad(w),
+            self.fbuf[F_PART],
+            Int32(d),
+            Int32(segs),
+            grid_dim=grid(d),
+            block_dim=BLOCK,
+        )
+        self.ctx.enqueue_function[k_reduce](
+            self.grad(b),
+            self.fbuf[F_PART2],
+            Int32(d),
+            Int32(segs),
+            grid_dim=grid(d),
+            block_dim=BLOCK,
+        )
+        self.ctx.enqueue_function[k_norm_bwd_apply](
+            self.fbuf[dx],
+            self.fbuf[dy],
+            self.fbuf[hat],
+            self.fbuf[inv],
+            self.weight(w),
+            self.fbuf[F_S1],
+            self.fbuf[F_S2],
+            self.fbuf[base],
+            Int32(d),
+            Int32(self.tokens),
+            Int32(use_base),
+            grid_dim=grid(self.tokens * d),
+            block_dim=BLOCK,
+        )
+
+    def pack(self, qkv: Int, part: Int) raises:
+        """F_KT = the keys (part 1) or values (part 2) of `qkv`, token index last.
+        """
+        self.ctx.enqueue_function[k_attn_pack](
+            self.fbuf[F_KT],
+            self.fbuf[qkv],
+            self.index(I_TSTART, self.tokens),
+            self.index(I_TCOUNT, self.tokens),
+            self.index(I_TKT, self.tokens),
+            Int32(self.plan.d),
+            Int32(self.plan.heads),
+            Int32(self.tokens),
+            Int32(part),
+            grid_dim=grid(self.tokens * self.plan.d),
+            block_dim=BLOCK,
+        )
+
+    def scores(self, s: Int, stat: Int, qkv: Int) raises:
+        """s = the raw attention scores of `qkv`'s queries against the keys packed in F_KT,
+        and stat = each row's largest."""
+        var n = self.tokens
+        var heads = self.plan.heads
+        var tp = tile(self.plan.d // heads)
+        comptime for TP in [1, 4, 8]:
+            if tp == TP:
+                self.ctx.enqueue_function[k_attn_scores[TP]](
+                    self.fbuf[s],
+                    self.fbuf[F_TMAX],
+                    self.fbuf[qkv],
+                    self.fbuf[F_KT],
+                    self.index(I_GROW, self.groups),
+                    self.index(I_TSTART, n),
+                    self.index(I_TCOUNT, n),
+                    self.index(I_TPROB, n),
+                    self.index(I_TKT, n),
+                    Int32(self.plan.d),
+                    Int32(heads),
+                    Int32(self.groups),
+                    Int32(self.tiles),
+                    grid_dim=grid(self.groups * heads * self.tiles),
+                    block_dim=BLOCK,
+                )
+        self.ctx.enqueue_function[k_attn_largest](
+            self.fbuf[stat],
+            self.fbuf[F_TMAX],
+            self.index(I_TSTART, n),
+            self.index(I_TCOUNT, n),
+            self.index(I_TPROB, n),
+            Int32(heads),
+            Int32(n),
+            grid_dim=grid(n * heads),
+            block_dim=BLOCK,
+        )
+
+    def context(
+        self, dst: Int, stat: Int, s: Int, qkv: Int, scale: Float32
+    ) raises:
+        """dst = softmax(scale * s) times `qkv`'s values, and stat = each row's reciprocal sum.
+        """
+        var n = self.tokens
+        var heads = self.plan.heads
+        var width = self.plan.d // heads
+        var tp = tile(width)
+        comptime for TP in [1, 4, 8]:
+            if tp == TP:
+                self.ctx.enqueue_function[k_attn_context[TP]](
+                    self.fbuf[dst],
+                    self.fbuf[stat],
+                    self.fbuf[s],
+                    self.fbuf[qkv],
+                    self.index(I_GROW, self.groups),
+                    self.index(I_TSTART, n),
+                    self.index(I_TCOUNT, n),
+                    self.index(I_TPROB, n),
+                    Int32(self.plan.d),
+                    Int32(heads),
+                    Int32(self.groups),
+                    scale,
+                    grid_dim=grid(self.groups * heads * (width // TP)),
+                    block_dim=BLOCK,
+                )
+
+    def score_grads(
+        self, ds: Int, s: Int, stat: Int, dc: Int, context: Int, scale: Float32
+    ) raises:
+        """ds = the gradient of the raw scores `s`, given the context's gradient `dc` and the
+        values packed in F_KT."""
+        var n = self.tokens
+        var heads = self.plan.heads
+        var width = self.plan.d // heads
+        var tp = tile(width)
+        comptime for TP in [1, 4, 8]:
+            if tp == TP:
+                self.ctx.enqueue_function[k_attn_center[TP]](
+                    self.fbuf[F_CENTER],
+                    self.fbuf[dc],
+                    self.fbuf[context],
+                    Int32(self.plan.d),
+                    Int32(heads),
+                    Int32(n),
+                    grid_dim=grid(n * heads),
+                    block_dim=BLOCK,
+                )
+                self.ctx.enqueue_function[k_attn_dscores[TP]](
+                    self.fbuf[ds],
+                    self.fbuf[s],
+                    self.fbuf[stat],
+                    self.fbuf[F_CENTER],
+                    self.fbuf[dc],
+                    self.fbuf[F_KT],
+                    self.index(I_GROW, self.groups),
+                    self.index(I_TSTART, n),
+                    self.index(I_TCOUNT, n),
+                    self.index(I_TPROB, n),
+                    self.index(I_TKT, n),
+                    Int32(self.plan.d),
+                    Int32(heads),
+                    Int32(self.groups),
+                    Int32(self.tiles),
+                    scale,
+                    grid_dim=grid(self.groups * heads * self.tiles),
+                    block_dim=BLOCK,
+                )
+
+    def score_rows(
+        self, dst: Int, m: Int, src: Int, dst_stride: Int, src_offset: Int
+    ) raises:
+        """dst[i] = sum over j of m[i, j] * src[j] (`k_attn_rows`)."""
+        var width = self.plan.d // self.plan.heads
+        var tp = tile(width)
+        comptime for TP in [1, 4, 8]:
+            if tp == TP:
+                self.ctx.enqueue_function[k_attn_rows[TP]](
+                    self.fbuf[dst],
+                    self.fbuf[m],
+                    self.fbuf[src],
+                    self.index(I_GROW, self.groups),
+                    self.index(I_TSTART, self.tokens),
+                    self.index(I_TCOUNT, self.tokens),
+                    self.index(I_TPROB, self.tokens),
+                    Int32(self.plan.d),
+                    Int32(self.plan.heads),
+                    Int32(self.groups),
+                    Int32(dst_stride),
+                    Int32(src_offset),
+                    grid_dim=grid(
+                        self.groups * self.plan.heads * (width // TP)
+                    ),
+                    block_dim=BLOCK,
+                )
+
+    def score_columns(
+        self,
+        dst: Int,
+        m: Int,
+        src: Int,
+        dst_offset: Int,
+        src_stride: Int,
+        stat: Int = -1,
+        scale: Float32 = 1,
+    ) raises:
+        """dst[j] = sum over i of m[i, j] * src[i] (`k_attn_cols`). With `stat`, m holds raw
+        scores and their probabilities are used."""
+        var width = self.plan.d // self.plan.heads
+        var tp = tile(width)
+        comptime for TP in [1, 4, 8]:
+            if tp == TP:
+                self.ctx.enqueue_function[k_attn_cols[TP]](
+                    self.fbuf[dst],
+                    self.fbuf[m],
+                    self.fbuf[src],
+                    self.index(I_GROW, self.groups),
+                    self.index(I_TSTART, self.tokens),
+                    self.index(I_TCOUNT, self.tokens),
+                    self.index(I_TPROB, self.tokens),
+                    Int32(self.plan.d),
+                    Int32(self.plan.heads),
+                    Int32(self.groups),
+                    Int32(dst_offset),
+                    Int32(src_stride),
+                    self.fbuf[max(stat, 0)],
+                    scale,
+                    Int32(1 if stat >= 0 else 0),
+                    grid_dim=grid(
+                        self.groups * self.plan.heads * (width // TP)
+                    ),
+                    block_dim=BLOCK,
+                )
+
+    def set_weight(self, s: Int) -> Int:
+        var slots = len(self.plan.slots)
+        return self.plan.slots[s] if s < slots else self.plan.links[s - slots]
+
+    def scatter(self, dst: Int, s: Int, by_target: Bool) raises:
+        """dst[row] += the rows of F_T (one per pair of set `s`) that share the source row, or
+        the target row."""
+        var side = 3 if by_target else 0
+        var unique = self.set_targets[s] if by_target else self.set_sources[s]
+        self.ctx.enqueue_function[k_scatter](
+            self.fbuf[dst],
+            self.fbuf[F_T],
+            self.set_index(s, S_SOURCE_PTR + side, unique + 1),
+            self.set_index(s, S_BY_SOURCE + side, self.set_pairs[s]),
+            self.set_index(s, S_SOURCE_ROW + side, unique),
+            Int32(self.plan.d),
+            Int32(unique),
+            grid_dim=grid(unique * self.plan.d),
+            block_dim=BLOCK,
+        )
+
+    def pairs_forward(self, s: Int, src: Int, dst: Int) raises:
+        """dst[target] += src[source] W^T for every pair of set `s`."""
+        var pairs = self.set_pairs[s]
+        var d = self.plan.d
+        if pairs == 0:
+            return
+        self.gather(F_XG, src, self.set_index(s, S_SOURCE, pairs), pairs)
+        linear(
+            self.ctx,
+            self.fbuf[F_T],
+            self.fbuf[F_XG],
+            self.transposed(self.set_weight(s)),
+            self.fbuf[F_T],
+            self.fbuf[F_T],
+            d,
+            d,
+            pairs,
+            1,
+        )
+        self.scatter(dst, s, True)
+
+    def pairs_backward(self, s: Int, d_dst: Int, d_src: Int, src: Int) raises:
+        """The backward pass of `pairs_forward`: the weight's gradient, and d_src[source] +=
+        d_dst[target] W."""
+        var pairs = self.set_pairs[s]
+        var d = self.plan.d
+        if pairs == 0:
+            return
+        var w = self.set_weight(s)
+        self.gather(F_DYG, d_dst, self.set_index(s, S_TARGET, pairs), pairs)
+        self.gather(F_XG, src, self.set_index(s, S_SOURCE, pairs), pairs)
+        linear(
+            self.ctx,
+            self.fbuf[F_T],
+            self.fbuf[F_DYG],
+            self.weight(w),
+            self.fbuf[F_T],
+            self.fbuf[F_T],
+            d,
+            d,
+            pairs,
+            1,
+        )
+        self.scatter(d_src, s, False)
+        weight_grad(
+            self.ctx,
+            self.grad(w),
+            self.fbuf[F_PART],
+            self.fbuf[F_DYG],
+            self.fbuf[F_XG],
+            d,
+            d,
+            pairs,
+        )
+
+    def gather(self, dst: Int, x: Int, rows: IBuf, count: Int) raises:
+        self.ctx.enqueue_function[k_gather](
+            self.fbuf[dst],
+            self.fbuf[x],
+            rows,
+            Int32(self.plan.d),
+            Int32(count),
+            grid_dim=grid(count * self.plan.d),
+            block_dim=BLOCK,
+        )
+
+    def dense_backward(
+        self,
+        dx: Int,
+        dy: Int,
+        x: Int,
+        w: Int,
+        b: Int,
         rows: Int,
         cols: Int,
-    ) raises -> Tuple[List[Float32], List[Float32]]:
-        var batch = len(x) // cols
-        var nx = len(x)
-        var nw = len(w)
-        var at_w = aligned(nx)
-        var at_dy = at_w + aligned(nw)
-        var at_dx = at_dy + aligned(len(dy))
-        var at_dw = at_dx + aligned(nx)
-        self.reserve(at_dw + nw)
-        self.stage(x, 0)
-        self.stage(w, at_w)
-        self.stage(dy, at_dy)
-        self.upload(at_dy + len(dy))
-        var gx = self.buffer(0, nx)
-        var gw = self.buffer(at_w, nw)
-        var gy = self.buffer(at_dy, len(dy))
-        var dx = self.buffer(at_dx, nx)
-        var dw = self.buffer(at_dw, nw)
-        self.ctx.enqueue_function[dense_input_gradient](
-            dx,
-            gy,
-            gw,
-            Int32(rows),
-            Int32(cols),
-            Int32(batch),
-            grid_dim=(nx + 127) // 128,
-            block_dim=128,
+        batch: Int,
+    ) raises:
+        """Gradients of the layer y = x W^T + b: its weight and bias, then its input into `dx`.
+        """
+        weight_grad(
+            self.ctx,
+            self.grad(w),
+            self.fbuf[F_PART],
+            self.fbuf[dy],
+            self.fbuf[x],
+            rows,
+            cols,
+            batch,
         )
-        self.ctx.enqueue_function[dense_weight_gradient](
-            dw,
-            gy,
-            gx,
-            Int32(rows),
-            Int32(cols),
-            Int32(batch),
-            grid_dim=(nw + 127) // 128,
-            block_dim=128,
+        bias_grad(
+            self.ctx,
+            self.grad(b),
+            self.fbuf[F_PART2],
+            self.fbuf[dy],
+            rows,
+            batch,
         )
-        self.download(at_dx, at_dw + nw - at_dx)
-        return (self.collect(at_dx, nx), self.collect(at_dw, nw))
+        linear(
+            self.ctx,
+            self.fbuf[dx],
+            self.fbuf[dy],
+            self.weight(w),
+            self.fbuf[dy],
+            self.fbuf[dy],
+            cols,
+            rows,
+            batch,
+            1,
+        )
+
+    def forward(mut self) raises:
+        """Run the trunk and the policy head on the batch in H_X0 and H_ACT. Afterwards H_ROWS
+        holds every final token, H_POOLED each frame's pooled row and H_LOGITS every action's
+        logit."""
+        var d = self.plan.d
+        var heads = self.plan.heads
+        var hidden = self.plan.hidden
+        var n = self.tokens
+        var frames = self.frames
+        var actions = self.actions
+        var scale = 1 / sqrt(Float32(d // heads))
+        var tstart = self.index(I_TSTART, n)
+        var tcount = self.index(I_TCOUNT, n)
+        var tprob = self.index(I_TPROB, n)
+        self.mark(-1)
+        self.upload(H_X0, F_A, n * d)
+        self.upload(H_ACT, F_ACT, actions * d)
+        self.mark(0)
+        var slots = len(self.plan.slots)
+        if len(self.plan.links):
+            self.upload(H_X0, F_X0, n * d)
+            for k in range(len(self.plan.links)):
+                self.pairs_forward(slots + k, F_X0, F_A)
+            self.mark(14)
+        var cur = F_A
+        var res = F_B
+        var nxt = F_C
+        for l in range(len(self.plan.layers)):
+            var p = self.plan.layers[l].copy()
+            var base = F_LAYER + l * L_COUNT
+            var ff = self.plan.sizes[p[9]]
+            self.norm(
+                base + L_H1, base + L_HAT1, base + L_INV1, cur, p[0], p[1]
+            )
+            self.mark(1)
+            linear(
+                self.ctx,
+                self.fbuf[base + L_QKV],
+                self.fbuf[base + L_H1],
+                self.transposed(p[2]),
+                self.weight(p[3]),
+                self.fbuf[cur],
+                3 * d,
+                d,
+                n,
+                0,
+            )
+            self.mark(2)
+            self.pack(base + L_QKV, 1)
+            self.scores(base + L_PROBS, base + L_STAT, base + L_QKV)
+            self.context(
+                base + L_CTX, base + L_STAT, base + L_PROBS, base + L_QKV, scale
+            )
+            self.mark(3)
+            linear(
+                self.ctx,
+                self.fbuf[res],
+                self.fbuf[base + L_CTX],
+                self.transposed(p[4]),
+                self.weight(p[5]),
+                self.fbuf[cur],
+                d,
+                d,
+                n,
+                3,
+            )
+            self.mark(2)
+            self.norm(
+                base + L_H2, base + L_HAT2, base + L_INV2, res, p[6], p[7]
+            )
+            self.mark(1)
+            linear(
+                self.ctx,
+                self.fbuf[base + L_Z],
+                self.fbuf[base + L_H2],
+                self.transposed(p[8]),
+                self.weight(p[9]),
+                self.fbuf[res],
+                ff,
+                d,
+                n,
+                0,
+            )
+            self.mark(2)
+            self.ctx.enqueue_function[k_gelu](
+                self.fbuf[base + L_ACT],
+                self.fbuf[base + L_Z],
+                Int32(n * ff),
+                grid_dim=grid(n * ff),
+                block_dim=BLOCK,
+            )
+            self.mark(4)
+            linear(
+                self.ctx,
+                self.fbuf[nxt],
+                self.fbuf[base + L_ACT],
+                self.transposed(p[10]),
+                self.weight(p[11]),
+                self.fbuf[res],
+                d,
+                ff,
+                n,
+                3,
+            )
+            self.mark(2)
+            var spare = cur
+            cur = nxt
+            nxt = spare
+        self.final = cur
+        self.norm(
+            F_ROWS, F_HATF, F_INVF, cur, self.plan.norm_w, self.plan.norm_b
+        )
+        var td = tile(d)
+        comptime for TW in [1, 4, 8]:
+            if td == TW:
+                self.ctx.enqueue_function[k_seg_sum[TW]](
+                    self.fbuf[F_POOLED],
+                    self.fbuf[F_ROWS],
+                    self.index(I_FSTART, frames),
+                    self.index(I_FCOUNT, frames),
+                    Int32(d),
+                    Int32(frames),
+                    Int32(d),
+                    Int32(0),
+                    Int32(1),
+                    Int32(0),
+                    grid_dim=grid(frames * (d // TW)),
+                    block_dim=BLOCK,
+                )
+        if actions > 0:
+            for s in range(len(self.plan.slots)):
+                self.pairs_forward(s, F_ROWS, F_ACT)
+            self.ctx.enqueue_function[k_concat](
+                self.fbuf[F_XCAT],
+                self.fbuf[F_ACT],
+                self.fbuf[F_POOLED],
+                self.index(I_AFRAME, actions),
+                Int32(d),
+                Int32(actions),
+                grid_dim=grid(actions * 2 * d),
+                block_dim=BLOCK,
+            )
+            linear(
+                self.ctx,
+                self.fbuf[F_ZH],
+                self.fbuf[F_XCAT],
+                self.transposed(self.plan.hidden_w),
+                self.weight(self.plan.hidden_b),
+                self.fbuf[F_XCAT],
+                hidden,
+                2 * d,
+                actions,
+                0,
+            )
+            self.ctx.enqueue_function[k_gelu](
+                self.fbuf[F_AH],
+                self.fbuf[F_ZH],
+                Int32(actions * hidden),
+                grid_dim=grid(actions * hidden),
+                block_dim=BLOCK,
+            )
+            linear(
+                self.ctx,
+                self.fbuf[F_LOGITS],
+                self.fbuf[F_AH],
+                self.transposed(self.plan.output_w),
+                self.weight(self.plan.output_b),
+                self.fbuf[F_AH],
+                1,
+                hidden,
+                actions,
+                0,
+            )
+            self.mark(5)
+            self.download(F_LOGITS, H_LOGITS, actions)
+        self.mark(5)
+        self.download(F_ROWS, H_ROWS, n * d)
+        self.download(F_POOLED, H_POOLED, frames * d)
+        self.ctx.synchronize()
+        self.mark(6)
+
+    def backward(mut self) raises:
+        """The backward pass of the last `forward`, given the gradients of its three outputs in
+        H_DROWS, H_DPOOLED and H_DLOG. Weight gradients are added to the device's accumulators;
+        afterwards H_X0 holds the gradient of the input tokens and H_ACT that of the action
+        rows."""
+        var d = self.plan.d
+        var heads = self.plan.heads
+        var hidden = self.plan.hidden
+        var n = self.tokens
+        var frames = self.frames
+        var actions = self.actions
+        var td = tile(d)
+        var scale = 1 / sqrt(Float32(d // heads))
+        var tstart = self.index(I_TSTART, n)
+        var tcount = self.index(I_TCOUNT, n)
+        var tprob = self.index(I_TPROB, n)
+        self.mark(-1)
+        self.upload(H_DROWS, F_DROWS, n * d)
+        self.upload(H_DPOOLED, F_DPOOLED, frames * d)
+        self.mark(7)
+        if actions > 0:
+            self.upload(H_DLOG, F_DLOG, actions)
+            self.dense_backward(
+                F_DAH,
+                F_DLOG,
+                F_AH,
+                self.plan.output_w,
+                self.plan.output_b,
+                1,
+                hidden,
+                actions,
+            )
+            self.ctx.enqueue_function[k_gelu_bwd](
+                self.fbuf[F_DZH],
+                self.fbuf[F_DAH],
+                self.fbuf[F_ZH],
+                Int32(actions * hidden),
+                grid_dim=grid(actions * hidden),
+                block_dim=BLOCK,
+            )
+            self.dense_backward(
+                F_DXCAT,
+                F_DZH,
+                F_XCAT,
+                self.plan.hidden_w,
+                self.plan.hidden_b,
+                hidden,
+                2 * d,
+                actions,
+            )
+            self.ctx.enqueue_function[k_split](
+                self.fbuf[F_DACT],
+                self.fbuf[F_DXCAT],
+                Int32(d),
+                Int32(actions),
+                grid_dim=grid(actions * d),
+                block_dim=BLOCK,
+            )
+            comptime for TW in [1, 4, 8]:
+                if td == TW:
+                    self.ctx.enqueue_function[k_seg_sum[TW]](
+                        self.fbuf[F_DPOOLED],
+                        self.fbuf[F_DXCAT],
+                        self.index(I_ASTART, frames),
+                        self.index(I_ACOUNT, frames),
+                        Int32(d),
+                        Int32(frames),
+                        Int32(2 * d),
+                        Int32(d),
+                        Int32(0),
+                        Int32(1),
+                        grid_dim=grid(frames * (d // TW)),
+                        block_dim=BLOCK,
+                    )
+            self.download(F_DACT, H_ACT, actions * d)
+            for s in range(len(self.plan.slots)):
+                self.pairs_backward(s, F_DACT, F_DROWS, F_ROWS)
+        self.mark(8)
+        self.ctx.enqueue_function[k_pool_bwd](
+            self.fbuf[F_DROWS],
+            self.fbuf[F_DPOOLED],
+            self.index(I_TFRAME, n),
+            tcount,
+            Int32(d),
+            Int32(n),
+            grid_dim=grid(n * d),
+            block_dim=BLOCK,
+        )
+        self.norm_backward(
+            F_G,
+            F_DROWS,
+            F_HATF,
+            F_INVF,
+            self.plan.norm_w,
+            self.plan.norm_b,
+            F_DROWS,
+            False,
+        )
+        self.mark(11)
+        for l in reversed(range(len(self.plan.layers))):
+            var p = self.plan.layers[l].copy()
+            var base = F_LAYER + l * L_COUNT
+            var ff = self.plan.sizes[p[9]]
+            # Feed-forward block: x = res + ff2(gelu(ff1(norm2(res)))).
+            self.dense_backward(F_T1, F_G, base + L_ACT, p[10], p[11], d, ff, n)
+            self.mark(9)
+            self.ctx.enqueue_function[k_gelu_bwd](
+                self.fbuf[F_T2],
+                self.fbuf[F_T1],
+                self.fbuf[base + L_Z],
+                Int32(n * ff),
+                grid_dim=grid(n * ff),
+                block_dim=BLOCK,
+            )
+            self.mark(10)
+            self.dense_backward(F_DH, F_T2, base + L_H2, p[8], p[9], ff, d, n)
+            self.mark(9)
+            self.norm_backward(
+                F_GR, F_DH, base + L_HAT2, base + L_INV2, p[6], p[7], F_G, True
+            )
+            # Attention block: res = x + out(attention(qkv(norm1(x)))).
+            self.mark(11)
+            self.dense_backward(F_DC, F_GR, base + L_CTX, p[4], p[5], d, d, n)
+            self.mark(9)
+            self.pack(base + L_QKV, 2)
+            self.score_grads(
+                F_DS, base + L_PROBS, base + L_STAT, F_DC, base + L_CTX, scale
+            )
+            self.score_rows(F_DQKV, F_DS, base + L_QKV, 3 * d, d)
+            self.score_columns(F_DQKV, F_DS, base + L_QKV, d, 3 * d)
+            self.score_columns(
+                F_DQKV, base + L_PROBS, F_DC, 2 * d, d, base + L_STAT, scale
+            )
+            self.mark(12)
+            self.dense_backward(
+                F_DH, F_DQKV, base + L_H1, p[2], p[3], 3 * d, d, n
+            )
+            self.mark(9)
+            self.norm_backward(
+                F_G, F_DH, base + L_HAT1, base + L_INV1, p[0], p[1], F_GR, True
+            )
+        self.mark(11)
+        if len(self.plan.links):
+            var slots = len(self.plan.slots)
+            self.ctx.enqueue_function[k_copy](
+                self.fbuf[F_DX0],
+                self.fbuf[F_G],
+                Int32(n * d),
+                grid_dim=grid(n * d),
+                block_dim=BLOCK,
+            )
+            for k in range(len(self.plan.links)):
+                self.pairs_backward(slots + k, F_G, F_DX0, F_X0)
+            self.download(F_DX0, H_X0, n * d)
+            self.mark(15)
+        else:
+            self.download(F_G, H_X0, n * d)
+        self.ctx.synchronize()
+        self.mark(13)

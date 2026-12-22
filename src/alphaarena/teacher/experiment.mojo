@@ -21,7 +21,7 @@ from std.math import ceil
 from alphaarena.data import Json, now, exists, read_text, mkdir
 from alphaarena.config import override_config
 from alphaarena.schema import schema_hash
-from alphaarena.model import Net
+from alphaarena.model import Net, prediction_device
 from alphaarena.hints import model_schema
 from alphaarena.train import train
 from alphaarena.eval.play import (
@@ -49,7 +49,7 @@ def fresh_start(cfg: Json, schema: Json, path: String) raises:
     """
     if exists(path):
         return
-    var net = Net(model_schema(schema, cfg), cfg, cfg.path("train.device").s())
+    var net = Net(model_schema(schema, cfg), cfg, prediction_device(cfg.path("train.device").s()))
     var metadata = Json.obj()
     metadata.set("game", schema["game"])
     metadata.set("schema_hash", Json(schema_hash(schema)))

@@ -4,7 +4,7 @@ from std.math import exp, log, sqrt, isfinite, expm1, log1p, cos, pi
 from std.sys import num_logical_cores
 from max.algorithm import parallelize
 from alphaarena.data import Json, Rng
-from alphaarena.model import Net
+from alphaarena.model import Net, FramePointer, frame_pointer
 from alphaarena.model.tape import Vec, zeros
 from alphaarena.teacher.distill import Distiller
 from .rollout import Step, Batch, Reward, gae, log_probs
@@ -12,12 +12,10 @@ from .rollout import Step, Batch, Reward, gae, log_probs
 
 def learner_threads(tc: Json, net: Net) -> Int:
     """Threads for the gradient of one minibatch: `train.learner_threads`, or every logical core
-    when it is 0. A model on a GPU uses one thread.
+    when it is 0. With a model on a GPU they run each sample's embeddings and value head.
 
     The threads come from the Mojo runtime's pool, which a process copied by a bare `fork` (without
     exec) does not have: such a process must train with `train.learner_threads = 1`."""
-    if net.gpu:
-        return 1
     var n = tc["learner_threads"].i()
     return n if n > 0 else max(1, num_logical_cores())
 
@@ -135,6 +133,84 @@ def parallel_minibatch(
     for w in range(workers):
         for k in range(5):
             acc[k] += sums[5 * w + k]
+    return True
+
+
+def device_minibatch(
+    mut net: Net,
+    batch: Batch,
+    indices: List[Tuple[Int, Int]],
+    start: Int,
+    size: Int,
+    clip: Float64,
+    entropy: Float64,
+    value_coef: Float64,
+    value_scale: Float64,
+    mut local: List[List[Vec]],
+    mut acc: Array[Float64, 5],
+) raises -> Bool:
+    """The PPO gradient of one minibatch with the network on a GPU, summed into `net.grads`.
+
+    The samples go to the device in order, as many at a time as fit its memory. Sample `i` of
+    a device batch adds the gradients of its CPU part to buffer `i % len(local)`; the buffers
+    are added in order and the device's gradients last, so the result depends only on the
+    thread count. Returns False when a sample's loss is not finite."""
+    for w in range(len(local)):
+        for i in range(len(local[w])):
+            var g = local[w][i].unsafe_ptr()
+            for k in range(len(local[w][i])):
+                g[unsafe_offset=k] = 0
+    net.zero_device_grads()
+    var frames = List[FramePointer]()
+    for j in range(start, start + size):
+        var pair = indices[j]
+        frames.append(
+            frame_pointer(batch.trajectories[pair[0]].steps[pair[1]].frame)
+        )
+    var first = 0
+    while first < size:
+        var end = net.batch_end(frames, first)
+        var part = List[FramePointer]()
+        for j in range(first, end):
+            part.append(frames[j])
+        var staged = net.forward_batch(part, True, len(local))
+        var d_logits = List[List[Float32]]()
+        var d_values = List[Float32]()
+        for j in range(first, end):
+            var pair = indices[start + j]
+            ref step = batch.trajectories[pair[0]].steps[pair[1]]
+            var loss = objective(
+                step,
+                staged.logits[j - first],
+                Float64(staged.values[j - first]),
+                clip,
+                entropy,
+                value_coef,
+                size,
+                value_scale,
+            )
+            if (
+                not isfinite(loss.policy)
+                or not isfinite(loss.value)
+                or not isfinite(loss.kl)
+            ):
+                return False
+            acc[0] += loss.policy
+            acc[1] += loss.value
+            acc[2] += loss.entropy
+            acc[3] += loss.kl
+            acc[4] += loss.clipped
+            d_logits.append(loss.d_logits.copy())
+            d_values.append(loss.d_value)
+        net.backward_batch(staged, d_logits, d_values, local)
+        first = end
+    for w in range(len(local)):
+        for i in range(len(net.grads)):
+            var dst = net.grads[i].unsafe_ptr()
+            var src = local[w][i].unsafe_ptr()
+            for k in range(len(net.grads[i])):
+                dst[unsafe_offset=k] += src[unsafe_offset=k]
+    net.add_device_grads()
     return True
 
 
@@ -364,7 +440,10 @@ def update(
     var count = 0
     var skipped = 0
     var complete = 0
-    var local = gradient_buffers(net, learner_threads(tc, net))
+    var device = Bool(net.gpu)
+    var local = gradient_buffers(
+        net, max(2, learner_threads(tc, net)) if device else learner_threads(tc, net)
+    )
     for epoch in range(epochs):
         if not len(indices):
             break
@@ -380,7 +459,21 @@ def update(
             net.zero_grad()
             var acc = Array[Float64, 5](fill=0)
             var good = True
-            if len(local) > 1:
+            if device:
+                good = device_minibatch(
+                    net,
+                    batch,
+                    indices,
+                    start,
+                    size,
+                    clip,
+                    entropy,
+                    value_coef,
+                    value_scale,
+                    local,
+                    acc,
+                )
+            elif len(local) > 1:
                 good = parallel_minibatch(
                     net,
                     batch,

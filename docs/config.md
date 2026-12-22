@@ -454,8 +454,11 @@ The model is built from the schema (M1, M2). These keys set its size and overrid
 | `privileged_critic` | bool | `true` | Give the value head the schema's privileged fields. `false` drops them, for an ablation of the private critic. The policy never sees them either way. |
 | `attention`, `compile`, `bf16` | | `"auto"`, `false`, `false` | Accepted so older configs load; the native model ignores them (one attention implementation, float32, no compilation step). |
 
-The network uses float32. CPU arithmetic uses SIMD. On GPU, dense projections and their gradients
-run on the device while other operations stay on the CPU. A checkpoint loads only into a network
+The network uses float32. CPU arithmetic uses SIMD. On a GPU the transformer, the policy head and
+the reference-field projections run on the device for a whole batch of frames at once; the input
+embeddings, the value head, the optimizer and single-frame predictions (`eval`, planners) stay on
+the CPU. GPU results match the CPU to float32 rounding and repeat exactly from run to run; see
+[which games gain from a GPU](results/gpu-training.md). A checkpoint loads only into a network
 with the same `d_model`, `n_heads`, `ff_mult`, `head_hidden`, `n_layers`, `name_dim` and `cat_dim`.
 A model player (`eval`, `compare`, `league`, a planner's checkpoint continuation) takes these from the config
 saved in its checkpoint, so checkpoints trained with `--set model.*` overrides play each other without repeating them.
@@ -480,8 +483,10 @@ hint fields that may be off).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `device` | string | `"auto"` | Learner device. `auto` and `cpu` use CPU. `gpu`, `cuda` and `rocm` use the default GPU. Append `:N` to select a device index. |
-| `actor_device` | string | `"auto"` | The same for the actors' copies of the model. |
+| `device` | string | `"auto"` | Learner device. `auto` and `cpu` use CPU. `gpu`, `cuda` and `rocm` use the default GPU. Append `:N` to select a device index. A GPU pays off from about 20 tokens per frame; see [the measurements](results/gpu-training.md). |
+| `actor_device` | string | `"auto"` | The same for the actors' copies of the model. GPU actors pay off from about 60 tokens per frame (hextrade, Catanatron, Othello, solitaire). |
+| `device_memory_mb` | int | `2048` | GPU memory the learner process may reserve, in MiB (plus about 200 MiB the runtime takes per process). The whole amount is reserved when training starts, and a minibatch that does not fit is run in several device batches, so a small value costs speed, not correctness. |
+| `actor_device_memory_mb` | int | `512` | The same for each actor process with `actor_device` on a GPU. Budget `device_memory_mb` + `n_actors` × `actor_device_memory_mb`, plus the per-process overhead. |
 | `n_actors` | int | `4` | Local actors collecting games for each version. |
 | `envs_per_actor` | int | `64` | Envs of each actor's simulator instance; an actor plays at most this many games at once. |
 | `lr` | float | `3e-4` | Learning rate (Adam). |
@@ -510,8 +515,8 @@ hint fields that may be off).
 | `time_limit_minutes` | float | `0.0` | Stop after this long (wall-clock time of this session); `0` = no limit. |
 | `checkpoint_every` | int | `25` | Save a checkpoint every N updates (and on stop). |
 | `seed` | int | `0` | Seed for the trainer's own randomness (minibatch order, actors' sampling and seat assignment). |
-| `learner_threads` | int | `0` | CPU threads for the PPO update: each minibatch's samples are split between threads, each accumulating its own gradient, and the sums are added in a fixed order, so a given thread count is deterministic. `0` = all logical cores. With `device = "gpu"` the learner runs on one thread. |
-| `actor_threads` | int | `0` | Threads each local actor uses for the forward passes of one round of decisions (one per live game); the games still start, sample and step in env order, so results do not depend on it. `0` = the logical cores divided by `n_actors`. A model on a GPU uses one. |
+| `learner_threads` | int | `0` | CPU threads for the PPO update: each minibatch's samples are split between threads, each accumulating its own gradient, and the sums are added in a fixed order, so a given thread count is deterministic. `0` = all logical cores. With `device = "gpu"` they run the CPU part of each batch (embeddings and the value head). |
+| `actor_threads` | int | `0` | Threads each local actor uses for the forward passes of one round of decisions (one per live game); the games still start, sample and step in env order, so results do not depend on it. `0` = the logical cores divided by `n_actors`. |
 | `bridge` | table | | Remote actors, below. |
 
 **How an update works** (adapted from AlphaDefect's learner and actor). Training proceeds in versions, and
@@ -701,7 +706,7 @@ the snapshots must carry their `origin`. Then use the same `--set` options with 
 | `max_steps` | int | `10000` | Steps per game before it is cut off (and counted as an error), to stop runaway games. |
 | `opponents` | list of strings | `["reference", "random"]` | Multiplayer: the fixed opponents (S3) the background evaluator plays against, each in turn; the first one ranks (best checkpoints). `reference`, `random`, a checkpoint or a run directory; `reference` is left out when the simulator has no reference bot. This panel is held out: it is never filled from the pool, and a checkpoint in `[selfplay] frozen_paths` is rejected here. |
 | `best_keep` | int | `3` | Background evaluator: keep the best N evaluated versions as checkpoints in `run_dir/best/`; `0` = none. |
-| `device`, `envs` | | `"cpu"`, `64` | Model device and maximum active environments for `eval`. Games advance round-robin with one random stream per seed. |
+| `device`, `envs` | | `"cpu"`, `64` | Model device and maximum active environments for `eval`. Evaluation always runs on the CPU; a GPU `device` prints a note and is ignored. Games advance round-robin with one random stream per seed. |
 | `background_nice` | int | `19` | Background evaluator: niceness added to its process, so it runs on CPU time training leaves; `0` = the training's priority. |
 | `background_device`, `background_threads` | | `"cpu"`, `2` | The background evaluator uses `background_device`. The legacy thread count has no effect. |
 
