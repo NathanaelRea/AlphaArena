@@ -1,0 +1,94 @@
+{
+ "title": "Training throughput on the GPU, relative to the CPU",
+ "subtitle": "Environment steps per second with the best GPU setup (learner, or learner and actors, on the RX 9070 XT) over 16 CPU threads.",
+ "series": [
+  "2 epochs (default)",
+  "4 epochs"
+ ],
+ "rows": [
+  {
+   "label": "Hextrade",
+   "values": [
+    2.98,
+    3.17
+   ]
+  },
+  {
+   "label": "Catanatron",
+   "values": [
+    2.54,
+    2.95
+   ]
+  },
+  {
+   "label": "Othello",
+   "values": [
+    1.7,
+    1.73
+   ]
+  },
+  {
+   "label": "Checkers",
+   "values": [
+    1.42,
+    1.5
+   ]
+  },
+  {
+   "label": "Chess",
+   "values": [
+    1.42,
+    1.47
+   ]
+  },
+  {
+   "label": "Solitaire",
+   "values": [
+    1.28,
+    1.46
+   ]
+  },
+  {
+   "label": "Connect Four",
+   "values": [
+    1.2,
+    1.23
+   ]
+  },
+  {
+   "label": "Deckbuilder",
+   "values": [
+    0.95,
+    1.0
+   ]
+  },
+  {
+   "label": "Leduc poker",
+   "values": [
+    0.91,
+    0.84
+   ]
+  },
+  {
+   "label": "Tic-tac-toe",
+   "values": [
+    0.78,
+    0.7
+   ]
+  },
+  {
+   "label": "Blackjack",
+   "values": [
+    0.76,
+    0.68
+   ]
+  },
+  {
+   "label": "Kuhn poker",
+   "values": [
+    0.73,
+    0.65
+   ]
+  }
+ ]
+}

@@ -1,0 +1,7 @@
+{
+  "run": "default recipe with the zero-knowledge track's overrides, seed 1, 2,021,162 environment steps (39 updates)",
+  "deals": "480 validation deals, 240 at draw 1 and 240 at draw 3",
+  "greedy": {"win_rate": 0.075, "draw1": 0.1167, "draw3": 0.0333, "revealed": 8.06, "foundation_cards": 10.39, "passes": 5.81},
+  "sampled": {"win_rate": 0.2583, "draw1": 0.425, "draw3": 0.0917, "revealed": 12.01, "foundation_cards": 18.55, "passes": 4.29},
+  "reference_bot": {"win_rate": 0.34, "draw1": 0.51, "draw3": 0.17, "source": "games/solitaire/README.md"}
+}

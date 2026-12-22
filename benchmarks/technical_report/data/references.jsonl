@@ -1,0 +1,5 @@
+{"game": "tic_tac_toe", "player": "random", "accuracy": 0.586, "decisive": 0.43902439024390244}
+{"game": "tic_tac_toe", "player": "reference", "accuracy": 1.0, "decisive": 1.0}
+{"game": "connect_four", "player": "random", "accuracy": 0.672, "decisive": 0.3543307086614173}
+{"game": "connect_four", "player": "reference", "accuracy": 0.906, "decisive": 0.8149606299212598}
+{"game": "kuhn_poker", "player": "uniform", "exploitability": 0.4583333333333333}
