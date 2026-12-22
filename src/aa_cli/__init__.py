@@ -23,6 +23,7 @@ SOURCES = {
     **TESTS,
     "alphaarena": ROOT / "src/main.mojo",
     "model-speed": ROOT / "benchmarks/speed/model.mojo",
+    "gpu-ceiling": ROOT / "benchmarks/speed/gpu_ceiling.mojo",
 }
 
 

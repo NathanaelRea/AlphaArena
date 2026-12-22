@@ -3,7 +3,7 @@
 from std.math import exp, log, sqrt, isfinite, expm1, log1p, cos, pi
 from std.sys import num_logical_cores
 from max.algorithm import parallelize
-from alphaarena.data import Json, Rng
+from alphaarena.data import Json, Rng, now
 from alphaarena.model import Net, FramePointer, frame_pointer
 from alphaarena.model.tape import Vec, zeros
 from alphaarena.teacher.distill import Distiller
@@ -44,6 +44,7 @@ def parallel_minibatch(
     value_scale: Float64,
     mut local: List[List[Vec]],
     mut acc: Array[Float64, 5],
+    mut clock: Array[Float64, 6],
 ) raises -> Bool:
     """The PPO gradient of one minibatch, summed into `net.grads` by `len(local)` threads.
 
@@ -53,6 +54,7 @@ def parallel_minibatch(
     """
     var workers = min(len(local), size)
     var sums = List[Float64](length=5 * workers, fill=0)
+    var spent = List[Float64](length=2 * workers, fill=0)
     var failed = List[Bool](length=workers, fill=False)
     var errors = List[String](length=workers, fill=String())
 
@@ -62,6 +64,7 @@ def parallel_minibatch(
         ref indices,
         mut local,
         mut sums,
+        mut spent,
         mut failed,
         mut errors,
         var start,
@@ -82,8 +85,10 @@ def parallel_minibatch(
             while j < start + size:
                 var pair = indices[j]
                 ref step = batch.trajectories[pair[0]].steps[pair[1]]
+                var tick = now()
                 var forward = net.forward_cpu(step.frame, True)
                 var out = forward.outputs()
+                var mid = now()
                 var loss = objective(
                     step,
                     out[0],
@@ -102,6 +107,8 @@ def parallel_minibatch(
                     failed[w] = True
                     return
                 net.propagate_into(forward^, loss.d_logits, loss.d_value, grads)
+                spent[2 * w] += mid - tick
+                spent[2 * w + 1] += now() - mid
                 sums[5 * w] += loss.policy
                 sums[5 * w + 1] += loss.value
                 sums[5 * w + 2] += loss.entropy
@@ -129,10 +136,14 @@ def parallel_minibatch(
             for k in range(n):
                 dst[unsafe_offset=k] += src[unsafe_offset=k]
 
+    var merged = now()
     parallelize(reduce, count, min(count, len(local)))
+    clock[2] += now() - merged
     for w in range(workers):
         for k in range(5):
             acc[k] += sums[5 * w + k]
+        clock[0] += spent[2 * w]
+        clock[1] += spent[2 * w + 1]
     return True
 
 
@@ -148,6 +159,7 @@ def device_minibatch(
     value_scale: Float64,
     mut local: List[List[Vec]],
     mut acc: Array[Float64, 5],
+    mut clock: Array[Float64, 6],
 ) raises -> Bool:
     """The PPO gradient of one minibatch with the network on a GPU, summed into `net.grads`.
 
@@ -173,7 +185,10 @@ def device_minibatch(
         var part = List[FramePointer]()
         for j in range(first, end):
             part.append(frames[j])
+        var tick = now()
         var staged = net.forward_batch(part, True, len(local))
+        var mid = now()
+        clock[0] += mid - tick
         var d_logits = List[List[Float32]]()
         var d_values = List[Float32]()
         for j in range(first, end):
@@ -203,6 +218,7 @@ def device_minibatch(
             d_logits.append(loss.d_logits.copy())
             d_values.append(loss.d_value)
         net.backward_batch(staged, d_logits, d_values, local)
+        clock[1] += now() - mid
         first = end
     for w in range(len(local)):
         for i in range(len(net.grads)):
@@ -420,13 +436,37 @@ def update(
     mut stats: Json,
     mut distiller: Distiller,
 ) raises:
+    var timing = Json.obj()
+    update_timed(net, batch, reward, version, tc, rng, stats, distiller, timing)
+
+
+def update_timed(
+    mut net: Net,
+    mut batch: Batch,
+    reward: Reward,
+    version: Int,
+    tc: Json,
+    mut rng: Rng,
+    mut stats: Json,
+    mut distiller: Distiller,
+    mut timing: Json,
+) raises:
     """PPO, plus an imitation minibatch per PPO minibatch while `distiller` is active.
 
     Demonstrations stay outside `batch`, so they never enter PPO ratios or advantages.
+    `timing` receives where the update's wall time went; `stats` holds no timings, so two
+    equal updates report equal `stats`.
     """
     var imitate = distiller.active(version)
     distiller.begin()
+    # Measurement only: thread-seconds in the forward pass and in the loss and backward pass
+    # (on a GPU, wall seconds of the batched passes, their CPU parts included),
+    # then wall seconds merging thread gradients, in the whole gradient of the minibatches, in
+    # the optimizer step and in the imitation minibatches.
+    var clock = Array[Float64, 6](fill=0)
+    var began = now()
     var indices = prepare(batch, reward, version, tc, stats)
+    var prepared = now()
     var value_scale = Float64(1)
     if tc["value_norm"].b() and len(indices):
         value_scale = normalize_values(net, batch, indices, stats)
@@ -456,6 +496,7 @@ def update(
         var batches = 0
         for start in range(0, len(indices), minibatch):
             var size = min(len(indices) - start, minibatch)
+            var sized = now()
             net.zero_grad()
             var acc = Array[Float64, 5](fill=0)
             var good = True
@@ -472,6 +513,7 @@ def update(
                     value_scale,
                     local,
                     acc,
+                    clock,
                 )
             elif len(local) > 1:
                 good = parallel_minibatch(
@@ -486,12 +528,16 @@ def update(
                     value_scale,
                     local,
                     acc,
+                    clock,
                 )
             for j in range(start, start + size if len(local) < 2 else start):
                 var pair = indices[j]
                 ref step = batch.trajectories[pair[0]].steps[pair[1]]
+                var tick = now()
                 var forward = net.forward(step.frame, True)
                 var out = forward.outputs()
+                var mid = now()
+                clock[0] += mid - tick
                 var loss = objective(
                     step,
                     out[0],
@@ -510,18 +556,24 @@ def update(
                     good = False
                     break
                 net.propagate(forward^, loss.d_logits, loss.d_value)
+                clock[1] += now() - mid
                 acc[0] += loss.policy
                 acc[1] += loss.value
                 acc[2] += loss.entropy
                 acc[3] += loss.kl
                 acc[4] += loss.clipped
+            var summed = now()
+            clock[3] += summed - sized
             if good and imitate:
                 good = distiller.accumulate(
                     net, version, epoch, start // minibatch
                 )
+            var stepping = now()
+            clock[5] += stepping - summed
             var norm = net.update(
                 tc["lr"].f(), tc["max_grad_norm"].f()
             ) if good else Float64(-1)
+            clock[4] += now() - stepping
             if norm < 0 or not isfinite(norm):
                 skipped += 1
                 continue
@@ -552,6 +604,17 @@ def update(
     stats.set("lr", tc["lr"])
     if imitate:
         distiller.report(version, stats)
+    var trained = now()
     net.update_ema(
         min(tc["ema_decay"].f(), Float64(version + 2) / Float64(version + 11))
     )
+    timing.set("threads", Json(max(1, len(local))))
+    timing.set("device", Json(device))
+    timing.set("prepare", Json(prepared - began))
+    timing.set("gradient", Json(clock[3]))
+    timing.set("merge", Json(clock[2]))
+    timing.set("optimizer", Json(clock[4]))
+    timing.set("imitation", Json(clock[5]))
+    timing.set("ema", Json(now() - trained))
+    timing.set("forward_thread_s", Json(clock[0]))
+    timing.set("backward_thread_s", Json(clock[1]))

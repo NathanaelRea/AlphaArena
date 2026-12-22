@@ -56,6 +56,10 @@ struct Batch(Copyable, Movable):
     var messages: List[String]
     var next_seed: Int
     var hints: Json
+    var timing: List[Float64]
+    """Where the actors' wall time went, summed over actors: the whole job, loading weights,
+    the simulator (reset, frame, step, reference bot), lookahead hints and model inference; then
+    the slowest actor's whole job. Measurement only."""
 
     def __init__(out self):
         self.trajectories = []
@@ -69,8 +73,12 @@ struct Batch(Copyable, Movable):
         self.messages = []
         self.next_seed = 0
         self.hints = Json.obj()
+        self.timing = List[Float64](length=6, fill=0)
 
     def add(mut self, var other: Self):
+        for i in range(5):
+            self.timing[i] += other.timing[i]
+        self.timing[5] = max(self.timing[5], other.timing[5])
         self.steps += other.steps
         self.env_steps += other.env_steps
         self.games += other.games

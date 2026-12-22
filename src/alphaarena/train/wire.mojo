@@ -54,6 +54,10 @@ def encode_batch(schema: Json, batch: Batch) -> List[UInt8]:
     header.set("discarded", Json(batch.discarded))
     header.set("next_seed", Json(batch.next_seed))
     header.set("hints", batch.hints)
+    var timing = Json.array()
+    for seconds in batch.timing:
+        timing.push(Json(seconds))
+    header.set("timing", timing)
     var messages = Json.array()
     for msg in batch.messages:
         messages.push(Json(msg))
@@ -95,6 +99,8 @@ def decode_batch(
     batch.discarded = h["discarded"].i()
     batch.next_seed = h["next_seed"].i()
     batch.hints = h["hints"]
+    for i in range(min(len(batch.timing), len(h["timing"]))):
+        batch.timing[i] = h["timing"][i].f()
     for i in range(len(h["messages"])):
         batch.messages.append(h["messages"][i].s())
     var scalars = len(schema.path("outcome.scalars"))

@@ -3,7 +3,7 @@
 from std.math import isfinite
 from std.sys import num_logical_cores
 from max.algorithm import parallelize
-from alphaarena.data import Json, Rng, Frame
+from alphaarena.data import Json, Rng, Frame, now
 from alphaarena.sim import Sim
 from alphaarena.model import Net, FramePointer, frame_pointer
 from alphaarena.model.gpu import limit_device_memory
@@ -125,8 +125,13 @@ struct Worker(Movable):
     var past: Optional[Net]
     var hints: Optional[LookaheadHints]
     var history: HistorySpec
+    var t_sim: Float64
+    var t_hints: Float64
+    """Seconds of the current job spent in the simulator and in lookahead hints (metrics only)."""
 
     def __init__(out self, cfg: Json) raises:
+        self.t_sim = 0
+        self.t_hints = 0
         self.cfg = cfg.copy()
         self.sim = Sim(cfg, cfg.path("train.envs_per_actor").i())
         self.schema = model_schema(self.sim.schema, cfg)
@@ -174,14 +179,18 @@ struct Worker(Movable):
     def observe(mut self, env: Int, mut game: Game) raises -> Frame:
         """The frame of the seat to play in `env`, with the hints and history a network seat
         sees added."""
+        var tick = now()
         var frame = self.sim.frame(env)
+        self.t_sim += now() - tick
         var seat = frame.to_play
         if seat < 0 or seat >= len(game.seats):
             raise Error("invalid seat in training frame")
         var kind = game.seats[seat]
         if kind != REFERENCE and kind != RANDOM:
             if self.hints:
+                tick = now()
                 self.hints.value().add(self.sim, env, frame)
+                self.t_hints += now() - tick
             game.history.augment(self.history, frame)
         return frame^
 
@@ -294,7 +303,9 @@ struct Worker(Movable):
         var action: Int
         var count = 0
         if kind == REFERENCE:
+            var asked = now()
             action = self.sim.reference(env)
+            self.t_sim += now() - asked
             game.history.record(self.history, frame, action)
         elif kind == RANDOM:
             if not len(frame.action_id):
@@ -321,7 +332,9 @@ struct Worker(Movable):
                     )
                 )
                 count = 1
+        var tick = now()
         var outcome = self.sim.step(env, action)
+        self.t_sim += now() - tick
         batch.env_steps += 1
         game.count += 1
         var cut = not outcome.done and limit > 0 and game.count >= limit
@@ -376,6 +389,10 @@ struct Worker(Movable):
         return max(1, num_logical_cores() // max(1, self.cfg.path("train.n_actors").i()))
 
     def collect(mut self, job: Json) raises -> Batch:
+        var began = now()
+        self.t_sim = 0
+        self.t_hints = 0
+        var t_infer = Float64(0)
         var version = job["version"].i()
         var metadata = self.policy.load(job["weights"].s(), False)
         if metadata["version"].i(-1) != version:
@@ -389,6 +406,7 @@ struct Worker(Movable):
                     self.cfg.path("train.actor_device").s(),
                 )
             _ = self.past.value().load(snapshot, False)
+        var loaded = now()
         var seed = job["start"].i()
         var target = job["target"].i()
         var stride = job["stride"].i()
@@ -423,7 +441,9 @@ struct Worker(Movable):
                     if projected >= target:
                         frames.append(Frame())
                         continue
+                    var tick = now()
                     game.start(self.sim, env, seed, self.cfg, table)
+                    self.t_sim += now() - tick
                     batch.next_seed = seed + 1
                     seed += stride
                     live += 1
@@ -433,10 +453,12 @@ struct Worker(Movable):
                     queries.append(env)
                     projected += Int(kind == CURRENT)
                 frames.append(frame^)
+            var asked = now()
             if self.policy.gpu:
                 self.infer_device(frames, queries, games, threads, logits, values)
             else:
                 self.infer(frames, queries, games, threads, logits, values)
+            t_infer += now() - asked
             var query = 0
             for env in range(width):
                 ref game = games[env]
@@ -466,4 +488,8 @@ struct Worker(Movable):
                     )
         if self.hints:
             batch.hints = self.hints.value().stats()
+        var total = now() - began
+        batch.timing = [
+            total, loaded - began, self.t_sim, self.t_hints, t_infer, total
+        ]
         return batch^

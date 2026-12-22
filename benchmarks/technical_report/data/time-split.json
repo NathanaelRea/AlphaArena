@@ -1,0 +1,133 @@
+{
+ "title": "Where an update's time goes on the CPU",
+ "subtitle": "Share of wall time per training update at default settings, 16 threads, 2 epochs. Median of 3 runs.",
+ "parts": [
+  "Learner forward and backward",
+  "Actor inference",
+  "Game engine",
+  "Other"
+ ],
+ "rows": [
+  {
+   "label": "Catanatron",
+   "note": "261 s per update",
+   "parts": {
+    "Learner forward and backward": 83.1,
+    "Actor inference": 10.2,
+    "Game engine": 4.1,
+    "Other": 2.6
+   }
+  },
+  {
+   "label": "Hextrade",
+   "note": "138 s per update",
+   "parts": {
+    "Learner forward and backward": 85.2,
+    "Actor inference": 13.3,
+    "Game engine": 0.4,
+    "Other": 1.1
+   }
+  },
+  {
+   "label": "Solitaire",
+   "note": "34 s per update",
+   "parts": {
+    "Learner forward and backward": 86.8,
+    "Actor inference": 10.5,
+    "Game engine": 0.5,
+    "Other": 2.2
+   }
+  },
+  {
+   "label": "Chess",
+   "note": "6.5 s per update",
+   "parts": {
+    "Learner forward and backward": 76.3,
+    "Actor inference": 10.5,
+    "Game engine": 6.9,
+    "Other": 6.3
+   }
+  },
+  {
+   "label": "Othello",
+   "note": "5.7 s per update",
+   "parts": {
+    "Learner forward and backward": 80.0,
+    "Actor inference": 11.3,
+    "Game engine": 6.4,
+    "Other": 2.3
+   }
+  },
+  {
+   "label": "Checkers",
+   "note": "4.9 s per update",
+   "parts": {
+    "Learner forward and backward": 74.3,
+    "Actor inference": 11.6,
+    "Game engine": 10.0,
+    "Other": 4.1
+   }
+  },
+  {
+   "label": "Deckbuilder",
+   "note": "4.5 s per update",
+   "parts": {
+    "Learner forward and backward": 80.0,
+    "Actor inference": 12.1,
+    "Game engine": 1.4,
+    "Other": 6.5
+   }
+  },
+  {
+   "label": "Connect Four",
+   "note": "1.8 s per update",
+   "parts": {
+    "Learner forward and backward": 79.1,
+    "Actor inference": 14.9,
+    "Game engine": 0.8,
+    "Other": 5.2
+   }
+  },
+  {
+   "label": "Leduc poker",
+   "note": "0.21 s per update",
+   "parts": {
+    "Learner forward and backward": 33.4,
+    "Actor inference": 7.1,
+    "Game engine": 43.9,
+    "Other": 15.6
+   }
+  },
+  {
+   "label": "Blackjack",
+   "note": "0.13 s per update",
+   "parts": {
+    "Learner forward and backward": 18.1,
+    "Actor inference": 5.2,
+    "Game engine": 68.4,
+    "Other": 8.3
+   }
+  },
+  {
+   "label": "Kuhn poker",
+   "note": "0.08 s per update",
+   "parts": {
+    "Learner forward and backward": 18.8,
+    "Actor inference": 5.0,
+    "Game engine": 63.0,
+    "Other": 13.2
+   }
+  },
+  {
+   "label": "Tic-tac-toe",
+   "note": "0.07 s per update",
+   "parts": {
+    "Learner forward and backward": 55.9,
+    "Actor inference": 17.7,
+    "Game engine": 7.5,
+    "Other": 18.9
+   }
+  }
+ ],
+ "footer": "Other: optimizer step, trajectory handling and transfers between processes."
+}
