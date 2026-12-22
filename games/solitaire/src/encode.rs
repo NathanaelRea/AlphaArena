@@ -389,11 +389,12 @@ mod tests {
                 let mut g = Solitaire::start(seed, draw);
                 while !g.is_over() {
                     let f = frame(&g);
-                    for a in 0..f.n_actions() {
+                    assert_eq!(f.n_actions(), g.actions.len());
+                    for (a, action) in g.actions.iter().enumerate() {
                         let fields = f.action_fields(a);
                         assert!(fields[N_ACTION_FIELDS..].iter().all(|&x| x.is_finite() && x >= 0.0));
                         assert!(fields[af::ACCESS_GAIN] <= fields[af::ACCESS_PLAYABLE]);
-                        assert_eq!(&fields[..N_ACTION_FIELDS], &g.actions[a].fields);
+                        assert_eq!(&fields[..N_ACTION_FIELDS], &action.fields);
                     }
                     g.apply(r.below(g.actions.len() as u32) as usize);
                 }

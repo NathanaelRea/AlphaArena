@@ -681,9 +681,9 @@ impl Solitaire {
         self.last = None;
         self.apply_kind(a.kind);
         self.settle();
-        if self.memory.is_some() && !self.is_over() {
-            let layout = self.visible_layout();
-            self.memory.as_mut().unwrap().layout = layout;
+        if !self.is_over() && let Some(mut memory) = self.memory.take() {
+            memory.layout = self.visible_layout();
+            self.memory = Some(memory);
         }
     }
 
