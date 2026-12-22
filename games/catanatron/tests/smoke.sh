@@ -11,7 +11,7 @@ if [[ ! -x $python ]]; then
     echo "Catanatron is not installed: uv sync --locked --project games/catanatron" >&2
     exit 1
 fi
-test -x target/release/alphaarena || { echo "Build AlphaArena first: make build" >&2; exit 1; }
+test -x target/release/alphaarena || { echo "Build AlphaArena first: uv run aa build" >&2; exit 1; }
 dir=$(mktemp -d)
 trap 'rm -rf -- "$dir"' EXIT
 

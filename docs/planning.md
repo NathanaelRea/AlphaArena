@@ -175,7 +175,7 @@ A new simulator opts in per capability; `crates/aa-sim/README.md` section 6 show
 ## 6. Comparison at equal budgets
 
 `target/tests/plan --compare` plays the same games with each planner under the same limit (the test
-binary is built by `make test` or `make target/tests/plan`). Scores are the mean result of seat 0;
+binary is built by `uv run aa test` or `uv run aa test-plan`). Scores are the mean result of seat 0;
 the continuation policy is the reference bot. One run on one machine:
 
 | Game | Budget per decision | Planner | Score | Steps per search | ms per search |

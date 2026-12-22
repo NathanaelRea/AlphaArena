@@ -222,7 +222,7 @@ How AlphaArena reaches the simulator (protocol `docs/protocol.md`, sections 5–
 | `frames` | string | `"binary"` | `binary`, or `json` for the JSON debug mode (P5): every frame is read through `encode_json`. Slower; needs the `json_frames` capability. |
 | `connect_timeout` | float | `30.0` | `socket`: seconds to keep retrying while the socket does not accept connections. |
 
-Every example game ships a server (`target/release/<game>-server`, built by `make build`). Out of process
+Every example game ships a server (`target/release/<game>-server`, built by `uv run aa build`). Out of process
 through a pipe:
 
 ```toml

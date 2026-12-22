@@ -7,12 +7,12 @@ Klondike solitaire, draw 1 and draw 3, written in Rust on the shared simulator c
 Next to the [deckbuilder](../deckbuilder) it adds what the PRD asks of it: hidden cards and long games.
 
 ```bash
-cargo build --release -p aa-solitaire                             # the library, solitaire-server, solitaire-search (or: make build)
+cargo build --release -p aa-solitaire                             # the library, solitaire-server, solitaire-search (or: uv run aa build)
 cargo test -p aa-solitaire                                        # rules, bot, hidden cards, every frame through aa-sim
 cargo test --release -p aa-solitaire balance_table -- --ignored --nocapture   # win rates, quickly, in Rust
 cargo test --release -p aa-solitaire limits_table -- --ignored --nocapture    # how the limits were chosen
 ./alphaarena check configs/solitaire.toml --games 1000           # the generic protocol check
-make tools                                                        # builds the three below
+uv run aa tools                                                        # builds the three below
 target/release/solitaire-balance                                  # win rates: random vs reference bot
 target/release/solitaire-bench                                    # env-steps per second
 target/release/solitaire-search-report                            # search and proof audit (below)
@@ -178,7 +178,7 @@ so a step costs about four times the deckbuilder's.
 ### Public information and training experiments
 
 The schema includes two optional hint groups. The shipped config drops both at the model input.
-Rebuild with `make build` after changing Rust. Checkpoints load fields
+Rebuild with `uv run aa build` after changing Rust. Checkpoints load fields
 by name. Use the same hint selection during training and evaluation to retain learned weights.
 
 - `stock_access` marks which cards would top the waste next pass or after playing the current top.
@@ -207,7 +207,7 @@ to measure sampled play with reproducible per-deal noise.
 ### Search and proof audit
 
 ```bash
-make build tools          # solitaire-search (Rust) and solitaire-search-report
+uv run aa tools          # solitaire-search (Rust) and solitaire-search-report
 target/release/solitaire-search-report CHECKPOINT --draw 3 --seed-start 75000 \
   --games 100 --worlds 8 --holdout-worlds 16 --stride 10 --play-search --details positions.jsonl
 ```

@@ -1,6 +1,6 @@
 # Budgeted experiments
 
-Use the launcher from the repository root after `make setup build`. The optimizer uses
+Run `uv run alphaarena optimize` from the repository root. The optimizer uses
 Python 3.12 from the build environment and its standard library. Training, inference and
 game simulation still run in native processes. Existing commands work without Python.
 

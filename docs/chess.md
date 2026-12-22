@@ -16,7 +16,7 @@ like the other example games. Its strong reference opponent is existing software
 ## 1. Setup
 
 ```bash
-make build                               # the library, chess-server and chess-tool, with every other game
+uv run aa build                               # the library, chess-server and chess-tool, with every other game
 games/chess/tools/fetch-stockfish.sh     # optional: official Stockfish 17.1 into target/stockfish/
 ```
 

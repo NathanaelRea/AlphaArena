@@ -651,7 +651,7 @@ class TestExplore(unittest.TestCase):
         self.assertFalse(any(o.startswith(("train.", "selfplay.", "reward.")) for o in inputs))
 
 
-@unittest.skipUnless((REPO_ROOT / "target" / "release" / "alphaarena").is_file(), "alphaarena is not built (make build)")
+@unittest.skipUnless((REPO_ROOT / "target" / "release" / "alphaarena").is_file(), "alphaarena is not built (uv run aa build)")
 class TestSmoke(unittest.TestCase):
     """The whole pipeline on the built-in toy game, standing in for a development and a held-out game."""
 

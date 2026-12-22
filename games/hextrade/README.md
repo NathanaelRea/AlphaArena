@@ -11,12 +11,12 @@ seats (other seats answer trade proposals).
 The rules, names, resources, buildings and mechanics are original to this game.
 
 ```bash
-cargo build --release -p aa-hextrade                              # the library and hextrade-server (or: make build)
+cargo build --release -p aa-hextrade                              # the library and hextrade-server (or: uv run aa build)
 cargo test -p aa-hextrade                                         # rules, perspective, every frame through aa-sim
 cargo test -p aa-hextrade balance_table -- --ignored --nocapture  # quick balance table in Rust
 cargo test -p aa-hextrade room_above -- --ignored --nocapture     # bot variants against the reference bot
 ./alphaarena check configs/hextrade.toml --games 500             # the framework's protocol check
-make tools                                                        # builds the two below
+uv run aa tools                                                        # builds the two below
 target/release/hextrade-balance                                   # scores by seat and policy, 3 and 4 seats
 target/release/hextrade-bench                                     # env-steps per second
 ```

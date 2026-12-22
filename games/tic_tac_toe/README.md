@@ -21,7 +21,7 @@ looks for it. The build also writes `tic-tac-toe-server` (protocol section 6) an
 `tic-tac-toe-oracle` (below).
 
 The root `Cargo.toml` lists `games/tic_tac_toe` under `exclude`, so `cargo build --workspace` and
-`make test` at the root neither build nor test it; run the commands above (or
+`uv run aa test` at the root neither build nor test it; run the commands above (or
 `bash benchmarks/oracles/test.sh`, which runs everything for both oracle games).
 
 ## Game

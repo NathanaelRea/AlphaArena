@@ -16,7 +16,7 @@ transfer_base = 2000
 
 # ---------------------------------------------------------------------------------------------
 # Games. `config` defaults to configs/<id>.toml. `optional = true` marks a game whose simulator
-# needs a dependency that is not part of `make setup build`; `hint` is printed when it is missing.
+# needs a dependency that is not part of `uv run aa build`; `hint` is printed when it is missing.
 # `metric` is what a game is scored on: "score" (default: win rate, or the seat's share in a
 # multiplayer game) or the name of an outcome scalar, for games such as poker where chips matter and
 # wins do not. `budget_scale` multiplies the profile's env-step and time budgets for that game. Both
@@ -67,7 +67,7 @@ hint = "uv sync --locked --project games/catanatron (docs/catanatron.md)"
 [games.chess]
 split = "additional"
 optional = true
-hint = "make build; the reference bot needs Stockfish: games/chess/tools/fetch-stockfish.sh (docs/chess.md)"
+hint = "uv run aa build; the reference bot needs Stockfish: games/chess/tools/fetch-stockfish.sh (docs/chess.md)"
 
 [games.blackjack]
 split = "additional"

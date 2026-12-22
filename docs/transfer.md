@@ -19,7 +19,7 @@ Each game is `configs/<id>.toml`. Everything about the experiment is in
 
 ## Commands
 
-Run from the repository root after `make setup build`. Build the two standalone games with
+Run from the repository root after `uv run aa build`. Build the two standalone games with
 `python3 -m benchmarks.oracles build`. See [OpenSpiel](openspiel.md), [chess](chess.md) and
 [Catanatron](catanatron.md) for optional dependencies.
 
@@ -225,7 +225,7 @@ run" in the Markdown, with one of these reasons:
 | `simulator_command_missing` | A `pipe` game whose adapter program is not there. |
 | `schema_probe_failed` | The simulator did not start; the detail is its last error line (a missing Python package shows up here). |
 
-Games marked `optional = true` in the manifest need something outside `make setup build`: the
+Games marked `optional = true` in the manifest need something outside `uv run aa build`: the
 OpenSpiel adapter (`kuhn_poker`, `leduc_poker`, `checkers`, `othello`, `blackjack`), Catanatron, and
 Stockfish for chess's reference bot. Their `hint` says how to install it. Optional or not, a missing game is always
 reported; `--require-all` fails the run only for the non-optional ones.
@@ -314,4 +314,4 @@ claims about playing strength or generalization. The full profile has not been r
   track.
 - The lock covers configuration files. A simulator implementation can change without its schema
   changing. Keep the revision and benchmark outputs with each result.
-- `make test` runs the transfer tests with the built-in toy game. Run the multi-game experiment separately.
+- `uv run aa test` runs the transfer tests with the built-in toy game. Run the multi-game experiment separately.

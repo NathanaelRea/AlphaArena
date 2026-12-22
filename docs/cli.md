@@ -2,24 +2,27 @@
 
 ## Build on Linux
 
-Use a Rust toolchain with edition 2024 support, a C linker, GNU Make and `uv`. The integration tests
-also use Bash and `jq`. Remote actors use OpenSSL 3's `libcrypto.so.3`.
+Install [uv](https://docs.astral.sh/uv/) and run commands from the repository root.
+The first run installs Mojo and MAX, downloads a minimal stable Rust toolchain via rustup
+if needed, and compiles the native programs. Zig supplies a fallback linker when `cc`
+is missing. The integration tests also use Bash and `jq`. Remote actors use OpenSSL 3's
+`libcrypto.so.3`.
 
 ```bash
-make setup       # install Mojo 1.2 and its MAX libraries into .venv with uv
-make build       # compile the Rust libraries, game servers and Mojo CLI
-./alphaarena --help
-make test        # Rust, Mojo and end-to-end CLI tests
-make test-learning  # optional 20-update learning regression on CPU
-make test-oracles   # build and test the two solved games and their scoring tools
-make test-openspiel # test five OpenSpiel games, including poker exploitability
-make test-gpu       # optional device parity and optimizer checks
-make tools       # game benchmarks, balance tools and Solitaire search report
+uv run alphaarena --help
+uv run alphaarena check configs/toy.toml
+uv run aa build          # prebuild the native CLI, game libraries and servers for ./alphaarena
+uv run aa test           # Rust, Mojo and end-to-end CLI tests
+uv run aa test-learning  # optional 20-update learning regression on CPU
+uv run aa test-oracles   # build and test the two solved games and their scoring tools
+uv run aa test-openspiel # test five OpenSpiel games, including poker exploitability
+uv run aa test-gpu       # optional device parity and optimizer checks
+uv run aa tools          # game benchmarks, balance tools and Solitaire search report
 ```
 
 Run commands from this directory so the example configs can find the shared libraries in
 `target/release`. Keep the toolchain environment in place for the native Modular runtime libraries.
-After changing Rust or Mojo sources, run `make build` again. Use `make -j3 test` to compile tests in
+`uv run alphaarena` checks for source changes automatically. Use `uv run aa -j3 test` to compile tests in
 parallel on machines with enough memory.
 
 ## Train and evaluate a policy
@@ -47,7 +50,7 @@ version, or add `--run-dir` to continue in a separate directory.
 
 ## Optimize within a budget
 
-After `make setup build`, use the Python standard-library experiment driver with the native CLI.
+Use the Python standard-library experiment driver with the native CLI.
 
 ```bash
 uv run alphaarena optimize configs/toy.toml --budget-hours 0.1 --objective win-rate \

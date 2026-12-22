@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+"""Fallback C driver for hosts without cc."""
+
+import os
+import sys
+
+# Mojo passes archives through -Xlinker. Zig expects them as direct inputs.
+args = []
+for arg in sys.argv[1:]:
+    if arg.endswith(".a") and args[-1:] == ["-Xlinker"]:
+        args.pop()
+        # Rust panic unwinding needs the GCC runtime when linking through Zig.
+        args.append("-lgcc_s")
+    args.append(arg)
+os.execvp("python-zig", ["python-zig", "cc", *args])

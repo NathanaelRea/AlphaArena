@@ -988,8 +988,8 @@ def run_solitaire_planning(
         return {
             "status": "tool_not_built",
             "method": "solitaire_search_report",
-            "build_command": "make tools",
-            "reason": f"missing {tool_rel} or {search_rel}; run `make tools` to enable fair Solitaire rollout search",
+            "build_command": "uv run aa tools",
+            "reason": f"missing {tool_rel} or {search_rel}; run `uv run aa tools` to enable fair Solitaire rollout search",
         }
     argv = [
         str(tool_rel),

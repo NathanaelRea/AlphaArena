@@ -7,7 +7,7 @@ position evaluation. AlphaArena loads it in-process (`target/release/libaa_chess
 documentation: [`docs/chess.md`](../../docs/chess.md). Config: `configs/chess.toml`.
 
 ```bash
-cargo build --release -p aa-chess        # the library, chess-server and chess-tool (or: make build)
+cargo build --release -p aa-chess        # the library, chess-server and chess-tool (or: uv run aa build)
 cargo test -p aa-chess                   # perft, frames, endings, bots, the server, Stockfish if present
 games/chess/tools/fetch-stockfish.sh     # optional: Stockfish 17.1 into target/stockfish/
 ./alphaarena check configs/chess.toml --games 24

@@ -46,7 +46,7 @@ Configured in `benchmarks/cross_game.toml`, each validation pass runs five expli
 
 ## Exact commands
 
-Run these commands from the repository root after `make setup build`.
+Run these commands from the repository root after `uv run aa build`.
 
 ```bash
 # Inspect the exact command plan without running training
@@ -94,7 +94,7 @@ Included quick-profile summaries (without model binaries):
 - **Fair online planning (`sample_hidden`)**: Online rollout planning (`--player rollout:CHECKPOINT`)
   requires both `sample_hidden` and `snapshot_restore` in the simulator schema. If a simulator
   does not advertise `sample_hidden`, the harness reports `status = "capability_unavailable"` (or
-  uses `target/release/solitaire-search-report` on Klondike if built with `make tools`) and
+  uses `target/release/solitaire-search-report` on Klondike if built with `uv run aa tools`) and
   refuses unfair exact-snapshot lookahead.
 - **Optional GPU & remote actors**: Quick CI runs default to `cpu` for determinism and
   portability. GPU acceleration (`--set train.device=gpu`) accelerates dense projections; remote
