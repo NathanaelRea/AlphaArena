@@ -1,5 +1,5 @@
 # Isolated, optional environment for the Catanatron adapter (docs/catanatron.md). It is not part of the
-# root AlphaArena environment: nothing here is installed by `make setup`.
+# root AlphaArena environment: nothing here is installed by `uv sync`.
 [project]
 name = "aa-catanatron"
 version = "0.1.0"

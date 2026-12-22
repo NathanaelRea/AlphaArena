@@ -16,13 +16,11 @@ Two changes brought that share down to **25.4%**. The last player placed their t
 
 ## Run a balance test
 
-On Linux, install [uv](https://docs.astral.sh/uv/), Rust with edition 2024 support, a C linker and GNU Make. From the repository root, run the Hextrade test with the current rules.
+On Linux, install [uv](https://docs.astral.sh/uv/) and run this from the repository root.
+The first run downloads the toolchains and builds the simulator and balance tool.
 
 ```bash
-make setup
-make build
-make target/release/hextrade-balance
-target/release/hextrade-balance --games 4000 --players 4 --rows ref_vs_ref
+uv run hextrade-balance --games 4000 --players 4 --rows ref_vs_ref
 ```
 
 Read the `per seat` column from left to right. Over 4,000 games, the four seats scored **25.4%, 25.1%, 25.0% and 24.6%**. Repeat with `--players 3` to see how the opening advantage changes with fewer players.
@@ -42,9 +40,9 @@ command = ["./my-game", "--stdio"]
 Save the configuration as `configs/my-game.toml`. Check that the simulator gives consistent results, then train your first agent.
 
 ```bash
-./alphaarena check configs/my-game.toml
-./alphaarena train configs/my-game.toml --run-dir runs/my-game --set train.total_updates=20
-./alphaarena eval configs/my-game.toml --player runs/my-game
+uv run alphaarena check configs/my-game.toml
+uv run alphaarena train configs/my-game.toml --run-dir runs/my-game --set train.total_updates=20
+uv run alphaarena eval configs/my-game.toml --player runs/my-game
 ```
 
 ## Test a strategy
@@ -66,10 +64,10 @@ In the [card duel](configs/toy.toml), each difficulty level gives enemies more h
 At level 2, the same agent won **50%** of games and the bot won **47%**. Both tests used the same 200 starting seeds and [one training run](https://github.com/NathanaelRea/AlphaArena/commit/66427a0ce7db33f51ec1f1bbebe333d68ee09755). Training results can vary.
 
 ```bash
-./alphaarena train configs/toy.toml --run-dir runs/toy --set train.total_updates=20
+uv run alphaarena train configs/toy.toml --run-dir runs/toy --set train.total_updates=20
 for level in 1 2; do
   for player in runs/toy reference random; do
-    ./alphaarena eval configs/toy.toml --player "$player" --settings difficulty="$level"
+    uv run alphaarena eval configs/toy.toml --player "$player" --settings difficulty="$level"
   done
 done
 ```

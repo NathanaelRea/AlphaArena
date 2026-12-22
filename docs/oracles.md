@@ -18,7 +18,7 @@ pass any required settings after `--`, for example `-- --set model.d_model=32`. 
 value probes use the same model settings.
 
 ```bash
-make build                                         # ./alphaarena, as usual
+uv run aa build                                         # ./alphaarena, as usual
 python3 -m benchmarks.oracles build                # the two games: simulator, server, oracle
 
 # Any AlphaArena player on held-out positions: random, reference, a checkpoint or run directory,
@@ -263,6 +263,6 @@ play is what the oracle measures. Tic-tac-toe's reference bot is itself perfect.
 - **Reference bots.** Connect Four's reference bot is a one-move tactical player, not an expert; no
   exact Connect Four opponent is offered for full games, because early positions are too slow to
   solve at play time.
-- **Standalone packages.** The two games are excluded from the root Cargo workspace: `make test` and
+- **Standalone packages.** The two games are excluded from the root Cargo workspace: `uv run aa test` and
   `cargo test --workspace` do not run their tests, and the oracle cases are not registered in
   `benchmarks/suite.toml`. `bash benchmarks/oracles/test.sh` runs everything.

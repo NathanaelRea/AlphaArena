@@ -19,7 +19,7 @@ tests and runs exactly as before.
 
 The library lives in a virtual environment of its own, `games/catanatron/.venv`, described by
 `games/catanatron/pyproject.toml` and locked in `games/catanatron/uv.lock`. It is separate from the root
-environment (`make setup`), which it neither reads nor changes.
+environment (`uv sync`), which it neither reads nor changes.
 
 ```bash
 uv sync --locked --project games/catanatron        # creates games/catanatron/.venv (Python 3.12)
@@ -28,7 +28,7 @@ rm -rf games/catanatron/.venv                      # uninstall
 
 This installs `catanatron` 3.3.0 from a pinned upstream commit (`ecf9311`) with its dependencies
 (`networkx`, `click`, `rich`), and needs network access to GitHub and PyPI. The PyPI release (3.2.1) is
-too old: it has neither player-to-player trading nor the bundled bots. `make build` is still needed for
+too old: it has neither player-to-player trading nor the bundled bots. `uv run aa build` is still needed for
 AlphaArena itself.
 
 **License.** Catanatron is GPL-3.0-or-later. AlphaArena talks to it only across a process boundary, but
@@ -161,7 +161,7 @@ bot ends that game with `status = -1` and a message, and leaves the other games 
   `value` bot about 330; `eval.max_steps` is 12,000.
 - **Reproducibility of bots.** `run.sh` fixes `PYTHONHASHSEED`, because some library bots break ties in
   set order. Started any other way, frames and random play are still reproducible, bot choices may not be.
-- **Not in the suites.** There is no `benchmarks/cases/catanatron.toml` and it is not part of `make test`
+- **Not in the suites.** There is no `benchmarks/cases/catanatron.toml` and it is not part of `uv run aa test`
   or the cross-game validation, because it needs an optional install.
   [simulator-onboarding.md](simulator-onboarding.md) section 5 describes how to register it locally.
 - **Workspace.** `games/*` is a Cargo workspace glob, so the root `Cargo.toml` excludes

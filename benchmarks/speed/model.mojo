@@ -1,6 +1,6 @@
 """Model speed: forward and forward+backward milliseconds per frame for a game's network.
 
-    make target/release/model-speed
+    uv run aa model-speed
     target/release/model-speed configs/connect_four.toml [KEY=VALUE ...]
 
 It collects 256 frames by random play (seeds 100000 and up), builds the config's network on

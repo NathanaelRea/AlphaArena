@@ -213,4 +213,4 @@ uv run alphaarena distill-compare configs/toy.toml --teacher reference --budget 
     --arms ppo,clone,hybrid,selective --out runs/distill
 ```
 
-Tests: `tests/teacher.mojo` (unit) and `tests/teacher.sh` (CLI), both run by `make test`.
+Tests: `tests/teacher.mojo` (unit) and `tests/teacher.sh` (CLI), both run by `uv run aa test`.

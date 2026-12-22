@@ -12,7 +12,7 @@ or imported.
 
 ## Quick start
 
-Run from the repository root after `make setup build`.
+Run from the repository root after `uv run aa build`.
 
 ```bash
 # 1. Describe the league. `new` reads the model shape from each run's run.json.
@@ -265,7 +265,7 @@ uv run python -m unittest discover -s benchmarks/league_history/tests -t .
 
 Unit tests replace the native CLI with a deterministic fake. `TestNative` trains a four-update Gem market
 run and drives the real `./alphaarena` through a pass, a forced promotion and the dashboard; it is skipped
-when `target/release/alphaarena` is not built. The suite is not yet part of `make test`.
+when `target/release/alphaarena` is not built. The suite runs as part of `uv run aa test`.
 
 ## Limitations
 

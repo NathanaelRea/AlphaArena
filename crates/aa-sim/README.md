@@ -17,7 +17,7 @@ games/mygame/
   src/bin/mygame-server.rs         fn main() { aa_sim::server::main::<aa_mygame::MyGame>("mygame-server") }
 ```
 
-The root `Cargo.toml` already includes `games/*`. `cargo build --release -p aa-mygame` (or `make build`)
+The root `Cargo.toml` already includes `games/*`. `cargo build --release -p aa-mygame` (or `uv run aa build`)
 writes the library to `target/release/libaa_mygame.so` and the server to `target/release/mygame-server`.
 Point a config at the library:
 

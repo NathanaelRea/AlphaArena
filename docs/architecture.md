@@ -12,16 +12,16 @@ native subprocesses.
 ## Building and running
 
 ```
-make setup        # the Mojo 1.2 toolchain
-make build        # the Rust games and aa-io, and the CLI: target/release/alphaarena
-make test         # the test suite
-make tools        # the games' measurement scripts: target/release/<game>-<name> (games/*/README.md)
+uv sync                # optional, uv run syncs automatically
+uv run aa build        # the Rust games and aa-io, and the CLI: target/release/alphaarena
+uv run aa test         # the test suite
+uv run aa tools        # the games' measurement scripts: target/release/<game>-<name> (games/*/README.md)
 uv run alphaarena optimize CONFIG --budget-hours 1   # coordinates native jobs from Python
 ```
 
 The command names are the same as before the port (`schema`, `check`, `bench`, `serve`, `train`, `eval`,
 `compare`, `league`, `plateau`, ...). A Rust game is loaded from `target/release/libaa_<game>.so`, so
-rebuild with `make build` (or `cargo build --release -p aa-<game>`) after changing a game.
+`uv run alphaarena` checks for changes before launching the CLI.
 
 ## Layout
 
@@ -98,7 +98,7 @@ optimizer/           Experiment driver
   recipes.py         Candidate overrides and disjoint validation seed sets
   validation.py      Paired estimates and deployment constraints
 benchmarks/          Versioned cases, cross-game validation and reproducible summaries
-tests/               Mojo, Python and shell tests (`make test`)
+tests/               Mojo, Python and shell tests (`uv run aa test`)
 ```
 
 ## Data flow
@@ -156,12 +156,12 @@ player in seat `seed % players` and a fixed opponent in the others.
 
 ## Conventions
 
-- Mojo 1.2 (`make setup`), Rust 2024 for the games and `aa-io`. The default device is CPU.
-  Run `make test-gpu` to check a GPU before using `--set train.device=gpu`.
+- Mojo 1.2 (`uv sync`), Rust 2024 for the games and `aa-io`. The default device is CPU.
+  Run `uv run aa test-gpu` to check a GPU before using `--set train.device=gpu`.
 - Every command writes what it did as JSON or CSV, so agents can run the loop unattended.
 - Checkpoints are AlphaArena's own format (`.aa`), not PyTorch's; `.pt` checkpoints from before the
   port cannot be loaded.
 - Files adapted from AlphaDefect carry this header line:
   `# Adapted from AlphaDefect (https://github.com/hmty-CHEN/AlphaDefect-Public, MIT, (c) 2026 Qiyue Chen), <file> at 51b6ccb.`
-- Tests: `make test`. After changing a game's Rust code: `make build` (or `cargo build --release -p
+- Tests: `uv run aa test`. After changing a game's Rust code: `uv run aa build` (or `cargo build --release -p
   aa-deckbuilder`, `aa-solitaire`, `aa-hextrade`).

@@ -86,7 +86,7 @@ When `plateau.status == "improving"`, `continue_training` is prioritized first. 
 
 ## 2. Reproduction and CLI Examples
 
-Run commands from the repository root after `make build`. Use `uv run alphaarena` for native CLI workflows:
+Run these commands from the repository root.
 
 ```bash
 # 1. Inspect simulator schema, check protocol invariants, and measure native throughput

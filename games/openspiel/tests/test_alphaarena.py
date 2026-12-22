@@ -1,5 +1,5 @@
 """The real thing: AlphaArena's own binary drives the adapter through the configs in configs/.
-Skipped when AlphaArena is not built (`make build`)."""
+Skipped when AlphaArena is not built (`uv run aa build`)."""
 
 import json
 import os
@@ -43,7 +43,7 @@ class Configs(unittest.TestCase):
                     self.assertEqual((config["reward"]["win"], config["reward"]["loss"]), (0.0, 0.0))
 
 
-@unittest.skipUnless(BUILT, "AlphaArena is not built: run `make build`")
+@unittest.skipUnless(BUILT, "AlphaArena is not built: run `uv run aa build`")
 class AlphaArena(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

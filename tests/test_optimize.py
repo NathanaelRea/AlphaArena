@@ -1,4 +1,4 @@
-"""CPU acceptance tests. Run from the repository root after make build."""
+"""CPU acceptance tests. Run from the repository root after uv run aa build."""
 
 import json
 import subprocess

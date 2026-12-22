@@ -47,7 +47,7 @@ class Native:
         try:
             done = (self.runner or subprocess.run)(command, cwd=self.cwd, capture_output=True, text=True, timeout=self.timeout)
         except FileNotFoundError as error:
-            raise NativeError(f"{self.binary} not found; run `make setup build`") from error
+            raise NativeError(f"{self.binary} not found; run `uv run aa build`") from error
         except subprocess.TimeoutExpired as error:
             raise NativeError(f"timed out after {self.timeout}s: {' '.join(command)}") from error
         if done.returncode != 0:

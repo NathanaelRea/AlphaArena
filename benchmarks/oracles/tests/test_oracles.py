@@ -3,7 +3,7 @@
     python3 -m unittest benchmarks.oracles.tests.test_oracles -v
 
 Tests that need the Rust oracles or the `alphaarena` binary are skipped when those are not built
-(`python3 -m benchmarks.oracles build`, `make build`).
+(`python3 -m benchmarks.oracles build`, `uv run aa build`).
 """
 
 from __future__ import annotations

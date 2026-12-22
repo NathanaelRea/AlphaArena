@@ -2,7 +2,7 @@
 
 How a person or an agent finds what a trained model is missing, proposes a hint, and keeps it only if a
 paired test says it helps (PRD 5.8, L1–L5). Three commands, all in `src/alphaarena/loop/`; their settings
-are `[loop]` in the game's config (docs/config.md). Build first with `make build`; `./alphaarena` runs
+are `[loop]` in the game's config (docs/config.md). Build first with `uv run aa build`; `./alphaarena` runs
 `target/release/alphaarena`.
 
 ```

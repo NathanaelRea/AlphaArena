@@ -3,7 +3,7 @@ binary loads the Rust library in-process. Run from the repository root:
 
     python3 -m unittest tests/test_chess.py
 
-Skipped when the binary or the library is missing (`make build`). The rules and the simulator have
+Skipped when the binary or the library is missing (`uv run aa build`). The rules and the simulator have
 their own tests (`cargo test -p aa-chess`). Stockfish cases are skipped without a Stockfish binary.
 """
 
@@ -39,8 +39,8 @@ def arena_json(*args):
     return json.loads(arena(*args, "--json", "-").stdout)
 
 
-@unittest.skipUnless(BINARY.exists(), "build AlphaArena first (make build)")
-@unittest.skipUnless(LIBRARY.exists() and TOOL.exists(), "build the chess simulator first (make build)")
+@unittest.skipUnless(BINARY.exists(), "build AlphaArena first (uv run aa build)")
+@unittest.skipUnless(LIBRARY.exists() and TOOL.exists(), "build the chess simulator first (uv run aa build)")
 class ChessIntegration(unittest.TestCase):
     def test_schema(self):
         schema = arena_json("schema", CONFIG)

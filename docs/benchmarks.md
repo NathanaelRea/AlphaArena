@@ -49,7 +49,7 @@ multiples of `eval_players` (`3`) so every seat receives an equal number of game
 
 ## Reproduction commands
 
-Run these commands from the repository root after `make setup build`.
+Run these commands from the repository root after `uv run aa build`.
 
 ```bash
 # 1. Validate manifests, seed partitions, policy separation, and live simulator schemas

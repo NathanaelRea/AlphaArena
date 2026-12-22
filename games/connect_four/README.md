@@ -21,7 +21,7 @@ looks for it. The build also writes `connect-four-server` (protocol section 6) a
 `connect-four-oracle` (below).
 
 The root `Cargo.toml` lists `games/connect_four` under `exclude`, so `cargo build --workspace` and
-`make test` at the root neither build nor test it; run the commands above (or
+`uv run aa test` at the root neither build nor test it; run the commands above (or
 `bash benchmarks/oracles/test.sh`, which runs everything for both oracle games).
 
 ## Game

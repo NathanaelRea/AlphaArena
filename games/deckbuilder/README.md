@@ -8,11 +8,11 @@ A small single-player deckbuilder run, written in Rust on the shared simulator c
 All cards, enemies and mechanics are original to this game.
 
 ```bash
-cargo build --release -p aa-deckbuilder                          # the library and deckbuilder-server (or: make build)
+cargo build --release -p aa-deckbuilder                          # the library and deckbuilder-server (or: uv run aa build)
 cargo test -p aa-deckbuilder                                     # rules, bot, every frame through aa-sim
 cargo test -p aa-deckbuilder balance_table -- --ignored --nocapture    # bot win rates, quick, in Rust
 ./alphaarena check configs/deckbuilder.toml --games 1000         # the framework's protocol check
-make tools                                                       # builds the two below
+uv run aa tools                                                       # builds the two below
 target/release/deckbuilder-balance                               # win rates: random vs reference bot
 target/release/deckbuilder-bench                                 # env-steps per second
 ```

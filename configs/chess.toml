@@ -1,7 +1,7 @@
 # Chess (games/chess): a Rust simulator on aa-sim, loaded in-process. The reference bots are a built-in
 # one-ply bot and Stockfish over UCI at a fixed node budget; Stockfish is optional and nothing else needs
 # it. Setup, schema, the bot ladder, opening pairs, position evaluation and limits: docs/chess.md.
-#   make build                               # target/release/libaa_chess.so, with the other games
+#   uv run aa build                               # target/release/libaa_chess.so, with the other games
 #   games/chess/tools/fetch-stockfish.sh     # once, optional: Stockfish 17.1 into target/stockfish/
 # Without Stockfish, add to any command:
 #   --set settings.train.reference=greedy --set settings.eval.reference=greedy

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds and tests everything behind docs/oracles.md: the two standalone game packages (rules,
 # solvers, oracles), their simulators through `alphaarena check`, and the Python harness.
-# Run from anywhere; needs cargo and, for the simulator checks, a built ./alphaarena (`make build`).
+# Run from anywhere; needs cargo and, for the simulator checks, a built ./alphaarena (`uv run aa build`).
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")/../.."
 
@@ -19,7 +19,7 @@ if [[ -x target/release/alphaarena ]]; then
         echo "alphaarena check passed: $game (capi and pipe)"
     done
 else
-    echo "skipping alphaarena checks: target/release/alphaarena is not built (make build)"
+    echo "skipping alphaarena checks: target/release/alphaarena is not built (uv run aa build)"
 fi
 
 python3 -m unittest benchmarks.oracles.tests.test_oracles

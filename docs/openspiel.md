@@ -18,11 +18,11 @@ encoders and a config; any other turn-based OpenSpiel game can be served through
 OpenSpiel is an optional dependency. It is installed only in the adapter's own environment,
 `games/openspiel/.venv`, from `games/openspiel/pyproject.toml` and `uv.lock` (OpenSpiel 2.0.2, Python
 3.12). The native engine and optimizer do not import OpenSpiel. The root Cargo workspace excludes
-the adapter. Use `make test-openspiel` to build AlphaArena and run the optional suite separately
-from `make test`.
+the adapter. Use `uv run aa test-openspiel` to build AlphaArena and run the optional suite separately
+from `uv run aa test`.
 
 ```bash
-make build                                        # AlphaArena itself, as usual
+uv run aa build                                        # AlphaArena itself, as usual
 games/openspiel/run --game kuhn_poker --schema    # first use builds games/openspiel/.venv (needs uv and network)
 ```
 
