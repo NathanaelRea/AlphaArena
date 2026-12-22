@@ -123,10 +123,10 @@ None of these is in the code.
 
 ## Measurement problems found
 
-- **The oracle probe leaks the answer to planners.** A probe game ends right after the probed move
-  and reports its grade as the score, so a planner that plays out candidate moves sees the grades.
-  Both planner variants scored 100%. Model players are unaffected. Search-track oracle numbers are
-  not valid until probe games hide the grade from simulations.
+- **The oracle probe leaked the answer to planners.** A probe game ends right after the probed move
+  and reports its grade as the score, and the worlds a planner searched were copies of the probe
+  game, so a planner that played out candidate moves saw the grades. Both planner variants scored
+  100%. Model players were unaffected. Fixed since: sampled worlds play on as ordinary games.
 - **Evaluation is greedy.** Kuhn poker's equilibrium is mixed, but evaluation plays each player's
   most likely action, so every recipe produced the same deterministic player. Recipes differ only in
   sampled exploitability, which no recipe here changed.

@@ -34,7 +34,7 @@ The root `Cargo.toml` lists `games/connect_four` under `exclude`, so `cargo buil
 | Frame | `board` (stones played; whether the acting seat plays the first stone) and 42 `cell` entities (`col`, `row`, `owner` relative to the acting seat, `playable`). |
 | Hints | Action fields `win` and `loses` (the move wins at once; the move lets the other seat win at once), hint group `tactics`. `configs/connect_four.toml` switches the group off. |
 | Reference bot | One-move tactics: win, else block, else do not hand over a win, else the move that makes the most threats nearest the centre. Not exact. |
-| Planning | `sample_hidden` (the same world: nothing is hidden), `state_key`, `observation_key`. |
+| Planning | `sample_hidden` (the same world: nothing is hidden; in a probe game, the same position played on as an ordinary game), `state_key`, `observation_key`. |
 
 ### Settings
 

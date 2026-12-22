@@ -34,7 +34,7 @@ The root `Cargo.toml` lists `games/tic_tac_toe` under `exclude`, so `cargo build
 | Frame | `board` (marks made; whether the acting seat plays X) and 9 `cell` entities (`col`, `row`, `owner` relative to the acting seat). |
 | Hints | Action fields `win` and `loses` (the move wins at once; the move lets the other seat win at once), hint group `tactics`. `configs/tic_tac_toe.toml` switches the group off. |
 | Reference bot | Perfect play. Among result-keeping moves it takes a win in one, does not hand over a win in one when that can be put off, and otherwise varies with the seed. Nothing scores above 0.5 against it. |
-| Planning | `sample_hidden` (the same world: nothing is hidden), `state_key`, `observation_key`. |
+| Planning | `sample_hidden` (the same world: nothing is hidden; in a probe game, the same position played on as an ordinary game), `state_key`, `observation_key`. |
 
 ### Settings
 
