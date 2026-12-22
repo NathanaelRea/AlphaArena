@@ -12,4 +12,21 @@ for arg in sys.argv[1:]:
         # Rust panic unwinding needs the GCC runtime when linking through Zig.
         args.append("-lgcc_s")
     args.append(arg)
-os.execvp("python-zig", ["python-zig", "cc", *args])
+# Only machines missing a system driver reach this fallback. Keep Zig in
+# uv's tool cache, outside the project environment.
+uv = os.environ.get("UV", "uv")
+os.execvp(
+    uv,
+    [
+        uv,
+        "tool",
+        "run",
+        "--from",
+        "ziglang==0.15.2",
+        "python",
+        "-m",
+        "ziglang",
+        "cc",
+        *args,
+    ],
+)

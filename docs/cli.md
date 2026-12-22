@@ -4,8 +4,9 @@
 
 Install [uv](https://docs.astral.sh/uv/) and run commands from the repository root.
 The first run installs Mojo and MAX, downloads a minimal stable Rust toolchain via rustup
-if needed, and compiles the native programs. Zig supplies a fallback linker when `cc`
-is missing. The integration tests also use Bash and `jq`. Remote actors use OpenSSL 3's
+if needed, and compiles the native programs. The build uses the system `cc` driver. If it is
+missing, uv downloads Zig on demand and caches it separately from the project.
+The integration tests also use Bash and `jq`. Remote actors use OpenSSL 3's
 `libcrypto.so.3`.
 
 ```bash

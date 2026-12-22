@@ -2,7 +2,7 @@
 name = "alphaarena"
 version = "1.0.0"
 requires-python = ">=3.12,<3.13"
-dependencies = ["mojo==1.2.0", "max-core==26.7.0", "max-mojo-libs==26.7.0", "rustup==1.29.3", "ziglang==0.15.2"]
+dependencies = ["mojo==1.2.0", "max-core==26.7.0", "max-mojo-libs==26.7.0", "rustup==1.29.3"]
 
 [project.scripts]
 alphaarena = "aa_cli:main"
