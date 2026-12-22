@@ -105,12 +105,16 @@ Mojo includes GPU kernels only when it detects a supported accelerator at build 
 If you add a GPU after a CPU-only build, remove `target/release/alphaarena` and run
 `uv run aa build` again.
 
-The default `auto` device uses CPU SIMD. To try GPU acceleration, run
-`./alphaarena check-gpu --quick` to compare predictions and gradients with the CPU, then pass
-`--set train.device=gpu` to training. You can select a device index with `gpu:0` or set
-`train.actor_device` and `eval.device` separately. The Mojo GPU kernels accelerate dense projections
-and their gradients. Other operations run on the CPU. Per-frame transfers can outweigh the speedup
-on small models.
+The default `auto` device uses CPU SIMD. To train on a GPU, run `./alphaarena check-gpu --quick` to
+compare predictions and gradients with the CPU, then pass `--set train.device=gpu` to training. The
+learner then runs the transformer and the policy head for each minibatch on the device. This is
+about 3 times faster for games with many tokens per frame (hextrade, Catanatron), 1.2 to 1.7 times
+for mid-sized board games, and slower for small games; the [measurements](results/gpu-training.md)
+list every game and say when to set `train.actor_device=gpu` as well.
+You can select a device index with `gpu:0`. Each GPU process reserves a fixed amount of device
+memory, set by `train.device_memory_mb` and `train.actor_device_memory_mb`. Evaluation, planners,
+teachers and cloning predict one frame at a time and always run on the CPU; asking them for a GPU
+(`eval.device`, `--device`) prints a note and uses the CPU.
 
 - The native `.aa` checkpoint format stores weights, optimizer state, moving averages and training
   metadata. Old PyTorch `.pt` files cannot be loaded. Keep a multiplayer run's `pool/` alongside its

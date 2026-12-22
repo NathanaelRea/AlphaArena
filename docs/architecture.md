@@ -46,7 +46,7 @@ src/alphaarena/
                      checkpoint save/load (M1-M4)
     tape.mojo        Reverse-mode autodiff over CPU SIMD vectors
     checkpoint.mojo  Checkpoint file I/O, atomic replace
-    gpu.mojo         GPU kernels for dense projections and gradients, reusable pinned buffers
+    gpu.mojo         Batched GPU engine: transformer, policy head and reference fields for a minibatch
   plan/            Sampled-world rollout, beam and MCTS players and teachers
   teacher/         Demonstrations, teacher selection, cloning, hybrid PPO and cost comparisons
   eval/
@@ -121,7 +121,8 @@ tests/               Mojo, Python and shell tests (`uv run aa test`)
    head are matrix products over all tokens or all actions, and attention is one product per head.
    CPU products use a blocked SIMD kernel against weights the net keeps transposed (`Net.refresh`
    rebuilds them after `update` and `load`). The value head's privileged inputs are still computed
-   per entity. Dense projections and their gradients can run on the GPU.
+   per entity. With a GPU device the learner runs the transformer, the policy head and the
+   reference fields for a whole minibatch on the device (`model/gpu.mojo`), in a fixed order.
 4. Training (`alphaarena train`) proceeds in versions. Actor jobs play games with the weights of one
    version and send back the current policy's decisions as binary frames, with behaviour log-probs,
    values and the version that chose them. An actor advances all of its live games one decision per
