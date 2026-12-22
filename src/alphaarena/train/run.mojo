@@ -16,7 +16,7 @@ from alphaarena.eval.background import (
     publish_checkpoint,
 )
 from .rollout import Reward
-from .learner import update
+from .learner import update_timed
 from alphaarena.teacher.distill import Distiller
 from .metrics import record_session, summarize_games
 from .process import Workers, Evaluator
@@ -181,7 +181,11 @@ def train(cfg: Json, run_dir: String, resume: String) raises -> Json:
             detail.set("version", Json(version))
             detail.set("error", Json(message))
             append_text(directory + "/errors.jsonl", detail.dump() + "\n")
-        update(net, batch, reward, version, tc, rng, stats, distiller)
+        var learning = Json.obj()
+        update_timed(
+            net, batch, reward, version, tc, rng, stats, distiller, learning
+        )
+        stats.set("ppo_timing", learning)
         version += 1
         var learned = now()
         summarize_games(batch, schema, stats, totals)
@@ -213,6 +217,15 @@ def train(cfg: Json, run_dir: String, resume: String) raises -> Json:
         stats.set("t_collect", Json(collected - tick))
         stats.set("t_ppo", Json(learned - collected))
         stats.set("t_publish", Json(stamp - learned))
+        # Where collection went inside the actors: means over the actors of the whole job, loading
+        # weights, the simulator, lookahead hints and inference, and the slowest actor's job.
+        var actors = Float64(max(1, stats["messages"].i()))
+        var spent = Json.obj()
+        var parts: List[String] = ["job", "load", "sim", "hints", "infer"]
+        for i in range(len(parts)):
+            spent.set(parts[i], Json(batch.timing[i] / actors))
+        spent.set("slowest_job", Json(batch.timing[5]))
+        stats.set("actor_timing", spent)
         stats.set("update_s", Json(dt))
         stats.set("next_seed", Json(next_seed))
         var bounds = Json.array()
