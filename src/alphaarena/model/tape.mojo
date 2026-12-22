@@ -1,6 +1,5 @@
-from .gpu import GpuWorkspace
 from std.math import exp, sqrt, erf
-from std.sys import has_accelerator, simd_width_of
+from std.sys import simd_width_of
 
 comptime Vec = List[Float32]
 comptime lanes = simd_width_of[DType.float32]()
@@ -14,7 +13,6 @@ comptime op_select = 6
 comptime op_linear = 7
 comptime op_activation = 8
 comptime op_gather = 14
-comptime op_gpu_linear = 16
 comptime op_cpu_linear = 17
 comptime op_norm_rows = 18
 comptime op_attention_rows = 19
@@ -269,7 +267,7 @@ struct Node(Copyable, Movable):
     var scale: Float32
 
 
-struct Tape(Movable):
+struct Tape(Copyable, Movable):
     var nodes: List[Node]
     var training: Bool
     var dropout: Bool
@@ -341,14 +339,13 @@ struct Tape(Movable):
 
     def linear_rows(
         mut self,
-        mut gpu: Optional[GpuWorkspace],
         params: List[Parameter],
         x: Int,
         w: Int,
         bias: Int,
         cols: Int,
         transposed: Vec,
-    ) raises -> Int:
+    ) -> Int:
         """Y = X W^T + b for a node holding an n x cols matrix (row-major); returns n x rows.
 
         `transposed` is W^T (cols x rows), so the CPU product runs as `gemm_acc` with each weight
@@ -356,11 +353,6 @@ struct Tape(Movable):
         """
         var rows = len(params[w].value) // cols
         var n = len(self.nodes[x].value) // cols
-        comptime if has_accelerator():
-            if gpu:
-                var b = zeros(rows) if bias < 0 else params[bias].value.copy()
-                var y = gpu.value().dense(self.nodes[x].value, params[w].value, b, cols)
-                return self.push(y^, op_gpu_linear, x, w, bias, Float32(cols))
         var y = zeros(n * rows)
         if bias >= 0:
             var bp = params[bias].value.unsafe_ptr()
@@ -616,14 +608,20 @@ struct Tape(Movable):
                 output.append(self.nodes[nodes[j]].value[i])
         return self.push(output^, op_gather, offset, len(nodes))
 
-    def backward(
+    def backward(mut self, params: List[Parameter], mut grads: List[Vec]):
+        """Accumulate parameter gradients into `grads` (one vector per parameter)."""
+        self.backward_range(params, grads, len(self.nodes) - 1, 0)
+
+    def backward_range(
         mut self,
         params: List[Parameter],
         mut grads: List[Vec],
-        mut gpu: Optional[GpuWorkspace],
-    ) raises:
-        """Accumulate parameter gradients into `grads` (one vector per parameter)."""
-        for k in reversed(range(len(self.nodes))):
+        last: Int,
+        first: Int,
+    ):
+        """The backward pass over nodes `last` down to `first` only. Gradients still flow into
+        earlier nodes, so a later call can continue from `first - 1`."""
+        for k in reversed(range(first, last + 1)):
             var op = self.nodes[k].op
             var a = self.nodes[k].a
             var b = self.nodes[k].b
@@ -632,27 +630,6 @@ struct Tape(Movable):
             var n = len(self.nodes[k].value)
             if op == op_constant:
                 continue
-            comptime if has_accelerator():
-                if op == op_gpu_linear:
-                    var cols = Int(s)
-                    var rows = len(params[b].value) // cols
-                    var pair = gpu.value().backward(
-                        self.nodes[k].grad,
-                        self.nodes[a].value,
-                        params[b].value,
-                        rows,
-                        cols,
-                    )
-                    var dx = pair[0].copy()
-                    var dw = pair[1].copy()
-                    for i in range(len(dx)):
-                        self.nodes[a].grad[i] += dx[i]
-                    for i in range(len(dw)):
-                        grads[b][i] += dw[i]
-                    if c >= 0:
-                        for i in range(n):
-                            grads[c][i % rows] += self.nodes[k].grad[i]
-                    continue
             if op == op_cpu_linear:
                 var cols = Int(s)
                 var rows = len(params[b].value) // cols

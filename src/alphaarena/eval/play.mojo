@@ -11,7 +11,7 @@ from alphaarena.data import (
     exists,
 )
 from alphaarena.sim import Sim
-from alphaarena.model import Net, checkpoint_shape
+from alphaarena.model import Net, checkpoint_shape, prediction_device
 from alphaarena.hints import add_hints, model_schema
 from alphaarena.plan import Planner, is_planner
 from alphaarena.features import (
@@ -247,7 +247,9 @@ struct Player(Movable):
             var net = Net(
                 model_schema(schema, cfg),
                 checkpoint_shape(path, cfg),
-                device if device else cfg.path("eval.device").s("auto"),
+                prediction_device(
+                    device if device else cfg.path("eval.device").s("auto")
+                ),
             )
             self.metadata = net.load(path, self.use_ema)
             if (

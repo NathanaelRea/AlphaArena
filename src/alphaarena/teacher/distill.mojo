@@ -8,7 +8,7 @@ step. With `distill.weight = 0` the learner is bit-for-bit identical to plain PP
 """
 from std.math import exp, log, isfinite
 from alphaarena.data import Json, Rng, now, exists, mkdir, append_text
-from alphaarena.model import Net
+from alphaarena.model import Net, prediction_device
 from alphaarena.schema import schema_hash
 from alphaarena.hints import model_schema
 from .dataset import Demo, read_datasets
@@ -237,7 +237,9 @@ def clone(
     if not len(demos):
         raise Error("distill.data contains no labeled demonstrations")
     var inputs = model_schema(schema, cfg)
-    var net = Net(inputs, cfg, cfg.path("train.device").s())
+    var net = Net(
+        inputs, cfg, prediction_device(cfg.path("train.device").s())
+    )
     var latest = run_dir + "/checkpoints/latest.aa"
     var metadata = Json.obj()
     if exists(latest):

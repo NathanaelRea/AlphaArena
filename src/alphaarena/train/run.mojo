@@ -5,6 +5,7 @@ from alphaarena.schema import schema_hash
 from alphaarena.curriculum import mix_at, uses_kind
 from alphaarena.sim import Sim
 from alphaarena.model import Net
+from alphaarena.model.gpu import limit_device_memory
 from alphaarena.hints import model_schema
 from alphaarena.features import assistance_manifest, recipe_manifest
 from alphaarena.config import defaults, load_config
@@ -77,7 +78,11 @@ def train(cfg: Json, run_dir: String, resume: String) raises -> Json:
     var inputs = model_schema(schema, cfg)
     var reward = Reward(schema, cfg)
     var distiller = Distiller(cfg, schema)
+    limit_device_memory(tc["device_memory_mb"].i(2048))
     var net = Net(inputs, cfg, tc["device"].s())
+    if net.gpu:
+        # The learner is the only engine in this process: it gets the whole cap.
+        net.gpu.value().share(1)
     var metadata = Json.obj()
     var checkpoint = String()
     if resume:

@@ -24,7 +24,7 @@ from std.math import exp, log, isfinite
 from alphaarena.data import Json, Frame, Rng, now, exists
 from alphaarena.sim import Sim
 from alphaarena.plan import Planner, is_planner
-from alphaarena.model import Net
+from alphaarena.model import Net, prediction_device
 from alphaarena.model.checkpoint import Stream
 from alphaarena.hints import add_hints, model_schema
 from alphaarena.features.history import HistoryTracker
@@ -257,7 +257,7 @@ struct Teacher(Movable):
                 var net = Net(
                     model_schema(schema, teacher_cfg),
                     teacher_cfg,
-                    cfg.path("eval.device").s("cpu"),
+                    prediction_device(cfg.path("eval.device").s("cpu")),
                 )
                 _ = net.load(path, cfg.path("eval.use_ema").b(True))
                 self.nets.append(net^)

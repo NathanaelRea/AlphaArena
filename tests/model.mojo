@@ -1,7 +1,13 @@
 from std.math import isfinite
 from std.sys import argv
 from alphaarena.data import Frame, Entities, Json
-from alphaarena.model import Net, checkpoint_shape
+from alphaarena.model import (
+    Net,
+    checkpoint_shape,
+    parity,
+    parity_frames,
+    PARITY_SCHEMA,
+)
 from alphaarena.model.checkpoint import remove_temp, temp_checkpoint
 
 
@@ -41,44 +47,44 @@ def check_gradients(mut net: Net, f: Frame) raises:
                 raise Error(String(net.params[i].name, "[", j, "]: ", e))
 
 
-def test_gpu_workspace(schema: Json) raises:
-    var config = Json.parse(
-        '{"model":{"d_model":64,"n_heads":4,"n_layers":2,"head_hidden":128}}'
-    )
-    var cpu = Net(schema, config, "cpu")
-    var gpu = Net(schema, config, "gpu")
-    for count in [2, 33, 1, 13, 2]:
-        var frame = Frame()
-        var entities = Entities()
-        for i in range(count):
-            entities.ids.append(i % 2)
-            entities.fields.append(Float32(i + 1))
-            entities.fields.append(Float32(i % 2))
-            entities.fields.append(Float32(i - 1))
-            entities.fields.append(Float32(i % 2))
-        frame.entities.append(entities^)
-        for i in range(count):
-            frame.action_type.append(i % 2)
-            frame.action_id.append(i % 2)
-            frame.action_slots.append(i if i % 2 == 0 else -1)
-            frame.action_fields.append(Float32(i))
-        var cpu_pred = cpu.predict(frame)
-        var gpu_pred = gpu.predict(frame)
-        var cpu_logits = cpu_pred[0].copy()
-        var gpu_logits = gpu_pred[0].copy()
-        var gradient = List[Float32]()
-        for i in range(count):
-            close(cpu_logits[i], gpu_logits[i])
-            gradient.append(Float32(2 * (i % 2) - 1) / Float32(count))
-        close(cpu_pred[1], gpu_pred[1])
-        cpu.backward(frame, gradient, 0.125)
-        gpu.backward(frame, gradient, 0.125)
-        for i in range(len(cpu.grads)):
-            for j in range(len(cpu.grads[i])):
-                close(cpu.grads[i][j], gpu.grads[i][j], 0.00002)
-        var cpu_norm = cpu.update(0.001, 1)
-        var gpu_norm = gpu.update(0.001, 1)
-        close(Float32(cpu_norm), Float32(gpu_norm), 0.00002)
+def test_gpu_batches() raises:
+    """The batched device path against the CPU: outputs, every gradient, repeatability, and
+    the optimizer step that follows. Odd sizes exercise the narrow kernel tiles and a small
+    device budget splits the frames into several batches."""
+    var schema = Json.parse(PARITY_SCHEMA)
+    for shape in [
+        '{"d_model":64,"n_heads":4,"n_layers":2,"head_hidden":128}',
+        '{"d_model":20,"n_heads":2,"n_layers":1,"head_hidden":12,"cat_dim":4,"name_dim":5}',
+        '{"d_model":6,"n_heads":2,"n_layers":3,"head_hidden":7,"cat_dim":3}',
+    ]:
+        var config = Json.parse('{"model":' + shape + "}")
+        for budget in [0, 400000]:
+            var cpu = Net(schema, config, "cpu")
+            var gpu = Net(schema, config, "gpu")
+            if budget:
+                gpu.gpu.value().capacity = budget
+            var frames = parity_frames([2, 33, 1, 13, 7, 2, 21, 5, 14, 40, 3])
+            var result = parity(cpu, gpu, frames, 3)
+            if result.output_error > 0.00002 or result.gradient_error > 0.00002:
+                raise Error(
+                    String(
+                        "GPU differs from CPU for ",
+                        shape,
+                        ": outputs ",
+                        result.output_error,
+                        ", gradients ",
+                        result.gradient_error,
+                    )
+                )
+            if not result.repeatable:
+                raise Error("GPU gradients are not repeatable")
+            var cpu_norm = cpu.update(0.001, 1)
+            var gpu_norm = gpu.update(0.001, 1)
+            close(Float32(cpu_norm), Float32(gpu_norm), 0.00002)
+            # The device must pick up the updated weights.
+            var after = parity(cpu, gpu, frames, 3)
+            if after.output_error > 0.00002:
+                raise Error("GPU did not follow a weight update")
 
 
 def main() raises:
@@ -173,5 +179,5 @@ def main() raises:
         raise Error("Adam did not decrease the differentiable objective")
     remove_temp(path)
     if len(argv()) > 1 and argv()[1] == "--gpu":
-        test_gpu_workspace(schema)
+        test_gpu_batches()
     print("Native model checks passed")
