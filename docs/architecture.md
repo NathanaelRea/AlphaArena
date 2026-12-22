@@ -98,7 +98,6 @@ optimizer/           Experiment driver
   validation.py      Paired estimates and deployment constraints
 benchmarks/          Versioned cases, cross-game validation and reproducible summaries
 tests/               Mojo, Python and shell tests (`make test`)
-third_party/alphadefect/   AlphaDefect sources at 51b6ccb, unchanged, for reference (see NOTICE.md)
 ```
 
 ## Data flow
