@@ -67,7 +67,7 @@ hint = "uv sync --locked --project games/catanatron (docs/catanatron.md)"
 [games.chess]
 split = "additional"
 optional = true
-hint = "uv sync --project games/chess; the reference bot also needs Stockfish: games/chess/tools/fetch-stockfish.sh (docs/chess.md)"
+hint = "make build; the reference bot needs Stockfish: games/chess/tools/fetch-stockfish.sh (docs/chess.md)"
 
 [games.blackjack]
 split = "additional"

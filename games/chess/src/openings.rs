@@ -1,17 +1,25 @@
-"""Opening books: a training book and a held-out book that share no position.
+//! Opening books: a training book and a held-out book that share no position.
+//!
+//! A game's opening is chosen by `seed / 2`, so seeds `2k` and `2k + 1` start from the same position.
+//! AlphaArena evaluates seat `seed % 2`, and seat 0 is always White: the two seeds of a pair give the
+//! evaluated player the same opening once as White and once as Black (an **opening pair**).
 
-A game's opening is chosen by `seed // 2`, so seeds `2k` and `2k + 1` start from the same position.
-AlphaArena evaluates seat `seed % 2`, and seat 0 is always White: the two seeds of a pair give the
-evaluated player the same opening once as White and once as Black (an **opening pair**).
-"""
+use std::sync::OnceLock;
 
-from __future__ import annotations
+use crate::board::{Board, Move};
 
-import chess
+/// The values of the `opening` setting; an index into `BOOKS`.
+pub const BOOK_NAMES: [&str; 3] = ["startpos", "train", "heldout"];
+pub const STARTPOS: usize = 0;
+pub const TRAIN: usize = 1;
+pub const HELDOUT: usize = 2;
 
-BOOK_NAMES = ["startpos", "train", "heldout"]
+/// A named line of moves in standard algebraic notation from the starting position.
+pub type Line = (&'static str, &'static str);
 
-TRAIN = [
+const START_LINES: [Line; 1] = [("Starting position", "")];
+
+const TRAIN_LINES: [Line; 24] = [
     ("Ruy Lopez, Morphy Defence", "e4 e5 Nf3 Nc6 Bb5 a6 Ba4 Nf6"),
     ("Giuoco Piano", "e4 e5 Nf3 Nc6 Bc4 Bc5 c3 Nf6"),
     ("Sicilian Najdorf", "e4 c5 Nf3 d6 d4 cxd4 Nxd4 Nf6 Nc3 a6"),
@@ -36,9 +44,9 @@ TRAIN = [
     ("London System", "d4 d5 Bf4 Nf6 e3 e6"),
     ("Reti Opening", "Nf3 d5 c4 e6 g3 Nf6"),
     ("Queen's Gambit Accepted", "d4 d5 c4 dxc4 Nf3 Nf6 e3 e6"),
-]
+];
 
-HELDOUT = [
+const HELDOUT_LINES: [Line; 18] = [
     ("Sicilian Sveshnikov", "e4 c5 Nf3 Nc6 d4 cxd4 Nxd4 Nf6 Nc3 e5"),
     ("Sicilian Taimanov", "e4 c5 Nf3 e6 d4 cxd4 Nxd4 Nc6"),
     ("Sicilian Alapin", "e4 c5 c3 Nf6 e5 Nd5"),
@@ -57,42 +65,37 @@ HELDOUT = [
     ("Bird Opening", "f4 d5 Nf3 Nf6 e3 g6"),
     ("Nimzo-Larsen Attack", "b3 e5 Bb2 Nc6 e3 Nf6"),
     ("Trompowsky Attack", "d4 Nf6 Bg5 e6 e4 h6"),
-]
+];
 
-BOOKS = {"startpos": [("Starting position", "")], "train": TRAIN, "heldout": HELDOUT}
+pub const BOOKS: [&[Line]; 3] = [&START_LINES, &TRAIN_LINES, &HELDOUT_LINES];
 
+/// The moves of a line, and the board after each of them. An illegal move panics.
+pub fn line_boards(line: &str) -> Vec<(Move, Board)> {
+    let mut board = Board::start();
+    line.split_whitespace()
+        .map(|san| {
+            let m = board.parse_san(san).unwrap_or_else(|e| panic!("opening line {line:?}: {e}"));
+            board.play(m);
+            (m, board)
+        })
+        .collect()
+}
 
-def line_board(san_line: str) -> chess.Board:
-    """The board after a line of SAN moves from the starting position (illegal moves raise)."""
-    board = chess.Board()
-    for san in san_line.split():
-        board.push_san(san)
-    return board
+/// The board after a line.
+pub fn line_board(line: &str) -> Board {
+    line_boards(line).last().map_or_else(Board::start, |&(_, board)| board)
+}
 
+/// The moves of line `index` of a book, parsed once per process.
+pub fn book_moves(book: usize, index: usize) -> &'static [Move] {
+    static PARSED: OnceLock<Vec<Vec<Vec<Move>>>> = OnceLock::new();
+    let parsed = PARSED.get_or_init(|| {
+        let moves = |line: &Line| line_boards(line.1).into_iter().map(|(m, _)| m).collect();
+        BOOKS.iter().map(|lines| lines.iter().map(moves).collect()).collect()
+    });
+    &parsed[book][index]
+}
 
-_PARSED: dict[str, list[list[chess.Move]]] = {}
-
-
-def book_moves(book: str) -> list[list[chess.Move]]:
-    if book not in _PARSED:
-        _PARSED[book] = [list(line_board(line).move_stack) for _, line in BOOKS[book]]
-    return _PARSED[book]
-
-
-def opening_index(book: str, seed: int) -> int:
-    return (seed // 2) % len(BOOKS[book])
-
-
-def position_key(board: chess.Board) -> str:
-    """Position identity without move counters (pieces, side to move, castling, en passant)."""
-    return board.epd()
-
-
-def line_keys(san_line: str) -> list[str]:
-    """Keys of every position on a line, the starting position excluded."""
-    board = chess.Board()
-    keys = []
-    for san in san_line.split():
-        board.push_san(san)
-        keys.append(position_key(board))
-    return keys
+pub fn opening_index(book: usize, seed: u64) -> usize {
+    ((seed / 2) % BOOKS[book].len() as u64) as usize
+}

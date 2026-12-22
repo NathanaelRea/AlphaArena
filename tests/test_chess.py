@@ -1,10 +1,10 @@
-"""Native integration of the optional chess adapter (games/chess, docs/chess.md): the compiled
-AlphaArena binary drives the adapter over a pipe. Run from the repository root:
+"""Native integration of the chess simulator (games/chess, docs/chess.md): the compiled AlphaArena
+binary loads the Rust library in-process. Run from the repository root:
 
     python3 -m unittest tests/test_chess.py
 
-Skipped when the binary or the adapter's environment (`uv sync --project games/chess`) is missing,
-so `make test` does not need python-chess. Stockfish cases are skipped without a Stockfish binary.
+Skipped when the binary or the library is missing (`make build`). The rules and the simulator have
+their own tests (`cargo test -p aa-chess`). Stockfish cases are skipped without a Stockfish binary.
 """
 
 import json
@@ -18,8 +18,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG = "configs/chess.toml"
-ADAPTER = ROOT / "games/chess/run-adapter"
-PYTHON = ROOT / "games/chess/.venv/bin/python"
+TOOL = ROOT / "target/release/chess-tool"
+LIBRARY = ROOT / "target/release/libaa_chess.so"
 BINARY = ROOT / "target/release/alphaarena"
 GREEDY = ["--set", "settings.train.reference=greedy", "--set", "settings.eval.reference=greedy"]
 
@@ -40,15 +40,8 @@ def arena_json(*args):
 
 
 @unittest.skipUnless(BINARY.exists(), "build AlphaArena first (make build)")
-@unittest.skipUnless(PYTHON.exists(), "optional chess adapter: uv sync --project games/chess")
+@unittest.skipUnless(LIBRARY.exists() and TOOL.exists(), "build the chess simulator first (make build)")
 class ChessIntegration(unittest.TestCase):
-    def test_adapter_unit_tests(self):
-        result = subprocess.run(
-            [str(PYTHON), "-m", "unittest", "discover", "-s", "tests"],
-            cwd=ROOT / "games/chess", capture_output=True, text=True,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr[-4000:])
-
     def test_schema(self):
         schema = arena_json("schema", CONFIG)
         self.assertEqual(schema["game"], "chess")
@@ -71,7 +64,7 @@ class ChessIntegration(unittest.TestCase):
                 rows = list(csv_rows(handle))
         self.assertEqual([(row["seed"], row["seat"]) for row in rows], [(str(s), str(s % 2)) for s in range(8)])
         listing = subprocess.run(
-            [str(ADAPTER), "openings", "--book", "heldout", "--seeds", "0", "8", "--random-plies", "2"],
+            [str(TOOL), "openings", "--book", "heldout", "--seeds", "0", "8", "--random-plies", "2"],
             capture_output=True, text=True, check=True,
         )
         games = [json.loads(line) for line in listing.stdout.splitlines()]

@@ -226,8 +226,8 @@ run" in the Markdown, with one of these reasons:
 | `schema_probe_failed` | The simulator did not start; the detail is its last error line (a missing Python package shows up here). |
 
 Games marked `optional = true` in the manifest need something outside `make setup build`: the
-OpenSpiel adapter (`kuhn_poker`, `leduc_poker`, `checkers`, `othello`, `blackjack`), Catanatron and
-the chess adapter. Their `hint` says how to install it. Optional or not, a missing game is always
+OpenSpiel adapter (`kuhn_poker`, `leduc_poker`, `checkers`, `othello`, `blackjack`), Catanatron, and
+Stockfish for chess's reference bot. Their `hint` says how to install it. Optional or not, a missing game is always
 reported; `--require-all` fails the run only for the non-optional ones.
 
 A track a simulator cannot support is recorded as `unavailable` with the missing capabilities. A

@@ -1,15 +1,14 @@
 # Notice
 
 AlphaArena adapts code from **AlphaDefect** (https://github.com/hmty-CHEN/AlphaDefect-Public),
-MIT License, Copyright (c) 2026 Qiyue Chen. The full license text is in
-[`third_party/alphadefect/LICENSE`](third_party/alphadefect/LICENSE).
+MIT License, Copyright (c) 2026 Qiyue Chen. The license text, with that copyright notice, is in
+[`LICENSE`](LICENSE).
 
 ## Source files
 
-The AlphaDefect files below were copied unchanged at commit `51b6ccb` ("game-v0.111.0: discard the whole
-episode on an engine error") into `third_party/alphadefect/`, keeping their original paths.
-`third_party/alphadefect/SHA256SUMS` records their checksums at that commit. They are kept as a reference
-and are not imported.
+The AlphaDefect files below are named by their path in that repository at commit `51b6ccb`
+("game-v0.111.0: discard the whole episode on an engine error"). They are not copied here; read them
+upstream at that commit.
 
 ### Adapted into AlphaArena
 
@@ -17,7 +16,7 @@ Code from these files was adapted, generalized from Slay the Spire 2 to any game
 Each AlphaArena file listed here starts with the line
 `# Adapted from AlphaDefect (https://github.com/hmty-CHEN/AlphaDefect-Public, MIT, (c) 2026 Qiyue Chen), <file> at 51b6ccb.`
 
-| AlphaDefect file (`third_party/alphadefect/`) | AlphaArena file (`src/alphaarena/`) | What was adapted |
+| AlphaDefect file (at `51b6ccb`) | AlphaArena file (`src/alphaarena/`) | What was adapted |
 |---|---|---|
 | `python/sts2rl/model.py` | `model/__init__.mojo` | policy/value network over entity tokens: transformer encoder, per-candidate action scoring, privileged inputs for the value only |
 | `python/sts2rl/model.py` | `model/checkpoint.mojo` | loading weights into a network whose inputs changed, with zero weights for new vocabulary (`zero_new_vocab`, generalized to every named input) |
@@ -30,10 +29,9 @@ Each AlphaArena file listed here starts with the line
 | `tools/sprt.py` | `eval/sprt.mojo` | paired sequential probability ratio test (generalized from wins to scores) |
 | `LICENSE` | | the license text |
 
-### Kept for reference only
+### Design references
 
-No code from these files is in AlphaArena; they informed its design (what to evaluate, report and log)
-and are kept next to the others:
+No code from these files is in AlphaArena; they informed its design (what to evaluate, report and log):
 
 `python/sts2rl/features.py`, `python/sts2rl/config.py`, `python/sts2rl/evaluate.py`, `python/sts2rl/greedy.py`, `python/sts2rl/infer.py`,
 `python/sts2rl/replay.py`, `python/sts2rl/value_probe.py`, `python/sts2env/env.py`,

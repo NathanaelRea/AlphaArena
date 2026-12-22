@@ -122,6 +122,7 @@ on small models.
 | [Deckbuilder](../games/deckbuilder) | `configs/deckbuilder.toml` | Card fights, hidden draw order and run-level choices |
 | [Solitaire](../games/solitaire) | `configs/solitaire.toml` | Klondike, draw one or three, long games and hidden cards |
 | [Hextrade](../games/hextrade) | `configs/hextrade.toml` | Three or four players, trading and acting-seat perspectives |
+| [Chess](../games/chess) | `configs/chess.toml` | Two seats, held-out opening pairs and a Stockfish reference ladder |
 
 Use `./alphaarena COMMAND --help` for options and `--set KEY=VALUE` for config overrides.
 
@@ -152,13 +153,12 @@ games/openspiel/run -m aa_openspiel.exploit configs/kuhn_poker.toml --player run
 ```
 
 The [Catanatron adapter](catanatron.md) runs independently of Hextrade. Its upstream bots
-receive the full game state, so their scores have an information-access caveat. The
-[chess adapter](chess.md) supports Stockfish and paired openings with both colours.
-Install each adapter separately and check availability in the [transfer suite](transfer.md).
+receive the full game state, so their scores have an information-access caveat. Install it
+separately. [Chess](chess.md) is built with the other Rust games; its Stockfish reference
+bot is an optional download. Check availability in the [transfer suite](transfer.md).
 
 ```bash
 uv sync --locked --project games/catanatron
-uv sync --locked --project games/chess
 games/chess/tools/fetch-stockfish.sh
 python3 benchmarks/transfer/cli.py status
 ```

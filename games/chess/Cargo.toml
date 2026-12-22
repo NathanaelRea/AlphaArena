@@ -1,0 +1,21 @@
+[package]
+name = "aa-chess"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "aa_chess"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "chess-server"
+path = "src/bin/chess-server.rs"
+
+[[bin]]
+name = "chess-tool"
+path = "src/bin/chess-tool.rs"
+
+[dependencies]
+aa-sim = { path = "../../crates/aa-sim" }
+serde_json = "1"

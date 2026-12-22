@@ -124,11 +124,10 @@ jq -e '.stop_reason == "signal" and .version > 0' "$dir/interrupt/summary.json" 
 awk -F'`' '/^\| `[^:]+` \| `[^:]+\.mojo` \|/ {print $2, $4}' NOTICE.md | sort >"$dir/notice"
 test -s "$dir/notice"
 while read -r original relative; do
-    test -f "third_party/alphadefect/$original"
     expected="# Adapted from AlphaDefect (https://github.com/hmty-CHEN/AlphaDefect-Public, MIT, (c) 2026 Qiyue Chen), $original at 51b6ccb."
     test "$(head -n 1 "src/alphaarena/$relative")" = "$expected"
 done <"$dir/notice"
 grep -rl --include='*.mojo' '^# Adapted from AlphaDefect' src/alphaarena | sed 's|^src/alphaarena/||' | sort >"$dir/headers"
 cut -d' ' -f2 "$dir/notice" | sort | cmp - "$dir/headers"
-(cd third_party/alphadefect && sha256sum --quiet -c SHA256SUMS)
+grep -q 'Copyright (c) 2026 Qiyue Chen' LICENSE
 echo 'CLI integration checks passed'
