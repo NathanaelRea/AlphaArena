@@ -690,7 +690,7 @@ struct Planner(Movable):
             if not self._world(sim, env, root, n):
                 continue
             var world = sim.snapshot(env)
-            var row = List[Float64]()
+            var row: List[Float64]
             try:
                 row = self._pair(
                     sim, env, world, actions, seat, Int(self.rng.next() >> 1)
@@ -749,7 +749,7 @@ struct Planner(Movable):
             if not self._world(sim, env, root, n):
                 continue
             var world = sim.snapshot(env)
-            var row = List[Float64]()
+            var row: List[Float64]
             try:
                 row = self._pair(
                     sim, env, world, pair, seat, Int(self.rng.next() >> 1)
@@ -849,7 +849,7 @@ struct Planner(Movable):
                 var keys = List[Int]()
                 var taken = List[Int]()
                 var states = List[UInt64]()
-                var value = List[Float64]()
+                var value: List[Float64]
                 var key = 0
                 var rng = Rng(Int(self.rng.next() >> 1))
                 while True:

@@ -1,6 +1,6 @@
 from .gpu import GpuWorkspace
 from std.math import exp, sqrt, erf
-from std.sys import simd_width_of
+from std.sys import has_accelerator, simd_width_of
 
 comptime Vec = List[Float32]
 comptime lanes = simd_width_of[DType.float32]()
@@ -356,10 +356,11 @@ struct Tape(Movable):
         """
         var rows = len(params[w].value) // cols
         var n = len(self.nodes[x].value) // cols
-        if gpu:
-            var b = zeros(rows) if bias < 0 else params[bias].value.copy()
-            var y = gpu.value().dense(self.nodes[x].value, params[w].value, b, cols)
-            return self.push(y^, op_gpu_linear, x, w, bias, Float32(cols))
+        comptime if has_accelerator():
+            if gpu:
+                var b = zeros(rows) if bias < 0 else params[bias].value.copy()
+                var y = gpu.value().dense(self.nodes[x].value, params[w].value, b, cols)
+                return self.push(y^, op_gpu_linear, x, w, bias, Float32(cols))
         var y = zeros(n * rows)
         if bias >= 0:
             var bp = params[bias].value.unsafe_ptr()
@@ -631,26 +632,27 @@ struct Tape(Movable):
             var n = len(self.nodes[k].value)
             if op == op_constant:
                 continue
-            if op == op_gpu_linear:
-                var cols = Int(s)
-                var rows = len(params[b].value) // cols
-                var pair = gpu.value().backward(
-                    self.nodes[k].grad,
-                    self.nodes[a].value,
-                    params[b].value,
-                    rows,
-                    cols,
-                )
-                var dx = pair[0].copy()
-                var dw = pair[1].copy()
-                for i in range(len(dx)):
-                    self.nodes[a].grad[i] += dx[i]
-                for i in range(len(dw)):
-                    grads[b][i] += dw[i]
-                if c >= 0:
-                    for i in range(n):
-                        grads[c][i % rows] += self.nodes[k].grad[i]
-                continue
+            comptime if has_accelerator():
+                if op == op_gpu_linear:
+                    var cols = Int(s)
+                    var rows = len(params[b].value) // cols
+                    var pair = gpu.value().backward(
+                        self.nodes[k].grad,
+                        self.nodes[a].value,
+                        params[b].value,
+                        rows,
+                        cols,
+                    )
+                    var dx = pair[0].copy()
+                    var dw = pair[1].copy()
+                    for i in range(len(dx)):
+                        self.nodes[a].grad[i] += dx[i]
+                    for i in range(len(dw)):
+                        grads[b][i] += dw[i]
+                    if c >= 0:
+                        for i in range(n):
+                            grads[c][i % rows] += self.nodes[k].grad[i]
+                    continue
             if op == op_cpu_linear:
                 var cols = Int(s)
                 var rows = len(params[b].value) // cols

@@ -1,6 +1,6 @@
 //! A sufficient condition for a loss, using only information visible to the player.
 
-use crate::game::{N_SUITS, N_TABLEAU, Solitaire, af, bit, card, is_red, rank, suit};
+use crate::game::{N_TABLEAU, Solitaire, af, bit, card, is_red, rank, suit};
 
 /// Relax tableau movement until no more original cards can leave their piles.
 /// Cards outside these original prefixes can be positioned freely. In particular, any stock or
@@ -17,8 +17,8 @@ pub(crate) fn is_dead_position(g: &Solitaire) -> bool {
     for &c in stock_and_waste.clone() {
         free |= bit(c);
     }
-    for s in 0..N_SUITS {
-        for r in 1..=g.found[s] {
+    for (s, &top) in g.found.iter().enumerate() {
+        for r in 1..=top {
             free |= bit(card(s as u8, r));
         }
     }

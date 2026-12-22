@@ -1,4 +1,5 @@
 # Adapted from AlphaDefect (https://github.com/hmty-CHEN/AlphaDefect-Public, MIT, (c) 2026 Qiyue Chen), python/sts2rl/model.py at 51b6ccb.
+from std.sys import has_accelerator
 from std.math import sqrt, log, exp, isfinite, round
 from alphaarena.data import Json, Frame, Entities, Rng, Args, now, write_text
 from .gpu import DeviceContext, GpuWorkspace
@@ -1141,17 +1142,21 @@ def _rescale_output(
 def open_device(requested: String) raises -> Optional[GpuWorkspace]:
     if requested == "cpu" or requested == "auto":
         return None
-    if requested == "gpu" or requested == "cuda" or requested == "rocm":
-        return GpuWorkspace(DeviceContext())
-    if (
+    var index = -1
+    if requested in ("gpu", "cuda", "rocm"):
+        index = 0
+    elif (
         requested.startswith("cuda:")
         or requested.startswith("gpu:")
         or requested.startswith("rocm:")
     ):
         var parts = requested.split(":")
-        var index = Int(parts[1])
-        if index >= 0:
+        index = Int(parts[1])
+    if index >= 0:
+        comptime if has_accelerator():
             return GpuWorkspace(DeviceContext(index))
+        else:
+            raise Error("CPU-only build. Rebuild with a supported GPU visible or use cpu.")
     raise Error("Unknown model device " + requested)
 
 
