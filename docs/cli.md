@@ -101,6 +101,10 @@ The search player tried moves across eight possible arrangements of the hidden c
 
 ## Devices and compatibility
 
+Mojo includes GPU kernels only when it detects a supported accelerator at build time.
+If you add a GPU after a CPU-only build, remove `target/release/alphaarena` and run
+`uv run aa build` again.
+
 The default `auto` device uses CPU SIMD. To try GPU acceleration, run
 `./alphaarena check-gpu --quick` to compare predictions and gradients with the CPU, then pass
 `--set train.device=gpu` to training. You can select a device index with `gpu:0` or set
