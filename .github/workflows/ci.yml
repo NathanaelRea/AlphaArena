@@ -27,3 +27,11 @@ jobs:
         run: uv run --locked ty check src
       - name: Build
         run: uv run --locked aa build
+      - name: Cross-compile for NVIDIA and AMD GPUs
+        run: |
+          for target in sm_90 gfx942; do
+            echo "Building for $target"
+            uv run --locked mojo build -O3 -I src --target-accelerator "$target" \
+              -Xlinker target/release/libaa_io.a src/main.mojo \
+              -o "$RUNNER_TEMP/alphaarena-$target"
+          done
