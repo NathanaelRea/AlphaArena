@@ -79,3 +79,5 @@ done
 AlphaArena adapts [*AlphaDefect: Expert-Level AI for Slay the Spire 2*](https://arxiv.org/abs/2611.31076) to other turn-based games. The [Mojo engine](docs/architecture.md) builds a transformer from your game’s description and trains it with proximal policy optimization (PPO). In multiplayer games, one model can play every seat using only the information available to that player.
 
 The project uses code adapted from Qiyue Chen’s [AlphaDefect](https://github.com/hmty-CHEN/AlphaDefect-Public). See [NOTICE.md](NOTICE.md) for the adapted components and [LICENSE](LICENSE) for the MIT license with both copyright notices.
+
+The [technical report](docs/technical-report.md) shows the architecture, how fast each game trains on one desktop, where the time goes, example learning curves and which parts came from AlphaDefect.

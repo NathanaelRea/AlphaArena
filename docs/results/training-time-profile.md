@@ -1,6 +1,6 @@
 # Where training time goes, and what a GPU could buy, 21 December 2026
 
-In all nine games with a network of d_model 96 or more, 74–87% of an update's wall time is the
+In all eight games with a network of d_model 96 or more, 74–87% of an update's wall time is the
 learner's forward and backward passes and another 10–15% is the actors' forward passes. So the
 model is the cost, and a GPU is the right idea, provided it takes a whole minibatch per call.
 
