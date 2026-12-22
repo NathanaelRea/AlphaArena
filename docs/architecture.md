@@ -86,6 +86,7 @@ crates/aa-io/        Static Rust library linked into the CLI: JSON and TOML pars
 games/deckbuilder/   Example game: single-player deckbuilder run (target/release/libaa_deckbuilder.so)
 games/solitaire/     Example game: Klondike solitaire, draw 1 or 3 (target/release/libaa_solitaire.so)
 games/hextrade/      Example game: original hex trading game for 3-4 seats, self-play (target/release/libaa_hextrade.so)
+games/chess/         Chess with opening books and optional Stockfish reference bots (target/release/libaa_chess.so)
 configs/             One TOML config per game
 optimizer/           Experiment driver
   scheduler.py       Control pilot, screening, promotions, frozen confirmation and deployment

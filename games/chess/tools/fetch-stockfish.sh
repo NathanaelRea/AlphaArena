@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Downloads the official Stockfish 17.1 Linux x86-64 (AVX2) build into target/stockfish/ (git-ignored),
-# where the chess adapter looks for it. Optional: any Stockfish on PATH or in $AA_CHESS_STOCKFISH works,
+# where the chess simulator looks for it. Optional: any Stockfish on PATH or in $AA_CHESS_STOCKFISH works,
 # but results quoted in docs/chess.md are for this build.
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)

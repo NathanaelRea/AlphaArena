@@ -1,20 +1,19 @@
-# Chess (games/chess): an external simulator. Rules come from python-chess, the reference bots from
-# Stockfish over UCI at a fixed node budget, and the adapter runs as its own process on a pipe, in its
-# own Python environment. Nothing here is needed by the other games. Setup, schema, the bot ladder,
-# opening pairs, position evaluation and limits: docs/chess.md.
-#   uv sync --project games/chess            # once: python-chess in games/chess/.venv
+# Chess (games/chess): a Rust simulator on aa-sim, loaded in-process. The reference bots are a built-in
+# one-ply bot and Stockfish over UCI at a fixed node budget; Stockfish is optional and nothing else needs
+# it. Setup, schema, the bot ladder, opening pairs, position evaluation and limits: docs/chess.md.
+#   make build                               # target/release/libaa_chess.so, with the other games
 #   games/chess/tools/fetch-stockfish.sh     # once, optional: Stockfish 17.1 into target/stockfish/
 # Without Stockfish, add to any command:
 #   --set settings.train.reference=greedy --set settings.eval.reference=greedy
+# Stockfish is looked up in $AA_CHESS_STOCKFISH, target/stockfish/stockfish, then PATH; its hash table is
+# 16 MB unless $AA_CHESS_STOCKFISH_HASH_MB says otherwise.
 # Seat 0 is White. Two seats, one network: the evaluated seat is seed % 2 and the opening depends on
 # seed // 2, so seeds 2k and 2k+1 play one opening with both colours. Keep eval.games even.
 
 [simulator]
-kind = "pipe"
-command = ["{config_dir}/../games/chess/run-adapter", "--stdio"]
-# [simulator.options]
-# stockfish = "/usr/bin/stockfish"   # default: $AA_CHESS_STOCKFISH, target/stockfish/stockfish, then PATH
-# stockfish_hash_mb = 16
+kind = "capi"
+library = "target/release/libaa_chess.so"
+# For a pipe, use kind = "pipe" and command = ["target/release/chess-server", "--stdio"].
 
 [settings.train]
 opening = "train"                   # 24 book lines; the 18 held-out lines never start a training game

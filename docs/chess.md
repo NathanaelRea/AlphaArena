@@ -1,38 +1,38 @@
-# Chess: an external simulator adapter
+# Chess: a Rust simulator with an external reference engine
 
-Chess is AlphaArena's first game whose rules and reference opponents come from existing software
-instead of this repository: [python-chess](https://python-chess.readthedocs.io) for the rules and
-[Stockfish](https://stockfishchess.org) over UCI for the reference bots and position evaluation.
-The adapter (`games/chess/`) is a separate process that speaks Protocol v1 (`docs/protocol.md`)
-over a pipe. Nothing in AlphaArena's core, build or Python environment depends on it.
+Chess is a native AlphaArena game: its rules are a Rust crate (`games/chess/`) on the shared
+simulator crate [`aa-sim`](../crates/aa-sim/README.md), loaded in-process through the C interface
+like the other example games. Its strong reference opponent is existing software,
+[Stockfish](https://stockfishchess.org) over UCI, which is optional.
 
 | Piece | Where |
 |---|---|
 | Game config | `configs/chess.toml` |
-| Adapter (Python package `aa_chess`, launcher `run-adapter`) | `games/chess/` |
-| Adapter tests (need python-chess) | `games/chess/tests/test_adapter.py` |
-| Native integration tests (skipped when the adapter is not set up) | `tests/test_chess.py` |
+| Simulator (crate `aa-chess`) | `games/chess/`, built to `target/release/libaa_chess.so` |
+| Tools (`openings`, `evaluate`, `match`) | `target/release/chess-tool` |
+| Rules and simulator tests | `cargo test -p aa-chess` |
+| Native integration tests | `tests/test_chess.py` |
 
 ## 1. Setup
 
 ```bash
-uv sync --project games/chess            # python-chess into games/chess/.venv (its own lock file)
+make build                               # the library, chess-server and chess-tool, with every other game
 games/chess/tools/fetch-stockfish.sh     # optional: official Stockfish 17.1 into target/stockfish/
-make build                               # the AlphaArena binary, as for every game
 ```
 
-Both dependencies are optional for the rest of the repository:
-
-- **python-chess** lives only in `games/chess/.venv`. `run-adapter` uses that environment, or
-  `uv run --project games/chess` when it does not exist yet. The root `pyproject.toml` is unchanged.
-- **Stockfish** is needed only when a game asks for it (`reference = "stockfish"` or
-  `analysis_nodes > 0`). The binary is looked up in this order: `[simulator.options] stockfish`,
-  `$AA_CHESS_STOCKFISH`, `target/stockfish/stockfish`, then `stockfish` on `PATH`. An explicit path
-  that does not exist is an error. Without Stockfish, use the built-in bot:
+**Stockfish** is needed only when a game asks for it (`reference = "stockfish"` or
+`analysis_nodes > 0`). The binary is looked up in this order: `$AA_CHESS_STOCKFISH`,
+`target/stockfish/stockfish` (under `$AA_CHESS_ROOT`, the working directory, or the repository the
+library was built in), then `stockfish` on `PATH`. An explicit path that does not exist is an error.
+The hash table is 16 MB; `$AA_CHESS_STOCKFISH_HASH_MB` changes it. A game that needs Stockfish and
+cannot find it fails at its reset with that message. Without Stockfish, use the built-in bot:
 
 ```bash
 ./alphaarena check configs/chess.toml --set settings.train.reference=greedy --set settings.eval.reference=greedy
 ```
+
+One Stockfish process is started per thread that searches at the same moment, in whichever process
+runs the games (each actor has its own), and they stop with that process.
 
 ## 2. Commands
 
@@ -47,8 +47,8 @@ Both dependencies are optional for the rest of the repository:
 ./alphaarena eval configs/chess.toml --player runs/chess --seeds 200 --json -
 ./alphaarena eval configs/chess.toml --player rollout:runs/chess --seeds 20 --json -   # fair planning
 
-uv run --project games/chess python -m unittest discover -s games/chess/tests  # adapter tests
-python3 -m unittest tests/test_chess.py                                        # native integration
+cargo test -p aa-chess                         # rules (perft), frames, results, bots, the pipe server
+python3 -m unittest tests/test_chess.py        # native integration
 ```
 
 Read the **`score`** of an evaluation (win 1, draw 0.5, loss 0), not `win_rate`: `win_rate` and its
@@ -121,24 +121,26 @@ Stockfish's own `Skill Level` and `UCI_LimitStrength` are not used: they draw fr
 random generator and games would not replay.
 
 Measured strength (Stockfish 17.1, held-out book, `random_plies = 2`, 50 opening pairs = 100 games,
-score of the row bot; `run-adapter match --a ROW --b COLUMN --pairs 50 --random-plies 2`):
+score of the row bot; `chess-tool match --a ROW --b COLUMN --pairs 50 --random-plies 2`):
 
 | Bot | vs `random` | vs `greedy` |
 |---|---|---|
-| `stockfish:100:90` (100 nodes, 90 % random moves) | 0.62 | 0.02 |
-| `stockfish:100:75` | 0.80 | 0.13 |
-| `stockfish:100:50` | 0.99 | 0.28 |
-| `stockfish:100:25` | – | 0.70 |
-| `greedy` | 0.99 | – |
+| `stockfish:100:90` (100 nodes, 90 % random moves) | 0.63 | 0.04 |
+| `stockfish:100:75` | 0.81 | 0.09 |
+| `stockfish:100:50` | 0.96 | 0.44 |
+| `stockfish:100:25` | – | 0.78 |
+| `greedy` | 0.97 | – |
 | `stockfish:100` | 1.00 | 1.00 |
 | `stockfish:1` | – | 1.00 |
+
+A hundred games leave a standard error of up to 0.05, and the weakened rows swing with the seeds:
+over 400 games `stockfish:100:50` scores 0.35 against `greedy`.
 
 `stockfish:1000` scores 0.945 against `stockfish:100`. An unweakened Stockfish wins every game
 against a beginner even at one node, so the config trains against 100 nodes with 50–90 % random
 moves and evaluates against 75 %. Through AlphaArena (`eval --seeds 200`, default
-`[settings.eval]`): a random player scores 0.14 against the reference bot and 0.485 against a
-random player; the reference bot scores 0.455 against itself (100 games). Raise the bar as the
-network improves:
+`[settings.eval]`): a random player scores 0.17 against the reference bot and 0.485 against a
+random player; the reference bot scores 0.49 against itself. Raise the bar as the network improves:
 
 ```bash
 ./alphaarena eval configs/chess.toml --player runs/chess --seeds 200 \
@@ -147,9 +149,9 @@ network improves:
 
 ## 5. Held-out opening pairs
 
-`games/chess/aa_chess/openings.py` holds two books of named lines: `train` (24 lines) and
+`games/chess/src/openings.rs` holds two books of named lines: `train` (24 lines) and
 `heldout` (18 lines). No held-out start position is a training start position or lies on a
-training line, and the reverse; the adapter tests check this by position, so transpositions count.
+training line, and the reverse; the crate's tests check this by position, so transpositions count.
 
 - The opening is chosen by `seed // 2`: line `(seed // 2) mod book size`, then `random_plies`
   random plies drawn from `seed // 2`.
@@ -166,8 +168,8 @@ deterministic players there are only 36 distinct games (18 lines × 2 colours); 
 in `[settings.eval]` makes the pairs differ.
 
 ```bash
-games/chess/run-adapter openings --book heldout                               # the lines
-games/chess/run-adapter openings --book heldout --seeds 0 8 --random-plies 2  # what each seed plays
+target/release/chess-tool openings --book heldout                               # the lines
+target/release/chess-tool openings --book heldout --seeds 0 8 --random-plies 2  # what each seed plays
 ```
 
 ## 6. Position evaluation
@@ -178,8 +180,8 @@ Three levels, from cheap to exact:
    depth-limited search (`beam`, value leaves); it is not Stockfish.
 2. **Move analysis in games** (`analysis_nodes > 0`): after every move, Stockfish scores the
    new position with that node budget. A move's loss is the score before it minus the score after
-   it, in centipawns for the mover, never below 0; scores are clamped to ±1000 and a mate counts as
-   1000. Each seat's mean is the `acpl` outcome scalar and the number of moves `analysed_moves`,
+   it, in centipawns for the mover, never below 0; scores are clamped to ±1000 and a mate in `n`
+   counts as 1000 − `n`. Each seat's mean is the `acpl` outcome scalar and the number of moves `analysed_moves`,
    so `alphaarena eval` reports the evaluated seat's average centipawn loss with no extra tooling:
 
    ```bash
@@ -192,38 +194,42 @@ Three levels, from cheap to exact:
    position: centipawns and win/draw/loss for the side to move, expected score, best move, line.
 
    ```bash
-   games/chess/run-adapter evaluate --nodes 100000 --book heldout
-   games/chess/run-adapter evaluate --nodes 20000 --fen "6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1"
+   target/release/chess-tool evaluate --nodes 100000 --book heldout
+   target/release/chess-tool evaluate --nodes 20000 --fen "6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1"
    ```
 
-`run-adapter match --a SPEC --b SPEC [--book B] [--pairs N] [--verbose]` plays two bots over opening
+`chess-tool match --a SPEC --b SPEC [--book B] [--pairs N] [--verbose]` plays two bots over opening
 pairs without AlphaArena (`greedy[:PCT]`, `random`, `stockfish:NODES[:PCT]`); it produced the table
-in section 4.
+in section 4. `evaluate` and `match` take `--stockfish PATH` and `--hash-mb N`.
 
 ## 7. Verification
 
-Run on Linux x86-64, Stockfish 17.1, python-chess 1.11.2:
+Run on Linux x86-64, Stockfish 17.1:
 
 | Command | Result |
 |---|---|
+| `cargo test -p aa-chess` | 29 tests pass: move counts for the six standard perft positions (to depth 4 or 5), FEN and SAN, the books, frames against the rules, every ending, snapshots, bots, a game over the pipe server, Stockfish repeatability and analysis |
 | `./alphaarena check configs/chess.toml --games 24 --json -` | `ok`; 6403 frames valid with binary and JSON parity; 24 games replayed identically; 24 snapshot tests; invalid action contained; 72 bot games finished |
 | `./alphaarena check-determinism configs/chess.toml --games 4 --snapshot-tests 4 --json -` | `ok` |
-| `./alphaarena bench configs/chess.toml --envs 16 --seconds 3 --json -` | about 4,600 env-steps/s (215 µs per step) |
-| `uv run --project games/chess python -m unittest discover -s games/chess/tests` | 22 tests pass |
-| `python3 -m unittest tests/test_chess.py` | 6 tests pass: schema, check, opening pairs, a one-update training run, direct and `rollout:` evaluation of its checkpoint, Stockfish reference and `acpl` |
+| `./alphaarena bench configs/chess.toml --envs 16 --seconds 3 --json -` | about 287,000 env-steps/s on one core (3.5 µs per step) |
+| `python3 -m unittest tests/test_chess.py` | 5 tests pass: schema, check, opening pairs, a one-update training run, direct and `rollout:` evaluation of its checkpoint, Stockfish reference and `acpl` |
+
+The crate replaced a Python adapter built on python-chess (game version 1.0). Before that adapter was
+removed, both were driven with the same calls over the pipe protocol: 550 games and 101,955 positions
+from all three books, covering every ending, gave byte-identical binary and JSON frames, `describe`
+texts, `greedy` moves, results and outcome scalars, and 12 games with Stockfish as the reference bot
+and move analysis gave identical moves and `acpl`. The frame encoding is unchanged; position keys,
+and so the state keys and which moves a weakened bot plays at random, are new in game version 1.1.
 
 ## 8. Limitations
 
-- **Speed.** The adapter is Python and AlphaArena's pipe client sends one env per request: about
-  4,600 env-steps per second per simulator process, 50–500 times slower than the in-process Rust
-  games. Fine for evaluation and small training runs; serious chess training would want a native
-  rules engine behind the same schema.
 - **No trained result yet.** The integration test trains one tiny update to prove the path works.
   No checkpoint has been trained to a meaningful strength, and the model and training values in
   `configs/chess.toml` are starting points, not tuned.
-- **Workspace.** The root Cargo workspace excludes the Python adapter in `games/chess`.
-  The adapter is not part of `make test`'s required dependencies: `tests/test_chess.py` skips
-  itself when `games/chess/.venv` is missing.
+- **Stockfish is a separate process.** A search costs far more than a move (about 2 ms at 100
+  nodes), so games against the `stockfish` reference and games with `analysis_nodes` run at the
+  engine's speed, not the simulator's. Its path and hash size come from the environment, not from
+  `[simulator.options]`.
 - **Stockfish versions.** Results are reproducible for one Stockfish build. Another version or
   build plays different moves at the same node budget; the table in section 4 is for 17.1 (AVX2).
 - **Draw rules.** Threefold repetition and the fifty-move rule end the game without a claim, and

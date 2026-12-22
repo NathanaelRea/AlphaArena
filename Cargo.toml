@@ -4,7 +4,7 @@ resolver = "3"
 members = ["crates/*", "games/*"]
 exclude = [
     # Optional Python simulator adapters
-    "games/catanatron", "games/chess", "games/openspiel",
+    "games/catanatron", "games/openspiel",
     # Standalone Rust workspaces with their own lockfiles and target directories
     "games/connect_four", "games/tic_tac_toe",
 ]
