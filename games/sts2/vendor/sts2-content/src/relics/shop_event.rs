@@ -2584,7 +2584,9 @@ fn enchant_card_type_restriction(
     use sts2_core::cards::{CardType, EnchantmentId};
     match ench {
         // Attack-only (Sharp/Momentum/… group in `can_enchant_card`).
-        EnchantmentId::Sharp | EnchantmentId::Momentum => (Some(CardType::Attack), None),
+        EnchantmentId::Sharp | EnchantmentId::Momentum | EnchantmentId::Instinct => {
+            (Some(CardType::Attack), None)
+        }
         // Skill-only.
         EnchantmentId::Imbued => (Some(CardType::Skill), None),
         // Attack OR Skill — RoyalStamp's RoyallyApproved.
@@ -3482,6 +3484,17 @@ fn listener_ninja_scroll(state: &mut CombatState, side: Side) -> EffectResult {
 fn listener_tri_boomerang(rs: &mut RunState) -> EffectResult {
     if rs.last_obtained_relic != Some(RelicId::TriBoomerang) {
         return EffectResult::NotImplemented;
+    }
+    // The player picks the cards when there is a choice to make.
+    if try_queue_interactive_enchant(
+        rs,
+        sts2_core::cards::EnchantmentId::Instinct,
+        1,
+        TRI_BOOMERANG_CARDS,
+    ) {
+        // Exactly three: the game's selection has no early confirm.
+        rs.pending_deck_enchants_optional = false;
+        return EffectResult::Resolved;
     }
     let _ = enchant_eligible_deck_cards(
         rs,
