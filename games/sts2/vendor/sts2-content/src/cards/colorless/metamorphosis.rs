@@ -15,9 +15,12 @@ pub(crate) fn play_metamorphosis(state: &mut CombatState, _t: Option<CreatureUid
     );
     for uid in uids {
         if let Some(c) = state.cards.get_mut(uid.0.get() as usize - 1) {
-            c.cost = 0;
             c.set_combat_var(sts2_core::cards::VarKey::StarCostFreeThisCombat, 1);
-            c.set_combat_var(sts2_core::cards::VarKey::CostAbsolutelySet, 1);
+            // An X-cost card (Whirlwind) stays X in the game.
+            if !c.is_x_cost() {
+                c.cost = 0;
+                c.set_combat_var(sts2_core::cards::VarKey::CostAbsolutelySet, 1);
+            }
         }
         state.player.generated_cards_this_combat =
             state.player.generated_cards_this_combat.saturating_add(1);
