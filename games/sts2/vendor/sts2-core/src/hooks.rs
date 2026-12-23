@@ -11137,6 +11137,11 @@ pub fn dispatch_after_card_exhausted(
         return;
     }
 
+    // An exhaust is not part of an attack: Skittish block earned by a hit
+    // earlier in the same card is already up when exhaust effects (Charon's
+    // Ashes) deal their damage.
+    grant_latched_skittish(state);
+
     if state.game_version >= crate::GameVersion::V0_111_0 {
         reduce_midnight_costs_v0111(state);
     }

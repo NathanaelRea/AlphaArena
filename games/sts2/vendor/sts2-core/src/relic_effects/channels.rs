@@ -2564,6 +2564,9 @@ pub fn dispatch_after_card_exhausted(state: &mut CombatState, ctx: &CardEventCtx
     if is_empty_after_card_exhausted() || crate::combat_loop::combat_is_ending(state) {
         return EffectResult::NotImplemented;
     }
+    // See `hooks::dispatch_after_card_exhausted`: Skittish block from an
+    // earlier hit of this card is up before exhaust relics deal damage.
+    crate::hooks::grant_latched_skittish(state);
     walk_guarded_event(
         registry_after_card_exhausted(),
         GuardedChannel::AfterCardExhausted,
