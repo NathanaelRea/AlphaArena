@@ -11773,6 +11773,7 @@ fn dispatch_after_turn_end_body(state: &mut CombatState, ctx: &TurnSideCtx) {
         }
     }
     let mut effects: SmallVec<[Effect; 4]> = SmallVec::new();
+    let mut late_block_snapshot = false;
     // present_kinds gate (perf-gates sweep 2026-07-04): [`after_turn_end`]'s
     // power arms only react to kinds in [`AFTER_TURN_END_ARMS`] (relics
     // return `None` up front), so the walk is skipped when none is live. See
@@ -11804,6 +11805,16 @@ fn dispatch_after_turn_end_body(state: &mut CombatState, ctx: &TurnSideCtx) {
                     }
                 }
             }
+            if !late.is_empty() {
+                // Parrying Shield reads the block left after Constrict's
+                // damage but before Disintegration's.
+                apply_effects(state, &effects);
+                effects.clear();
+                late_block_snapshot = !state.coop.seat_pass;
+                if late_block_snapshot {
+                    state.combat_log.block_before_late_turn_end = state.player.block;
+                }
+            }
             effects.extend(late);
         } else {
             for listener in iter_power_listeners(state) {
@@ -11827,6 +11838,9 @@ fn dispatch_after_turn_end_body(state: &mut CombatState, ctx: &TurnSideCtx) {
         after_turn_end(state, listener, ctx).is_none()
     });
     apply_effects(state, &effects);
+    if ctx.side == Side::Player && !state.coop.seat_pass && !late_block_snapshot {
+        state.combat_log.block_before_late_turn_end = state.player.block;
+    }
 
     if ctx.side == Side::Player && power_kind_live(state, PowerKind::DarkEmbrace) {
         let mut pending_de_draws: SmallVec<[(std::num::NonZeroU32, i32); 2]> = SmallVec::new();
