@@ -6624,16 +6624,32 @@ fn resolve_choice_atomic(
                 replay.parent_chain = parent_chain;
                 return StepResult::PendingChoice;
             }
-            state.autoplay_inline_resolve = true;
             // Play the remaining collected cards (Cascade-for-N where the
-            // surfacing card was not the last). Each runs with inline-resolve on
-            // so its own choices drain rather than re-surface.
-            for uid in remaining {
+            // surfacing card was not the last). A later card that opens a
+            // selection of its own (a second Headbutt out of Distilled Chaos)
+            // asks the player again: park the rest of the batch behind it.
+            let mut rest = remaining.into_iter();
+            for uid in rest.by_ref() {
                 if state.is_over {
                     break;
                 }
                 crate::combat_loop::resolve_auto_played_card(state, uid, force_exhaust);
+                if let Some(replay) = state.pending_autoplay_resume.as_mut() {
+                    if let Some(parent) = replay.parent_chain.last_mut() {
+                        parent.remaining = rest.collect();
+                        parent.force_exhaust = force_exhaust;
+                    } else {
+                        replay.remaining = rest.collect();
+                        replay.force_exhaust = force_exhaust;
+                    }
+                    replay.parent_chain.extend(parent_chain);
+                    if replay.continuation.is_none() {
+                        replay.continuation = continuation;
+                    }
+                    return StepResult::PendingChoice;
+                }
             }
+            state.autoplay_inline_resolve = true;
             for frame in parent_chain {
                 if state.is_over {
                     break;
