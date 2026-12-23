@@ -2196,10 +2196,12 @@ fn end_player_turn_phase_two_flush_tail(state: &mut CombatState) -> StepResult {
     // spawn) has the flag reset here. Remaining per-turn vars (Rage
     // extra damage etc.) follow when their cards land.
     clear_per_turn_card_vars(state);
-    // The per-turn Stomp/Pinpoint discounts end with the player's turn: a
-    // retained Stomp already shows its full cost during the enemy turn.
+    // Costs changed "this turn" end with the player's turn: a retained
+    // Stomp, or a retained card cheapened by Enlightenment, already shows
+    // its full cost during the enemy turn.
     state.restore_stomp_costs_for_turn_start();
     state.restore_pinpoint_costs_for_turn_start();
+    state.restore_wire_transient_costs_for_turn_start();
 
     if state.is_over || !state.enemy_uids.is_empty() {
         match check_combat_end(state) {
