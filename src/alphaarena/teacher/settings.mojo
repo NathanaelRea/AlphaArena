@@ -83,10 +83,11 @@ def validate_teacher_config(cfg: Json) raises:
         and strategy != "uncertainty"
         and strategy != "margin"
         and strategy != "mistakes"
+        and strategy != "corrections"
         and strategy != "critical"
     ):
         raise Error(
-            "teacher.select must be uniform, uncertainty, margin, mistakes or"
+            "teacher.select must be uniform, uncertainty, corrections, margin, mistakes or"
             " critical"
         )
     var data = cfg.path("distill.data")

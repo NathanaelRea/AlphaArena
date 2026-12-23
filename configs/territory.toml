@@ -1,0 +1,60 @@
+[simulator]
+kind = "pipe"
+command = ["target/release/territory-server", "--stdio"]
+
+[settings.train]
+difficulty = [1, 2]
+
+[settings.eval]
+difficulty = 1
+
+[seeds]
+train_start = 100000
+eval_start = 0
+eval_count = 4096
+test_start = 90000
+test_count = 4096
+
+[reward]
+win = 1.0
+loss = 0.0
+
+[model]
+d_model = 32
+n_layers = 1
+n_heads = 2
+ff_mult = 2
+cat_dim = 4
+head_hidden = 32
+
+[train]
+device = "cpu"
+actor_device = "cpu"
+n_actors = 1
+actor_threads = 1
+learner_threads = 1
+envs_per_actor = 64
+lr = 0.001
+gamma = 1.0
+steps_per_update = 1024
+epochs = 2
+minibatch = 256
+total_updates = 150
+checkpoint_every = 10
+time_limit_minutes = 0
+
+[selfplay]
+current = 1.0
+snapshot = 0.0
+reference = 0.0
+
+[eval]
+background = false
+games = 512
+envs = 64
+device = "cpu"
+max_steps = 128
+opponents = ["reference","random"]
+
+[hints.lookahead]
+enabled = false

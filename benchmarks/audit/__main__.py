@@ -19,7 +19,12 @@ def main():
         "--worlds",
         type=Path,
         metavar="CONFIG",
-        help="probe pairs of identical initial views",
+        help="probe matching opening and midgame views",
+    )
+    parser.add_argument(
+        "--pairs",
+        type=Path,
+        help="expected equivalent or revealed prefixes for --worlds",
     )
     parser.add_argument("--draws", type=int, default=4)
     parser.add_argument("--batch", type=int, default=32)
@@ -40,6 +45,8 @@ def main():
         help="find long repeated move sequences anywhere in replayed games",
     )
     args = parser.parse_args()
+    if args.pairs and not args.worlds:
+        parser.error("--pairs requires --worlds")
     if args.repetitions is not None and not args.replay:
         parser.error("--repetitions requires --replay")
     if args.public_actions and not args.replay:
@@ -62,7 +69,13 @@ def main():
             else check(data)
         )
         if args.worlds:
-            result["worlds"] = worlds(data, args.worlds, BINARY, args.draws)
+            result["worlds"] = worlds(
+                data,
+                args.worlds,
+                BINARY,
+                args.draws,
+                json.loads(args.pairs.read_text()) if args.pairs else (),
+            )
     except (
         KeyError,
         IndexError,

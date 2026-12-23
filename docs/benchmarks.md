@@ -1,5 +1,9 @@
 # Versioned Benchmark Suite (Issue #7)
 
+See [automated playtesting](automated-playtesting.md) for the end-to-end `playtest` command,
+counterfactuals, paired rule trials, populations, hardware selection and transfer studies.
+
+
 AlphaArena maintains a versioned benchmark suite in `benchmarks/` covering the six built-in game
 configurations plus a future external adapter placeholder for Slay the Spire 2 (`sts2`). All
 scripts use the Python 3.11+ standard library only and invoke the `uv run alphaarena` launcher

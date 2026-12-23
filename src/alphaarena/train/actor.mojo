@@ -5,6 +5,7 @@ from std.sys import num_logical_cores
 from max.algorithm import parallelize
 from alphaarena.data import Json, Rng, Frame, now
 from alphaarena.sim import Sim
+from alphaarena.sim.outcomes import check_outcome
 from alphaarena.model import Net, FramePointer, frame_pointer
 from alphaarena.model.gpu import limit_device_memory
 from alphaarena.hints import LookaheadHints, model_schema, lookahead_on
@@ -362,6 +363,8 @@ struct Worker(Movable):
             for traj in game.trajectories:
                 count -= len(traj.steps)
         elif outcome.done:
+            if self.schema.path("outcome.scoring").s() == "shared":
+                check_outcome(outcome, len(game.seats), True)
             var width = len(self.schema.path("outcome.scalars"))
             for i in range(len(game.seats)):
                 if game.seats[i] == CURRENT:

@@ -9,7 +9,8 @@ from alphaarena.model.gpu import limit_device_memory
 from alphaarena.hints import model_schema
 from alphaarena.features import assistance_manifest, recipe_manifest
 from alphaarena.config import defaults, load_config
-from alphaarena.eval.play import seeds_arg, parent_dir
+from alphaarena.eval.play import seeds_arg, parent_dir, players_of, sample_settings
+from alphaarena.sim.outcomes import check_outcome
 from alphaarena.eval.background import (
     version_name,
     atomic_text,
@@ -62,6 +63,28 @@ def publish(
         )
 
 
+def audit_shared(mut sim: Sim, cfg: Json) raises:
+    """Reject invalid cooperative outcomes before collecting learner data."""
+    var start = cfg.path("seeds.train_start").i()
+    var rng = Rng(start)
+    for i in range(4):
+        var settings = sample_settings(cfg.path("settings.train"), start + i)
+        var seats = players_of(sim.schema, settings)
+        sim.reset(0, start + i, settings)
+        var done = False
+        for _ in range(cfg.path("eval.max_steps").i()):
+            var action = rng.rand(len(sim.frame(0).action_id))
+            if i % 2 and sim.has("reference_bot"):
+                action = sim.reference(0)
+            var outcome = sim.step(0, action)
+            check_outcome(outcome, seats, True)
+            if outcome.done:
+                done = True
+                break
+        if not done:
+            raise Error("shared outcome audit reached eval.max_steps")
+
+
 def train(cfg: Json, run_dir: String, resume: String) raises -> Json:
     var tc = cfg["train"]
     if tc.path("bridge.enabled").b() and not tc.path("bridge.token_file").s():
@@ -71,6 +94,8 @@ def train(cfg: Json, run_dir: String, resume: String) raises -> Json:
     _ = seeds_arg(cfg, "held-out", cfg["_config_path"].s())
     var sim = Sim(cfg, 1)
     var schema = sim.schema.copy()
+    if schema.path("outcome.scoring").s() == "shared":
+        audit_shared(sim, cfg)
     if schema.path("players.max").i(1) > 1 and uses_kind(
         cfg["selfplay"], "reference"
     ):

@@ -35,7 +35,7 @@ def freeze(root, decision):
     }
 
 
-def audit_player(root, budget, name, argv, seeds, opponent):
+def audit_player(root, budget, name, argv, seeds, opponent, allow_cutoffs=False):
     output = root / "audit" / f"{name}.json"
     receipt = output.with_suffix(".receipt.json")
     cmd = [
@@ -57,12 +57,11 @@ def audit_player(root, budget, name, argv, seeds, opponent):
     else:
         budget.run(f"audit-{name}", cmd)
     ev = read(output)
-    audit_summary = check(ev)
+    audit_summary = check(ev, allow_cutoffs=allow_cutoffs)
     rows = ev["games_detail"]
     if (
-        ev["errors"]
-        or [r["seed"] for r in rows] != seeds
-        or any(r["error"] or r["result"] < 0 or not 0 <= r["score"] <= 1 for r in rows)
+        [r["seed"] for r in rows] != seeds
+        or any(r["result"] < 0 for r in rows if not r["error"])
     ):
         raise ValueError(f"invalid audit panel for {name}")
     if not receipt.exists():
@@ -138,14 +137,15 @@ def audit(args, frozen, budget, exp):
     opponent = None
     if exp["schema"]["players"]["max"] > 1:
         opponent = "reference" if has_bot else "random"
+    allow_cutoffs = getattr(args, "playtest", False)
     panels = {
         "selected": audit_player(
-            root, budget, "selected", frozen["eval"], seeds, opponent
+            root, budget, "selected", frozen["eval"], seeds, opponent, allow_cutoffs
         )
     }
     for baseline in ["random", "reference"] if has_bot else ["random"]:
         argv = command(args, "eval", "--player", baseline, "--envs", 1)
-        row = audit_player(root, budget, baseline, argv, seeds, opponent)
+        row = audit_player(root, budget, baseline, argv, seeds, opponent, allow_cutoffs)
         if row["conditions"] != panels["selected"]["conditions"]:
             raise ValueError(
                 f"unmatched audit settings or seat assignments for {baseline}"

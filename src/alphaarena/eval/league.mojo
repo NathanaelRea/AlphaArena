@@ -3,6 +3,7 @@ from std.os import listdir
 from std.os.path import isdir
 from alphaarena.data import Args, Json, Rng, now
 from alphaarena.sim import Sim
+from alphaarena.sim.outcomes import check_outcome
 from .play import (
     Player,
     players_of,
@@ -430,6 +431,8 @@ def play_rotation(
                 if outcome.status < 0:
                     failures[env] = Json(outcome.error)
                 elif outcome.done:
+                    if sim.schema.path("outcome.scoring").s() == "shared":
+                        check_outcome(outcome, seats, True)
                     for s in range(seats):
                         scores[env].push(Json(Float64(outcome.scores[s])))
                 else:
@@ -476,6 +479,9 @@ def league_command(
     if envs < 1:
         raise Error("league requires at least one environment")
     var sim = Sim(cfg, min(envs, requested))
+    var shared = sim.schema.path("outcome.scoring").s() == "shared"
+    if shared and not args.has("--tables"):
+        raise Error("use --tables FILE to evaluate cooperative partners without competitive ratings")
     var settings0 = sample_settings(settings, 0)
     var seats = players_of(sim.schema, settings0)
     var seeds = seeds_arg(
@@ -584,6 +590,20 @@ def league_command(
                     rows,
                     groups,
                 )
+    if args.has("--tables"):
+        var panel = Json.obj()
+        var roster = Json.array()
+        var games = Json.array()
+        for description in descriptions:
+            roster.push(description)
+        for detail in rows:
+            games.push(detail)
+        panel.set("shared", Json(shared))
+        panel.set("errors", Json(errors))
+        panel.set("roster", roster)
+        panel.set("games", games)
+        write_output(args.get("--tables"), panel.dump())
+        return Int(errors > 0)
     var matches = score_groups(groups)
     var ratings = fit_ratings(
         matches,

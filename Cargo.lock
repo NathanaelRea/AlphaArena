@@ -53,6 +53,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "aa-lab"
+version = "0.1.0"
+dependencies = [
+ "aa-sim",
+ "serde_json",
+]
+
+[[package]]
 name = "aa-pushbox"
 version = "0.1.0"
 dependencies = [

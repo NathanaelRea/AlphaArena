@@ -228,7 +228,7 @@ def background_eval(
                 ),
             )
             summary.set(
-                "gap", Json(summary["fair_share"].f() - summary["score"].f())
+                "gap", Json() if summary["fair_share"].kind() == "null" else Json(summary["fair_share"].f() - summary["score"].f())
             )
             per.set(name, summary)
     record.set("version", Json(version))

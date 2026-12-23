@@ -92,6 +92,10 @@ def advance(args, options, parent, arm, steps, folder):
     # The reduced control trains independently with the hybrid generation charge deducted.
     if arm == "reduced":
         arm = "ppo"
+    if arm=="hybrid" and getattr(args,"select","all")!="all":
+        arm="selective"
+        options=options | {"teacher.select":args.select,"teacher.candidate_games":args.candidate_games,
+                           "teacher.label_budget":args.labels}
     teacher = f"{args.planner}:{parent['checkpoint']}"
     job = invoke(
         args,
@@ -128,7 +132,7 @@ def advance(args, options, parent, arm, steps, folder):
     )
     if step_delta <= 0 or step_delta != cost["training"]:
         raise ValueError("training did not advance by the reported charge")
-    if arm == "hybrid":
+    if arm in ("hybrid","selective"):
         with (folder / arm / "demos.jsonl").open() as f:
             header = json.loads(next(f))
         provenance = header["teacher"]

@@ -30,11 +30,12 @@ jobs:
       - name: Playtesting and training benchmarks
         run: |
           cargo test --locked -p aa-skirmish --all-targets
-          cargo test --locked -p aa-diagnostics -p aa-pushbox -p aa-deckbuilder -p aa-hextrade -p aa-solitaire -p aa-commitment
+          cargo test --locked -p aa-diagnostics -p aa-pushbox -p aa-deckbuilder -p aa-hextrade -p aa-solitaire -p aa-commitment -p aa-lab
           cargo test --locked --release -p aa-skirmish --lib forced_wins_by_horizon -- --ignored
           cargo test --locked --manifest-path benchmarks/balance/Cargo.toml
           uv run --locked python -m unittest discover -s benchmarks/transfer/tests
           uv run --locked python -m unittest tests.test_optimize tests.test_solve
+          uv run --locked --extra research python -m unittest tests.test_playtest tests.test_intelligence
           uv run --locked python -m unittest games.commitment.test_audit benchmarks.speed.test_stalls benchmarks.audit.test_audit benchmarks.ladder.test_ladder benchmarks.ladder.test_curve benchmarks.ladder.test_replicas \
             benchmarks.iteration.test_iteration benchmarks.scaling.test_scaling benchmarks.matchups.test_matchups benchmarks.rules.test_rules benchmarks.rules.test_oracle benchmarks.mixture.test_mixture benchmarks.hexleague.test_hexleague
       - name: Cross-compile for NVIDIA and AMD GPUs

@@ -12,6 +12,7 @@ from alphaarena.data import Frame, Json, Outcome, Rng, now
 from alphaarena.config import load_config
 from alphaarena.frames import max_slots
 from alphaarena.sim import Sim
+from alphaarena.sim.outcomes import check_outcome
 
 
 # ---- helpers ------------------------------------------------------------------------------------
@@ -720,7 +721,11 @@ def deckbuilder_schema() raises:
     check(s["action_types"][v.act("choose_path")]["names"].s() == "path", "choose_path names")
     check(v.slots == 2 and join(names(s.path("outcome.scalars"))) == "floor,fights_won,elites_won,hp_left,decisions", "scalars")
     var settings = s["settings"]
-    check(len(settings) == 1 and settings[0]["name"].s() == "ascension" and settings[0]["max"].i() == 5, "settings")
+    check(len(settings) == 4 and settings[0]["name"].s() == "ascension" and settings[0]["max"].i() == 5, "settings")
+    check(settings[1]["name"].s() == "lesson" and settings[1]["default"].i() == 0 and settings[1]["max"].i() == 6, "curriculum")
+    check(settings[2]["name"].s() == "exhaust_recall" and settings[3]["name"].s() == "exhaust_sidestep", "rule trials")
+    for i in range(2,4):
+        check(settings[i]["default"].i() == 0 and settings[i]["max"].i() == 1, "stock recycling rules")
 
 
 def deckbuilder_frames() raises:
@@ -1310,10 +1315,39 @@ def hextrade_protocol() raises:
     protocol("hextrade")
 
 
+def shared_scores() raises:
+    var result = Outcome()
+    result.done = True
+    result.scores = [1, 1, 1, 1]
+    check_outcome(result, 4, True)
+    var raised = False
+    try:
+        check_outcome(result, 4)
+    except:
+        raised = True
+    check(raised, "team scores require an explicit declaration")
+    result.scores[3] = 0
+    raised = False
+    try:
+        check_outcome(result, 4, True)
+    except:
+        raised = True
+    check(raised, "shared rewards must agree")
+    result.scores = [0.25, 0.25, 0.25, 0.25]
+    check_outcome(result, 4)
+    raised = False
+    try:
+        check_outcome(result, 4, True)
+    except:
+        raised = True
+    check(raised, "shared rewards must be binary")
+
+
 def main() raises:
     var args = argv()
     var filter = String(args[1]) if len(args) > 1 else String()
     var failures = List[String]()
+    run("shared_scores", filter, failures, shared_scores)
     run("solitaire_schema", filter, failures, solitaire_schema)
     run("solitaire_frames", filter, failures, solitaire_frames)
     run("solitaire_deal", filter, failures, solitaire_deal)

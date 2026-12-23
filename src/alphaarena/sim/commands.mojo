@@ -1,3 +1,4 @@
+from .outcomes import check_outcome
 from .batch import Batch
 from std.math import isfinite
 from std.collections import Dict
@@ -32,36 +33,6 @@ def write_optional(path: String, value: Json) raises:
         print(value.dump())
     elif path != "":
         write_text(path, value.dump() + "\n")
-
-
-def check_outcome(outcome: Outcome, players: Int) raises:
-    if outcome.status != 0:
-        raise Error(String("Unexpected game error: ", outcome.error))
-    var sum = Float32(0)
-    var winner = Float32(0)
-    for seat in range(len(outcome.scores)):
-        var score = outcome.scores[seat]
-        if (
-            not isfinite(score)
-            or score < 0
-            or score > 1
-            or ((seat >= players or not outcome.done) and score != 0)
-        ):
-            raise Error("Invalid outcome score")
-        if score > 0:
-            if winner != 0 and abs(score - winner) > 0.00001:
-                raise Error("Outcome winners have unequal scores")
-            winner = score
-        sum += score
-    if sum != 0 and abs(sum - 1) > 0.00001:
-        raise Error("Outcome scores must sum to zero or one")
-    var width = len(outcome.scalars) // len(outcome.scores)
-    for i in range(len(outcome.scalars)):
-        var value = outcome.scalars[i]
-        if not isfinite(value) or (
-            (not outcome.done or i >= players * width) and value != 0
-        ):
-            raise Error("Invalid outcome scalar")
 
 
 def same_outcome(a: Outcome, b: Outcome) -> Bool:
@@ -161,7 +132,7 @@ struct ScoreGroups(Movable):
                 outcome.scores[(seat + hero) % players]
             )
 
-    def means(self, hero_only: Bool = False) raises -> Json:
+    def means(self, hero_only: Bool = False, shared: Bool = False) raises -> Json:
         var result = Json.obj()
         for players in self.counts.keys():
             var count = self.counts[players]
@@ -169,7 +140,7 @@ struct ScoreGroups(Movable):
                 var score = Json.obj()
                 score.set("games", Json(count))
                 score.set("mean", Json(self.sums[players][0] / Float64(count)))
-                score.set("fair_share", Json(1.0 / Float64(players)))
+                score.set("fair_share", Json() if shared else Json(1.0 / Float64(players)))
                 result.set(String(players), score)
             else:
                 var scores = Json.array()
@@ -230,7 +201,7 @@ def check_game(
             if bot_seat == -2 or bot_seat == frame.to_play:
                 action = reference
         var outcome = sim.step(env, action)
-        check_outcome(outcome, players)
+        check_outcome(outcome, players, sim.schema.path("outcome.scoring").s() == "shared")
         frames.append(binary^)
         actions.append(action)
         outcomes.append(outcome.copy())
@@ -440,7 +411,7 @@ def check(args: Args, cfg: Json) raises -> Int:
             var versus = Json.obj()
             versus.set("games", Json(versus_finished))
             versus.set("unfinished", Json(versus_games - versus_finished))
-            versus.set("score", versus_scores.means(True))
+            versus.set("score", versus_scores.means(True, sim.schema.path("outcome.scoring").s() == "shared"))
             versus.set(
                 "win_rate", Json(versus_wins / Float64(max(1, versus_finished)))
             )

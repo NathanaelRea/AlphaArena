@@ -1,5 +1,9 @@
 # AlphaArena CLI guide
 
+See [automated playtesting](automated-playtesting.md) for the end-to-end `playtest` command,
+counterfactuals, paired rule trials, populations, hardware selection and transfer studies.
+
+
 ## Build on Linux
 
 Install [uv](https://docs.astral.sh/uv/) and run commands from the repository root.
@@ -177,6 +181,7 @@ python3 benchmarks/transfer/cli.py status
 
 | Commands | Purpose |
 |---|---|
+| `playtest`, `solve`, `optimize` | Run a budgeted playtest, select and audit a player or compare training recipes |
 | `schema`, `check`, `bench`, `serve` | Inspect and validate a simulator, measure throughput or serve a game out of process |
 | `check-gpu` | Compare device predictions and derivatives |
 | `train`, `actor`, `checkpoint` | Train, connect remote workers or copy a model with a fresh optimizer |

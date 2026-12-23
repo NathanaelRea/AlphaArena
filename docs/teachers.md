@@ -135,6 +135,7 @@ or more legal actions is a candidate, and its score depends on the strategy:
 |---|---|
 | `uniform` | 1 |
 | `uncertainty` | The student's policy entropy divided by log(legal actions) |
+| `corrections` | Use the same entropy score as uncertainty and retain only labels that change the greedy action. Agreements consume the query budget. |
 | `margin` | 1 minus the probability gap between the student's top two actions |
 | `mistakes` | (disagreements + 1) / (queries + 2) for earlier labels with the same greedy action type, so recurring mistakes get more labels |
 | `critical` | 1 when the game marks the decision with a public `critical` entity or action field. Games without that field skip this strategy. |
@@ -143,7 +144,7 @@ The games are then replayed in order. Candidate *i* is labeled with probability
 `min(1, remaining_budget * score_i / remaining_score_mass)` until the budget is used. Every candidate,
 labeled or not, goes to the selection log with its score and probability. Unlabeled candidates record an
 abstention reason: `forced move`, `zero selection score`, `not sampled`, `budget exhausted` or
-`teacher abstained`. All strategies see the same student games and the same label budget.
+`teacher abstained` or `teacher agrees`. All strategies see the same student games and the same label budget.
 
 ```bash
 uv run alphaarena teacher-select configs/toy.toml --student runs/toy --teacher reference \

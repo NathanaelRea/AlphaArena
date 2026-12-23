@@ -14,6 +14,9 @@ from .validation import opening_scores, paired, rank
 
 def simulator_digest(cfg):
     library = cfg["simulator"].get("library")
+    if cfg["simulator"]["kind"] == "pipe":
+        files = [Path(x) for x in cfg["simulator"].get("command", []) if Path(x).is_file()]
+        return identity({str(p): digest(p) for p in files}) if files else None
     return digest(library) if cfg["simulator"]["kind"] == "capi" and library else None
 
 
@@ -25,6 +28,12 @@ def prepare(a, budget):
         if k not in ("out", "resume", "dry_run", "budget_hours")
     }
     spec.update(config_sha256=digest(a.config), environment=environment(BINARY))
+    if getattr(a, "playtest", False):
+        # Include the replay and privacy probes in the resume identity.
+        directory = Path(__file__).resolve().parents[1] / "benchmarks" / "audit"
+        spec["audit_source"] = identity(
+            {p.name: digest(p) for p in directory.glob("*.py") if not p.name.startswith("test_")}
+        )
     path = root / "experiment.json"
     if path.exists():
         exp = read(path)

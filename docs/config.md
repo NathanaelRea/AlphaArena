@@ -893,7 +893,7 @@ commands and the demonstration format.
 | `budget_seconds` | float | `0.0` | Skip a teacher whose projected time for `label_budget` labels exceeds this. `0` means no limit. |
 | `label_budget` | int | `256` | Labels on the student's own states for `teacher-select`, `teacher-collect --student` and the `selective` arm. |
 | `candidate_games` | int | `16` | Training games the student plays to produce candidates. |
-| `select` | string | `"uniform"` | Strategy: `uniform`, `uncertainty`, `margin`, `mistakes` or `critical`. |
+| `select` | string | `"uniform"` | Strategy: `uniform`, `uncertainty`, `margin`, `mistakes`, `corrections` or `critical`. |
 | `temperature` | float | `1.0` | Softmax temperature for checkpoint and planner distributions. |
 | `planner_rollouts` | int | `4` | Sampled worlds for a `planner` teacher without `:N`. |
 | `planner_policy` | string | `"reference"` | Continuation policy inside sampled worlds: `reference` or `random`. |

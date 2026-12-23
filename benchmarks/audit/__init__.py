@@ -172,6 +172,11 @@ def _describe_repeat(moves, start, count, period):
     }
 
 
+def serve(binary,config,overrides=()):
+    return [str(binary),"serve",str(config),"--stdio",
+            *(v for item in overrides if item.startswith("simulator.") for v in ("--set",item))]
+
+
 def replay(
     data,
     config,
@@ -182,6 +187,7 @@ def replay(
     public_actions=False,
     repetitions=None,
     on_step=None,
+    overrides=(),
 ):
     """Optional observers see the pre-move frame and the simulator after each step."""
     result = check(data, allow_cutoffs=allow_cutoffs)
@@ -195,7 +201,7 @@ def replay(
         raise ValueError("repetitions needs at least two decisions")
     repeats = {}
     tails = {}
-    with SimulatorClient([str(binary), "serve", str(config), "--stdio"]) as client:
+    with SimulatorClient(serve(binary,config,overrides)) as client:
         schema = client.schema()
         if schema["game"] != data["game"]:
             raise ValueError("game mismatch")
