@@ -238,6 +238,7 @@ pub const PURITY_MAX_EXHAUST_UPGRADED: i32 = 5;
 /// declaration order). Used as the primary sort key for choice-collapsed
 /// card-pick bodies like [`play_wish`]. Returns `u8::MAX` for `None` so
 /// rarity-unknown cards sort last.
+#[allow(dead_code)]
 pub(crate) fn rarity_sort_key(rarity: Option<crate::cards::types::CardRarity>) -> u8 {
     use crate::cards::types::CardRarity;
     match rarity {
