@@ -153,6 +153,29 @@ def eval_command(command: String, args: Args, cfg: Json) raises -> Int:
         Float64(args.get("--temperature", "1")),
         args.get("--device"),
     )
+    if args.has("--intervene"):
+        var plan = Json.parse(read_text(args.get("--intervene")))
+        var mode = plan["mode"].s()
+        if mode == "branch":
+            if plan["branches"].kind() != "object":
+                raise Error("branch requires a map of seeds to step and action")
+        elif (
+            sim.schema["game"].s() != "deckbuilder"
+            or sim.schema["game_version"].s() != "2.0"
+            or not sim.has("reference_bot")
+            or sim.schema["entity_types"][0]["name"].s() != "player"
+            or sim.schema["entity_types"][2]["name"].s() != "enemy"
+            or sim.schema["entity_types"][0]["fields"][13]["name"].s() != "turn"
+            or sim.schema["entity_types"][0]["fields"][14]["name"].s() != "fights_won"
+            or sim.schema["entity_types"][2]["fields"][0]["name"].s() != "hp"
+            or sim.schema["entity_types"][0]["fields"][13]["privileged"].b()
+            or sim.schema["entity_types"][0]["fields"][14]["privileged"].b()
+            or sim.schema["entity_types"][2]["fields"][0]["privileged"].b()
+            or not ((mode == "one-fight" and plan["turns"].i() > 0)
+                    or (mode == "permanent" and plan["turn"].i(10) > 0))
+        ):
+            raise Error("expected branch or a Deckbuilder v2 intervention")
+        player.intervention = plan^
     var opponent = Optional[Player]()
     var opponent_name = args.get("--opponent")
     if sim.schema.path("players.max").i(1) > 1:
@@ -174,6 +197,8 @@ def eval_command(command: String, args: Args, cfg: Json) raises -> Int:
         sim, player, opponent, seeds, settings, seat, steps, args.has("--record-actions")
     )
     var summary = summarize(rows)
+    if args.has("--intervene"):
+        summary.set("intervention", player.intervention)
     summary.set("max_steps", Json(steps))
     var near_perfect = len(rows) > 0 and summary["wins"].i() * 100 >= len(rows) * 99
     summary.set("near_perfect", Json(near_perfect))

@@ -256,6 +256,9 @@ const FRESH_BRITTLE: u8 = 4;
 #[derive(Clone, Debug)]
 pub struct Deckbuilder {
     pub ascension: u8,
+    lesson: u8,
+    pub exhaust_recall: bool,
+    pub exhaust_sidestep: bool,
     pub phase: Phase,
     pub select: Select,
     pub floor: u8,
@@ -302,6 +305,9 @@ impl Deckbuilder {
     fn empty() -> Deckbuilder {
         Deckbuilder {
             ascension: 0,
+            lesson: 0,
+            exhaust_recall: false,
+            exhaust_sidestep: false,
             phase: Phase::Done,
             select: Select::None,
             floor: 0,
@@ -337,7 +343,13 @@ impl Deckbuilder {
 
     /// A new run: the map, the boss and the encounters are rolled from the seed.
     pub fn start(seed: u64, ascension: u8) -> Deckbuilder {
+        Self::lesson(seed, ascension, 0)
+    }
+
+    /// 0 preserves the stock rules. Earlier lessons withhold Sunder and Last Stand.
+    pub fn lesson(seed: u64, ascension: u8, lesson: u8) -> Deckbuilder {
         let mut g = Deckbuilder::empty();
+        g.lesson = lesson;
         g.ascension = ascension.min(MAX_ASCENSION);
         let mut run = Rng::stream(seed, 0);
         g.rng_combat = Rng::stream(seed, 1);
@@ -364,6 +376,14 @@ impl Deckbuilder {
         ];
 
         g.deck = [[SLASH; 5].as_slice(), &[GUARD; 4], &[HOOK]].concat().into_iter().map(Card::new).collect();
+        if lesson == 2 {
+            for i in [1, 3, 6, 8] {
+                g.deck[i] = Card::new(run.range(6, (SUNDER - 1) as i32) as u8);
+            }
+        } else if lesson == 6 {
+            g.deck[1] = Card::new(SUNDER);
+            g.deck[6] = Card::new(LAST_STAND);
+        }
         if g.ascension >= 5 {
             g.deck.push(Card::new(BRUISE));
         }
@@ -429,7 +449,9 @@ impl Deckbuilder {
                 (true, 15..60) | (false, 5..40) => Rarity::Uncommon,
                 _ => Rarity::Common,
             };
-            let pool: Vec<u8> = reward_pool(rarity).collect();
+            let pool: Vec<u8> = reward_pool(rarity)
+                .filter(|&id| !(1..=5).contains(&self.lesson) || id < SUNDER)
+                .collect();
             let id = pool[self.rng_cards.below(pool.len() as u32) as usize];
             if self.offer.iter().all(|c| c.id != id) {
                 // Elites drop upgraded cards.
@@ -878,13 +900,21 @@ impl Deckbuilder {
         self.finish_card();
     }
 
+    /// Runtime trials may enable either one-use rule on the stock library.
+    /// Feature builds keep their original mandatory restrictions.
+    pub fn exhausts(&self, card: Card) -> bool {
+        card.def().exhaust[card.u()]
+            || (self.exhaust_recall && card.id == RECALL && card.up)
+            || (self.exhaust_sidestep && card.id == SIDESTEP)
+    }
+
     /// Moves the card that was played to where it goes afterwards.
     fn finish_card(&mut self) {
         if let Some(c) = self.limbo.take() {
             let d = c.def();
             if d.kind == Kind::Power {
                 // Powers leave the deck for the rest of the combat.
-            } else if d.exhaust[c.u()] {
+            } else if self.exhausts(c) {
                 self.exhaust.push(c);
             } else {
                 self.discard.push(c);
@@ -1140,7 +1170,13 @@ impl Deckbuilder {
         self.turn = 0;
         self.energy = 0;
         self.player = Creature { hp: self.player.hp, max_hp: self.player.max_hp, ..Default::default() };
-        if class == Class::Boss {
+        let target = match self.lesson {
+            1 | 2 => 1,
+            3 => 3,
+            4 => 5,
+            _ => u16::MAX,
+        };
+        if class == Class::Boss || self.fights_won >= target {
             self.phase = Phase::Done;
             self.won = true;
             self.actions.clear();
@@ -1733,6 +1769,40 @@ mod tests {
                 assert_eq!(g.actions.len(), 1);
                 assert_eq!(g.actions[0].act, Act::EndTurn);
                 break;
+            }
+        }
+    }
+
+    #[test]
+    fn runtime_recycling_rules_apply_after_selection() {
+        let mut g = Deckbuilder::start(99, 0);
+        g.exhaust_recall = true;
+        g.exhaust_sidestep = true;
+        assert!(!g.exhausts(Card::new(RECALL)));
+        assert!(g.exhausts(Card::new(SIDESTEP)));
+        let recall = Card { id: RECALL, up: true };
+        g.hand = vec![recall];
+        g.discard = vec![recall];
+        g.draw.clear();
+        g.refresh_actions();
+        g.apply(1);
+        assert_eq!(g.select, Select::Recall);
+        g.apply(0);
+        assert_eq!(g.exhaust, [recall]);
+        assert!(g.discard.is_empty());
+    }
+
+    #[test]
+    fn lessons_preserve_stock_and_hold_back_cards() {
+        for seed in 0..64 {
+            assert_eq!(Deckbuilder::start(seed, 0).state_key(), Deckbuilder::lesson(seed, 0, 0).state_key());
+            for lesson in 1..=6 {
+                let mut g = Deckbuilder::lesson(seed, 0, lesson);
+                assert_eq!(g.deck.iter().any(|c| c.id >= SUNDER), lesson == 6);
+                if lesson < 6 {
+                    g.roll_offer(true);
+                    assert!(g.offer.iter().all(|c| c.id < SUNDER));
+                }
             }
         }
     }

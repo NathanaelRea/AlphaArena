@@ -57,8 +57,11 @@ struct Workers(Movable):
     var local: List[Stream]
     var remote: Bridge
     var schema: Json
+    var pending: Int
+    """Workers holding the one job in flight, the first `len(local)` of them local. 0 when idle."""
 
     def __init__(out self, cfg: Json, schema: Json) raises:
+        self.pending = 0
         self.local = []
         self.remote = Bridge(cfg, schema)
         self.schema = schema.copy()
@@ -81,6 +84,24 @@ struct Workers(Movable):
         plan: Json,
         mut stats: Json,
     ) raises -> Batch:
+        self.submit(target, start, version, weights, opponents, plan)
+        return self.receive(stats)
+
+    def submit(
+        mut self,
+        target: Int,
+        start: Int,
+        version: Int,
+        weights: String,
+        opponents: List[Json],
+        plan: Json,
+    ) raises:
+        """Hand every worker its share of one job and return without waiting. The queue is one
+        job deep: a second job is refused until `receive` took the first. A local worker reads
+        `weights` and its checkpoint opponent when it starts, so those files must keep their
+        contents until then; a remote worker is sent their bytes here."""
+        if self.pending:
+            raise Error("an actor job is already in flight")
         var nlocal = len(self.local)
         var remote = self.remote.accept_pending(nlocal == 0)
         var workers = nlocal + remote
@@ -110,20 +131,37 @@ struct Workers(Movable):
                 self.local[i].message(0, text_bytes(job.dump()))
             else:
                 self.remote.submit(i - nlocal, job)
+            # Counted as it goes: after a failed send, the jobs already handed out are in flight.
+            self.pending = i + 1
+
+    def receive(mut self, mut stats: Json) raises -> Batch:
+        """Block for the batch of the job in flight, in worker order. A worker that finished
+        early waits in its write, so nothing collects beyond the one job."""
+        var workers = self.pending
+        if not workers:
+            raise Error("no actor job is in flight")
+        var nlocal = min(workers, len(self.local))
         var batch = Batch()
         for i in range(workers):
             var data = _reply(
                 self.local[i]
             ) if i < nlocal else self.remote.receive(i - nlocal)
             batch.add(decode_batch(self.schema, data, i >= nlocal))
+        self.pending = 0
         stats.set("messages", Json(workers))
-        stats.set("remote_messages", Json(remote))
+        stats.set("remote_messages", Json(workers - nlocal))
         return batch^
 
     def close(mut self) raises:
+        """Stop the workers. A job still in flight is abandoned: remote workers are told to stop,
+        and a local worker that does not exit at once is killed when its stream is dropped."""
+        self.pending = 0
         self.remote.close()
         for i in range(len(self.local)):
-            self.local[i].message(1, [])
+            try:
+                self.local[i].message(1, [])
+            except:
+                pass
         self.local.clear()
 
 

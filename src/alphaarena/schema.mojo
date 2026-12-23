@@ -142,6 +142,9 @@ def validate_schema(schema: Json) raises:
                     raise Error("unknown slot target")
     _fields(schema["action_fields"], types, vocab, True)
     _ = _names(schema.path("outcome.scalars"), "outcome scalar")
+    var scoring = schema.path("outcome.scoring").s("split")
+    if scoring != "split" and scoring != "shared":
+        raise Error("unknown outcome scoring")
     var settings = schema["settings"]
     var keys = _names(settings, "setting")
     var players = schema["players"]

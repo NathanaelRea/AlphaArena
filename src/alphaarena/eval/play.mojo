@@ -11,6 +11,7 @@ from alphaarena.data import (
     exists,
 )
 from alphaarena.sim import Sim
+from alphaarena.sim.outcomes import check_outcome
 from alphaarena.model import Net, checkpoint_shape, prediction_device
 from alphaarena.hints import add_hints, model_schema
 from alphaarena.plan import Planner, is_planner
@@ -19,6 +20,7 @@ from alphaarena.features import (
     assistance_mismatches,
     history_on,
 )
+from .intervention import Intervention
 from .statistics import Samples, wilson
 
 
@@ -196,6 +198,8 @@ def seeds_arg(
 
 struct Player(Movable):
     var name: String
+    var intervention: Json
+    var forced: Int
     var net: Optional[Net]
     var cfg: Json
     var greedy: Bool
@@ -223,6 +227,8 @@ struct Player(Movable):
         temperature: Float64 = 1.0,
         device: String = "",
     ) raises:
+        self.intervention = Json()
+        self.forced = -1
         self.name = name
         self.net = None
         self.cfg = cfg.copy()
@@ -371,6 +377,8 @@ struct Player(Movable):
             if value > highest:
                 best = i
                 highest = value
+        if self.forced >= 0:
+            best = self.forced
         self.history.record(env, frame, best)
         return best
 
@@ -398,6 +406,7 @@ struct EvalGame(Copyable, Movable):
     var actions: Json
     var outcome: Outcome
     var record_actions: Bool
+    var intervention: Intervention
 
     def __init__(
         out self,
@@ -434,6 +443,7 @@ struct EvalGame(Copyable, Movable):
         self.opponent_rng = Rng(seed ^ 0x75EA9)
         self.actions = Json.array()
         self.outcome = Outcome()
+        self.intervention = Intervention(player.intervention, seed)
         self.record_actions = record_actions
         sim.reset(env, seed, settings)
 
@@ -450,7 +460,12 @@ struct EvalGame(Copyable, Movable):
         var action: Int
         if self.count == 1 or sim.frame(env).to_play == self.seat:
             player.rng = self.rng.copy()
+            if player.intervention.kind() == "object":
+                player.forced = self.intervention.override(sim, env, self.steps)
             action = player.timed_act(sim, env)
+            if player.forced >= 0:
+                action = player.forced
+                player.forced = -1
             self.rng = player.rng.copy()
         else:
             opponent.value().rng = self.opponent_rng.copy()
@@ -459,6 +474,8 @@ struct EvalGame(Copyable, Movable):
         if self.record_actions:
             self.actions.push(Json(action))
         self.outcome = sim.step(env, action)
+        if self.outcome.done and sim.schema.path("outcome.scoring").s() == "shared":
+            check_outcome(self.outcome, self.count, True)
         self.steps += 1
 
     def result(
@@ -489,6 +506,10 @@ struct EvalGame(Copyable, Movable):
                         Json(Float64(self.outcome.scalars[index])),
                     )
         var row = Json.obj()
+        if self.intervention.moves:
+            row.set("intervention", self.intervention.report())
+        if schema.path("outcome.scoring").s() == "shared":
+            row.set("shared", Json(True))
         row.set("seed", Json(self.seed))
         row.set("settings", self.settings)
         row.set("win", Json(result == 1))
@@ -689,7 +710,7 @@ def summarize(rows: List[Json]) -> Json:
         "score_ci95",
         interval(score_ci[0], score_ci[1]) if len(rows) else missing.copy(),
     )
-    result.set("fair_share", Json(fair.mean) if len(rows) else Json())
+    result.set("fair_share", Json(fair.mean) if len(rows) and not rows[0]["shared"].b() else Json())
     result.set("errors", Json(len(rows) - steps.count))
     result.set("mean_steps", Json(steps.mean) if steps.count else Json())
     result.set("scalars", scalar_means)

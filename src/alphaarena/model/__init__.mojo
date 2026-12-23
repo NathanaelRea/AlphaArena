@@ -9,9 +9,12 @@ from .gpu import (
     GpuPlan,
     GpuLayout,
     limit_device_memory,
+    device_memory_limit,
+    bf16_supported,
     DEFAULT_MEMORY_MB,
     host_copy,
     H_X0,
+    H_FEATURES,
     H_ACT,
     H_ROWS,
     H_POOLED,
@@ -20,6 +23,9 @@ from .gpu import (
     H_DPOOLED,
     H_DLOG,
 )
+from .gpu_optimizer import GpuOptimizer, optimizer_floats
+from .gpu_embed import Embeddings, FM, put as put_field, CAT
+from .gpu_value import VALUE_SHARE, GpuValue, ValuePlan, ValueType, ValueField
 from .checkpoint import Stream, temp_checkpoint, replace_checkpoint, remove_temp
 from .tape import Tape, Vec, Parameter, zeros, transpose, add_into
 
@@ -42,6 +48,14 @@ struct FieldInput(Copyable, Movable):
     var rows: List[Int]
     var reverse: Projection
 
+    def normalized(self, var v: Float32) -> Float32:
+        if self.norm != "none":
+            v /= self.scale
+        if self.norm == "log1p" or self.norm == "symlog":
+            var sign: Float32 = -1 if v < 0 else 1
+            v = sign * log(1 + abs(v))
+        return v
+
 
 @fieldwise_init
 struct Owner(Copyable, Movable):
@@ -51,6 +65,87 @@ struct Owner(Copyable, Movable):
     var fields: List[FieldInput]
     var slots: List[FieldInput]
     var private_bias: Int
+
+
+def device_embeddings(
+    entities: List[Owner],
+    actions: List[Owner],
+    step: Int,
+    offsets: List[Int],
+    name_projection: Int,
+    cat_width: Int,
+) -> Embeddings:
+    """Use sparse rows for full-width names, numeric fields and 16-wide categories.
+    A private reference needs the initial token on the CPU, so retain the
+    tape for that schema. Public references are mixed on device as usual.
+    """
+    if name_projection >= 0:
+        return Embeddings()
+    var plan = Embeddings()
+    plan.configure(offsets)
+    plan.include_param(step, offsets[step])
+    if not add_owners(plan, entities, offsets, cat_width) or not add_owners(
+        plan, actions, offsets, cat_width
+    ):
+        return Embeddings()
+    return plan^
+
+
+def add_owners(
+    mut plan: Embeddings,
+    owners: List[Owner],
+    offsets: List[Int],
+    cat_width: Int,
+) -> Bool:
+    for owner in owners:
+        plan.include_param(owner.tag, offsets[owner.tag])
+        for p in owner.names:
+            plan.include_param(p, offsets[p])
+        var terms = 2
+        for field in owner.fields:
+            if field.privileged and field.kind == "ref":
+                return False
+            if field.privileged or field.kind == "ref":
+                continue
+            if field.kind == "cat":
+                if cat_width != CAT:
+                    return False
+                plan.category(field.projection.w, field.rows, offsets)
+            else:
+                plan.include_param(
+                    field.projection.w, offsets[field.projection.w]
+                )
+            terms += 1
+        plan.stride = max(plan.stride, 1 + 2 * terms)
+    return True
+
+
+def encode_row(
+    mut plan: Embeddings,
+    x: FM,
+    row: Int,
+    owner: Owner,
+    name: Int,
+    raw: Vec,
+    i: Int,
+):
+    var at = plan.base() + plan.stride * row
+    var count = 0
+    plan.term(x, at, count, owner.tag, 1)
+    if len(owner.names):
+        var id = min(max(0, name), len(owner.names) - 1)
+        plan.term(x, at, count, owner.names[id], 1)
+    for field in owner.fields:
+        if field.privileged or field.kind == "ref":
+            continue
+        var v = raw[i * owner.width + field.column]
+        if field.kind == "cat":
+            if len(field.rows):
+                var id = min(max(0, Int(round(v))), len(field.rows) - 1)
+                plan.term(x, at, count, field.rows[id], 1)
+        elif v != 0:
+            plan.term(x, at, count, field.projection.w, field.normalized(v))
+    put_field(x, at, count)
 
 
 @fieldwise_init
@@ -115,7 +210,9 @@ struct StagedFrame(Copyable, Movable):
     var actions: Int
     """The action rows before their slots, or -1 for a frame without actions."""
     var leaf: Int
-    """The final tokens as a constant node. The node after it is their mean."""
+    """The final tokens as a constant node. The node after it is their mean. With the value
+    head on the device (`GpuValue`) there is no such node: `leaf` is the tape's length and
+    `value` is -1."""
     var value: Int
 
 
@@ -166,6 +263,9 @@ struct Net(Movable):
     var action_name_proj: Projection
     var gate: Projection
     var private_out: Projection
+    var group_type: Int
+    var group_column: Int
+    var pool_value: Bool
     var policy: Head
     var value: Head
     var value_norm: Int
@@ -175,7 +275,15 @@ struct Net(Movable):
     var signatures: Json
     var gpu: Optional[GpuEngine]
     """The batched device engine (`forward_batch`), when the network's device is a GPU."""
+    var gpu_value: Optional[GpuValue]
+    """The device value head (model.gpu_value), present whenever `gpu` is. It is off, and the
+    CPU runs the value head of every batch, unless `value_plan` covers the schema."""
     var device: String
+    var optimizer: Optional[GpuOptimizer]
+    """The device half of the optimizer, once `begin_device_optimizer` has run."""
+    var device_optimizer: Bool
+    """Between `begin_device_optimizer` and `end_device_optimizer`: the device holds the current
+    weights, moments and moving average of the parameters it runs; the host's are stale."""
 
     def __init__(out self, schema: Json, cfg: Json, device: String = "") raises:
         var m = cfg["model"]
@@ -204,6 +312,13 @@ struct Net(Movable):
         var raw_actions = schema["action_types"]
         var action_fields = schema["action_fields"]
         self.gpu = None
+        self.gpu_value = None
+        self.pool_value = m["pool_value"].b()
+        self.group_type = -1
+        self.group_column = -1
+        var grouping = m["token_group"].s()
+        self.optimizer = None
+        self.device_optimizer = False
         self.device = (
             cfg.path("train.device").s("auto") if device == "" else device
         )
@@ -268,6 +383,23 @@ struct Net(Movable):
                 shared, "entity", row["names"].s(), name_lists
             )
             var raw = row["fields"]
+            if grouping:
+                for j in range(len(raw)):
+                    var field = raw[j]
+                    if name + "." + field["name"].s() != grouping:
+                        continue
+                    if (
+                        field["kind"].s() != "float"
+                        or field["privileged"].b()
+                        or field["hint_group"].s()
+                        or overrides.has(grouping)
+                    ):
+                        raise Error(
+                            "model.token_group needs a public float field"
+                            " without hint groups or field overrides"
+                        )
+                    self.group_type = i
+                    self.group_column = j
             var fields = self.make_fields(
                 raw,
                 name,
@@ -277,6 +409,7 @@ struct Net(Movable):
                 overrides,
                 seen,
                 m["privileged_critic"].b(True),
+                self.group_column if self.group_type == i else -1,
             )
             var p = -1
             for j in range(len(fields)):
@@ -284,6 +417,10 @@ struct Net(Movable):
                     p = self.param("private_bias:" + name, d)
                     break
             self.entities.append(Owner(tag, ids^, len(raw), fields^, [], p))
+        if grouping:
+            if self.group_type < 0:
+                raise Error("Unknown model.token_group: " + grouping)
+            self.shape += "/group:" + grouping
         var act_fields = self.make_fields(
             action_fields,
             "actions",
@@ -365,7 +502,27 @@ struct Net(Movable):
         for i in range(len(self.params)):
             self.ema.append(self.params[i].value.copy())
         self.refresh()
+        if device_index(self.device) >= 0:
+            self.gpu_value = GpuValue(
+                self.value_plan(m["gpu_value"].b()), d, hidden
+            )
         self.gpu = open_device(self.device, self.plan())
+        if self.gpu and self.gpu_value.value().on():
+            self.gpu.value().host_value = False
+        if self.gpu and m["gpu_embeddings"].b():
+            var embed = device_embeddings(
+                self.entities,
+                self.actions,
+                self.step_token,
+                self.gpu.value().offsets,
+                self.entity_name_proj.w,
+                self.cat_width,
+            )
+            self.gpu.value().embedding = embed^
+        if self.gpu and m["bf16"].b():
+            if not bf16_supported():
+                raise Error("model.bf16 requires an RDNA 4 GPU (gfx1200/1201)")
+            self.gpu.value().bf16 = True
 
     def param(
         mut self,
@@ -408,7 +565,7 @@ struct Net(Movable):
                     len(self.params[i].value) // cols,
                     cols,
                 )
-        if self.gpu:
+        if self.gpu and not self.device_optimizer:
             self.gpu.value().dirty = True
 
     def value_stats(self) -> Tuple[Float64, Float64, Float64]:
@@ -471,6 +628,7 @@ struct Net(Movable):
         overrides: Json,
         mut seen: Dict[String, Bool],
         keep_private: Bool = True,
+        route_column: Int = -1,
     ) raises -> List[FieldInput]:
         """`keep_private = False` (model.privileged_critic = false) drops privileged fields.
         """
@@ -482,7 +640,8 @@ struct Net(Movable):
             var ov = overrides[key]
             var parameter = "field:" + key
             var hint = f["hint_group"].s()
-            var drop = ov["drop"].b()
+            # Group labels carry no information beyond routing.
+            var drop = ov["drop"].b() or j == route_column
             for i in range(len(disabled)):
                 drop = drop or (hint != "" and hint == disabled[i].s())
             drop = drop or (not keep_private and f["privileged"].b())
@@ -578,13 +737,8 @@ struct Net(Movable):
                 var id = min(max(0, Int(round(v))), len(f.rows) - 1)
                 y = t.weight(self.params, f.rows[id])
             else:
-                if f.norm != "none":
-                    v /= f.scale
-                if f.norm == "log1p" or f.norm == "symlog":
-                    var sign: Float32 = -1 if v < 0 else 1
-                    v = sign * log(1 + abs(v))
                 var scalar = Vec()
-                scalar.append(v)
+                scalar.append(f.normalized(v))
                 y = t.push(scalar^)
             x = t.plus(x, self.affine(t, y, f.projection))
         return x
@@ -798,6 +952,67 @@ struct Net(Movable):
         var rows = t.pack([mixed, step]) if total > 0 else step
         return (initial, rows)
 
+    def token_groups(
+        self, frame: Frame, mut mapping: List[Int], offset: Int
+    ) raises -> Int:
+        """Append a compact row per token. Positive equal IDs share a
+        row within one frame. Zero keeps the token separate. The step
+        token and other entity types always keep their own rows.
+        """
+        var count = 0
+        for ty in range(len(frame.entities)):
+            ref e = frame.entities[ty]
+            var n = len(e.ids)
+            if ty != self.group_type:
+                for i in range(n):
+                    mapping.append(offset + count + i)
+                count += n
+                continue
+            var width = self.entities[ty].width
+            if len(e.fields) != n * width:
+                raise Error("Frame entity fields do not match model schema")
+            var seen = List[Int](length=n + 1, fill=-1)
+            for i in range(n):
+                var raw = e.fields[i * width + self.group_column]
+                if (
+                    not isfinite(raw)
+                    or raw < 0
+                    or raw > Float32(n)
+                    or round(raw) != raw
+                ):
+                    raise Error(
+                        "Token group must be an integer in [0, entity count]"
+                    )
+                var group = Int(raw)
+                if group == 0 or seen[group] < 0:
+                    seen[group] = count
+                    count += 1
+                mapping.append(offset + seen[group])
+        mapping.append(offset + count)
+        return count + 1
+
+    def grouped_trunk(
+        self, frame: Frame, mut t: Tape, input: Int
+    ) raises -> Tuple[Int, Int]:
+        """Mean after reference projections. Expand contextual rows back
+        to the original indices used by action slots and private fields.
+        """
+        var mapping = List[Int]()
+        var rows = self.token_groups(frame, mapping, 0)
+        var counts = List[Int](length=rows, fill=0)
+        for i in mapping:
+            counts[i] += 1
+        var scales = zeros(rows * self.d)
+        for i in range(rows):
+            for j in range(self.d):
+                scales[i * self.d + j] = 1 / Float32(counts[i])
+        var zero = t.push(zeros(rows * self.d))
+        var sums = t.scatter_rows(zero, input, mapping, self.d)
+        var coeff = t.push(scales^)
+        var means = t.times(sums, coeff)
+        var encoded = self.trunk(t, means)
+        return (t.gather_rows(encoded[0], mapping, self.d), encoded[1])
+
     def trunk(self, mut t: Tape, input: Int) -> Tuple[Int, Int]:
         """The transformer over the rows of node `input`: the final tokens and their mean.
         """
@@ -818,6 +1033,44 @@ struct Net(Movable):
             or len(frame.action_fields) != count * self.action_width
         ):
             raise Error("Frame actions do not match model schema")
+
+    def embedding_inputs(
+        self,
+        mut plan: Embeddings,
+        x: FM,
+        frame: Frame,
+        var token: Int,
+        action: Int,
+    ) raises -> List[Int]:
+        var starts = List[Int]()
+        var first = token
+        for ty in range(len(frame.entities)):
+            ref e = frame.entities[ty]
+            ref owner = self.entities[ty]
+            if len(e.fields) != len(e.ids) * owner.width:
+                raise Error("Frame entity fields do not match model schema")
+            starts.append(token - first)
+            for i in range(len(e.ids)):
+                encode_row(plan, x, token, owner, e.ids[i], e.fields, i)
+                token += 1
+        var at = plan.base() + plan.stride * token
+        var count = 0
+        plan.term(x, at, count, self.step_token, 1)
+        put_field(x, at, count)
+        for i in range(len(frame.action_type)):
+            var ty = frame.action_type[i]
+            if ty < 0 or ty >= len(self.actions):
+                raise Error("Invalid action type")
+            encode_row(
+                plan,
+                x,
+                action + i,
+                self.actions[ty],
+                frame.action_id[i],
+                frame.action_fields,
+                i,
+            )
+        return starts^
 
     def action_rows(self, frame: Frame, mut t: Tape) raises -> Int:
         """The embeddings of the frame's actions (at least one), before their slots.
@@ -902,6 +1155,65 @@ struct Net(Movable):
         )
         return logits
 
+    def pooled_private(
+        self,
+        mut t: Tape,
+        owner: Owner,
+        e: Entities,
+        rows: Int,
+        start: Int,
+        ones: Int,
+    ) -> Int:
+        """Commute the gate projection with the sum for numeric private fields.
+
+        Each weight vector multiplies a sum of gates weighted by that field.
+        Project the weighted sum of tokens once and scale the constant part
+        of the gate by the field sum. The private bias has coefficient one.
+        Return -1 when the original per-entity calculation is preferable.
+        """
+        var weights = List[Int]()
+        weights.append(owner.private_bias)
+        for field in owner.fields:
+            if field.privileged:
+                if (
+                    field.kind == "cat"
+                    or field.kind == "ref"
+                    or field.projection.b >= 0
+                ):
+                    return -1
+                weights.append(field.projection.w)
+        var n = len(e.ids)
+        if len(weights) >= n:
+            return -1
+        var coefficients = zeros(len(weights) * n)
+        var masses = zeros(len(weights))
+        for i in range(n):
+            coefficients[i] = 1
+        masses[0] = Float32(n)
+        var pos = 1
+        for field in owner.fields:
+            if not field.privileged:
+                continue
+            for i in range(n):
+                var v = field.normalized(
+                    e.fields[i * owner.width + field.column]
+                )
+                coefficients[pos * n + i] = v
+                masses[pos] += v
+            pos += 1
+        var d = self.d
+        var block = t.slice(rows, start * d, n * d)
+        var sums = t.matmul(t.push(coefficients^), block, n)
+        var constant = t.plus(ones, t.weight(self.params, self.gate.b))
+        var total = t.push(zeros(d))
+        for k in range(len(weights)):
+            var weighted = t.slice(sums, k * d, d)
+            var pre = t.dense(self.params, weighted, self.gate.w)
+            var gated = t.plus(pre, t.scaled(constant, masses[k]))
+            var x = t.weight(self.params, weights[k])
+            total = t.plus(total, t.times(x, gated))
+        return total
+
     def critic(
         self,
         frame: Frame,
@@ -923,6 +1235,13 @@ struct Net(Movable):
             ref e = frame.entities[ty]
             if owner.private_bias < 0 or len(e.ids) == 0:
                 continue
+            if self.pool_value:
+                var sum = self.pooled_private(
+                    t, owner, e, rows, starts[ty], ones
+                )
+                if sum >= 0:
+                    priv = t.plus(priv, t.scaled(sum, 1 / Float32(len(e.ids))))
+                    continue
             var subtotal = t.push(zeros(d))
             for i in range(len(e.ids)):
                 var p = t.weight(self.params, owner.private_bias)
@@ -959,7 +1278,9 @@ struct Net(Movable):
     def run(self, frame: Frame, mut t: Tape) raises -> Tuple[Int, Int]:
         var starts = List[Int]()
         var stream = self.entity_rows(frame, t, starts)
-        var encoded = self.trunk(t, stream[1])
+        var encoded = self.grouped_trunk(
+            frame, t, stream[1]
+        ) if self.group_type >= 0 else self.trunk(t, stream[1])
         self.check_actions(frame)
         var logits: Int
         if len(frame.action_type) == 0:
@@ -1039,6 +1360,54 @@ struct Net(Movable):
         t.nodes[ids[1]].grad[0] = d_value * forward.value_scale
         t.backward(self.params, grads)
 
+    def value_plan(self, enabled: Bool) -> ValuePlan:
+        """What the device value head (`GpuValue`) runs. It is on when `enabled` and every
+        privileged field is numeric: a privileged categorical or reference field keeps the
+        whole value head on the CPU."""
+        var types = List[ValueType]()
+        var on = enabled
+        var first = 0
+        for ty in range(len(self.entities)):
+            ref owner = self.entities[ty]
+            if owner.private_bias < 0:
+                continue
+            var fields = List[ValueField]()
+            for field in owner.fields:
+                if not field.privileged:
+                    continue
+                if (
+                    field.kind == "cat"
+                    or field.kind == "ref"
+                    or field.projection.b >= 0
+                ):
+                    on = False
+                fields.append(
+                    ValueField(
+                        field.column,
+                        field.norm != "none",
+                        field.norm == "log1p" or field.norm == "symlog",
+                        field.scale,
+                        field.projection.w,
+                    )
+                )
+            var columns = len(fields) + 1
+            types.append(
+                ValueType(ty, owner.width, owner.private_bias, fields^, first)
+            )
+            first += columns
+        return ValuePlan(
+            on,
+            types^,
+            self.gate.w,
+            self.gate.b,
+            self.private_out.w,
+            self.private_out.b,
+            self.value.hidden.w,
+            self.value.hidden.b,
+            self.value.output.w,
+            self.value.output.b,
+        )
+
     def plan(self) -> GpuPlan:
         """The parameters the batched device engine runs."""
         var layers = List[List[Int]]()
@@ -1086,9 +1455,14 @@ struct Net(Movable):
             slots^,
             links^,
             sizes^,
+            (
+                self.gpu_value.value().plan.params() if self.gpu_value else List[
+                    Int
+                ]()
+            ),
         )
 
-    def batch_end(self, frames: List[FramePointer], start: Int) -> Int:
+    def batch_end(self, frames: List[FramePointer], start: Int) raises -> Int:
         """The end of the largest run of `frames` from `start` that fits one device batch (at
         least one frame)."""
         var end = start
@@ -1098,6 +1472,8 @@ struct Net(Movable):
         var tokens = 0
         var actions = 0
         var probs = 0
+        var rows = 0
+        var scratch = List[Int]()
         while end < len(frames):
             ref frame = frames[end][]
             var n = 1
@@ -1105,38 +1481,58 @@ struct Net(Movable):
                 n += len(e.ids)
             tokens += n
             actions += len(frame.action_type)
-            probs += engine.score_floats(n)
+            var attend = n
+            if self.group_type >= 0:
+                scratch.clear()
+                attend = self.token_groups(frame, scratch, 0)
+            rows += attend
+            probs += engine.score_floats(attend)
+            if end > start and not self.gpu_value.value().fits(
+                engine.capacity, end - start + 1, tokens
+            ):
+                break
             if end > start and not engine.fits(
                 end - start + 1,
                 tokens,
                 actions,
                 probs,
                 actions * self.slots + tokens * len(engine.plan.links),
+                rows,
             ):
                 break
             end += 1
         return end
 
     def forward_batch(
-        mut self, frames: List[FramePointer], record: Bool, threads: Int
+        mut self,
+        frames: List[FramePointer],
+        record: Bool,
+        threads: Int,
+        device_loss: Bool = False,
     ) raises -> Staged:
         """The forward pass of many frames at once on the network's GPU: every frame's logits and
         value. The frames must fit one device batch (`batch_end`). With `record`, the result can
         go to `backward_batch`.
 
-        Each frame's embeddings and value head run on the CPU, on up to `threads` threads; the
-        transformer and the policy head run on the device for the whole batch.
+        Host embedding and value work uses up to `threads` threads. With
+        `device_loss`, leave both outputs on the GPU and return an empty staging
+        record. Only the device PPO kernel can consume this form.
         """
         if not self.gpu:
             raise Error("forward_batch needs a network on a GPU")
         comptime if has_accelerator():
             var engine = self.gpu.take()
+            var device_head = self.gpu_value.take()
             try:
-                var staged = self.stage(engine, frames, record, threads)
+                var staged = self.stage(
+                    engine, device_head, frames, record, threads, device_loss
+                )
                 self.gpu = engine^
+                self.gpu_value = device_head^
                 return staged^
             except error:
                 self.gpu = engine^
+                self.gpu_value = device_head^
                 raise error
         else:
             raise Error(CPU_ONLY)
@@ -1144,10 +1540,19 @@ struct Net(Movable):
     def stage(
         self,
         mut engine: GpuEngine,
+        mut device_head: GpuValue,
         frames: List[FramePointer],
         record: Bool,
         threads: Int,
+        device_loss: Bool,
     ) raises -> Staged:
+        if device_loss and (
+            not record or not device_head.on() or not engine.embedding.stride
+        ):
+            raise Error(
+                "device loss requires device embeddings, value and backward"
+                " state"
+            )
         var count = len(frames)
         var d = self.d
         var tick = now()
@@ -1158,6 +1563,7 @@ struct Net(Movable):
         # The batch's shape: token and action rows per frame, and the rows each slot connects.
         var layout = GpuLayout(len(engine.plan.slots) + len(engine.plan.links))
         var token_at = 0
+        var trunk_at = 0
         var action_at = 0
         for i in range(count):
             ref frame = frames[i][]
@@ -1213,14 +1619,23 @@ struct Net(Movable):
                         layout.targets[slot + 1].append(target)
                         layout.sources[slot + 1].append(source)
                     slot += 2
+            if self.group_type >= 0:
+                var groups = self.token_groups(frame, layout.mapping, trunk_at)
+                layout.rows.append(groups)
+                trunk_at += groups
+            else:
+                layout.rows.append(total + 1)
             layout.tokens.append(total + 1)
             layout.actions.append(actions)
             token_at += total + 1
             action_at += actions
         engine.begin(layout)
+        var device_value = device_head.on()
+        if device_value:
+            device_head.begin(engine, frames)
         engine.seconds[0] += now() - tick
         tick = now()
-        var staged = Staged(count)
+        var staged = Staged(0 if device_loss else count)
         ref stats = self.params[self.value_norm].value
         staged.value_scale = stats[1]
         var shift = stats[0]
@@ -1235,6 +1650,7 @@ struct Net(Movable):
             ref self,
             ref frames,
             ref engine,
+            ref device_head,
             mut staged,
             mut errors,
             var x0,
@@ -1255,6 +1671,8 @@ struct Net(Movable):
                     tape.nodes[stream[1]].value.unsafe_ptr(),
                     size,
                 )
+                if device_head.on():
+                    device_head.fill(frame, engine.token_at[i])
                 var actions = -1
                 if len(frame.action_type) > 0:
                     actions = self.action_rows(frame, tape)
@@ -1269,7 +1687,26 @@ struct Net(Movable):
             except error:
                 errors[i] = String(error)
 
-        if threads > 1 and count > 1:
+        if engine.embedding.stride:
+            var x = engine.host(H_FEATURES)
+            engine.embedding.begin(x, record)
+            for i in range(count):
+                ref frame = frames[i][]
+                var starts = self.embedding_inputs(
+                    engine.embedding,
+                    x,
+                    frame,
+                    engine.token_at[i],
+                    engine.tokens + engine.action_at[i],
+                )
+                if device_value:
+                    device_head.fill(frame, engine.token_at[i])
+                if not device_loss:
+                    staged.frames[i] = StagedFrame(
+                        Tape(record), starts^, -1, -1, -1, 0, 0
+                    )
+            engine.embedding.finish(x, engine.tokens + engine.actions)
+        elif threads > 1 and count > 1:
             parallelize(embed, count, min(count, threads))
         else:
             for i in range(count):
@@ -1279,12 +1716,18 @@ struct Net(Movable):
                 raise Error(error)
         engine.seconds[1] += now() - tick
         tick = now()
-        engine.forward()
+        engine.forward(device_loss)
+        if device_value:
+            # The value head on the device, from the final tokens and pooled rows there.
+            device_head.forward(engine, device_loss)
         engine.seconds[2] += now() - tick
+        if device_loss:
+            return staged^
         tick = now()
         var rows = engine.host(H_ROWS)
         var pooled = engine.host(H_POOLED)
         var logits = engine.host(H_LOGITS)
+        var outputs = device_head.values() if device_value else rows
 
         def finish(
             i: Int,
@@ -1296,29 +1739,39 @@ struct Net(Movable):
             var rows,
             var pooled,
             var logits,
+            var outputs,
+            var device_value,
             var d,
             var shift,
             var scale,
         }:
             ref frame = frames[i][]
-            var size = (engine.token_at[i + 1] - engine.token_at[i]) * d
-            var final = zeros(size)
-            host_copy(
-                final.unsafe_ptr(),
-                rows.unsafe_offset(engine.token_at[i] * d),
-                size,
-            )
-            var mean = zeros(d)
-            host_copy(mean.unsafe_ptr(), pooled.unsafe_offset(i * d), d)
-            var starts = staged.frames[i].starts.copy()
-            var initial = staged.frames[i].initial
-            var leaf = staged.frames[i].tape.push(final^)
-            var summary = staged.frames[i].tape.push(mean^)
-            var value = self.critic(
-                frame, staged.frames[i].tape, initial, leaf, summary, starts
-            )
-            staged.frames[i].leaf = leaf
-            staged.frames[i].value = value
+            var output: Float32
+            if device_value:
+                # No value head on the tape: the whole tape is the frame's embeddings.
+                staged.frames[i].leaf = len(staged.frames[i].tape.nodes)
+                staged.frames[i].value = -1
+                output = outputs[unsafe_offset=i]
+            else:
+                var size = (engine.token_at[i + 1] - engine.token_at[i]) * d
+                var final = zeros(size)
+                host_copy(
+                    final.unsafe_ptr(),
+                    rows.unsafe_offset(engine.token_at[i] * d),
+                    size,
+                )
+                var mean = zeros(d)
+                host_copy(mean.unsafe_ptr(), pooled.unsafe_offset(i * d), d)
+                var starts = staged.frames[i].starts.copy()
+                var initial = staged.frames[i].initial
+                var leaf = staged.frames[i].tape.push(final^)
+                var summary = staged.frames[i].tape.push(mean^)
+                var value = self.critic(
+                    frame, staged.frames[i].tape, initial, leaf, summary, starts
+                )
+                staged.frames[i].leaf = leaf
+                staged.frames[i].value = value
+                output = staged.frames[i].tape.nodes[value].value[0]
             var actions = engine.action_at[i + 1] - engine.action_at[i]
             var out = zeros(actions)
             host_copy(
@@ -1327,9 +1780,7 @@ struct Net(Movable):
                 actions,
             )
             staged.logits[i] = out^
-            staged.values[i] = (
-                shift + scale * staged.frames[i].tape.nodes[value].value[0]
-            )
+            staged.values[i] = shift + scale * output
 
         if threads > 1 and count > 1:
             parallelize(finish, count, min(count, threads))
@@ -1364,7 +1815,14 @@ struct Net(Movable):
         comptime if has_accelerator():
             var engine = self.gpu.take()
             try:
-                self.unstage(engine, staged, d_logits, d_values, grads)
+                self.unstage(
+                    engine,
+                    self.gpu_value.value(),
+                    staged,
+                    d_logits,
+                    d_values,
+                    grads,
+                )
             except error:
                 self.gpu = engine^
                 raise error
@@ -1375,6 +1833,7 @@ struct Net(Movable):
     def unstage(
         self,
         mut engine: GpuEngine,
+        device_head: GpuValue,
         mut staged: Staged,
         d_logits: List[List[Float32]],
         d_values: List[Float32],
@@ -1387,6 +1846,7 @@ struct Net(Movable):
         var drows = engine.host(H_DROWS)
         var dpooled = engine.host(H_DPOOLED)
         var dlog = engine.host(H_DLOG)
+        var dvalue = device_head.value_grads() if device_head.on() else drows
         var tick = now()
 
         def head(
@@ -1401,6 +1861,7 @@ struct Net(Movable):
             var drows,
             var dpooled,
             var dlog,
+            var dvalue,
             var workers,
             var count,
             var d,
@@ -1411,18 +1872,24 @@ struct Net(Movable):
                 var leaf = staged.frames[i].leaf
                 var value = staged.frames[i].value
                 ref t = staged.frames[i].tape
-                t.nodes[value].grad[0] = d_values[i] * scale
-                t.backward_range(self.params, grads[w], len(t.nodes) - 1, leaf)
-                host_copy(
-                    drows.unsafe_offset(engine.token_at[i] * d),
-                    t.nodes[leaf].grad.unsafe_ptr(),
-                    len(t.nodes[leaf].grad),
-                )
-                host_copy(
-                    dpooled.unsafe_offset(i * d),
-                    t.nodes[leaf + 1].grad.unsafe_ptr(),
-                    d,
-                )
+                if value < 0:
+                    # The device value head (`stage`): only the value's gradient goes up.
+                    dvalue[unsafe_offset=i] = d_values[i] * scale
+                else:
+                    t.nodes[value].grad[0] = d_values[i] * scale
+                    t.backward_range(
+                        self.params, grads[w], len(t.nodes) - 1, leaf
+                    )
+                    host_copy(
+                        drows.unsafe_offset(engine.token_at[i] * d),
+                        t.nodes[leaf].grad.unsafe_ptr(),
+                        len(t.nodes[leaf].grad),
+                    )
+                    host_copy(
+                        dpooled.unsafe_offset(i * d),
+                        t.nodes[leaf + 1].grad.unsafe_ptr(),
+                        d,
+                    )
                 host_copy(
                     dlog.unsafe_offset(engine.action_at[i]),
                     d_logits[i].unsafe_ptr(),
@@ -1430,15 +1897,19 @@ struct Net(Movable):
                 )
                 i += workers
 
-        if workers > 1 and workers > 1:
-            parallelize(head, workers, min(workers, workers))
+        if workers > 1:
+            parallelize(head, workers, workers)
         else:
             for i in range(workers):
                 head(i)
+        if device_head.on():
+            device_head.backward(engine)
         engine.seconds[4] += now() - tick
         tick = now()
         engine.backward()
         engine.seconds[5] += now() - tick
+        if engine.embedding.stride:
+            return
         tick = now()
         var dx0 = engine.host(H_X0)
         var dact = engine.host(H_ACT)
@@ -1476,8 +1947,8 @@ struct Net(Movable):
                 t.backward_range(self.params, grads[w], leaf - 1, 0)
                 i += workers
 
-        if workers > 1 and workers > 1:
-            parallelize(tail, workers, min(workers, workers))
+        if workers > 1:
+            parallelize(tail, workers, workers)
         else:
             for i in range(workers):
                 tail(i)
@@ -1508,6 +1979,8 @@ struct Net(Movable):
                 self.grads[i][j] = 0
 
     def update(mut self, lr: Float64, max_grad_norm: Float64) raises -> Float64:
+        if self.device_optimizer:
+            return self.update_device(lr, max_grad_norm)
         var sum: Float64 = 0
         for i in range(len(self.grads)):
             for j in range(len(self.grads[i])):
@@ -1558,7 +2031,190 @@ struct Net(Movable):
                     d * self.ema[i][j] + (1 - d) * self.params[i].value[j]
                 )
 
+    def size_learner(mut self, gpu_optimizer: Bool) raises:
+        """Give the single learner the largest batch arena that fits after
+        accounting for model state, device Adam, value buffers and pinned copies.
+        This runs before collecting games so fixed costs fail early.
+        """
+        if not self.gpu:
+            return
+        ref engine = self.gpu.value()
+        engine.share(1)
+        if not gpu_optimizer and engine.host_value:
+            return
+        var cap = device_memory_limit()
+        var fixed = 12 * engine.total
+        var remaining = cap - fixed
+        if gpu_optimizer:
+            remaining -= 4 * optimizer_floats(engine.total)
+        # For 16 engine floats, device indices cost another 4 bytes.
+        # On the host, the float and index arenas take 8 + 4 bytes.
+        var head = 0 if engine.host_value else 16 // VALUE_SHARE
+        var device = remaining * 16 // (68 + 5 * head)
+        var host = (max(cap // 4, 67108864) - fixed) * 16 // (12 + 2 * head)
+        engine.capacity = min(engine.capacity, min(device, host)) // 16 * 16
+        if engine.capacity < 1024:
+            raise Error(
+                "model state does not fit: increase train.device_memory_mb"
+            )
+
+    def begin_device_optimizer(mut self) raises -> Bool:
+        """Move the optimizer of the parameters the device runs onto the device
+        (`train.gpu_optimizer`): their weights, Adam moments and moving average. False for a
+        network on the CPU.
+
+        Until `end_device_optimizer` only `forward_batch`, `backward_batch`, `update`,
+        `update_ema_device`, `save` and `load` may use the network: the host's copy of those
+        parameters is stale. `update` then steps them on the device and the others on the host.
+        """
+        if not self.gpu:
+            return False
+        if self.device_optimizer:
+            return True
+        comptime if has_accelerator():
+            var engine = self.gpu.take()
+            try:
+                if not self.optimizer:
+                    # The device value head's arenas: floats, and a quarter as many indices.
+                    var reserved = 0
+                    if self.gpu_value and self.gpu_value.value().on():
+                        reserved = 5 * max(engine.capacity // VALUE_SHARE, 64)
+                    self.optimizer = GpuOptimizer(engine, self.widths, reserved)
+                if engine.dirty:
+                    for p in engine.owned():
+                        engine.stage_weight(
+                            p, self.params[p].value, self.transposed[p]
+                        )
+                    engine.commit_weights()
+                    engine.ctx.synchronize()
+                self.optimizer.value().upload(engine, self.params, self.ema)
+            except error:
+                self.gpu = engine^
+                raise error
+            self.gpu = engine^
+            self.device_optimizer = True
+            return True
+        else:
+            raise Error(CPU_ONLY)
+
+    def end_device_optimizer(mut self) raises:
+        """Copy the device's weights, moments and moving average back to the host, which holds
+        the whole network again. Does nothing unless `begin_device_optimizer` is in effect.
+        """
+        if not self.device_optimizer:
+            return
+        comptime if has_accelerator():
+            var engine = self.gpu.take()
+            try:
+                self.optimizer.value().download(engine, self.params, self.ema)
+            except error:
+                self.gpu = engine^
+                raise error
+            self.gpu = engine^
+        self.device_optimizer = False
+        self.refresh()
+        comptime if has_accelerator():
+            # The device already holds exactly these weights and their transposes.
+            self.gpu.value().dirty = False
+
+    def update_device(
+        mut self, lr: Float64, max_grad_norm: Float64
+    ) raises -> Float64:
+        """`update` with the device optimizer: the same clipped Adam step, on the device for
+        the parameters it runs and on the host for the others. The global norm adds the host
+        gradients' squares to the device's (`GpuOptimizer.norm_squared`), both in a fixed order.
+        """
+        comptime if has_accelerator():
+            var engine = self.gpu.take()
+            try:
+                var norm = self.step_device(engine, lr, max_grad_norm)
+                self.gpu = engine^
+                return norm
+            except error:
+                self.gpu = engine^
+                raise error
+        else:
+            raise Error(CPU_ONLY)
+
+    def step_device(
+        mut self, engine: GpuEngine, lr: Float64, max_grad_norm: Float64
+    ) raises -> Float64:
+        var owned = self.optimizer.value().owned.copy()
+        var sum: Float64 = 0
+        var stray = False
+        for i in range(len(self.grads)):
+            for j in range(len(self.grads[i])):
+                if owned[i]:
+                    stray = stray or self.grads[i][j] != 0
+                else:
+                    var g = Float64(self.grads[i][j])
+                    sum += g * g
+        if stray:
+            # Host gradients of device parameters (a CPU pass added them): the device sums them.
+            self.optimizer.value().merge(engine, self.grads)
+        sum += self.optimizer.value().norm_squared(engine)
+        var norm = sqrt(sum)
+        if not isfinite(norm):
+            self.zero_grad()
+            engine.zero_grads()
+            return -1
+        var scale = Float32(
+            max_grad_norm / norm if max_grad_norm > 0
+            and norm > max_grad_norm else 1
+        )
+        self.step_count += 1
+        var c1 = Float32(1 - exp(Float64(self.step_count) * log(Float64(0.9))))
+        var c2 = Float32(
+            1 - exp(Float64(self.step_count) * log(Float64(0.999)))
+        )
+        for i in range(len(self.params)):
+            if owned[i]:
+                continue
+            ref p = self.params[i]
+            ref grad = self.grads[i]
+            for j in range(len(p.value)):
+                var g = scale * grad[j]
+                p.first[j] = 0.9 * p.first[j] + 0.1 * g
+                p.second[j] = 0.999 * p.second[j] + 0.001 * g * g
+                p.value[j] -= (
+                    Float32(lr)
+                    * (p.first[j] / c1)
+                    / (sqrt(p.second[j] / c2) + 0.00001)
+                )
+                grad[j] = 0
+        self.optimizer.value().step(
+            engine, self.widths, scale, Float32(lr), c1, c2
+        )
+        for i in range(len(self.params)):
+            var cols = self.widths[i]
+            if cols > 0 and not owned[i]:
+                self.transposed[i] = transpose(
+                    self.params[i].value,
+                    len(self.params[i].value) // cols,
+                    cols,
+                )
+        return norm
+
+    def update_ema_device(mut self, decay: Float64) raises:
+        """`update_ema`, on the device for the parameters whose optimizer is there.
+        """
+        if not self.device_optimizer:
+            self.update_ema(decay)
+            return
+        var d = Float32(decay)
+        comptime if has_accelerator():
+            ref optimizer = self.optimizer.value()
+            for i in range(len(self.params)):
+                if optimizer.owned[i]:
+                    continue
+                for j in range(len(self.params[i].value)):
+                    self.ema[i][j] = (
+                        d * self.ema[i][j] + (1 - d) * self.params[i].value[j]
+                    )
+            optimizer.average(self.gpu.value(), d)
+
     def save(mut self, path: String, metadata: Json) raises:
+        self.end_device_optimizer()
         var temp = temp_checkpoint(path)
         try:
             var stream = Stream(temp, "wb")
@@ -1584,6 +2240,7 @@ struct Net(Movable):
             raise error
 
     def load(mut self, path: String, use_ema: Bool) raises -> Json:
+        self.end_device_optimizer()
         var stream = Stream(path, "rb")
         if stream.get_text() != "AlphaArena Mojo 1":
             raise Error("Unsupported checkpoint format")
@@ -1674,6 +2331,7 @@ comptime SHAPE_KEYS = [
     "head_hidden",
     "name_dim",
     "cat_dim",
+    "token_group",
 ]
 """The model settings a checkpoint's parameters depend on."""
 

@@ -1,0 +1,11 @@
+[
+  {
+    "left": {"seed": 42, "settings": {"rounds": 2}, "actions": [0]},
+    "right": {"seed": 42, "settings": {"rounds": 2}, "actions": [2]}
+  },
+  {
+    "left": {"seed": 42, "settings": {"rounds": 2}, "actions": [0, 1]},
+    "right": {"seed": 42, "settings": {"rounds": 2}, "actions": [2, 1]},
+    "reveal": true
+  }
+]

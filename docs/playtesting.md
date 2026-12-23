@@ -1,5 +1,9 @@
 # What can AlphaArena learn about a game?
 
+See [automated playtesting](automated-playtesting.md) for the end-to-end `playtest` command,
+counterfactuals, paired rule trials, populations, hardware selection and transfer studies.
+
+
 The long-term goal is a playtest a designer can act on. Supply a simulator and a
 compute budget. Get a playable agent, its measured strengths and weaknesses,
 a reproducible example of an exploit if one was found, and evidence about whether

@@ -6,6 +6,7 @@ student's own states. Selection is Poisson sampling in game order: candidate i i
 probability `min(1, remaining_budget * s_i / remaining_score_mass)`, where `s_i` comes from the strategy:
 
 - `uniform`: 1 for every decision with two or more legal actions.
+- `corrections`: query by entropy and imitate only changes to the greedy move. All queries count.
 - `uncertainty`: the student's normalized policy entropy.
 - `margin`: one minus the gap between the student's two most likely actions.
 - `mistakes`: the posterior rate at which the teacher disagreed with the student's greedy action,
@@ -42,7 +43,7 @@ from .dataset import (
     check_training_seed,
 )
 
-comptime STRATEGIES = "uniform uncertainty margin mistakes critical"
+comptime STRATEGIES = "uniform uncertainty corrections margin mistakes critical"
 
 
 def open_sim(cfg: Json) raises -> Sim:
@@ -125,7 +126,7 @@ def strategy_score(
         return 0
     if strategy == "uniform" or strategy == "mistakes":
         return 1
-    if strategy == "uncertainty":
+    if strategy == "uncertainty" or strategy == "corrections":
         var h = Float64(0)
         for p in policy:
             if p > 0:
@@ -437,7 +438,10 @@ def collect_student(
                     row.set("teacher_action", Json(label.action))
                     row.set("student_action", Json(c.best))
                     row.set("disagree", Json(differs))
-                    dataset.demos.append(demo^)
+                    if differs or strategy != "corrections":
+                        dataset.demos.append(demo^)
+                    else:
+                        reason = "teacher agrees"
                     used += 1
             row.set("selected", Json(not reason))
             row.set("abstention", Json(reason) if reason else Json())

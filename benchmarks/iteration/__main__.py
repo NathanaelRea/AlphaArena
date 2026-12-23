@@ -16,6 +16,9 @@ def main():
     p.add_argument(
         "--ablate", action="store_true", help="also train PPO with search cost deducted"
     )
+    p.add_argument("--select", choices=["all","uncertainty","mistakes","corrections"], default="all")
+    p.add_argument("--candidate-games", type=int, default=8)
+    p.add_argument("--labels", type=int, default=32)
     p.add_argument("--eval-start", type=int, help="start of fresh validation range")
     p.add_argument("--share", type=float, default=0.25)
     p.add_argument("--minimum", type=float, default=0.01)

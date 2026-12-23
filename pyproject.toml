@@ -9,6 +9,11 @@ alphaarena = "aa_cli:main"
 aa = "aa_cli:tasks"
 hextrade-balance = "aa_cli:tool"
 
+[project.optional-dependencies]
+research = [
+    "numpy>=2.1,<3",
+]
+
 [build-system]
 requires = ["uv_build>=0.9,<0.14"]
 build-backend = "uv_build"

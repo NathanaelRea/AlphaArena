@@ -18,6 +18,7 @@ TOOLS = {
 }
 TOOLS["solitaire-search-report"] = ROOT / "games/solitaire/tools/search.mojo"
 TESTS = {f"test-{p.stem}": p for p in sorted((ROOT / "tests").glob("*.mojo"))}
+GPU_TESTS = ("test-bf16", "test-gpu_embed", "test-gpu_optimizer", "test-gpu_value")
 SOURCES = {
     **TOOLS,
     **TESTS,
@@ -108,9 +109,9 @@ def tasks():
     if task in ("tools", "test"):
         names.extend(TOOLS)
     if task == "test":
-        names.extend(sorted(TESTS))
+        names.extend(sorted(TESTS.keys() - set(GPU_TESTS)))
     elif task == "test-gpu":
-        names.append("test-model")
+        names.extend(("test-model", *GPU_TESTS))
     binaries = build(names, args.jobs)
     if task == "test":
         unittest = (sys.executable, "-m", "unittest")
@@ -122,6 +123,8 @@ def tasks():
             *unittest,
             "benchmarks.audit.test_audit",
             "benchmarks.speed.test_stalls",
+            "benchmarks.speed.test_sts2_harness",
+            "benchmarks.speed.test_sts2_adapter",
             "benchmarks.ladder.test_ladder",
             "benchmarks.ladder.test_curve",
             "benchmarks.ladder.test_replicas",
@@ -139,11 +142,13 @@ def tasks():
         for name, binary in zip(names, binaries):
             if name in TESTS:
                 run(binary)
-        for script in ("cli", "teacher", "tools"):
+        for script in ("cli", "teacher", "tools", "overlap"):
             run("bash", f"tests/{script}.sh")
     elif task == "test-gpu":
         run("./alphaarena", "check-gpu", "--quick")
         run("target/tests/model", "--gpu")
+        for name in GPU_TESTS:
+            run(ROOT / "target/tests" / TESTS[name].stem)
         run("bash", "tests/device_timing.sh")
     elif task == "test-learning":
         run("bash", "tests/learning.sh")

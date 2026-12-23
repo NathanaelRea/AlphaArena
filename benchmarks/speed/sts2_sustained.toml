@@ -1,0 +1,10 @@
+# Same policy, learner, game and reset settings as the matched BF16 trial.
+# A longer window measures the effect of changing game lengths on throughput.
+[[variants]]
+name = "sustained"
+binary = "target/release/alphaarena"
+config = "benchmarks/speed/sts2_grouped.toml"
+overrides = ["train.total_updates=30", "train.time_limit_minutes=7"]
+warmup_updates = 2
+expected_updates = 30
+timeout_s = 440

@@ -19,10 +19,17 @@ def duration(value):
     return float(value[:-1]) * units[value[-1]] / 3600
 
 
-def arguments(argv, *, solve=False):
-    p = argparse.ArgumentParser(prog="alphaarena solve" if solve else "alphaarena optimize")
+def arguments(argv, *, solve=False, playtest=False):
+    p = argparse.ArgumentParser(prog="alphaarena playtest" if playtest else "alphaarena solve" if solve else "alphaarena optimize")
     p.add_argument("config", type=Path)
     p.add_argument("--out", type=Path, default=Path("runs/solve" if solve else "runs/optimize"))
+    if playtest:
+        p.set_defaults(out=Path("runs/playtest"), playtest=True)
+        p.add_argument("--branches", type=int, default=8, help="paired counterfactual openings")
+        p.add_argument("--rules", default="auto", help="auto, off, or a JSON list of setting patches")
+        p.add_argument("--max-changes", type=int, default=6)
+        p.add_argument("--adapt-updates", type=int, help="updates per independent retraining run")
+        p.add_argument("--target-score", type=float, help="optional designer target in (0, 1]")
     if solve:
         p.add_argument("--mistakes", type=int, metavar="N",
                        help="inspect the first N audit games for likely mistakes in direct play")
@@ -73,6 +80,12 @@ def arguments(argv, *, solve=False):
             "seeds.train_start",
         ):
             p.error("reserved and training seed boundaries come from CONFIG")
+    if playtest:
+        if args.target_score and args.target_score > 1:
+            p.error("--target-score cannot exceed 1")
+        if args.rules not in ("auto", "off"):
+            from .store import digest
+            args.rule_digest = digest(args.rules)
     args.start = args.start or ("continue" if args.checkpoint else "scratch")
     for field, choices in (("strategies", STRATEGIES), ("sizes", SIZES)):
         values = list(dict.fromkeys(getattr(args, field).split(",")))
@@ -114,8 +127,9 @@ def main():
         for row in query(index(a.root, a.rebuild), a.game, a.schema, a.max_seconds, a.assistance):
             print(json.dumps(row))
         return
-    solve = sys.argv[1:2] == ["solve"]
-    a = arguments(sys.argv[2:] if solve else sys.argv[1:], solve=solve)
+    playtest = sys.argv[1:2] == ["playtest"]
+    solve = playtest or sys.argv[1:2] == ["solve"]
+    a = arguments(sys.argv[2:] if solve else sys.argv[1:], solve=solve, playtest=playtest)
     from .scheduler import optimize
 
     a.out = a.out.resolve()
@@ -123,7 +137,11 @@ def main():
     with (a.out / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         signal.signal(signal.SIGTERM, signal.default_int_handler)
-        if solve:
+        if playtest:
+            from .playtest import playtest_game
+
+            result = playtest_game(a)
+        elif solve:
             from .solve import solve_game
 
             result = solve_game(a)
@@ -138,5 +156,5 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         sys.exit(130)
     except (OSError, RuntimeError, ValueError) as error:
-        verb = "solve" if sys.argv[1:2] == ["solve"] else "optimize"
+        verb = sys.argv[1] if sys.argv[1:2] in (["solve"], ["playtest"]) else "optimize"
         sys.exit(f"{verb}: {error}")

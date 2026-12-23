@@ -1,0 +1,528 @@
+"""RDNA 4 mixed-precision matrix products for the transformer."""
+from max.gpu import block_idx, thread_idx
+from max.gpu.host import DeviceContext, DeviceBuffer
+from std.sys.info import default_accelerator, is_amd_gpu, has_accelerator
+from std.sys.intrinsics import llvm_intrinsic
+from max.gpu.sync import barrier
+from std.memory import AddressSpace, bitcast, stack_allocation
+
+comptime F = SIMD[DType.float32, 8]
+comptime H = SIMD[DType.int16, 8]
+comptime Input = Pointer[Float32, ImmutAnyOrigin]
+comptime Output = Pointer[Float32, MutAnyOrigin]
+comptime Buffer = DeviceBuffer[DType.float32]
+
+
+def supported() -> Bool:
+    comptime if has_accelerator():
+        return (
+            default_accelerator().is_amd_gpu["gfx1201"]()
+            or default_accelerator().is_amd_gpu["gfx1200"]()
+        )
+    else:
+        return False
+
+
+@always_inline
+def pack(x: F) -> H:
+    return bitcast[DType.int16](x.cast[DType.bfloat16]())
+
+
+@always_inline
+def mma(a: H, b: H, c: F) -> F:
+    comptime if is_amd_gpu["gfx1201"]() or is_amd_gpu["gfx1200"]():
+        return llvm_intrinsic[
+            "llvm.amdgcn.wmma.f32.16x16x16.bf16.v8f32.v8i16", F
+        ](a, b, c)
+    else:
+        return c
+
+
+def k_pack_weights(out_tiles: Output, w: Input, rows: Int32, cols: Int32):
+    """Cache W and W transpose as [output tile, input tile, lane, 8] in the
+    space of one FP32 transpose. Each lane can read its whole fragment at once.
+    The FP32 master weights stay intact for Adam and checkpoints.
+    """
+    var i = Int32(block_idx.x) * 128 + Int32(thread_idx.x)
+    var tile = i // 32
+    var lo = i % 16
+    var hi = i % 32 // 16 * 8
+    var r = tile // (cols // 16) * 16
+    var c = tile % (cols // 16) * 16
+    var dst = out_tiles.unsafe_bitcast[Int16]()
+    dst.unsafe_store(
+        i * 8, pack(w.unsafe_load[width=8]((r + lo) * cols + c + hi))
+    )
+    var t = F(0)
+    comptime for h in range(8):
+        t[h] = w[unsafe_offset=(r + hi + Int32(h)) * cols + c + lo]
+    var tile_t = c // 16 * (rows // 16) + r // 16
+    dst.unsafe_store(rows * cols + tile_t * 256 + i % 32 * 8, pack(t))
+
+
+def pack_weights(
+    ctx: DeviceContext, dst: Buffer, w: Buffer, rows: Int, cols: Int
+) raises:
+    if rows % 64 != 0 or cols % 64 != 0:
+        raise Error("packed BF16 weights require complete 64-wide tiles")
+    ctx.enqueue_function[k_pack_weights](
+        dst,
+        w,
+        Int32(rows),
+        Int32(cols),
+        grid_dim=rows * cols // 1024,
+        block_dim=128,
+    )
+
+
+@always_inline
+def inner[
+    TM: Int, TN: Int, DW: Bool, TAIL: Bool, PACKED: Bool
+](
+    mut acc: Array[F, TM * TN],
+    a: Input,
+    b: Input,
+    m: Int32,
+    n: Int32,
+    k: Int32,
+    lo: Int32,
+    hi: Int32,
+    r0: Int32,
+    c0: Int32,
+    off: Int32,
+    end: Int32,
+):
+    # Only the last weight-gradient tile can have a partial K dimension.
+    # Keep masks out of the hot loop, and zero-pad that final fragment.
+    var av = Array[H, TM](fill=H(0))
+    var bv = Array[H, TN](fill=H(0))
+    comptime for i in range(TM):
+        var ri = r0 + Int32(16 * i) + lo
+        comptime if DW:
+            var u = F(0)
+            comptime for h in range(8):
+                var z = off + hi + Int32(h)
+                if not TAIL or z < end:
+                    u[h] = a[unsafe_offset=z * m + ri]
+            av[i] = pack(u)
+        else:
+            av[i] = pack(a.unsafe_load[width=8](min(m - 1, ri) * k + off + hi))
+    comptime for j in range(TN):
+        var cj = c0 + Int32(16 * j) + lo
+        comptime if PACKED:
+            # Each lane reads its eight cached BF16 values in one load.
+            var idx = (cj // 16 * k + off) * 16 + hi * 16 + lo * 8
+            bv[j] = b.unsafe_bitcast[Int16]().unsafe_load[width=8](idx)
+        else:
+            var v = F(0)
+            comptime for h in range(8):
+                var z = off + hi + Int32(h)
+                if not TAIL or z < end:
+                    v[h] = b[unsafe_offset=z * n + cj]
+            bv[j] = pack(v)
+    comptime for i in range(TM):
+        comptime for j in range(TN):
+            acc[i * TN + j] = mma(av[i], bv[j], acc[i * TN + j])
+
+
+def product[
+    TM: Int, TN: Int, DW: Bool, PACKED: Bool = False
+](
+    y: Output,
+    a: Input,
+    b: Input,
+    bias: Input,
+    res: Input,
+    m: Int32,
+    n: Int32,
+    k: Int32,
+    mode: Int32,
+    seg: Int32,
+):
+    # One 32-lane wave computes TM x TN tiles. Each group of sixteen lanes
+    # supplies eight consecutive inner elements for its row of A and column
+    # of B. Each lane owns eight consecutive rows of a single output column.
+    var wave = Int32(block_idx.x) * 4 + Int32(thread_idx.x) // 32
+    var lane = Int32(thread_idx.x) % 32
+    var lo = lane % 16
+    var hi = lane // 16 * 8
+    var grid_n = n // Int32(16 * TN)
+    var grid_m = (m + Int32(16 * TM - 1)) // Int32(16 * TM)
+    if wave >= grid_n * grid_m * ((k + seg - 1) // seg):
+        return
+    var r0 = wave // grid_n % grid_m * Int32(16 * TM)
+    var c0 = wave % grid_n * Int32(16 * TN)
+    var s: Int32 = 0
+    comptime if DW:
+        s = wave // (grid_m * grid_n)
+    var off = s * seg
+    var end = min(k, off + seg)
+    var acc = Array[F, TM * TN](fill=F(0))
+    while off < end:
+        if DW and off + 16 > end:
+            inner[TM, TN, DW, True, PACKED](
+                acc, a, b, m, n, k, lo, hi, r0, c0, off, end
+            )
+        else:
+            inner[TM, TN, DW, False, PACKED](
+                acc, a, b, m, n, k, lo, hi, r0, c0, off, end
+            )
+        off += 16
+    comptime for j in range(TN):
+        var col = c0 + Int32(16 * j) + lo
+        var base: Float32 = 0
+        comptime if not DW:
+            if mode != 1:
+                base = bias[unsafe_offset=col]
+        comptime for i in range(TM):
+            comptime for h in range(8):
+                var row = r0 + Int32(16 * i + h) + hi
+                var id = row * n + col
+                var x = acc[i * TN + j][h]
+                comptime if DW:
+                    y[unsafe_offset=s * m * n + id] = x
+                else:
+                    if row < m:
+                        var val = x + base
+                        if mode == 3:
+                            val += res[unsafe_offset=id]
+                        y[unsafe_offset=id] = val
+
+
+def launch[
+    TM: Int, TN: Int, DW: Bool, PACKED: Bool = False
+](
+    ctx: DeviceContext,
+    y: Buffer,
+    a: Buffer,
+    b: Buffer,
+    bias: Buffer,
+    res: Buffer,
+    m: Int,
+    n: Int,
+    k: Int,
+    mode: Int,
+    seg: Int,
+) raises:
+    # This launcher is private to the aligned paths selected by gpu.mojo.
+    comptime assert TM > 0 and TN > 0
+    comptime assert not (DW and PACKED)
+    comptime if not supported():
+        raise Error("BF16 matrix kernels require gfx1200 or gfx1201")
+    if (
+        m <= 0
+        or n <= 0
+        or k <= 0
+        or seg <= 0
+        or n % (16 * TN)
+        or (m % (16 * TM) != 0 if DW else k % 16 != 0 or seg != k)
+    ):
+        raise Error("invalid BF16 matrix tile dimensions")
+    var waves = (
+        ((m + 16 * TM - 1) // (16 * TM))
+        * (n // (16 * TN))
+        * ((k + seg - 1) // seg)
+    )
+    ctx.enqueue_function[product[TM, TN, DW, PACKED]](
+        y,
+        a,
+        b,
+        bias,
+        res,
+        Int32(m),
+        Int32(n),
+        Int32(k),
+        Int32(mode),
+        Int32(seg),
+        grid_dim=(waves + 3) // 4,
+        block_dim=128,
+    )
+
+
+# Weight and bias gradients for wide projections. A block of eight waves
+# shares the two inputs through LDS. Each input is converted once per tile.
+comptime BM = 128
+comptime BN = 128
+comptime BK = 32
+comptime LDS_STRIDE = BK + 8
+comptime F4 = SIMD[DType.float32, 4]
+
+
+@always_inline
+def step_lds[
+    TAIL: Bool, o: Origin[mut=True]
+](
+    mut acc: Array[F, 8],
+    mut bacc: F,
+    lds_a: Pointer[Int16, o, address_space=AddressSpace.SHARED],
+    lds_b: Pointer[Int16, o, address_space=AddressSpace.SHARED],
+    dy: Input,
+    x: Input,
+    rows: Int32,
+    cols: Int32,
+    r0: Int32,
+    c0: Int32,
+    bn: Int32,
+    c_loc: Int32,
+    k_half: Int32,
+    wr: Int32,
+    wc: Int32,
+    lo: Int32,
+    hi: Int32,
+    off: Int32,
+    end: Int32,
+):
+    # Cooperative 256-thread load of [BK=32, BM=128] of dy and [BK=32, BN=128] of x.
+    # Each wave has c_loc consecutive across 32 lanes -> 32 * 4B = 128B full coalesced cachelines.
+    # Each thread loads 16 consecutive K elements for one column -> no register transpose needed.
+    var ga = r0 + c_loc
+    var gb = c0 + c_loc
+    var u0 = F(0)
+    var u1 = F(0)
+    var v0 = F(0)
+    var v1 = F(0)
+    var z0 = off + k_half
+    comptime for h in range(8):
+        var z = z0 + Int32(h)
+        if not TAIL or z < end:
+            u0[h] = dy[unsafe_offset=z * rows + ga]
+            v0[h] = x[unsafe_offset=z * cols + gb]
+    comptime for h in range(8):
+        var z = z0 + Int32(8 + h)
+        if not TAIL or z < end:
+            u1[h] = dy[unsafe_offset=z * rows + ga]
+            v1[h] = x[unsafe_offset=z * cols + gb]
+    if bn == 0:
+        bacc += u0 + u1
+    var lds_off = c_loc * Int32(LDS_STRIDE) + k_half
+    lds_a.unsafe_store(lds_off, pack(u0))
+    lds_a.unsafe_store(lds_off + 8, pack(u1))
+    lds_b.unsafe_store(lds_off, pack(v0))
+    lds_b.unsafe_store(lds_off + 8, pack(v1))
+    barrier()
+    # Two K=16 WMMA steps per BK=32 tile; 8 waves compute 2x4 grid of 64x32 tiles (TM=4, TN=2).
+    comptime for ks in range(0, 32, 16):
+        var av = Array[H, 4](fill=H(0))
+        var bv = Array[H, 2](fill=H(0))
+        comptime for i in range(4):
+            av[i] = lds_a.unsafe_load[width=8](
+                (wr + Int32(16 * i) + lo) * Int32(LDS_STRIDE) + Int32(ks) + hi
+            )
+        comptime for j in range(2):
+            bv[j] = lds_b.unsafe_load[width=8](
+                (wc + Int32(16 * j) + lo) * Int32(LDS_STRIDE) + Int32(ks) + hi
+            )
+        comptime for i in range(4):
+            comptime for j in range(2):
+                acc[i * 2 + j] = mma(av[i], bv[j], acc[i * 2 + j])
+    barrier()
+
+
+def k_wgrad_lds(
+    part: Output,
+    part_b: Output,
+    dy: Input,
+    x: Input,
+    rows: Int32,
+    cols: Int32,
+    batch: Int32,
+    seg: Int32,
+):
+    """Part[s, r, c] = sum_{z in seg s} dy[z, r] * x[z, c], and
+    part_b[s, r] = sum_{z in seg s} dy[z, r] in FP32 without extra global reads.
+    Requires rows % 128 == 0 and cols % 128 == 0. Launch with block_dim = 256.
+    """
+    var tid = Int32(thread_idx.x)
+    var wave = tid // 32
+    var lane = tid % 32
+    var lo = lane % 16
+    var hi = (lane // 16) * 8
+    var wr = (wave // 4) * 64
+    var wc = (wave % 4) * 32
+    var c_loc = tid % 128
+    var k_half = (tid // 128) * 16
+
+    var grid_m = rows // Int32(BM)
+    var grid_n = cols // Int32(BN)
+    var bid = Int32(block_idx.x)
+    var s = bid // (grid_m * grid_n)
+    var rem = bid % (grid_m * grid_n)
+    # Keep the larger input tensor's spatial reuse innermost so sibling blocks hit L2 together.
+    var bm: Int32
+    var bn: Int32
+    if rows >= cols:
+        bm = rem // grid_n
+        bn = rem % grid_n
+    else:
+        bn = rem // grid_m
+        bm = rem % grid_m
+    var r0 = bm * Int32(BM)
+    var c0 = bn * Int32(BN)
+
+    var lds_a = stack_allocation[
+        BM * LDS_STRIDE, Int16, alignment=16, address_space=AddressSpace.SHARED
+    ]()
+    var lds_b = stack_allocation[
+        BN * LDS_STRIDE, Int16, alignment=16, address_space=AddressSpace.SHARED
+    ]()
+
+    var acc = Array[F, 8](fill=F(0))
+    var bacc = F(0)
+    var off = s * seg
+    var end = min(batch, off + seg)
+    # Hot loop has zero tail predicates; single partial BK<32 tail is hoisted outside.
+    while off + Int32(BK) <= end:
+        step_lds[False](
+            acc,
+            bacc,
+            lds_a,
+            lds_b,
+            dy,
+            x,
+            rows,
+            cols,
+            r0,
+            c0,
+            bn,
+            c_loc,
+            k_half,
+            wr,
+            wc,
+            lo,
+            hi,
+            off,
+            end,
+        )
+        off += Int32(BK)
+    if off < end:
+        step_lds[True](
+            acc,
+            bacc,
+            lds_a,
+            lds_b,
+            dy,
+            x,
+            rows,
+            cols,
+            r0,
+            c0,
+            bn,
+            c_loc,
+            k_half,
+            wr,
+            wc,
+            lo,
+            hi,
+            off,
+            end,
+        )
+
+    var base = s * rows * cols
+    comptime for j in range(2):
+        var col = c0 + wc + Int32(16 * j) + lo
+        comptime for i in range(4):
+            comptime for h in range(8):
+                var row = r0 + wr + Int32(16 * i + h) + hi
+                part[unsafe_offset=base + row * cols + col] = acc[i * 2 + j][h]
+
+    if bn == 0:
+        # Reuse lds_a (already barrier-synced at end of last step) to combine k_half=0 and 16.
+        var btmp = lds_a.unsafe_bitcast[Float32]()
+        var total = bacc.reduce_add()
+        if k_half != 0:
+            btmp[unsafe_offset=c_loc] = total
+        barrier()
+        if k_half == 0:
+            part_b[unsafe_offset=s * rows + r0 + c_loc] = (
+                total + btmp[unsafe_offset=c_loc]
+            )
+
+
+def k_reduce_vec4(dst: Output, part: Input, size: Int32, segs: Int32):
+    """Vectorized (width=4) deterministic segment sum matching k_reduce's (0+1)+(2+3) order.
+    """
+    var e = (Int32(block_idx.x) * 64 + Int32(thread_idx.x)) * 4
+    if e >= size:
+        return
+    var a0 = F4(0)
+    var a1 = F4(0)
+    var a2 = F4(0)
+    var a3 = F4(0)
+    var s: Int32 = 0
+    while s + 4 <= segs:
+        a0 += part.unsafe_load[width=4](s * size + e)
+        a1 += part.unsafe_load[width=4]((s + 1) * size + e)
+        a2 += part.unsafe_load[width=4]((s + 2) * size + e)
+        a3 += part.unsafe_load[width=4]((s + 3) * size + e)
+        s += 4
+    if s < segs:
+        a0 += part.unsafe_load[width=4](s * size + e)
+    if s + 1 < segs:
+        a1 += part.unsafe_load[width=4]((s + 1) * size + e)
+    if s + 2 < segs:
+        a2 += part.unsafe_load[width=4]((s + 2) * size + e)
+    var cur = dst.unsafe_load[width=4](e)
+    dst.unsafe_store(e, cur + ((a0 + a1) + (a2 + a3)))
+
+
+def wgrad_seg(batch: Int, rows: Int, cols: Int) -> Int:
+    """Aim for 128 workgroups, without exceeding the existing scratch
+    budget. At most ceil(batch/64) partials, and at most 255 tiles in
+    total unless a single full matrix is already larger than that.
+    """
+    var target_wgs = 128
+    var spatial = (rows // BM) * (cols // BN)
+    var max_segs = max(1, (batch + 63) // 64)
+    var segs = min(max_segs, max(1, (target_wgs + spatial - 1) // spatial))
+    var seg = ((batch + segs - 1) // segs + 31) // 32 * 32
+    return max(seg, BK)
+
+
+def fused_grad(
+    ctx: DeviceContext,
+    dw: Buffer,
+    db: Buffer,
+    part: Buffer,
+    part_b: Buffer,
+    dy: Buffer,
+    x: Buffer,
+    rows: Int,
+    cols: Int,
+    batch: Int,
+) raises:
+    """Accumulate BF16 matrix gradients and FP32 bias gradients together."""
+    if batch <= 0 or rows <= 0 or cols <= 0 or rows % BM or cols % BN:
+        raise Error("BF16 fused gradients require complete 128-wide tiles")
+    var seg = wgrad_seg(batch, rows, cols)
+    var segs = (batch + seg - 1) // seg
+    if len(part) < segs * rows * cols or len(part_b) < segs * rows:
+        raise Error("Insufficient scratch for fused BF16 gradients")
+    var wgs = (rows // BM) * (cols // BN) * segs
+    ctx.enqueue_function[k_wgrad_lds](
+        part,
+        part_b,
+        dy,
+        x,
+        Int32(rows),
+        Int32(cols),
+        Int32(batch),
+        Int32(seg),
+        grid_dim=wgs,
+        block_dim=256,
+    )
+    ctx.enqueue_function[k_reduce_vec4](
+        dw,
+        part,
+        Int32(rows * cols),
+        Int32(segs),
+        grid_dim=(rows * cols + 255) // 256,
+        block_dim=64,
+    )
+    ctx.enqueue_function[k_reduce_vec4](
+        db,
+        part_b,
+        Int32(rows),
+        Int32(segs),
+        grid_dim=(rows + 255) // 256,
+        block_dim=64,
+    )

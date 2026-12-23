@@ -83,11 +83,15 @@ def defaults() raises -> Json:
   "d_model": 128,
   "dropout": 0.0,
   "ff_mult": 2,
+  "gpu_embeddings": false,
+  "gpu_value": false,
   "fields": {},
   "head_hidden": 256,
   "n_heads": 4,
   "n_layers": 3,
   "name_dim": 0,
+  "pool_value": false,
+  "token_group": "",
   "privileged_critic": true
  },
  "plan": {
@@ -162,6 +166,8 @@ def defaults() raises -> Json:
   "actor_device": "auto",
   "actor_device_memory_mb": 512,
   "actor_threads": 0,
+  "batch_games": false,
+  "reset_overlap": 0,
   "bridge": {
    "bind": "0.0.0.0",
    "enabled": false,
@@ -183,6 +189,8 @@ def defaults() raises -> Json:
   "epochs": 2,
   "gae_lambda": 0.95,
   "gamma": 0.997,
+  "gpu_loss": false,
+  "gpu_optimizer": false,
   "learner_threads": 0,
   "lr": 0.0003,
   "max_game_steps": 10000,
@@ -190,6 +198,7 @@ def defaults() raises -> Json:
   "max_staleness": 2,
   "minibatch": 4096,
   "n_actors": 4,
+  "overlap": false,
   "seed": 0,
   "segment_steps": 32,
   "steps_per_update": 16384,
@@ -366,7 +375,7 @@ def validate_config(cfg: Json) raises:
                 raise Error("invalid model field norm")
     for (
         key
-    ) in "train.bridge.wait_seconds train.checkpoint_every model.n_layers model.name_dim eval.games eval.background_threads seeds.train_start seeds.eval_start seeds.test_start".split(
+    ) in "train.reset_overlap train.bridge.wait_seconds train.checkpoint_every model.n_layers model.name_dim eval.games eval.background_threads seeds.train_start seeds.eval_start seeds.test_start".split(
         " "
     ):
         if cfg.path(String(key)).f() < 0:

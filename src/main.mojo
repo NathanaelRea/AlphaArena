@@ -17,6 +17,7 @@ from alphaarena.train.run import resolve_checkpoint
 
 comptime USAGE = """usage: alphaarena COMMAND [arguments]
 
+playtest CONFIG     Train, reproduce failures and test rule changes
 solve CONFIG        Select and audit a player via the ./alphaarena launcher
 optimize CONFIG     Run budgeted experiments via the ./alphaarena launcher
 schema CONFIG       Validate and summarize a simulator schema
@@ -61,7 +62,7 @@ def options(command: String) -> String:
     if command == "eval":
         return (
             "--player CKPT|RUN_DIR|random|reference|rollout|beam|mcts[:CONTINUATION] --opponent PLAYER --seat N --seeds SPLIT"
-            " --settings KEY=VALUE --record-actions --sample --temperature T --no-ema --device"
+            " --settings KEY=VALUE --record-actions --intervene FILE --sample --temperature T --no-ema --device"
             " DEVICE --envs N --max-steps N --csv FILE --json FILE --quiet"
         )
     if command == "compare":
@@ -75,7 +76,7 @@ def options(command: String) -> String:
     if command == "league":
         return (
             "--players PLAYER ... --games N --per-run N --anchor PLAYER"
-            " --bootstrap N --settings KEY=VALUE --out DIR --device DEVICE"
+            " --bootstrap N --settings KEY=VALUE --out DIR --tables FILE --device DEVICE"
             " --envs N"
         )
     if command == "plateau":

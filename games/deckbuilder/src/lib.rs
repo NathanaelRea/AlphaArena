@@ -23,7 +23,10 @@ impl aa_sim::Game for Deckbuilder {
     }
 
     fn new(seed: u64, settings: &aa_sim::Settings) -> Self {
-        Deckbuilder::start(seed, settings.int("ascension") as u8)
+        let mut game = Deckbuilder::lesson(seed, settings.int("ascension") as u8, settings.int("lesson") as u8);
+        game.exhaust_recall = settings.int("exhaust_recall") == 1;
+        game.exhaust_sidestep = settings.int("exhaust_sidestep") == 1;
+        game
     }
 
     fn n_actions(&self) -> usize {

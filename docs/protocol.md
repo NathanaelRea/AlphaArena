@@ -30,7 +30,7 @@ simulator and the template for writing a new one.
   - other seats appear **relative to the acting seat**: by convention a field such as `seat` holds
     `0` for the acting seat, `1` for the next seat in turn order, and so on;
   - at the end each seat gets a **score** (1 for a win, 0 for a loss, shared for a tie) and its own
-    outcome scalars.
+    outcome scalars. In a cooperative game with shared scoring, every seat receives the same win or loss.
 
   A single-player game is the case of one seat: `to_play` is always 0 and there is one score.
 
@@ -52,7 +52,7 @@ UTF-8, any top-level `"hash"` key removed). The hash identifies the schema in ru
 | `action_fields` | list of field | Numbers attached to every action (section 2.3), such as a damage preview. Same for every action type; actions leave irrelevant ones at 0. |
 | `action_types` | list | Section 2.4. An action's `type` is its index in this list. |
 | `max_actions` | int | Upper bound on the number of legal actions in any frame. |
-| `outcome` | `{"scalars": [{"name": ...}]}` | Named numbers reported for each seat at the end of a game (P6). |
+| `outcome` | `{"scalars": [{"name": ...}]}` | Named numbers reported for each seat at the end of a game (P6). Optional `scoring` is `"split"` by default or `"shared"` for cooperative play. |
 | `settings` | list | Section 2.5. |
 | `players` | `{"min": int, "max": int}` | Seats per game (P8). Optional; without it the game is single-player (`min = max = 1`). `P` below means `max`. |
 
@@ -349,8 +349,12 @@ Outputs are written into arrays the caller passes. Batched calls may run games i
   (`1` win, `0` loss, a share for a tie: two winners of four get `0.5` each) and `scalars[i, s, :]` are
   seat `s`'s outcome scalars in schema order. A single-player game writes its win or loss to
   `scores[i, 0]`. Seats past the game's player count, and every value while the game runs, are 0.
-  Scores are in `[0, 1]`; winners share 1 equally. A game may end with no winner (every score 0), for
-  example at a turn limit.
+  With the default `"split"` scoring, winners share 1 equally. A game may end with no winner
+  (every score 0), for example at a turn limit. With `"outcome": {"scoring": "shared", "scalars": []}`,
+  every active seat must get **1** on a team win or **0** on a team loss. Unequal or fractional team
+  scores are invalid. The trainer checks four games on the training stream before learning and checks
+  each subsequent terminal outcome. Competitive fair-share gaps and ratings are undefined in this
+  mode. Use `league --tables FILE` to compare partner lineups and seat rotations.
 - **status** is `-1` for an error (below), otherwise `0`.
 - **Errors (P7).** A game-level failure (an exception inside the rules, an invalid action index, a frame
   that would exceed a capacity, stepping a finished game) must not raise across the boundary. The

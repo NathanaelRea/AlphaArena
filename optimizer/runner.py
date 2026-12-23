@@ -297,7 +297,11 @@ class Runner:
             costs.append(self.task(folder, f"eval-{i}", argv))
             result = read(path)
             if result["errors"]:
-                raise ValueError(f"invalid evaluation in {path}")
+                if not getattr(self.args, "playtest", False):
+                    raise ValueError(f"invalid evaluation in {path}")
+                from benchmarks.audit import check
+                checked = check(result, allow_cutoffs=True)
+                row.setdefault("cutoffs", {})[str(opponent)] = checked["cutoffs"]
             row["assistance_mismatches"] = result.get("assistance_mismatches", [])
             if any("inputs differ" in msg for msg in row["assistance_mismatches"]):
                 raise ValueError(f"training/evaluation input mismatch in {path}")

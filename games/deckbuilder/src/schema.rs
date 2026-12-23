@@ -153,6 +153,9 @@ pub fn schema() -> Value {
         .name_list("rarity", RARITY_NAMES)
         .name_list("fight_class", FIGHT_NAMES)
         .setting(Setting::int("ascension", 0, MAX_ASCENSION as i64, 0))
+        .setting(Setting::int("lesson", 0, 6, 0))
+        .setting(Setting::int("exhaust_recall", 0, 1, 0))
+        .setting(Setting::int("exhaust_sidestep", 0, 1, 0))
         .entity(EntityType::new("player", 1).fields(player_fields()).describe("you, and the state of the run"))
         .entity(
             EntityType::new("card", CAP_CARDS)

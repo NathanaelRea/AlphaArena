@@ -19,7 +19,7 @@ const ZONE_LIMBO: f32 = 4.0;
 const ZONE_DECK: f32 = 5.0;
 const ZONE_OFFER: f32 = 6.0;
 
-fn card_entity(s: &mut Frame, c: Card, zone: f32, playable: bool, draw_position: f32) {
+fn card_entity(g: &Deckbuilder, s: &mut Frame, c: Card, zone: f32, playable: bool, draw_position: f32) {
     let d = c.def();
     let u = c.u();
     s.entity(
@@ -35,7 +35,7 @@ fn card_entity(s: &mut Frame, c: Card, zone: f32, playable: bool, draw_position:
             d.hits[u] as f32,
             d.block[u] as f32,
             d.magic[u] as f32,
-            b(d.exhaust[u]),
+            b(g.exhausts(c)),
             b(d.fleeting),
             b(d.target),
             b(playable),
@@ -88,10 +88,10 @@ pub fn encode(g: &Deckbuilder, s: &mut Frame) {
         let can_play = g.can_play_cards();
         for &c in &g.hand {
             let cost = c.cost();
-            card_entity(s, c, ZONE_HAND, can_play && cost >= 0 && cost <= g.energy, -1.0);
+            card_entity(g, s, c, ZONE_HAND, can_play && cost >= 0 && cost <= g.energy, -1.0);
         }
         if let Some(c) = g.limbo {
-            card_entity(s, c, ZONE_LIMBO, false, -1.0);
+            card_entity(g, s, c, ZONE_LIMBO, false, -1.0);
         }
         // The draw pile goes out sorted by card, so its order shows only in the privileged field.
         let n = g.draw.len().min(CAP_CARDS);
@@ -102,20 +102,20 @@ pub fn encode(g: &Deckbuilder, s: &mut Frame) {
         keys[..n].sort_unstable();
         for &key in &keys[..n] {
             let c = Card { id: (key >> 16) as u8, up: (key >> 8) & 1 == 1 };
-            card_entity(s, c, ZONE_DRAW, false, (key & 0xff) as f32);
+            card_entity(g, s, c, ZONE_DRAW, false, (key & 0xff) as f32);
         }
         for &c in &g.discard {
-            card_entity(s, c, ZONE_DISCARD, false, -1.0);
+            card_entity(g, s, c, ZONE_DISCARD, false, -1.0);
         }
         for &c in &g.exhaust {
-            card_entity(s, c, ZONE_EXHAUST, false, -1.0);
+            card_entity(g, s, c, ZONE_EXHAUST, false, -1.0);
         }
     } else {
         for &c in &g.deck {
-            card_entity(s, c, ZONE_DECK, false, -1.0);
+            card_entity(g, s, c, ZONE_DECK, false, -1.0);
         }
         for &c in &g.offer {
-            card_entity(s, c, ZONE_OFFER, false, -1.0);
+            card_entity(g, s, c, ZONE_OFFER, false, -1.0);
         }
     }
 

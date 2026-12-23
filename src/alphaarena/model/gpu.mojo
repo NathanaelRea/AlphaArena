@@ -1,7 +1,7 @@
 """The batched GPU engine: the transformer trunk and the policy head for many frames at once.
 
-The CPU builds each frame's input embeddings and its value head (model/__init__.mojo). Everything
-between them runs here on whole batches: the tokens of all frames are packed into one matrix,
+The input embeddings and value head can run on either device (model/__init__.mojo).
+The trunk runs here on whole batches. Tokens of all frames are packed into one matrix,
 attention is restricted to each frame's own rows by per-token offsets, and the weights stay on
 the device between updates.
 
@@ -21,6 +21,13 @@ from std.math import exp, sqrt, erf
 from std.os import getenv, setenv
 from std.sys import simd_width_of
 from std.time import perf_counter_ns
+from .gpu_embed import Embeddings
+from .bf16 import (
+    launch as launch_bf16,
+    supported as bf16_supported,
+    pack_weights,
+    fused_grad,
+)
 
 comptime FP = Pointer[Float32, ImmutAnyOrigin]
 comptime FM = Pointer[Float32, MutAnyOrigin]
@@ -787,6 +794,38 @@ def k_seg_sum[
     dst.unsafe_store(f * width + c, acc)
 
 
+def k_reduce_rows[
+    MEAN: Bool
+](y: FM, x: FP, begin: IP, members: IP, d: Int32, rows: Int32):
+    """Mean for the trunk inputs. Sum for the gradient of expansion."""
+    var i = gid()
+    if i >= rows * d:
+        return
+    var start = begin[unsafe_offset=i // d]
+    var stop = begin[unsafe_offset=i // d + 1]
+    var value: Float32 = 0
+    for j in range(start, stop):
+        value += x[unsafe_offset=members[unsafe_offset=j] * d + i % d]
+    comptime if MEAN:
+        value *= 1 / Float32(stop - start)
+    y[unsafe_offset=i] = value
+
+
+def k_expand_rows[
+    MEAN_GRAD: Bool
+](y: FM, x: FP, begin: IP, mapping: IP, d: Int32, tokens: Int32):
+    var i = gid()
+    if i >= tokens * d:
+        return
+    var row = mapping[unsafe_offset=i // d]
+    var value = x[unsafe_offset=row * d + i % d]
+    comptime if MEAN_GRAD:
+        value *= 1 / Float32(
+            begin[unsafe_offset=row + 1] - begin[unsafe_offset=row]
+        )
+    y[unsafe_offset=i] = value
+
+
 def k_pool_bwd(
     dx: FM, dp: FP, tframe: IP, tcount: IP, width: Int32, tokens: Int32
 ):
@@ -906,8 +945,37 @@ def linear(
     cols: Int,
     batch: Int,
     mode: Int,
+    bf16: Bool = False,
+    packed: Bool = False,
 ) raises:
     if batch == 0:
+        return
+    if packed:
+        # Small actor batches need more blocks than the learner's
+        # wide tile provides. Both read the same prepacked weights.
+        if batch <= 384:
+            launch_bf16[1, 1, False, True](
+                ctx, y, x, wt, bias, res, batch, rows, cols, mode, cols
+            )
+        elif batch <= 1024:
+            launch_bf16[1, 4, False, True](
+                ctx, y, x, wt, bias, res, batch, rows, cols, mode, cols
+            )
+        else:
+            launch_bf16[2, 4, False, True](
+                ctx, y, x, wt, bias, res, batch, rows, cols, mode, cols
+            )
+        return
+    if bf16 and rows % 32 == 0 and cols % 32 == 0:
+        # Use smaller tiles to give short actor batches enough parallel work.
+        if batch >= 2048:
+            launch_bf16[4, 2, False](
+                ctx, y, x, wt, bias, res, batch, rows, cols, mode, cols
+            )
+        else:
+            launch_bf16[2, 2, False](
+                ctx, y, x, wt, bias, res, batch, rows, cols, mode, cols
+            )
         return
     var tr = tile(rows)
     var tc = tile(cols)
@@ -938,6 +1006,7 @@ def weight_grad(
     rows: Int,
     cols: Int,
     batch: Int,
+    bf16: Bool = False,
 ) raises:
     """dw[r, c] += sum over n of dy[n, r] * x[n, c]."""
     if batch == 0:
@@ -945,21 +1014,34 @@ def weight_grad(
     var tr = tile(rows)
     var tc = tile(cols)
     var seg = segment(batch, rows * cols)
+    var mixed = bf16 and rows % 32 == 0 and cols % 32 == 0
+    if mixed:
+        seg = max(seg, 128)
     var segs = (batch + seg - 1) // seg
-    comptime for TR in [1, 4, 8]:
-        comptime for TC in [1, 4, 8]:
-            if tr == TR and tc == TC:
-                ctx.enqueue_function[k_wgrad_seg[TR, TC]](
-                    part,
-                    dy,
-                    x,
-                    Int32(rows),
-                    Int32(cols),
-                    Int32(batch),
-                    Int32(seg),
-                    grid_dim=grid((rows // TR) * (cols // TC) * segs),
-                    block_dim=BLOCK,
-                )
+    if mixed:
+        if rows % 64 == 0:
+            launch_bf16[4, 2, True](
+                ctx, part, dy, x, x, x, rows, cols, batch, 1, seg
+            )
+        else:
+            launch_bf16[2, 2, True](
+                ctx, part, dy, x, x, x, rows, cols, batch, 1, seg
+            )
+    else:
+        comptime for TR in [1, 4, 8]:
+            comptime for TC in [1, 4, 8]:
+                if tr == TR and tc == TC:
+                    ctx.enqueue_function[k_wgrad_seg[TR, TC]](
+                        part,
+                        dy,
+                        x,
+                        Int32(rows),
+                        Int32(cols),
+                        Int32(batch),
+                        Int32(seg),
+                        grid_dim=grid((rows // TR) * (cols // TC) * segs),
+                        block_dim=BLOCK,
+                    )
     ctx.enqueue_function[k_reduce](
         dw,
         part,
@@ -1015,6 +1097,9 @@ struct GpuPlan(Copyable, Movable):
     schema order: target to source, then source to target."""
     var sizes: List[Int]
     """The length of every parameter of the network."""
+    var value: List[Int]
+    """The value head's parameters when it runs on the device (`gpu_value.mojo`), else none.
+    """
 
 
 struct GpuLayout(Movable):
@@ -1024,12 +1109,18 @@ struct GpuLayout(Movable):
     adds a projection of token `source` to token `target`."""
 
     var tokens: List[Int]
+    var rows: List[Int]
+    """Rows per frame in the transformer, after optional input grouping."""
+    var mapping: List[Int]
+    """Original token to transformer row, empty for the identity."""
     var actions: List[Int]
     var targets: List[List[Int]]
     var sources: List[List[Int]]
 
     def __init__(out self, sets: Int):
         self.tokens = []
+        self.rows = []
+        self.mapping = []
         self.actions = []
         self.targets = []
         self.sources = []
@@ -1060,7 +1151,7 @@ def limit_device_memory(megabytes: Int, replace: Bool = True):
 def device_memory_limit() -> Int:
     """The process's device memory cap in bytes (`limit_device_memory`)."""
     var text = getenv(DEVICE_LIMIT)
-    var size = 0
+    var size: Int
     try:
         size = Int(text)
     except error:
@@ -1109,7 +1200,10 @@ comptime F_X0 = 36
 comptime F_DX0 = 37
 comptime F_TMAX = 38
 comptime F_CENTER = 39
-comptime F_LAYER = 40
+comptime F_FEATURES = 40
+comptime F_SCRATCH = 41
+comptime F_LOSS = 42
+comptime F_LAYER = 43
 comptime L_HAT1 = 0
 comptime L_INV1 = 1
 comptime L_H1 = 2
@@ -1136,6 +1230,9 @@ comptime I_ACOUNT = 7
 comptime I_AFRAME = 8
 comptime I_TKT = 9
 comptime I_GROW = 10
+comptime I_MAPPING = 11
+comptime I_MEMBERS = 12
+comptime I_BEGIN = 13
 # The index arrays of one set of pairs: each pair's target and source row, then the pairs
 # grouped by source and by target (a permutation, the groups' bounds and each group's row).
 comptime S_TARGET = 0
@@ -1174,12 +1271,12 @@ comptime STAGES = [
 
 comptime PHASES = [
     "layout",
-    "embed (CPU)",
+    "embedding preparation",
     "device forward",
-    "value head (CPU)",
-    "value head backward (CPU)",
+    "host value/output",
+    "value backward staging",
     "device backward",
-    "embed backward (CPU)",
+    "host embedding backward",
 ]
 
 # Pinned host float buffers, by slot.
@@ -1191,7 +1288,9 @@ comptime H_LOGITS = 4
 comptime H_DROWS = 5
 comptime H_DPOOLED = 6
 comptime H_DLOG = 7
-comptime H_COUNT = 8
+comptime H_FEATURES = 8
+comptime H_LOSS = 9
+comptime H_COUNT = 10
 
 
 def host_copy[
@@ -1237,6 +1336,7 @@ struct GpuEngine(Movable):
     # The current batch.
     var frames: Int
     var tokens: Int
+    var trunk_rows: Int
     var actions: Int
     var probs: Int
     var groups: Int
@@ -1259,6 +1359,14 @@ struct GpuEngine(Movable):
     """The buffer slot holding the trunk's output before the last normalization."""
     var seconds: List[Float64]
     """Time spent so far, by phase (PHASES), for benchmarks."""
+    var bf16: Bool
+    var tile_cols: List[Int]
+    """Input width for trunk matrices with a packed BF16 transpose, zero for other parameters."""
+    var embedding: Embeddings
+    var host_value: Bool
+    """The value head runs on the CPU: `forward` downloads the final tokens and pooled rows and
+    waits, and `backward` uploads their gradients. When false `GpuValue` reads and writes them
+    on the device (F_ROWS, F_POOLED, F_DROWS, F_DPOOLED) and waits itself."""
     var trace: Bool
     """Synchronize after every group of kernels and time it into `detail` (STAGES). Slower."""
     var detail: List[Float64]
@@ -1297,6 +1405,7 @@ struct GpuEngine(Movable):
         self.host_ints = []
         self.frames = 0
         self.tokens = 0
+        self.trunk_rows = 0
         self.actions = 0
         self.probs = 0
         self.groups = 0
@@ -1310,6 +1419,15 @@ struct GpuEngine(Movable):
         self.set_targets = []
         self.final = F_A
         self.seconds = List[Float64](length=7, fill=0)
+        self.bf16 = False
+        self.tile_cols = List[Int](length=len(plan.sizes), fill=0)
+        if plan.d % 64 == 0:
+            for layer in plan.layers:
+                for i in [2, 4, 8]:
+                    self.tile_cols[layer[i]] = plan.d
+                self.tile_cols[layer[10]] = plan.sizes[layer[10]] // plan.d
+        self.embedding = Embeddings()
+        self.host_value = True
         self.trace = False
         self.detail = List[Float64](length=16, fill=0)
         self.last = 0
@@ -1353,7 +1471,7 @@ struct GpuEngine(Movable):
         )
 
     def sizes(
-        self, frames: Int, tokens: Int, actions: Int, probs: Int
+        self, frames: Int, tokens: Int, actions: Int, probs: Int, rows: Int
     ) -> List[Int]:
         """The length of every device buffer (F_*) for a batch of this shape."""
         var d = self.plan.d
@@ -1376,6 +1494,11 @@ struct GpuEngine(Movable):
         ]:
             out[slot] = nd
         var linked = tokens if len(self.plan.links) else 0
+        out[F_FEATURES] = self.embedding.size(tokens + actions)
+        out[F_LOSS] = (
+            10 * frames if self.embedding.stride and not self.host_value else 0
+        )
+        out[F_SCRATCH] = self.embedding.scratch(tokens + actions, d)
         out[F_X0] = linked * d
         out[F_DX0] = linked * d
         for slot in [F_INVF, F_MEAN, F_S1, F_S2]:
@@ -1408,45 +1531,61 @@ struct GpuEngine(Movable):
             part = max(part, segment_floats(actions, size))
         out[F_PART] = part
         out[F_PART2] = max(sums * max(3 * d, ff), action_sums * hidden)
+        # Only the transformer keeps a full activation tape per layer.
+        # Slot and link projections above still index the original rows.
         for l in range(layers):
             var base = F_LAYER + l * L_COUNT
             for slot in [L_HAT1, L_H1, L_CTX, L_HAT2, L_H2]:
-                out[base + slot] = nd
-            out[base + L_INV1] = tokens
-            out[base + L_INV2] = tokens
-            out[base + L_QKV] = 3 * nd
+                out[base + slot] = rows * d
+            out[base + L_INV1] = rows
+            out[base + L_INV2] = rows
+            out[base + L_QKV] = 3 * rows * d
             out[base + L_PROBS] = probs
-            out[base + L_STAT] = 2 * tokens * self.plan.heads
-            out[base + L_Z] = tokens * ff
-            out[base + L_ACT] = tokens * ff
+            out[base + L_STAT] = 2 * rows * self.plan.heads
+            out[base + L_Z] = rows * ff
+            out[base + L_ACT] = rows * ff
         return out^
 
     def host_sizes(self, frames: Int, tokens: Int, actions: Int) -> List[Int]:
         """The length of every host buffer (H_*) for a batch of this shape."""
         var d = self.plan.d
         var out = List[Int](length=H_COUNT, fill=0)
-        for slot in [H_X0, H_ROWS, H_DROWS]:
-            out[slot] = tokens * d
-        out[H_ACT] = actions * d
-        out[H_POOLED] = frames * d
-        out[H_DPOOLED] = frames * d
+        if not self.embedding.stride:
+            out[H_X0] = tokens * d
+            out[H_ACT] = actions * d
+        if self.host_value:
+            out[H_ROWS] = tokens * d
+            out[H_DROWS] = tokens * d
+            out[H_POOLED] = frames * d
+            out[H_DPOOLED] = frames * d
         out[H_LOGITS] = actions
         out[H_DLOG] = actions
+        out[H_FEATURES] = self.embedding.size(tokens + actions)
+        out[H_LOSS] = (
+            10 * frames if self.embedding.stride and not self.host_value else 0
+        )
         return out^
 
     def fits(
-        self, frames: Int, tokens: Int, actions: Int, probs: Int, pairs: Int
+        self,
+        frames: Int,
+        tokens: Int,
+        actions: Int,
+        probs: Int,
+        pairs: Int,
+        rows: Int,
     ) -> Bool:
         """Whether a batch of this shape, with at most `pairs` slot and link pairs, fits the
         arenas. `probs` is the sum of `score_floats` over its frames."""
         var floats = 0
-        for size in self.sizes(frames, tokens, actions, probs):
+        for size in self.sizes(frames, tokens, actions, probs, rows):
             floats += aligned(size)
         var host = 0
         for size in self.host_sizes(frames, tokens, actions):
             host += aligned(size)
         var ints = (
             6 * aligned(tokens)
+            + (2 * aligned(tokens) + aligned(rows + 1) if rows < tokens else 0)
             + 5 * aligned(frames)
             + aligned(actions)
             + S_PARTS * pairs
@@ -1542,6 +1681,10 @@ struct GpuEngine(Movable):
             out.append(p)
         for p in self.plan.links:
             out.append(p)
+        for p in self.embedding.params:
+            out.append(p)
+        for p in self.plan.value:
+            out.append(p)
         return out^
 
     def stage_weight(
@@ -1563,10 +1706,36 @@ struct GpuEngine(Movable):
                 len(value),
             )
 
+    def packed(self, p: Int) -> Bool:
+        return self.bf16 and self.tile_cols[p] > 0
+
+    def pack_matrix(self, p: Int) raises:
+        var cols = self.tile_cols[p]
+        pack_weights(
+            self.ctx,
+            self.transposed(p),
+            self.weight(p),
+            self.plan.sizes[p] // cols,
+            cols,
+        )
+
+    def backward_weight(self, p: Int) raises -> FBuf:
+        if not self.packed(p):
+            return self.weight(p)
+        var half = self.plan.sizes[p] // 2
+        return self.transposes.create_sub_buffer[DType.float32](
+            self.offsets[p] + half, half
+        )
+
     def commit_weights(mut self) raises:
         """Copy the staged weights to the device."""
         self.ctx.enqueue_copy(self.weights, self.host_weights)
         self.ctx.enqueue_copy(self.transposes, self.host_transposes)
+        if self.bf16:
+            for layer in self.plan.layers:
+                for i in [2, 4, 8, 10]:
+                    if self.packed(layer[i]):
+                        self.pack_matrix(layer[i])
         self.dirty = False
 
     def zero_grads(self) raises:
@@ -1590,7 +1759,6 @@ struct GpuEngine(Movable):
         """
         var d = self.plan.d
         var heads = self.plan.heads
-        var hidden = self.plan.hidden
         var frames = len(layout.tokens)
         self.frames = frames
         self.token_at = []
@@ -1603,7 +1771,7 @@ struct GpuEngine(Movable):
             self.action_at.append(actions)
             tokens += layout.tokens[f]
             actions += layout.actions[f]
-            probs += self.score_floats(layout.tokens[f])
+            probs += self.score_floats(layout.rows[f])
         self.token_at.append(tokens)
         self.action_at.append(actions)
         self.tokens = tokens
@@ -1614,7 +1782,9 @@ struct GpuEngine(Movable):
         var count = 0
         self.int_at = []
         var runs = 0
-        for n in layout.tokens:
+        self.trunk_rows = 0
+        for n in layout.rows:
+            self.trunk_rows += n
             runs += (n + 3) // 4
         self.groups = runs
         for size in [
@@ -1632,6 +1802,10 @@ struct GpuEngine(Movable):
         ]:
             self.int_at.append(count)
             count += aligned(size)
+        if self.trunk_rows < tokens:
+            for size in [tokens, tokens, self.trunk_rows + 1]:
+                self.int_at.append(count)
+                count += aligned(size)
         self.set_at = []
         self.set_pairs = []
         self.set_sources = []
@@ -1643,7 +1817,7 @@ struct GpuEngine(Movable):
             count += S_PARTS * aligned(pairs + 1)
         self.reserve()
         # Carve the batch's buffers out of the arenas.
-        var sizes = self.sizes(frames, tokens, actions, probs)
+        var sizes = self.sizes(frames, tokens, actions, probs, self.trunk_rows)
         var host_sizes = self.host_sizes(frames, tokens, actions)
         var at = 0
         for size in sizes:
@@ -1684,14 +1858,31 @@ struct GpuEngine(Movable):
             self.host_at.append(host)
             host += aligned(size)
         var ip = self.host_ints[0].unsafe_ptr()
+        if self.trunk_rows < tokens:
+            # Invert the token map in input order for deterministic sums.
+            var bounds = List[Int](length=self.trunk_rows + 1, fill=0)
+            for i in range(tokens):
+                var row = layout.mapping[i]
+                ip[unsafe_offset=self.int_at[I_MAPPING] + i] = Int32(row)
+                bounds[row + 1] += 1
+            for i in range(self.trunk_rows):
+                bounds[i + 1] += bounds[i]
+            for i in range(self.trunk_rows + 1):
+                ip[unsafe_offset=self.int_at[I_BEGIN] + i] = Int32(bounds[i])
+            for i in range(tokens):
+                var row = layout.mapping[i]
+                ip[unsafe_offset=self.int_at[I_MEMBERS] + bounds[row]] = Int32(
+                    i
+                )
+                bounds[row] += 1
+        var first = 0
         var prob_at = 0
         var packed_at = 0
         var run = 0
         self.tiles = 0
         for f in range(frames):
-            var n = layout.tokens[f]
+            var n = layout.rows[f]
             var padded = (n + 7) // 8 * 8
-            var first = self.token_at[f]
             for i in range(n):
                 ip[unsafe_offset=self.int_at[I_TSTART] + first + i] = Int32(
                     first
@@ -1712,6 +1903,7 @@ struct GpuEngine(Movable):
             self.tiles = max(self.tiles, padded // 8)
             ip[unsafe_offset=self.int_at[I_FSTART] + f] = Int32(first)
             ip[unsafe_offset=self.int_at[I_FCOUNT] + f] = Int32(n)
+            first += n
             ip[unsafe_offset=self.int_at[I_ASTART] + f] = Int32(
                 self.action_at[f]
             )
@@ -1779,8 +1971,8 @@ struct GpuEngine(Movable):
                     self.fbuf[inv],
                     self.fbuf[x],
                     Int32(d),
-                    Int32(self.tokens),
-                    grid_dim=grid(self.tokens),
+                    Int32(self.trunk_rows),
+                    grid_dim=grid(self.trunk_rows),
                     block_dim=BLOCK,
                 )
         self.ctx.enqueue_function[k_norm_apply](
@@ -1792,8 +1984,8 @@ struct GpuEngine(Movable):
             self.weight(w),
             self.weight(b),
             Int32(d),
-            Int32(self.tokens),
-            grid_dim=grid(self.tokens * d),
+            Int32(self.trunk_rows),
+            grid_dim=grid(self.trunk_rows * d),
             block_dim=BLOCK,
         )
 
@@ -1812,7 +2004,7 @@ struct GpuEngine(Movable):
         """
         var d = self.plan.d
         var tw = tile(d)
-        var segs = (self.tokens + SUM_SEG - 1) // SUM_SEG
+        var segs = (self.trunk_rows + SUM_SEG - 1) // SUM_SEG
         comptime for TW in [1, 4, 8]:
             if tw == TW:
                 self.ctx.enqueue_function[k_normgrad_seg[TW]](
@@ -1821,7 +2013,7 @@ struct GpuEngine(Movable):
                     self.fbuf[dy],
                     self.fbuf[hat],
                     Int32(d),
-                    Int32(self.tokens),
+                    Int32(self.trunk_rows),
                     grid_dim=grid(segs * (d // TW)),
                     block_dim=BLOCK,
                 )
@@ -1832,8 +2024,8 @@ struct GpuEngine(Movable):
                     self.fbuf[hat],
                     self.weight(w),
                     Int32(d),
-                    Int32(self.tokens),
-                    grid_dim=grid(self.tokens),
+                    Int32(self.trunk_rows),
+                    grid_dim=grid(self.trunk_rows),
                     block_dim=BLOCK,
                 )
         self.ctx.enqueue_function[k_reduce](
@@ -1862,9 +2054,9 @@ struct GpuEngine(Movable):
             self.fbuf[F_S2],
             self.fbuf[base],
             Int32(d),
-            Int32(self.tokens),
+            Int32(self.trunk_rows),
             Int32(use_base),
-            grid_dim=grid(self.tokens * d),
+            grid_dim=grid(self.trunk_rows * d),
             block_dim=BLOCK,
         )
 
@@ -1874,21 +2066,21 @@ struct GpuEngine(Movable):
         self.ctx.enqueue_function[k_attn_pack](
             self.fbuf[F_KT],
             self.fbuf[qkv],
-            self.index(I_TSTART, self.tokens),
-            self.index(I_TCOUNT, self.tokens),
-            self.index(I_TKT, self.tokens),
+            self.index(I_TSTART, self.trunk_rows),
+            self.index(I_TCOUNT, self.trunk_rows),
+            self.index(I_TKT, self.trunk_rows),
             Int32(self.plan.d),
             Int32(self.plan.heads),
-            Int32(self.tokens),
+            Int32(self.trunk_rows),
             Int32(part),
-            grid_dim=grid(self.tokens * self.plan.d),
+            grid_dim=grid(self.trunk_rows * self.plan.d),
             block_dim=BLOCK,
         )
 
     def scores(self, s: Int, stat: Int, qkv: Int) raises:
         """s = the raw attention scores of `qkv`'s queries against the keys packed in F_KT,
         and stat = each row's largest."""
-        var n = self.tokens
+        var n = self.trunk_rows
         var heads = self.plan.heads
         var tp = tile(self.plan.d // heads)
         comptime for TP in [1, 4, 8]:
@@ -1927,7 +2119,7 @@ struct GpuEngine(Movable):
     ) raises:
         """dst = softmax(scale * s) times `qkv`'s values, and stat = each row's reciprocal sum.
         """
-        var n = self.tokens
+        var n = self.trunk_rows
         var heads = self.plan.heads
         var width = self.plan.d // heads
         var tp = tile(width)
@@ -1955,7 +2147,7 @@ struct GpuEngine(Movable):
     ) raises:
         """ds = the gradient of the raw scores `s`, given the context's gradient `dc` and the
         values packed in F_KT."""
-        var n = self.tokens
+        var n = self.trunk_rows
         var heads = self.plan.heads
         var width = self.plan.d // heads
         var tp = tile(width)
@@ -2005,9 +2197,9 @@ struct GpuEngine(Movable):
                     self.fbuf[m],
                     self.fbuf[src],
                     self.index(I_GROW, self.groups),
-                    self.index(I_TSTART, self.tokens),
-                    self.index(I_TCOUNT, self.tokens),
-                    self.index(I_TPROB, self.tokens),
+                    self.index(I_TSTART, self.trunk_rows),
+                    self.index(I_TCOUNT, self.trunk_rows),
+                    self.index(I_TPROB, self.trunk_rows),
                     Int32(self.plan.d),
                     Int32(self.plan.heads),
                     Int32(self.groups),
@@ -2040,9 +2232,9 @@ struct GpuEngine(Movable):
                     self.fbuf[m],
                     self.fbuf[src],
                     self.index(I_GROW, self.groups),
-                    self.index(I_TSTART, self.tokens),
-                    self.index(I_TCOUNT, self.tokens),
-                    self.index(I_TPROB, self.tokens),
+                    self.index(I_TSTART, self.trunk_rows),
+                    self.index(I_TCOUNT, self.trunk_rows),
+                    self.index(I_TPROB, self.trunk_rows),
                     Int32(self.plan.d),
                     Int32(self.plan.heads),
                     Int32(self.groups),
@@ -2096,6 +2288,7 @@ struct GpuEngine(Movable):
             d,
             pairs,
             1,
+            self.bf16,
         )
         self.scatter(dst, s, True)
 
@@ -2120,6 +2313,7 @@ struct GpuEngine(Movable):
             d,
             pairs,
             1,
+            self.bf16,
         )
         self.scatter(d_src, s, False)
         weight_grad(
@@ -2131,6 +2325,7 @@ struct GpuEngine(Movable):
             d,
             d,
             pairs,
+            self.bf16,
         )
 
     def gather(self, dst: Int, x: Int, rows: IBuf, count: Int) raises:
@@ -2157,38 +2352,79 @@ struct GpuEngine(Movable):
     ) raises:
         """Gradients of the layer y = x W^T + b: its weight and bias, then its input into `dx`.
         """
-        weight_grad(
-            self.ctx,
-            self.grad(w),
-            self.fbuf[F_PART],
-            self.fbuf[dy],
-            self.fbuf[x],
-            rows,
-            cols,
-            batch,
-        )
-        bias_grad(
-            self.ctx,
-            self.grad(b),
-            self.fbuf[F_PART2],
-            self.fbuf[dy],
-            rows,
-            batch,
-        )
+        if self.bf16 and batch > 0 and rows % 128 == 0 and cols % 128 == 0:
+            fused_grad(
+                self.ctx,
+                self.grad(w),
+                self.grad(b),
+                self.fbuf[F_PART],
+                self.fbuf[F_PART2],
+                self.fbuf[dy],
+                self.fbuf[x],
+                rows,
+                cols,
+                batch,
+            )
+        else:
+            weight_grad(
+                self.ctx,
+                self.grad(w),
+                self.fbuf[F_PART],
+                self.fbuf[dy],
+                self.fbuf[x],
+                rows,
+                cols,
+                batch,
+                self.bf16,
+            )
+            bias_grad(
+                self.ctx,
+                self.grad(b),
+                self.fbuf[F_PART2],
+                self.fbuf[dy],
+                rows,
+                batch,
+            )
         linear(
             self.ctx,
             self.fbuf[dx],
             self.fbuf[dy],
-            self.weight(w),
+            self.backward_weight(w),
             self.fbuf[dy],
             self.fbuf[dy],
             cols,
             rows,
             batch,
             1,
+            self.bf16,
+            self.packed(w),
         )
 
-    def forward(mut self) raises:
+    def reduce_rows[MEAN: Bool](self, dst: Int, src: Int) raises:
+        self.ctx.enqueue_function[k_reduce_rows[MEAN]](
+            self.fbuf[dst],
+            self.fbuf[src],
+            self.index(I_BEGIN, self.trunk_rows + 1),
+            self.index(I_MEMBERS, self.tokens),
+            Int32(self.plan.d),
+            Int32(self.trunk_rows),
+            grid_dim=grid(self.trunk_rows * self.plan.d),
+            block_dim=BLOCK,
+        )
+
+    def expand_rows[MEAN_GRAD: Bool](self, dst: Int, src: Int) raises:
+        self.ctx.enqueue_function[k_expand_rows[MEAN_GRAD]](
+            self.fbuf[dst],
+            self.fbuf[src],
+            self.index(I_BEGIN, self.trunk_rows + 1),
+            self.index(I_MAPPING, self.tokens),
+            Int32(self.plan.d),
+            Int32(self.tokens),
+            grid_dim=grid(self.tokens * self.plan.d),
+            block_dim=BLOCK,
+        )
+
+    def forward(mut self, device_loss: Bool = False) raises:
         """Run the trunk and the policy head on the batch in H_X0 and H_ACT. Afterwards H_ROWS
         holds every final token, H_POOLED each frame's pooled row and H_LOGITS every action's
         logit."""
@@ -2199,22 +2435,47 @@ struct GpuEngine(Movable):
         var frames = self.frames
         var actions = self.actions
         var scale = 1 / sqrt(Float32(d // heads))
-        var tstart = self.index(I_TSTART, n)
-        var tcount = self.index(I_TCOUNT, n)
-        var tprob = self.index(I_TPROB, n)
         self.mark(-1)
-        self.upload(H_X0, F_A, n * d)
-        self.upload(H_ACT, F_ACT, actions * d)
+        if self.embedding.stride:
+            self.upload(H_FEATURES, F_FEATURES, self.embedding.used)
+            self.embedding.forward(
+                self.ctx,
+                self.fbuf[F_A],
+                self.fbuf[F_ACT],
+                self.fbuf[F_FEATURES],
+                self.fbuf[F_SCRATCH],
+                self.weights,
+                d,
+                n,
+                actions,
+            )
+        else:
+            self.upload(H_X0, F_A, n * d)
+            self.upload(H_ACT, F_ACT, actions * d)
         self.mark(0)
         var slots = len(self.plan.slots)
         if len(self.plan.links):
-            self.upload(H_X0, F_X0, n * d)
+            if self.embedding.stride:
+                self.ctx.enqueue_function[k_copy](
+                    self.fbuf[F_X0],
+                    self.fbuf[F_A],
+                    Int32(n * d),
+                    grid_dim=grid(n * d),
+                    block_dim=BLOCK,
+                )
+            else:
+                self.upload(H_X0, F_X0, n * d)
             for k in range(len(self.plan.links)):
                 self.pairs_forward(slots + k, F_X0, F_A)
             self.mark(14)
         var cur = F_A
         var res = F_B
         var nxt = F_C
+        n = self.trunk_rows
+        if n < self.tokens:
+            self.reduce_rows[True](F_C, F_A)
+            cur = F_C
+            nxt = F_A
         for l in range(len(self.plan.layers)):
             var p = self.plan.layers[l].copy()
             var base = F_LAYER + l * L_COUNT
@@ -2234,6 +2495,8 @@ struct GpuEngine(Movable):
                 d,
                 n,
                 0,
+                self.bf16,
+                self.packed(p[2]),
             )
             self.mark(2)
             self.pack(base + L_QKV, 1)
@@ -2253,6 +2516,8 @@ struct GpuEngine(Movable):
                 d,
                 n,
                 3,
+                self.bf16,
+                self.packed(p[4]),
             )
             self.mark(2)
             self.norm(
@@ -2270,6 +2535,8 @@ struct GpuEngine(Movable):
                 d,
                 n,
                 0,
+                self.bf16,
+                self.packed(p[8]),
             )
             self.mark(2)
             self.ctx.enqueue_function[k_gelu](
@@ -2291,21 +2558,26 @@ struct GpuEngine(Movable):
                 ff,
                 n,
                 3,
+                self.bf16,
+                self.packed(p[10]),
             )
             self.mark(2)
             var spare = cur
             cur = nxt
             nxt = spare
         self.final = cur
+        var normalized = F_B if n < self.tokens else F_ROWS
         self.norm(
-            F_ROWS, F_HATF, F_INVF, cur, self.plan.norm_w, self.plan.norm_b
+            normalized, F_HATF, F_INVF, cur, self.plan.norm_w, self.plan.norm_b
         )
+        if n < self.tokens:
+            self.expand_rows[False](F_ROWS, normalized)
         var td = tile(d)
         comptime for TW in [1, 4, 8]:
             if td == TW:
                 self.ctx.enqueue_function[k_seg_sum[TW]](
                     self.fbuf[F_POOLED],
-                    self.fbuf[F_ROWS],
+                    self.fbuf[normalized],
                     self.index(I_FSTART, frames),
                     self.index(I_FCOUNT, frames),
                     Int32(d),
@@ -2341,6 +2613,7 @@ struct GpuEngine(Movable):
                 2 * d,
                 actions,
                 0,
+                self.bf16,
             )
             self.ctx.enqueue_function[k_gelu](
                 self.fbuf[F_AH],
@@ -2360,16 +2633,19 @@ struct GpuEngine(Movable):
                 hidden,
                 actions,
                 0,
+                self.bf16,
             )
             self.mark(5)
-            self.download(F_LOGITS, H_LOGITS, actions)
+            if not device_loss:
+                self.download(F_LOGITS, H_LOGITS, actions)
         self.mark(5)
-        self.download(F_ROWS, H_ROWS, n * d)
-        self.download(F_POOLED, H_POOLED, frames * d)
-        self.ctx.synchronize()
+        if self.host_value:
+            self.download(F_ROWS, H_ROWS, self.tokens * d)
+            self.download(F_POOLED, H_POOLED, frames * d)
+            self.ctx.synchronize()
         self.mark(6)
 
-    def backward(mut self) raises:
+    def backward(mut self, device_loss: Bool = False) raises:
         """The backward pass of the last `forward`, given the gradients of its three outputs in
         H_DROWS, H_DPOOLED and H_DLOG. Weight gradients are added to the device's accumulators;
         afterwards H_X0 holds the gradient of the input tokens and H_ACT that of the action
@@ -2382,15 +2658,14 @@ struct GpuEngine(Movable):
         var actions = self.actions
         var td = tile(d)
         var scale = 1 / sqrt(Float32(d // heads))
-        var tstart = self.index(I_TSTART, n)
-        var tcount = self.index(I_TCOUNT, n)
-        var tprob = self.index(I_TPROB, n)
         self.mark(-1)
-        self.upload(H_DROWS, F_DROWS, n * d)
-        self.upload(H_DPOOLED, F_DPOOLED, frames * d)
+        if self.host_value:
+            self.upload(H_DROWS, F_DROWS, n * d)
+            self.upload(H_DPOOLED, F_DPOOLED, frames * d)
         self.mark(7)
         if actions > 0:
-            self.upload(H_DLOG, F_DLOG, actions)
+            if not device_loss:
+                self.upload(H_DLOG, F_DLOG, actions)
             self.dense_backward(
                 F_DAH,
                 F_DLOG,
@@ -2443,15 +2718,21 @@ struct GpuEngine(Movable):
                         grid_dim=grid(frames * (d // TW)),
                         block_dim=BLOCK,
                     )
-            self.download(F_DACT, H_ACT, actions * d)
+            if not self.embedding.stride:
+                self.download(F_DACT, H_ACT, actions * d)
             for s in range(len(self.plan.slots)):
                 self.pairs_backward(s, F_DACT, F_DROWS, F_ROWS)
         self.mark(8)
+        n = self.trunk_rows
+        var drows = F_DROWS
+        if n < self.tokens:
+            self.reduce_rows[False](F_DH, F_DROWS)
+            drows = F_DH
         self.ctx.enqueue_function[k_pool_bwd](
-            self.fbuf[F_DROWS],
+            self.fbuf[drows],
             self.fbuf[F_DPOOLED],
             self.index(I_TFRAME, n),
-            tcount,
+            self.index(I_TCOUNT, n),
             Int32(d),
             Int32(n),
             grid_dim=grid(n * d),
@@ -2459,7 +2740,7 @@ struct GpuEngine(Movable):
         )
         self.norm_backward(
             F_G,
-            F_DROWS,
+            drows,
             F_HATF,
             F_INVF,
             self.plan.norm_w,
@@ -2511,20 +2792,37 @@ struct GpuEngine(Movable):
                 F_G, F_DH, base + L_HAT1, base + L_INV1, p[0], p[1], F_GR, True
             )
         self.mark(11)
+        var input_grad = F_G
+        if n < self.tokens:
+            self.expand_rows[True](F_DH, F_G)
+            input_grad = F_DH
+            n = self.tokens
         if len(self.plan.links):
             var slots = len(self.plan.slots)
             self.ctx.enqueue_function[k_copy](
                 self.fbuf[F_DX0],
-                self.fbuf[F_G],
+                self.fbuf[input_grad],
                 Int32(n * d),
                 grid_dim=grid(n * d),
                 block_dim=BLOCK,
             )
             for k in range(len(self.plan.links)):
-                self.pairs_backward(slots + k, F_G, F_DX0, F_X0)
-            self.download(F_DX0, H_X0, n * d)
+                self.pairs_backward(slots + k, input_grad, F_DX0, F_X0)
             self.mark(15)
+        var dx = F_DX0 if len(self.plan.links) else input_grad
+        if self.embedding.stride:
+            self.embedding.backward(
+                self.ctx,
+                self.grads,
+                self.fbuf[dx],
+                self.fbuf[F_DACT],
+                self.fbuf[F_FEATURES],
+                self.fbuf[F_SCRATCH],
+                self.weights,
+                d,
+                n,
+            )
         else:
-            self.download(F_G, H_X0, n * d)
+            self.download(dx, H_X0, n * d)
         self.ctx.synchronize()
         self.mark(13)

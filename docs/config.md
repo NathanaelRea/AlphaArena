@@ -452,14 +452,40 @@ The model is built from the schema (M1, M2). These keys set its size and overrid
 | `head_hidden` | int | `256` | Hidden width of the policy and value heads. |
 | `fields` | table | `{}` | Per-field overrides, below. |
 | `privileged_critic` | bool | `true` | Give the value head the schema's privileged fields. `false` drops them, for an ablation of the private critic. The policy never sees them either way. |
-| `attention`, `compile`, `bf16` | | `"auto"`, `false`, `false` | Accepted so older configs load; the native model ignores them (one attention implementation, float32, no compilation step). |
+| `bf16` | bool | `false` | Use RDNA 4 matrix instructions for eligible GPU projections and their gradients. Requires a gfx1200 or gfx1201 build and matching GPU. |
+| `gpu_embeddings` | bool | `false` | Build public entity and action embeddings and their gradients on the GPU. Needs full-width names, no privileged reference fields and `cat_dim = 16` if public categorical fields exist. Otherwise the CPU builds the embeddings. |
+| `gpu_value` | bool | `false` | Compute the pooled value head and its gradients on the GPU. Privileged categorical or reference fields keep this head on the CPU. |
+| `token_group` | string | `""` | Optional public float field named `entity.field` for grouping tokens before the transformer. See below. |
+| `pool_value` | bool | `false` | For numeric privileged fields, pool inputs before the CPU critic's linear projections. The device head already pools them. |
+| `attention`, `compile` | | `"auto"`, `false` | Accepted for older configurations and ignored by the native model. |
 
-The network uses float32. CPU arithmetic uses SIMD. On a GPU the transformer, the policy head and
-the reference-field projections run on the device for a whole batch of frames at once; the input
-embeddings, the value head, the optimizer and single-frame predictions (`eval`, planners) stay on
-the CPU. GPU results match the CPU to float32 rounding and repeat exactly from run to run; see
-[which games gain from a GPU](results/gpu-training.md). A checkpoint loads only into a network
-with the same `d_model`, `n_heads`, `ff_mult`, `head_hidden`, `n_layers`, `name_dim` and `cat_dim`.
+The default uses float32. On a GPU the transformer, policy head and public reference projections
+run on the device for a batch of frames. Single-frame prediction (evaluation and planning) uses
+the CPU. See [the default GPU measurements](results/gpu-training.md).
+
+Mixed precision rounds matrix inputs to bfloat16 for projections with both widths divisible by
+32, including the backward pass. The transformer caches both orientations of eligible 64-aligned
+weights in its existing transpose buffer. Accumulation, master weights, Adam state, the value head,
+attention probabilities and checkpoint tensors remain float32. On projections with both widths
+divisible by 128, a single GPU kernel shares input tiles across waves to accumulate both the
+matrix gradient and the FP32 bias gradient. The reduction order can differ from FP32 training.
+CPU devices ignore `bf16`. GPU devices on unsupported targets reject it. Expect rounding differences
+and potentially different sampled games. The flags leave the policy's access to private fields
+unchanged. [The STS2 timing pilot](../benchmarks/speed/sts2.md) exercises these options together.
+
+**Grouping tokens.** Set `model.token_group` to a public entity field, such as
+`"record.group"`. Values are integers in the range from zero through the number of entities
+of that type in this frame. Zero keeps a row separate. Rows with the same positive value
+share one transformer input, the mean of their embeddings after reference projections.
+The grouping field is used only for routing and must have no hint group or field overrides.
+The step token and other entity types stay separate. Pooling over transformer outputs gives
+each group one vote. Action slots and the critic read their original indices, which map to
+a shared contextual vector for grouped rows. Keep independently selectable items separate
+and supply an explicit count if multiplicity matters. This changes the model and requires
+training with the chosen grouping.
+
+A checkpoint loads only into a network
+with the same `d_model`, `n_heads`, `ff_mult`, `head_hidden`, `n_layers`, `name_dim`, `cat_dim` and `token_group`.
 A model player (`eval`, `compare`, `league`, a planner's checkpoint continuation) takes these from the config
 saved in its checkpoint, so checkpoints trained with `--set model.*` overrides play each other without repeating them.
 Parameters are matched by name (M3): an input parameter the checkpoint lacks (a new field, action type or
@@ -485,7 +511,12 @@ hint fields that may be off).
 |---|---|---|---|
 | `device` | string | `"auto"` | Learner device. `auto` and `cpu` use CPU. `gpu`, `cuda` and `rocm` use the default GPU. Append `:N` to select a device index. A GPU pays off from about 20 tokens per frame; see [the measurements](results/gpu-training.md). |
 | `actor_device` | string | `"auto"` | The same for the actors' copies of the model. GPU actors pay off from about 60 tokens per frame (hextrade, Catanatron, Othello, solitaire). |
-| `device_memory_mb` | int | `2048` | GPU memory the learner process may reserve, in MiB (plus about 200 MiB the runtime takes per process). The whole amount is reserved when training starts, and a minibatch that does not fit is run in several device batches, so a small value costs speed, not correctness. |
+| `gpu_optimizer` | bool | `false` | Run Adam, the moving average and gradient norm partial sums for device parameters on the GPU. The host combines norm partials and handles CPU parameters. Imitation updates use the host optimizer. |
+| `gpu_loss` | bool | `false` | Compute clipped PPO, entropy and value loss in float64 on the GPU when both device embeddings and the device critic are active. Otherwise the loss stays on the host. |
+| `batch_games` | bool | `false` | Group resets by settings, then encode and step the live environments together. Applies to single-player jobs without lookahead hints. Other jobs keep the per-game loop. |
+| `reset_overlap` | int | `0` | With grouped games, let the active games take this many turns before reading a newly reset game. Useful when the simulator can schedule resets asynchronously. |
+| `overlap` | bool | `false` | Start one rollout job ahead while PPO trains on the previous batch. Requires `max_staleness >= 1`. |
+| `device_memory_mb` | int | `2048` | GPU memory budget for the learner in MiB, plus runtime overhead. Minibatches split when needed. A single frame and the model state must fit. Device Adam needs three extra parameter buffers and space for partial sums. |
 | `actor_device_memory_mb` | int | `512` | The same for each actor process with `actor_device` on a GPU. Budget `device_memory_mb` + `n_actors` × `actor_device_memory_mb`, plus the per-process overhead. |
 | `n_actors` | int | `4` | Local actors collecting games for each version. |
 | `envs_per_actor` | int | `64` | Envs of each actor's simulator instance; an actor plays at most this many games at once. |
@@ -515,12 +546,12 @@ hint fields that may be off).
 | `time_limit_minutes` | float | `0.0` | Stop after this long (wall-clock time of this session); `0` = no limit. |
 | `checkpoint_every` | int | `25` | Save a checkpoint every N updates (and on stop). |
 | `seed` | int | `0` | Seed for the trainer's own randomness (minibatch order, actors' sampling and seat assignment). |
-| `learner_threads` | int | `0` | CPU threads for the PPO update: each minibatch's samples are split between threads, each accumulating its own gradient, and the sums are added in a fixed order, so a given thread count is deterministic. `0` = all logical cores. With `device = "gpu"` they run the CPU part of each batch (embeddings and the value head). |
+| `learner_threads` | int | `0` | CPU threads for the PPO update: each minibatch's samples are split between threads, each accumulating its own gradient, and the sums are added in a fixed order, so a given thread count is deterministic. `0` = all logical cores. With `device = "gpu"` they run any host embedding and value work. |
 | `actor_threads` | int | `0` | Threads each local actor uses for the forward passes of one round of decisions (one per live game); the games still start, sample and step in env order, so results do not depend on it. `0` = the logical cores divided by `n_actors`. |
 | `bridge` | table | | Remote actors, below. |
 
 **How an update works** (adapted from AlphaDefect's learner and actor). Training proceeds in versions, and
-collection is synchronous: for each version the learner publishes its weights and hands out **actor
+collection is synchronous by default. For each version the learner publishes its weights and hands out **actor
 jobs**, each naming the weights' version, at most one pool member (a snapshot or a frozen checkpoint)
 with the stage's opponent weights and settings (`[selfplay]`), a first
 training seed, a seed stride and a number of decisions to collect. Local and remote actors run the same
@@ -536,6 +567,30 @@ its score and outcome scalars. Games that end in a simulator error (P7) or are c
 `max_game_steps` are discarded whole and counted; when discarded games reach 32 and four times the
 finished games, whichever is larger, the job fails with an error. A job's result travels as one bounded binary message that
 embeds each decision's frame in the protocol's binary format (section 3.1).
+
+`train.reset_overlap` leaves new games out of observation and action batches for a fixed
+number of turns while a pipe simulator works on their initial states. The first round
+starts immediately. If no game is ready the actor waits for the next scheduled group.
+This changes when games finish and therefore the ordering of training samples. A simulator
+that blocks until every reset completes gains no concurrency from this option.
+
+**Overlapped collection.** With `train.overlap`, the first two batches use the initial policy.
+Thereafter the behavior policy is one learner version behind. This changes the data seen by PPO.
+The seed ranges remain disjoint. The checkpoint records the pending job and `inflight/` holds
+its weights and opponents. Keep this directory beside `checkpoints/` when moving a run.
+Resume replays the matching job. An older checkpoint or missing job starts with current weights
+at the saved next seed. The learner reports `behavior_version`, `lag_mean` and `stale_steps`.
+In this mode `t_collect` measures the remaining wait for actors. Actor and learner times overlap
+and cannot be added to estimate wall time. Set both thread counts to avoid CPU contention.
+
+**Batched simulators.** Games retain separate random streams. Grouping can change the order
+of resets across settings. Simulator observations must depend only on their own game state.
+The STS2 adapter, for example, subtracts the process-wide combat count at reset.
+
+**Device optimizer.** During an update the learner keeps parameters, gradients, Adam moments
+and the moving average for device computations on the GPU. The host state is synchronized at
+update boundaries for evaluation, checkpointing and resume. The norm uses float32 partial sums
+and a float64 final sum, so an extremely large gradient can overflow a partial and skip the step.
 
 The learner computes rewards per trajectory (the formulas above) and GAE over each seat's whole game.
 A step is **fresh** when its version is at most `max_staleness` behind the learner's; with synchronous
@@ -581,9 +636,10 @@ before the native port do not load. `--resume DIR` continues the run from `DIR/c
 
 On the other machine: `./alphaarena actor CONFIG --connect HOST:PORT --token-file FILE [--actors N]` runs
 N actor processes, each one worker connection, with that machine's `[simulator]`. Both sides authenticate
-with HMAC-SHA256 over the token (libcrypto, loaded at run time). Work is synchronous: at every update the
-learner accepts workers that connected meanwhile, sends each one job with the weights (and snapshot), and
-reads each one's batch back. The schema must match on both sides. Messages carry only data (JSON metadata
+with HMAC-SHA256 over the token (libcrypto, loaded at run time). At each dispatch the learner accepts new
+workers and sends each worker a job with its weights and optional snapshot. The learner waits for
+every reply before the next dispatch. With `train.overlap` it can train on the previous batch while
+the workers play. The schema must match on both sides. Messages carry only data (JSON metadata
 and protocol frames). The learner checks their size and validates received trajectories.
 Authentication does not encrypt the connection. Use a trusted network or a secure tunnel.
 
@@ -893,7 +949,7 @@ commands and the demonstration format.
 | `budget_seconds` | float | `0.0` | Skip a teacher whose projected time for `label_budget` labels exceeds this. `0` means no limit. |
 | `label_budget` | int | `256` | Labels on the student's own states for `teacher-select`, `teacher-collect --student` and the `selective` arm. |
 | `candidate_games` | int | `16` | Training games the student plays to produce candidates. |
-| `select` | string | `"uniform"` | Strategy: `uniform`, `uncertainty`, `margin`, `mistakes` or `critical`. |
+| `select` | string | `"uniform"` | Strategy: `uniform`, `uncertainty`, `margin`, `mistakes`, `corrections` or `critical`. |
 | `temperature` | float | `1.0` | Softmax temperature for checkpoint and planner distributions. |
 | `planner_rollouts` | int | `4` | Sampled worlds for a `planner` teacher without `:N`. |
 | `planner_policy` | string | `"reference"` | Continuation policy inside sampled worlds: `reference` or `random`. |
@@ -983,8 +1039,12 @@ The following counters cover one PPO update, excluding the separate imitation pa
 
 | Field | Measurement |
 |---|---|
+| `gpu_optimizer` | Whether the device optimizer ran on this update |
+| `optimizer_sync` | Seconds moving optimizer state at update boundaries, when enabled |
+| `bf16`, `gpu_embeddings`, `gpu_value`, `gpu_loss` | Enabled device paths after schema and device selection |
 | `device_batches` | Completed batches sent through backpropagation, including any splits of a minibatch |
-| `loss_s` | PPO loss and derivative construction on the host |
+| `input_tokens`, `trunk_rows` | Total rows before and after optional token grouping across completed device batches. Both counts include the step token on every PPO pass. |
+| `loss_s` | Host loss or device-loss dispatch and statistics processing |
 | `head_backward_s` | Host value head gradients and preparation of device inputs |
 | `device_backward_s` | Total device backward calls including host dispatch and synchronization |
 | `max_device_backward_s` | Longest such call in this update |
@@ -992,7 +1052,9 @@ The following counters cover one PPO update, excluding the separate imitation pa
 
 Compare the longest call with the total before attributing a slowdown to every batch.
 These measurements reuse existing phase boundaries. They cannot distinguish queue waits
-from kernel execution. The CPU portions honor `train.learner_threads=1` on a GPU learner.
+from kernel execution. With `gpu_loss` the forward pass and loss are queued asynchronously.
+The backward fence includes waiting for any earlier GPU work. The CPU portions honor
+`train.learner_threads=1` on a GPU learner.
 Older builds used at least two workers in that case, which can change rounding and
 training trajectories. Run `bash tests/device_timing.sh` on a GPU to verify both paths.
 

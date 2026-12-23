@@ -4,7 +4,23 @@
 
 Connect your game’s simulator and let agents learn through self-play. You supply the rules, the moves each player can make and how to score a game. AlphaArena builds and trains the model for you.
 
-[Connect your game](#connect-your-game) · [Run a balance test](#run-a-balance-test) · [Original AlphaDefect paper](https://arxiv.org/abs/2611.31076)
+[Run a playtest](#run-a-playtest) · [Connect your game](#connect-your-game) · [Run a balance test](#run-a-balance-test) · [Original AlphaDefect paper](https://arxiv.org/abs/2611.31076)
+
+## Run a playtest
+
+On Linux with [uv](https://docs.astral.sh/uv/), try the repeated sealed-bid auction.
+
+```bash
+uv run aa build
+uv run alphaarena playtest configs/auction.toml --budget 5m --out runs/auction
+cat runs/auction/playtest.md
+```
+
+The [playtest report](docs/automated-playtesting.md) links the trained player, records failures by opening
+and seat, and replays alternative moves. If the simulator exposes adjustable rules, AlphaArena screens changes
+and tests them with existing and retrained players. The report flags incomplete work when the budget runs out.
+Use [your own simulator](#connect-your-game) or try one of the [ten experimental games](games/lab).
+See the [Deckbuilder results](docs/results/playtesting.md) for a case where a promising rescue cost wins overall.
 
 ## Does going first give you an advantage?
 
@@ -85,7 +101,7 @@ move-by-move verification against the reference bot. [Matched budgets](docs/resu
 separate training experience from network size. The [mixed league](docs/results/hexleague.md)
 tests whether those results hold at tables of independently trained policies.
 
-Run a [budgeted playtest](docs/solve.md) to compare training settings, export a player
+Run a [budgeted training comparison](docs/solve.md) to compare training settings, export a player
 and check it against random and reference play on fresh validation games.
 
 ```bash
