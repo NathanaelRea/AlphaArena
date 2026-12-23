@@ -6,23 +6,18 @@ The training process loads a Rust library directly. Only the differential tests 
 the installed game and the .NET host.
 
 The [AlphaDefect paper, section 4](https://arxiv.org/html/2611.31076v2#S4) describes
-divergence on real Act 3 boss positions. This integration uses the authors'
+divergence on real Act 3 boss positions. The [vendored simulator](../../games/sts2/UPSTREAM.md) is based on the authors'
 [public Rust engine](https://github.com/hmty-CHEN/AlphaDefect-Public/tree/51b6ccba61d181740a040be0d76874a8f72ad544/rust-engine),
-based on [Spire Mentor](https://github.com/tfriedel/spire-mentor). The pinned engine
+which incorporates [Spire Mentor](https://github.com/tfriedel/spire-mentor). The pinned engine
 targets v0.111.0. The local verification below used v0.111.1.
 
 ## Build and run
 
-Run these commands from the AlphaArena checkout root on Linux, with Rust and Git
-installed. Build the AlphaArena CLI first with `uv sync --locked` and `.venv/bin/aa build`.
-Use an existing AlphaDefect checkout or clone it once.
+Run these commands from the AlphaArena checkout root on Linux with Rust 1.99+
+and curl available. Build the AlphaArena CLI with `uv sync --locked` and
+`.venv/bin/aa build` before the last two commands.
 
 ```bash
-export ALPHADEFECT_ROOT="$HOME/repos/AlphaDefect-Public"
-if [ ! -d "$ALPHADEFECT_ROOT" ]; then
-  git clone https://github.com/hmty-CHEN/AlphaDefect-Public.git "$ALPHADEFECT_ROOT"
-fi
-
 benchmarks/sts2/prepare.sh
 cargo build --release --locked --manifest-path benchmarks/sts2/Cargo.toml
 cargo test --release --locked --manifest-path benchmarks/sts2/Cargo.toml
@@ -31,16 +26,22 @@ target/release/alphaarena check benchmarks/speed/sts2.toml
 target/release/alphaarena bench benchmarks/speed/sts2.toml --envs 8 --seconds 20
 ```
 
-The [preparation script](prepare.sh) extracts commit `51b6ccb` and the matching
-vocabulary, automatic relic list and boss exam into `runs/aa-sts2-upstream`, then
-applies [the local changes](engine.patch). The exam only supplies test inputs.
-Rerun it after changing the patch. It only replaces its own generated directory.
-The external checkout and the Steam installation stay untouched. The standalone
-Cargo workspace keeps these external inputs optional for the rest of AlphaArena.
+The [preparation script](prepare.sh) fetches four files from AlphaDefect at
+`51b6ccb` into the ignored directory `runs/sts2-data`. It checks each SHA-256
+before use. The vocabulary, automatic relic list and observation tables are
+compile-time inputs. Only the tests use the boss exam. A warm cache works
+offline. For a first offline setup, pass a local checkout as the script's
+first argument or set `ALPHADEFECT_ROOT`.
+
+Edit the [engine source](../../games/sts2/) directly. Cargo rebuilds changed
+crates without rerunning setup. The optional simulator and its adapter use
+standalone Cargo workspaces, so the root workspace builds without STS2 data.
+See the [import and security notes](../../games/sts2/UPSTREAM.md) for the
+source revisions, dependency checks and test limitations.
 
 The 35 Rust tests include deterministic branches, all six boss orders, 128 randomized
 training episodes, and exact intermediate and terminal states from regression fights.
-The 12 Python checks cover the case generator, the comparison protocol and four
+The 14 Python checks cover data preparation, the probe, case generation, comparison and four
 seeded Rust traces. Both run offline after preparation and a release build.
 
 The [default training config](../speed/sts2.toml) uses four actors with eight
@@ -71,7 +72,7 @@ first fight processes end-of-combat effects and carries the player, deck, potion
 relic counters and RNG forward directly. Losing ends practice. For diagnostics the
 executable `benchmarks/sts2/target/release/aa-sts2 --probe` accepts JSON lines with
 `{"op":"reset","spec":{...}}` for combat, `{"op":"reset","mode":"run","seed":"AA0"}`
-for a run, and `{"op":"step","action":0}` to advance. It preserves the
+for a run, and `{"op":"step","action":0}` to advance. It accepts up to 8 MiB per line, preserves the
 spec seed, bypasses training loop limits and exposes private state. Use the normal
 C ABI, `--stdio` or `--socket` for policies.
 
@@ -85,7 +86,7 @@ the installed game version.
 
 ```bash
 export AA_STS2_ROOT="$PWD/runs/sts2-pilot"
-exam="runs/aa-sts2-upstream/data/exams/boss3_exam.json"
+exam="runs/sts2-data/boss3_exam.json"
 python3 benchmarks/sts2/verify.py
 python3 benchmarks/sts2/verify.py --exam "$exam"
 python3 benchmarks/sts2/verify.py --exam "$exam" --action-seed 42
@@ -161,8 +162,9 @@ do not reproduce the authors' original evaluation or measure playing strength.
 
 A separate single-threaded comparison of the public `sts2-core` and `sts2-content` unit tests
 found the same 96 failures on the pinned source and the patched source, with
-5,263 passing and three ignored in each. The public checkout omits `sts2_mcts`,
-so the comparison excluded the two tests importing it in disposable copies.
+5,263 passing and three ignored in each. The public checkout omits `sts2_mcts`.
+The import excludes the two tests that require it. The vendored unit suites
+reproduced the same 96 failures by name.
 These counts are separate from the adapter tests above.
 
 ### Campaign regressions
@@ -181,7 +183,7 @@ Run these four regressions offline with
 
 ### What is covered
 
-The verifier uses the pinned project's combat normalization for HP, block, energy,
+The verifier uses the [imported comparison helpers](normalization.py) for HP, block, energy,
 powers, orbs, ordered card piles, attack intents, choices and outcomes. It also
 checks potion slots including gaps, action order, shared headers, boss IDs and stage, bosses
 remaining, and Test Subject's live forms. Each live position must encode as a

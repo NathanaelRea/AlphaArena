@@ -6,7 +6,7 @@ exclude = [
     # Optional Python simulator adapters
     "games/catanatron", "games/openspiel",
     # Standalone Rust workspaces with their own lockfiles and target directories
-    "games/connect_four", "games/tic_tac_toe",
+    "games/connect_four", "games/sts2", "games/tic_tac_toe",
 ]
 
 [profile.release]

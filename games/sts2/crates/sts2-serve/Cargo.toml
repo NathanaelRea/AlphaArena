@@ -1,0 +1,19 @@
+[package]
+workspace = "../.."
+name = "sts2-serve"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license.workspace = true
+description = "Rust STS2 sessions and observation encoding for AlphaArena."
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+sts2-core = { workspace = true }
+sts2-content = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+ahash = { workspace = true }

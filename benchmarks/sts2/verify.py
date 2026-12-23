@@ -12,12 +12,11 @@ import sys
 from contextlib import contextmanager
 from pathlib import Path
 
+import normalization as diff
+from cases import PlayCards, policy, variations
+
 HERE = Path(__file__).resolve().parent
 RUNS = HERE.parents[1] / "runs"
-sys.path.insert(0, str(RUNS / "aa-sts2-upstream/rust-engine/tools/rustdiff"))
-import combat_diff as diff
-import run_diff
-from cases import PlayCards, policy, variations
 
 HEADER = struct.Struct("<34i")
 BOSSES = ("TEST_SUBJECT_BOSS", "AEONGLASS_BOSS", "QUEEN_BOSS")
@@ -177,7 +176,7 @@ def canonical_pair(reference, result, running):
         )
     if state.get("combat") and state["decision"] in ("Combat", "CardSelect"):
         return {"combat": False}, {"combat": True}
-    return run_diff.canon_run_cs(reference), run_diff.canon_run_rs(
+    return diff.canon_run_cs(reference), diff.canon_run_rs(
         state, result["actions"]
     )
 

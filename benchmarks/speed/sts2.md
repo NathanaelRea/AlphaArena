@@ -3,8 +3,8 @@
 For fresh Ironclad A10 training, use [sts2.toml](sts2.toml). It loads the
 [native Rust simulator](../sts2/README.md#build-and-run) in process and runs four
 GPU actors with eight games each. Resets are immediate. GPU collection overlaps
-PPO training. The simulator requires a separate build from the pinned research
-source. The game installation is needed only for the .NET reference and live checks.
+PPO training. Build the [vendored simulator](../../games/sts2/UPSTREAM.md) separately
+after preparing the pinned data files. The game installation is needed only for the .NET reference and live checks.
 
 Keep [the grouped .NET config](sts2_grouped.toml) for grouped format-28 checkpoints
 and [the original pilot config](sts2_dotnet.toml) for ungrouped ones. The Rust

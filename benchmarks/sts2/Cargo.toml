@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
-# Optional simulator. The normal AlphaArena workspace never needs the external source.
+# Optional simulator. Keep the separate build and external data out of the root workspace.
 [workspace]
 
 [lib]
@@ -12,6 +12,6 @@ crate-type = ["rlib", "cdylib"]
 
 [dependencies]
 aa-sim = { path = "../../crates/aa-sim" }
-serde_json = "1"
-sts2-core = { path = "../../runs/aa-sts2-upstream/rust-engine/vendor/sts2-core" }
-sts2-serve = { path = "../../runs/aa-sts2-upstream/rust-engine/crates/sts2-serve" }
+serde_json = "1.0.157"
+sts2-core = { path = "../../games/sts2/vendor/sts2-core" }
+sts2-serve = { path = "../../games/sts2/crates/sts2-serve" }

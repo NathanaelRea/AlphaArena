@@ -49,8 +49,7 @@ fn practice_spec(seed: u64) -> Value {
 // Mirror the pilot's automatic collection of listed relics. Preserve
 // player choices for other relics and for picks among alternatives.
 fn collect_relics(run: &mut RunSession) -> Result<(), String> {
-    const LIST: &str =
-        include_str!("../../../runs/aa-sts2-upstream/catalog/no_downside_relics.txt");
+    const LIST: &str = include_str!("../../../runs/sts2-data/no_downside_relics.txt");
     loop {
         let rewards = &run.rm.run_state.relic_rewards;
         let index = run.choices.iter().position(|choice| {
