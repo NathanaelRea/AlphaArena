@@ -677,13 +677,20 @@ fn apply_damage_with_final_impl(
         // Bead `sts2-rs-ybtmu`: cross-creature power `AfterDeath` witness
         // dispatch (CrabRagePower / SurroundedPower). Fired from the same
         // death-record chokepoint so it triggers on every kill path.
-        hooks::dispatch_after_death(
-            state,
-            &hooks::AfterDeathCtx {
-                dead: target,
-                dead_side,
-            },
-        );
+        if state.combat_log.aoe_hit_in_progress {
+            // An all-enemies hit lands on every target before the survivors
+            // react to a death (a Crab Rage arm takes the hit first, then
+            // gains its block).
+            state.combat_log.aoe_deferred_deaths.push((target, dead_side));
+        } else {
+            hooks::dispatch_after_death(
+                state,
+                &hooks::AfterDeathCtx {
+                    dead: target,
+                    dead_side,
+                },
+            );
+        }
         if dead_side == crate::Side::Enemy {
             death_power_fired = crate::enemy_death_effects::fire_for_owner(state, target);
         }

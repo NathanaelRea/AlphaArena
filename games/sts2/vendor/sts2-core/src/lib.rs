@@ -2314,6 +2314,11 @@ pub struct TurnEvents {
     /// hit; drawn once the hit has landed on every target.
     pub aoe_deferred_horn_draws: u8,
 
+    /// Creatures that died inside the current all-enemies hit; the other
+    /// creatures' reactions to those deaths (Crab Rage) run once the hit
+    /// has landed on every target.
+    pub aoe_deferred_deaths: SmallVec<[(CreatureUid, Side); 2]>,
+
     pub joss_paper_ethereal_count: u32,
 
     pub last_attack_skill_played: Option<(crate::cards::CardId, bool, Option<crate::CardUid>)>,

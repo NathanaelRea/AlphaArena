@@ -205,6 +205,12 @@ pub fn deal_damage_to_all_alive_enemies_counting_kills(
     }
     state.combat_log.aoe_hit_in_progress = outer_aoe;
     if !outer_aoe {
+        for (dead, dead_side) in std::mem::take(&mut state.combat_log.aoe_deferred_deaths) {
+            crate::hooks::dispatch_after_death(
+                state,
+                &crate::hooks::AfterDeathCtx { dead, dead_side },
+            );
+        }
         let owed = std::mem::take(&mut state.combat_log.aoe_deferred_horn_draws);
         if owed > 0 && !crate::combat_loop::combat_is_ending(state) {
             let _ = crate::cards::draw_via_state(state, i32::from(owed));
