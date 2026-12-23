@@ -163,6 +163,12 @@ fn on_card_drawn_stub(state: &mut CombatState, card_uid: CardUid, _from_hand_dra
     if !card.has_enchantment(EnchantmentId::Slither) {
         return;
     }
+    // A draw that resolves after the fight is already decided (Pillage's
+    // killing blow) does not reroll in the game, and the cost stream is
+    // shared by every later combat of the run.
+    if crate::combat_loop::combat_is_ending(state) {
+        return;
+    }
     let new_cost: i8 = state.run_rng.combat_energy_costs.next_int(0, 3) as i8;
     if let Some(card) = state.cards.get_mut(idx) {
         card.cost = new_cost;
