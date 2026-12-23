@@ -4,6 +4,17 @@ AlphaArena adapts code from **AlphaDefect** (https://github.com/hmty-CHEN/AlphaD
 MIT License, Copyright (c) 2026 Qiyue Chen. The license text, with that copyright notice, is in
 [`LICENSE`](LICENSE).
 
+## Optional STS2 simulator
+
+[`benchmarks/sts2/engine.patch`](benchmarks/sts2/engine.patch) modifies the
+[AlphaDefect Rust engine](https://github.com/hmty-CHEN/AlphaDefect-Public/tree/51b6ccb/rust-engine)
+at the revision below. It includes context from the MIT-licensed `sts2-serve` and the
+vendored `sts2-core` and `sts2-content` crates. Those two crates are based on
+[Spire Mentor](https://github.com/tfriedel/spire-mentor/tree/8786e93b77a9762d475db80c725f2f0cb43ea00b),
+MIT License, Copyright (c) 2025-2026 Thomas Friedel. See [LICENSE](LICENSE).
+The build stages the external source and its original notices locally. Slay the Spire 2
+belongs to Mega Crit. No Steam assemblies, game assets or player snapshots are included.
+
 ## Source files
 
 The AlphaDefect files below are named by their path in that repository at commit `51b6ccb`

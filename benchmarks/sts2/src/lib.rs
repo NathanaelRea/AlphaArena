@@ -1,0 +1,263 @@
+//! Optional AlphaArena backend for the pinned AlphaDefect research simulator.
+mod observation;
+mod rules;
+
+use std::sync::OnceLock;
+
+use aa_sim::{Frame, Game, Outcome, Settings};
+use serde_json::{Value, json};
+use sts2_core::{CombatState, runstate::RunState};
+use sts2_serve::{
+    combat::Session,
+    obs,
+    run::{RunChoice, RunSession},
+};
+
+aa_sim::export_c_abi!(Sts2);
+
+#[derive(Clone)]
+enum Episode {
+    Run(Box<RunSession>),
+    Practice(Box<Session>),
+}
+
+#[derive(Clone)]
+pub struct Sts2 {
+    episode: Episode,
+    steps: i32,
+    wins: i32,
+    limits: rules::Limits,
+}
+
+// Practice is opt-in. Do not silently train on the held-out boss exam.
+fn practice_spec(seed: u64) -> Value {
+    static SPECS: OnceLock<Vec<Value>> = OnceLock::new();
+    let specs = SPECS.get_or_init(|| {
+        let path = std::env::var("AA_STS2_PRACTICE")
+            .expect("set AA_STS2_PRACTICE to a JSON file of training snapshots");
+        let data: Value = serde_json::from_slice(&std::fs::read(path).expect("read practice file"))
+            .expect("parse practice file");
+        let items = data["items"].as_array().expect("expected an items array");
+        assert!(!items.is_empty(), "empty practice set");
+        items.iter().map(|i| i["spec"].clone()).collect()
+    });
+    let mut spec = specs[seed as usize % specs.len()].clone();
+    spec["seed"] = json!(format!("AA{seed}"));
+    spec
+}
+
+// Mirror the pilot's automatic collection of listed relics. Preserve
+// player choices for other relics and for picks among alternatives.
+fn collect_relics(run: &mut RunSession) -> Result<(), String> {
+    const LIST: &str =
+        include_str!("../../../runs/aa-sts2-upstream/catalog/no_downside_relics.txt");
+    loop {
+        let rewards = &run.rm.run_state.relic_rewards;
+        let index = run.choices.iter().position(|choice| {
+            let i = match *choice {
+                RunChoice::TreasureTake if rewards.len() == 1 => 0,
+                RunChoice::RewardRelic(i) => i,
+                _ => return false,
+            };
+            let name = rewards[i].relic_id.to_python_name();
+            LIST.lines().any(|line| line.trim() == name)
+        });
+        let Some(i) = index else { return Ok(()) };
+        run.step(i)?;
+    }
+}
+
+impl Sts2 {
+    pub fn run(seed: &str) -> Result<Self, String> {
+        obs::run::set_route_summary(true);
+        let r = RunSession::start(&json!({"character":"IRONCLAD","ascension":10,"seed":seed}))?;
+        Ok(Self::start(Episode::Run(Box::new(r))))
+    }
+
+    pub fn practice(spec: &Value) -> Result<Self, String> {
+        let session = Session::start(spec)?;
+        Ok(Self::start(Episode::Practice(Box::new(session))))
+    }
+
+    fn start(episode: Episode) -> Self {
+        Self {
+            episode,
+            steps: 0,
+            wins: 0,
+            limits: rules::Limits::default(),
+        }
+    }
+
+    fn run_state(&self) -> &RunState {
+        match &self.episode {
+            Episode::Run(r) => &r.rm.run_state,
+            Episode::Practice(c) => c.run_state(),
+        }
+    }
+
+    fn combat(&self) -> Option<&CombatState> {
+        match &self.episode {
+            Episode::Run(r) => r.rm.combat.as_ref(),
+            Episode::Practice(c) => Some(c.obs_state()),
+        }
+        .filter(|s| !s.is_over)
+    }
+
+    fn floor(&self) -> i32 {
+        match &self.episode {
+            Episode::Run(r) => r.rm.run_state.total_floor + 1,
+            Episode::Practice(c) => c.stage + 1,
+        }
+    }
+
+    fn won(&self) -> bool {
+        match &self.episode {
+            Episode::Run(r) => r.rm.run_state.player_won,
+            Episode::Practice(c) => c.obs_state().player_won,
+        }
+    }
+
+    fn observation(&self) -> observation::View {
+        let (frame, stage, defeated) = match &self.episode {
+            Episode::Run(r) => {
+                let rs = &r.rm.run_state;
+                let cleared =
+                    r.rm.combat
+                        .as_ref()
+                        .is_some_and(|c| c.is_boss && c.is_over && c.player_won);
+                let defeated = i32::from(rs.at_second_boss_point()) + i32::from(cleared);
+                (obs::run::encode(r), 0, defeated)
+            }
+            Episode::Practice(c) => (c.observation(), c.stage, i32::from(c.previous != 0)),
+        };
+        observation::View::new(
+            frame,
+            self.run_state(),
+            self.combat(),
+            self.steps,
+            self.wins,
+            stage,
+            defeated,
+        )
+    }
+
+    // Diagnostic protocol only. Private piles and counters never pass through Game::describe.
+    pub fn probe(&self) -> Result<Value, String> {
+        let (state, choice, actions) = match &self.episode {
+            Episode::Practice(c) => (c.state_json()?, c.choice_json(), c.actions_json()),
+            Episode::Run(r) => {
+                let state = r.state_json()?;
+                let choice = state["choice"].clone();
+                (state, choice, r.choices_json())
+            }
+        };
+        let view = self.observation();
+        if !self.is_over() {
+            // Also exercise the actual policy projection on every verified live state.
+            let mut frame = Frame::new(aa_sim::spec::<Self>());
+            view.encode(&mut frame, self.limits.end_turn);
+            frame.check(1)?;
+            frame.validate()?;
+            if frame.n_actions() != self.n_actions() {
+                return Err("inconsistent action count in the training frame".into());
+            }
+        }
+        let belt = self.combat().map(|st| {
+            let player = &st.player;
+            let mut slots = vec![None; player.potion_slots as usize];
+            for (i, potion) in player.potions.iter().enumerate() {
+                let slot = player
+                    .potion_slot_indices
+                    .get(i)
+                    .copied()
+                    .unwrap_or(i as u8);
+                slots[slot as usize] = Some(potion.python_name());
+            }
+            slots
+        });
+        Ok(json!({
+            "ok": true, "belt": belt, "state": state, "choice": choice, "actions": actions,
+            "header": view.header.as_slice(), "ti": view.frame.ti, "tf": view.frame.tf,
+            "tp": view.frame.tp, "ci": view.frame.ci, "cf": view.frame.cf,
+        }))
+    }
+
+    pub fn advance(&mut self, action: usize) -> Result<(), String> {
+        if self.is_over() || action >= self.n_actions() {
+            return Err(format!("invalid action {action} at step {}", self.steps));
+        }
+        let was_fighting = self.combat().is_some();
+        let floor = self.floor();
+        match &mut self.episode {
+            Episode::Run(r) => {
+                r.step(action)?;
+                collect_relics(r)?;
+            }
+            Episode::Practice(c) => c.step(action)?,
+        }
+        self.steps += 1;
+        if was_fighting && (self.combat().is_none() || self.floor() != floor) {
+            if !self.is_over() || self.won() {
+                self.wins += 1;
+            }
+            self.limits = rules::Limits::default();
+        }
+        Ok(())
+    }
+}
+
+impl Game for Sts2 {
+    fn schema() -> Value {
+        observation::schema()
+    }
+
+    fn new(seed: u64, settings: &Settings) -> Self {
+        let mut game = if settings.cat_name("mode") == "practice" {
+            Self::practice(&practice_spec(seed))
+        } else {
+            Self::run(&format!("AA{seed}"))
+        }
+        .unwrap_or_else(|e| panic!("STS2 reset: {e}"));
+        game.check_limits();
+        game
+    }
+
+    fn n_actions(&self) -> usize {
+        if self.limits.stalled {
+            return 0;
+        }
+        if self.limits.end_turn.is_some() {
+            return 1;
+        }
+        match &self.episode {
+            Episode::Run(r) => r.choices.len(),
+            Episode::Practice(c) => c.num_actions(),
+        }
+    }
+
+    fn step(&mut self, action: usize) {
+        let action = self.limits.end_turn.take().unwrap_or(action);
+        self.advance(action)
+            .unwrap_or_else(|e| panic!("STS2 step: {e}"));
+        self.check_limits();
+    }
+
+    fn is_over(&self) -> bool {
+        self.limits.stalled
+            || match &self.episode {
+                Episode::Run(r) => r.rm.run_state.is_over,
+                Episode::Practice(c) => c.obs_state().is_over,
+            }
+    }
+
+    fn outcome(&self, out: &mut Outcome) {
+        out.set_score(0, u8::from(self.won()) as f32);
+        out.set_scalars(0, &[self.floor() as f32]);
+    }
+
+    fn encode(&self, f: &mut Frame) {
+        let view = self.observation();
+        assert_eq!(view.header[15], 0, "unsupported STS2 decision");
+        view.encode(f, self.limits.end_turn);
+    }
+}

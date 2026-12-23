@@ -1,0 +1,9 @@
+# Keep default Rust rollout settings and the harness's zero-discard check.
+[[variants]]
+name = "rust"
+binary = "target/release/alphaarena"
+config = "benchmarks/speed/sts2.toml"
+overrides = ["train.total_updates=30", "train.time_limit_minutes=7"]
+warmup_updates = 2
+expected_updates = 30
+timeout_s = 440

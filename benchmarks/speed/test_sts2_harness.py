@@ -6,6 +6,7 @@ import importlib.util
 import struct
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -137,6 +138,34 @@ def _sample_row(
 
 
 class Sts2HarnessTests(unittest.TestCase):
+    def test_native_trial_uses_fresh_training_defaults(self):
+        folder = Path(__file__).parent
+        spec = tomllib.loads((folder / "sts2_rust_sustained.toml").read_text())
+        (trial,) = spec["variants"]
+        config = tomllib.loads((folder.parents[1] / trial["config"]).read_text())
+        self.assertEqual(config["simulator"]["kind"], "capi")
+        train = config["train"]
+        self.assertEqual((train["n_actors"], train["envs_per_actor"]), (4, 8))
+        self.assertTrue(train["overlap"])
+        self.assertEqual(train["reset_overlap"], 0)
+        self.assertEqual(
+            {item.split("=")[0] for item in trial["overrides"]},
+            {"train.total_updates", "train.time_limit_minutes"},
+        )
+        self.assertEqual(
+            QualityThresholds(**trial.get("thresholds", {})).max_rejected_fraction, 0
+        )
+
+    def test_original_sweep_keeps_dotnet_adapter(self):
+        folder = Path(__file__).parent
+        spec = tomllib.loads((folder / "sts2_sweep.toml").read_text())
+        for trial in spec["variants"]:
+            config = tomllib.loads((folder.parents[1] / trial["config"]).read_text())
+            self.assertEqual(config["simulator"]["kind"], "pipe")
+            self.assertIn(
+                "{config_dir}/sts2_adapter.py", config["simulator"]["command"]
+            )
+
     def test_resource_meter(self):
         fields = ["S", "82", "90", *(str(n) for n in range(6, 23))]
         line = "123 (unusual) name) " + " ".join(fields)

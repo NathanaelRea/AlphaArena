@@ -1,0 +1,17 @@
+[package]
+name = "aa-sts2"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Optional simulator. The normal AlphaArena workspace never needs the external source.
+[workspace]
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+aa-sim = { path = "../../crates/aa-sim" }
+serde_json = "1"
+sts2-core = { path = "../../runs/aa-sts2-upstream/rust-engine/vendor/sts2-core" }
+sts2-serve = { path = "../../runs/aa-sts2-upstream/rust-engine/crates/sts2-serve" }
