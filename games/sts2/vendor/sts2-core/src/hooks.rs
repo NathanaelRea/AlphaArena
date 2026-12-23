@@ -7596,7 +7596,14 @@ fn dispatch_after_damage_given_body(
                 crate::event_log::flash_power(state, dealer_uid, PowerKind::Imbalanced);
                 if let Some(creature) = state.creatures.iter_mut().find(|c| c.id == dealer_uid.0) {
                     if let Some(ai) = creature.ai.as_mut() {
-                        ai.set_counter(1);
+                        // Bowlbug Rock has its own dizzy move; any other
+                        // holder (Misery copies the power) is plainly stunned
+                        // and then repeats the move that was blocked.
+                        if ai.states.contains_key("CHECK") && ai.states.contains_key("DIZZY") {
+                            ai.set_counter(1);
+                        } else if ai.stun_generic() {
+                            creature.intent = ai.current_move().intents.first().copied();
+                        }
                     }
                 }
             }
