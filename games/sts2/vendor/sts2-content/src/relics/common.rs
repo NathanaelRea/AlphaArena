@@ -623,6 +623,18 @@ fn listener_tiny_mailbox(rs: &mut RunState, rewards: &mut Vec<Reward>) -> Effect
     if !rs.owns_active_relic(RelicId::TinyMailbox) {
         return EffectResult::NotImplemented;
     }
+    if rs.sls2_real_mode {
+        // The game rolls each relic's rest rewards as the relic adds them,
+        // so these potions are rolled before a later relic's card reward.
+        for _ in 0..2 {
+            let character = rs.character_id;
+            let kind = crate::potions::all::create_random_potions_out_of_combat(&mut rs.rng.rewards, character, 1)
+                .into_iter()
+                .next();
+            rewards.push(Reward::Potion(PotionReward { potion_kind: kind }));
+        }
+        return EffectResult::Resolved;
+    }
     rewards.push(Reward::Potion(PotionReward::empty()));
     rewards.push(Reward::Potion(PotionReward::empty()));
     EffectResult::Resolved
