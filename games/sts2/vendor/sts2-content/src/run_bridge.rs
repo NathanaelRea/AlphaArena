@@ -597,6 +597,34 @@ fn propagate_scaling_cards_to_master_deck(rs: &mut RunState, combat: &CombatStat
             }
         }
 
+        // A copy upgraded only for this combat (Bellows, Stone Cracker, …)
+        // still belongs to its un-upgraded deck card. When every deck copy
+        // has exactly one combat copy that started in the deck, pair them by
+        // position and ignore the upgrade flag.
+        let deck_copies: SmallVec<[i32; 2]> = combat
+            .cards
+            .iter()
+            .rev()
+            .filter(|c| {
+                c.card_id == id
+                    && c.combat_var(sts2_core::cards::VarKey::GeneratedInCombat) == 0
+            })
+            .map(|c| stat.get(c))
+            .collect();
+        let master_count = rs.master_deck.iter().filter(|m| m.card_id == id).count();
+        if deck_copies.len() == master_count {
+            for (m, &combat_base) in rs
+                .master_deck
+                .iter_mut()
+                .filter(|m| m.card_id == id)
+                .zip(deck_copies.iter())
+            {
+                let master = stat.get_mut(m);
+                *master = (*master).max(combat_base);
+            }
+            continue;
+        }
+
         let (mut next_up, mut next_down) = (0usize, 0usize);
         for m in &mut rs.master_deck {
             if m.card_id != id {
