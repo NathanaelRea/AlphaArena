@@ -2246,10 +2246,22 @@ fn listener_dingy_rug(rs: &mut RunState, opts: &mut CardRewardGenerationOptions)
     // Multiplayer-only cards are never offered in a single-player run, with
     // or without the rug.
     let multiplayer_only = crate::cards::spec_index::is_multiplayer_only;
-    for spec in crate::cards::spec_index::specs_in(specs_for_character(rs.character_id), version) {
-        if !multiplayer_only(spec.id) && seen.insert(spec.id) {
-            combined.push(spec.id);
-            character_rarities.insert(spec.rarity);
+    // The colorless pool is added after the character pools the reward draws
+    // from: all five with Prismatic Gem (this listener runs before the gem's,
+    // which then leaves the finished slate alone).
+    let characters = if rs.owns_active_relic(RelicId::PrismaticGem) {
+        PRISMATIC_GEM_CHARACTERS.to_vec()
+    } else if opts.character_ids.is_empty() {
+        vec![rs.character_id]
+    } else {
+        opts.character_ids.clone()
+    };
+    for character in characters {
+        for spec in crate::cards::spec_index::specs_in(specs_for_character(character), version) {
+            if !multiplayer_only(spec.id) && seen.insert(spec.id) {
+                combined.push(spec.id);
+                character_rarities.insert(spec.rarity);
+            }
         }
     }
 
