@@ -252,7 +252,59 @@ def test_pool() raises:
     assert_equal(ice["games"].i(), 168)
     assert_equal(read_text(ice["file"].s()), "frozen")
     # A third snapshot evicts the oldest and its file, never the frozen member.
+    # A job in flight over that capture (train.overlap) was assigned the slots of before it.
+    var assigned = List[Json]()
+    for i in range(len(resumed.members)):
+        var choice = Json.obj()
+        choice.set("slot", Json(i))
+        choice.set(
+            "id",
+            Json(
+                resumed.members[i]["kind"].s()
+                + ":"
+                + resumed.members[i]["id"].s()
+            ),
+        )
+        assigned.append(choice^)
+    # Restoring the pool keeps every slot in its original order, including
+    # the frozen member that was present before the first snapshot.
+    assert_equal(assigned[0]["id"].s(), "frozen:other-v000007")
+    assert_equal(assigned[1]["id"].s(), "snapshot:v000000")
+    assert_equal(assigned[2]["id"].s(), "snapshot:v000002")
+    var flight = Batch()
+    flight.trajectories.append(met(1, SNAPSHOT, 0, 1.0))
+    flight.trajectories.append(met(2, SNAPSHOT, 1, 1.0))
+    flight.trajectories.append(met(0, FROZEN, 0, 1.0))
+    flight.trajectories.append(met(-1, RANDOM, 0, 1.0))
     assert_true(resumed.capture(4, 40))
+    resumed.rebase(flight, assigned)
+    # The evicted member keeps its kind, the remaining snapshot moves
+    # down one slot and the frozen member stays in place.
+    assert_equal(pool_slot(flight.trajectories[0].opponents), -1)
+    assert_equal(flight.trajectories[0].opponents, 1 << SNAPSHOT)
+    assert_equal(
+        pool_slot(flight.trajectories[1].opponents),
+        resumed.find("v000002", "snapshot"),
+    )
+    assert_equal(
+        pool_slot(flight.trajectories[2].opponents),
+        resumed.find("other-v000007", "frozen"),
+    )
+    assert_equal(flight.trajectories[2].opponents & 255, 1 << FROZEN)
+    assert_equal(flight.trajectories[3].opponents, 1 << RANDOM)
+    var before = resumed.members[resumed.find("v000002", "snapshot")][
+        "games"
+    ].i()
+    var seen = Json.obj()
+    resumed.observe(flight, seen)
+    assert_equal(
+        resumed.members[resumed.find("v000002", "snapshot")]["games"].i(),
+        before + 1,
+    )
+    assert_equal(
+        resumed.members[resumed.find("v000004", "snapshot")]["games"].i(), 0
+    )
+    assert_equal(len(seen["score_by_member"]), 2)
     assert_equal(resumed.list_versions().dump(), "[2,4]")
     assert_true(not exists(second + "/pool/v000000.aa"))
     assert_true(

@@ -5,6 +5,7 @@ from .transport import Stream, open_pipe, open_socket, append_bytes, id_payload
 from alphaarena.data import Frame, Json, Outcome, now
 from alphaarena.frames import (
     decode_frame,
+    decode_frames,
     empty_frame,
     word,
     put_word,
@@ -15,7 +16,7 @@ from alphaarena.frames import (
     frame_to_json,
     frame_from_json,
 )
-from .backend import NativeLibrary
+from .backend import NativeLibrary, FrameBuffers, BatchOutcomes
 from .toy import Duel, schema_json as duel_schema
 from .toy_mp import Market, schema_json as market_schema
 
@@ -41,6 +42,9 @@ struct Sim(Movable):
     var reset_count: UInt64
     var snapshot_errors: Dict[Int, String]
     var resets: Dict[Int, Int]
+    var frame_rows: Optional[FrameBuffers]
+    var outcome_rows: Optional[BatchOutcomes]
+    """Buffers of the native grouped calls, made on first use with one row per environment."""
 
     def __init__(out self, cfg: Json, n_envs: Int) raises:
         if n_envs <= 0 or n_envs > Int(Int32.MAX):
@@ -69,6 +73,8 @@ struct Sim(Movable):
         self.reset_count = 0
         self.snapshot_errors = Dict[Int, String]()
         self.resets = Dict[Int, Int]()
+        self.frame_rows = None
+        self.outcome_rows = None
         if kind == "capi":
             var native = NativeLibrary(sim_cfg["library"].s())
             self.raw_schema = native.schema_json()
@@ -353,6 +359,176 @@ struct Sim(Movable):
             outcome = self.markets[env].outcome(self.fault)
         self.record_call(start)
         return outcome^
+
+    # ---- grouped calls ---------------------------------------------------------------------------
+    # One simulator call for many environments. Each gives what the one-environment call gives for
+    # every environment in turn: a shared library or an out-of-process simulator gets one batched
+    # request, and the Mojo toys and JSON frames go one environment at a time.
+
+    def check_envs(self, ids: List[Int]) raises:
+        """A grouped call names each environment at most once."""
+        var seen = List[Bool](length=self.n_envs, fill=False)
+        for env in ids:
+            self.check_env(env)
+            if seen[env]:
+                raise Error(
+                    String("Environment ID repeated in one call: ", env)
+                )
+            seen[env] = True
+
+    def native_ids(self, ids: List[Int]) -> List[Int32]:
+        var result = List[Int32](capacity=len(ids))
+        for env in ids:
+            result.append(Int32(env))
+        return result^
+
+    def reset_many(
+        mut self, ids: List[Int], seeds: List[Int], settings: Json
+    ) raises:
+        """`reset` for `ids[i]` with `seeds[i]`, all with the same settings."""
+        if len(ids) != len(seeds):
+            raise Error("Reset IDs and seeds must match")
+        self.check_envs(ids)
+        if len(ids) == 0:
+            return
+        if not self.native and not self.remote:
+            for i in range(len(ids)):
+                self.reset(ids[i], seeds[i], settings)
+            return
+        for env in ids:
+            self.resets[env] = self.resets.get(env, 0) + 1
+        if self.native:
+            var values = List[UInt64](capacity=len(seeds))
+            for seed in seeds:
+                values.append(UInt64(seed))
+            var start = self.start_call()
+            self.native.value().reset_many(
+                self.native_ids(ids), values, settings
+            )
+            self.record_call(start)
+            return
+        var payload = List[UInt8]()
+        put_word(payload, UInt32(len(ids)))
+        for seed in seeds:
+            put_long(payload, UInt64(seed))
+        for env in ids:
+            put_word(payload, UInt32(env))
+        append_bytes(
+            payload,
+            text_bytes(
+                settings.dump() if settings.kind() == "object" else String("{}")
+            ),
+        )
+        var start = self.start_call()
+        _ = self.remote.value().call(3, payload)
+        self.record_call(start)
+
+    def frames(mut self, ids: List[Int]) raises -> List[Frame]:
+        """`frame` for every environment in `ids`, in that order."""
+        self.check_envs(ids)
+        var result = List[Frame]()
+        if len(ids) == 0:
+            return result^
+        if self.json_frames or (not self.native and not self.remote):
+            for env in ids:
+                result.append(self.frame(env))
+            return result^
+        if self.native:
+            if not self.frame_rows:
+                self.frame_rows = FrameBuffers(self.schema, self.n_envs)
+            var start = self.start_call()
+            self.native.value().observe_many(
+                self.native_ids(ids), self.frame_rows.value()
+            )
+            self.record_call(start)
+            for row in range(len(ids)):
+                result.append(self.frame_rows.value().frame(row))
+            return result^
+        var payload = List[UInt8]()
+        put_word(payload, UInt32(len(ids)))
+        for env in ids:
+            put_word(payload, UInt32(env))
+        var start = self.start_call()
+        var data = self.remote.value().call(5, payload)
+        self.record_call(start)
+        return decode_frames(self.schema, data, len(ids))
+
+    def step_many(
+        mut self, ids: List[Int], actions: List[Int]
+    ) raises -> List[Outcome]:
+        """`step` for `ids[i]` with `actions[i]`. A game that fails ends with status -1 and its
+        message, and the other games still step."""
+        if len(ids) != len(actions):
+            raise Error("Step IDs and actions must match")
+        self.check_envs(ids)
+        var outcomes = List[Outcome]()
+        var n = len(ids)
+        if n == 0:
+            return outcomes^
+        if not self.native and not self.remote:
+            for i in range(n):
+                outcomes.append(self.step(ids[i], actions[i]))
+            return outcomes^
+        var players = self.schema.path("players.max").i(1)
+        var width = players * len(self.schema.path("outcome.scalars"))
+        var chosen = List[Int32](capacity=n)
+        for action in actions:
+            if action < Int(Int32.MIN) or action > Int(Int32.MAX):
+                chosen.append(Int32(-1))
+            else:
+                chosen.append(Int32(action))
+        if self.native:
+            if not self.outcome_rows:
+                self.outcome_rows = BatchOutcomes(self.schema, self.n_envs)
+            var start = self.start_call()
+            self.native.value().step_many(
+                self.native_ids(ids), chosen, self.outcome_rows.value()
+            )
+            self.record_call(start)
+            ref rows = self.outcome_rows.value()
+            for i in range(n):
+                var outcome = Outcome()
+                outcome.status = Int(rows.status[i])
+                outcome.done = rows.done[i] != 0 or outcome.status == -1
+                for k in range(players):
+                    outcome.scores.append(rows.scores[i * players + k])
+                for k in range(width):
+                    outcome.scalars.append(rows.scalars[i * width + k])
+                outcomes.append(outcome^)
+        else:
+            var payload = List[UInt8]()
+            put_word(payload, UInt32(n))
+            for env in ids:
+                put_word(payload, UInt32(env))
+            for action in chosen:
+                put_word(payload, UInt32(action))
+            var start = self.start_call()
+            var data = self.remote.value().call(4, payload)
+            self.record_call(start)
+            if len(data) != 4 * n * (2 + players + width):
+                raise Error("Simulator step response has the wrong size")
+            var offset = 0
+            for _ in range(n):
+                var outcome = Outcome()
+                outcome.done = word(data, offset) != 0
+                outcomes.append(outcome^)
+            for i in range(n):
+                outcomes[i].status = Int(Int32(word(data, offset)))
+            for i in range(n):
+                for _ in range(players):
+                    outcomes[i].scores.append(
+                        bitcast[DType.float32](word(data, offset))
+                    )
+            for i in range(n):
+                for _ in range(width):
+                    outcomes[i].scalars.append(
+                        bitcast[DType.float32](word(data, offset))
+                    )
+        for i in range(n):
+            if outcomes[i].status == -1:
+                outcomes[i].done = True
+                outcomes[i].error = self.last_error(ids[i])
+        return outcomes^
 
     def toy_action_count(self, env: Int) raises -> Int:
         if self.kind == "toy" and env in self.duels:

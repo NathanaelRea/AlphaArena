@@ -1,6 +1,14 @@
 """Versioned actor jobs, checkpoint publication, monitoring and resume."""
 from std.ffi import external_call
-from alphaarena.data import Json, Rng, now, exists, mkdir, append_text
+from alphaarena.data import (
+    Json,
+    Rng,
+    now,
+    exists,
+    mkdir,
+    append_text,
+    read_text,
+)
 from alphaarena.schema import schema_hash
 from alphaarena.curriculum import mix_at, uses_kind
 from alphaarena.sim import Sim
@@ -63,6 +71,127 @@ def publish(
         )
 
 
+struct Job(Copyable, Movable):
+    """One collection: every actor plays its share of the seeds from `start` with the policy of
+    `version`. With `train.overlap` the next job runs while the learner updates on the last one,
+    so its `weights` and checkpoint opponents are links under RUN/inflight that keep their
+    contents when the learner publishes."""
+
+    var version: Int
+    var start: Int
+    var weights: String
+    var opponents: List[Json]
+    var plan: Json
+    var sent: Bool
+
+    def __init__(out self):
+        self.version = -1
+        self.start = 0
+        self.weights = ""
+        self.opponents = []
+        self.plan = Json.obj()
+        self.sent = False
+
+    def record(self) -> Json:
+        """What a checkpoint keeps of the job in flight, enough to collect it again on resume.
+        """
+        var out = Json.obj()
+        out.set("version", Json(self.version))
+        out.set("start", Json(self.start))
+        var rows = Json.array()
+        for choice in self.opponents:
+            var row = Json.obj()
+            for key in ["kind", "slot", "id"]:
+                row.set(key, choice[key])
+            rows.push(row)
+        out.set("opponents", rows)
+        return out^
+
+
+def stage(
+    cfg: Json, pool: Pool, weights: String, version: Int, start: Int
+) -> Job:
+    """The job for the policy of `version`: its curriculum stage and one opponent per actor.
+    """
+    var job = Job()
+    job.version = version
+    job.start = start
+    job.weights = weights.copy()
+    job.plan = mix_at(cfg["selfplay"], version)
+    job.opponents = pool.assign(
+        version ^ cfg.path("train.seed").i(),
+        cfg.path("train.n_actors").i(),
+        job.plan["mix"],
+    )
+    return job^
+
+
+def pin(mut job: Job, directory: String) raises:
+    """Link the job's weights and opponents into RUN/inflight and point the job at the links.
+    job.json goes away first and comes back last, so it never describes other files.
+    """
+    var folder = directory + "/inflight"
+    mkdir(folder)
+    var note = folder + "/job.json"
+    _ = external_call["unlink", Int32](note.as_c_string_span().ptr())
+    var policy = folder + "/policy.aa"
+    publish_checkpoint(job.weights, policy)
+    job.weights = policy^
+    for i in range(len(job.opponents)):
+        var link = String(folder, "/opponent-", i, ".aa")
+        publish_checkpoint(job.opponents[i]["path"].s(), link)
+        job.opponents[i].set("path", Json(link))
+    atomic_text(folder + "/job.json", job.record().dump())
+
+
+def restage(
+    cfg: Json,
+    metadata: Json,
+    checkpoint: String,
+    directory: String,
+    version: Int,
+    start: Int,
+) -> Job:
+    """The job that was in flight when `checkpoint` was written, or a job with version -1.
+
+    A pipelined checkpoint of version V was published while the actors collected with V - 1.
+    Collecting that job again, from the same seeds, weights and opponents, makes a resumed run
+    continue as the uninterrupted one would. It needs RUN/inflight to still describe that job:
+    an older checkpoint of the run, or a run stopped between the two, starts a new job instead.
+    """
+    var job = Job()
+    var saved = metadata["pipeline"]
+    var folder = parent_dir(parent_dir(checkpoint)) + "/inflight"
+    try:
+        if (
+            saved.kind() != "object"
+            or saved["version"].i(-1) != version - 1
+            or saved["start"].i(-1) != start
+            or not exists(folder + "/job.json")
+            or not exists(folder + "/policy.aa")
+            or Json.parse(read_text(folder + "/job.json")).dump()
+            != saved.dump()
+        ):
+            return job^
+        var found = Job()
+        found.version = version - 1
+        found.start = start
+        found.weights = folder + "/policy.aa"
+        found.plan = mix_at(cfg["selfplay"], found.version)
+        var rows = saved["opponents"]
+        for i in range(len(rows)):
+            var choice = rows[i]
+            var link = String(folder, "/opponent-", i, ".aa")
+            if not exists(link):
+                return job^
+            choice.set("path", Json(link))
+            found.opponents.append(choice^)
+        pin(found, directory)
+        return found^
+    except:
+        return job^
+
+
 def audit_shared(mut sim: Sim, cfg: Json) raises:
     """Reject invalid cooperative outcomes before collecting learner data."""
     var start = cfg.path("seeds.train_start").i()
@@ -91,6 +220,10 @@ def train(cfg: Json, run_dir: String, resume: String) raises -> Json:
         raise Error("train.bridge.enabled requires train.bridge.token_file")
     if cfg.path("model.dropout").f() != 0:
         raise Error("model.dropout must be 0 for PPO training")
+    var overlap = tc["overlap"].b()
+    if overlap and tc["max_staleness"].i() < 1:
+        # A pipelined batch is always one version behind when the learner gets to it.
+        raise Error("train.overlap needs train.max_staleness of at least 1")
     _ = seeds_arg(cfg, "held-out", cfg["_config_path"].s())
     var sim = Sim(cfg, 1)
     var schema = sim.schema.copy()
@@ -105,9 +238,7 @@ def train(cfg: Json, run_dir: String, resume: String) raises -> Json:
     var distiller = Distiller(cfg, schema)
     limit_device_memory(tc["device_memory_mb"].i(2048))
     var net = Net(inputs, cfg, tc["device"].s())
-    if net.gpu:
-        # The learner is the only engine in this process: it gets the whole cap.
-        net.gpu.value().share(1)
+    net.size_learner(tc["gpu_optimizer"].b())
     var metadata = Json.obj()
     var checkpoint = String()
     if resume:
@@ -166,7 +297,20 @@ def train(cfg: Json, run_dir: String, resume: String) raises -> Json:
     var previous_seconds = totals["seconds"].f()
     var last_log = start - 10
     _ = external_call["aa_signals", Int32](Int32(1))
+    if not overlap and metadata.has("pipeline"):
+        # A synchronous run keeps no job in flight; the next collection starts from next_seed.
+        metadata.set("pipeline", Json())
     publish(net, pool, metadata, version, next_seed, rng, totals, False)
+    # train.overlap: the one job planned or in flight. The actors collect it while the learner
+    # updates on the batch before it, so the queue is one deep and each batch is one version old.
+    var queued = Job()
+    if overlap:
+        queued = restage(
+            cfg, metadata, checkpoint, directory, version, next_seed
+        )
+        if queued.version < 0:
+            queued = stage(cfg, pool, latest, version, next_seed)
+            pin(queued, directory)
     while True:
         evaluator.finish(False)
         if external_call["aa_signals", Int32](Int32(0)) != 0:
@@ -185,25 +329,52 @@ def train(cfg: Json, run_dir: String, resume: String) raises -> Json:
             break
         var stats = Json.obj()
         var tick = now()
-        var begin = next_seed
-        var plan = mix_at(cfg["selfplay"], version)
-        var opponents = pool.assign(
-            version ^ tc["seed"].i(), tc["n_actors"].i(), plan["mix"]
-        )
-        var batch = workers.collect(
-            tc["steps_per_update"].i(),
-            next_seed,
-            version,
-            latest,
-            opponents,
-            plan,
-            stats,
-        )
+        var job = queued.copy()
+        if not overlap:
+            job = stage(cfg, pool, latest, version, next_seed)
+        if not job.sent:
+            workers.submit(
+                tc["steps_per_update"].i(),
+                job.start,
+                job.version,
+                job.weights,
+                job.opponents,
+                job.plan,
+            )
+        var begin = job.start
+        var plan = job.plan.copy()
+        var batch = workers.receive(stats)
         next_seed = batch.next_seed
+        if overlap:
+            # The next job takes the seeds after this batch and the weights this update is about
+            # to replace. It is planned and pinned even when this update is the last, so a
+            # resumed run collects it; the actors only start it when the run goes on.
+            queued = stage(cfg, pool, latest, version, next_seed)
+            pin(queued, directory)
+            var last = (
+                external_call["aa_signals", Int32](Int32(0)) != 0
+                or (max_updates > 0 and version + 1 >= max_updates)
+                or (
+                    max_steps > 0
+                    and totals["env_steps"].i() + batch.env_steps >= max_steps
+                )
+            )
+            if not last:
+                workers.submit(
+                    tc["steps_per_update"].i(),
+                    queued.start,
+                    queued.version,
+                    queued.weights,
+                    queued.opponents,
+                    queued.plan,
+                )
+                queued.sent = True
+            stats.set("overlap", Json(True))
+            stats.set("behavior_version", Json(job.version))
         var collected = now()
         for message in batch.messages:
             var detail = Json.obj()
-            detail.set("version", Json(version))
+            detail.set("version", Json(job.version))
             detail.set("error", Json(message))
             append_text(directory + "/errors.jsonl", detail.dump() + "\n")
         var learning = Json.obj()
@@ -215,13 +386,18 @@ def train(cfg: Json, run_dir: String, resume: String) raises -> Json:
         var learned = now()
         summarize_games(batch, schema, stats, totals)
         if schema.path("players.max").i(1) > 1:
+            if overlap:
+                # The pool captured a version since this job's opponents were assigned.
+                pool.rebase(batch, job.opponents)
             pool.observe(batch, stats)
             var members = Json.array()
-            for choice in opponents:
+            for choice in job.opponents:
                 members.push(choice["id"])
             plan.set("members", members)
             stats.set("selfplay", plan)
         totals.set("seconds", Json(previous_seconds + learned - start))
+        if overlap:
+            metadata.set("pipeline", queued.record())
         publish(
             net,
             pool,

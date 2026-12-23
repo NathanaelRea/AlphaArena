@@ -3,7 +3,7 @@
 from std.math import isfinite
 from std.sys import num_logical_cores
 from max.algorithm import parallelize
-from alphaarena.data import Json, Rng, Frame, now
+from alphaarena.data import Json, Rng, Frame, Outcome, now
 from alphaarena.sim import Sim
 from alphaarena.sim.outcomes import check_outcome
 from alphaarena.model import Net, FramePointer, frame_pointer
@@ -99,9 +99,16 @@ struct Game(Movable):
         cfg: Json,
         table: Table,
     ) raises:
-        var settings = sample_settings(table.settings, seed)
-        var players = players_of(sim.schema, settings)
+        var settings = self.prepare(sim.schema, seed, cfg, table)
         sim.reset(env, seed, settings)
+
+    def prepare(
+        mut self, schema: Json, seed: Int, cfg: Json, table: Table
+    ) raises -> Json:
+        """Everything `start` does except the simulator reset, which the caller owes with the
+        returned settings."""
+        var settings = sample_settings(table.settings, seed)
+        var players = players_of(schema, settings)
         self.rng = Rng(seed ^ cfg.path("train.seed").i() ^ 0xAE318)
         self.seats = assign_seats(players, table.mix, self.rng, table.past)
         self.trajectories = []
@@ -116,6 +123,23 @@ struct Game(Movable):
         self.count = 0
         self.active = True
         self.history = GameHistory(cfg.path("history.length").i(8), players)
+        return settings^
+
+
+struct Reset(Movable):
+    """The games of one round that start with the same settings, for one grouped reset.
+    """
+
+    var settings: Json
+    var text: String
+    var ids: List[Int]
+    var seeds: List[Int]
+
+    def __init__(out self, settings: Json, text: String):
+        self.settings = settings.copy()
+        self.text = text.copy()
+        self.ids = []
+        self.seeds = []
 
 
 struct Worker(Movable):
@@ -300,9 +324,27 @@ struct Worker(Movable):
         """Play the decision of `frame` (from `observe`) in `env`. A network seat's choice is
         sampled from `logits`, and `value` is the current policy's estimate."""
         var seat = frame.to_play
+        var count = Int(game.seats[seat] == CURRENT)
+        var action = self.choose(env, game, frame^, logits, value, version)
+        var tick = now()
+        var outcome = self.sim.step(env, action)
+        self.t_sim += now() - tick
+        return count - self.settle(env, game, seat, outcome, limit, batch)
+
+    def choose(
+        mut self,
+        env: Int,
+        mut game: Game,
+        var frame: Frame,
+        logits: List[Float32],
+        value: Float32,
+        version: Int,
+    ) raises -> Int:
+        """The action the seat to play in `frame` takes, entered in the game's history. The
+        current policy's decision becomes a step of its trajectory."""
+        var seat = frame.to_play
         var kind = game.seats[seat]
         var action: Int
-        var count = 0
         if kind == REFERENCE:
             var asked = now()
             action = self.sim.reference(env)
@@ -332,10 +374,21 @@ struct Worker(Movable):
                         0,
                     )
                 )
-                count = 1
-        var tick = now()
-        var outcome = self.sim.step(env, action)
-        self.t_sim += now() - tick
+        return action
+
+    def settle(
+        mut self,
+        env: Int,
+        mut game: Game,
+        seat: Int,
+        outcome: Outcome,
+        limit: Int,
+        mut batch: Batch,
+    ) raises -> Int:
+        """Account for the step `seat` just took in `env`: a finished game hands over its
+        trajectories, a failed or cut one is dropped or bootstrapped. Returns the recorded
+        decisions a dropped game takes back."""
+        var dropped = 0
         batch.env_steps += 1
         game.count += 1
         var cut = not outcome.done and limit > 0 and game.count >= limit
@@ -361,7 +414,7 @@ struct Worker(Movable):
             batch.discarded += game.count
             game.active = False
             for traj in game.trajectories:
-                count -= len(traj.steps)
+                dropped += len(traj.steps)
         elif outcome.done:
             if self.schema.path("outcome.scoring").s() == "shared":
                 check_outcome(outcome, len(game.seats), True)
@@ -380,7 +433,25 @@ struct Worker(Movable):
                     batch.trajectories.append(t^)
             batch.games += 1
             game.active = False
-        return count
+        return dropped
+
+    def grouped(self) -> Bool:
+        """train.batch_games: one simulator call resets, reads or steps every live game of a
+        round. It covers single-player games without lookahead hints, where every decision is the
+        current policy's and no game needs a simulator call of its own between the shared ones.
+        Other jobs go one game at a time."""
+        return (
+            self.cfg.path("train.batch_games").b()
+            and not self.hints
+            and self.sim.schema.path("players.max").i(1) == 1
+        )
+
+    def discard_check(self, batch: Batch) raises:
+        if batch.errors + batch.truncated >= max(32, batch.games * 4):
+            raise Error(
+                "too many discarded games, check simulator and"
+                " train.max_game_steps"
+            )
 
     def threads(self) -> Int:
         """Inference threads: `train.actor_threads`, or an even share of the logical cores among
@@ -428,6 +499,10 @@ struct Worker(Movable):
         var live = 0
         var collected = 0
         var threads = self.threads()
+        var grouped = self.grouped()
+        var delay = self.cfg.path("train.reset_overlap").i() if grouped else 0
+        var pending = List[Int](length=width, fill=0)
+        var turn = 0
         var logits = List[List[Float32]]()
         var values = List[Float32]()
         while live or collected < target:
@@ -438,6 +513,104 @@ struct Worker(Movable):
             var frames = List[Frame]()
             var queries = List[Int]()
             var projected = collected
+            if grouped:
+                # The same round with one simulator call per kind. Every seat is the current
+                # policy, so which games start is known before any frame is read: the new games
+                # reset together, the live ones are read together, and after the forward passes
+                # every game samples its action and they all step together.
+                # With a pipelined RESET a simulator can start a new
+                # game while the other games take their next decisions.
+                # Fixed turn numbers keep scheduling independent of timing.
+                var resets = List[Reset]()
+                var wait = delay if live else 0
+                var earliest = turn + wait
+                for env in range(width):
+                    ref game = games[env]
+                    if not game.active:
+                        if projected >= target:
+                            continue
+                        var settings = game.prepare(
+                            self.sim.schema, seed, self.cfg, table
+                        )
+                        var text = settings.dump()
+                        var group = 0
+                        while (
+                            group < len(resets) and resets[group].text != text
+                        ):
+                            group += 1
+                        if group == len(resets):
+                            resets.append(Reset(settings, text))
+                        resets[group].ids.append(env)
+                        resets[group].seeds.append(seed)
+                        batch.next_seed = seed + 1
+                        seed += stride
+                        live += 1
+                        pending[env] = turn + wait
+                    if pending[env] <= turn:
+                        queries.append(env)
+                    else:
+                        earliest = min(earliest, pending[env])
+                    # Reserve one decision even for the games still resetting.
+                    projected += 1
+                var tick = now()
+                for i in range(len(resets)):
+                    ref reset = resets[i]
+                    self.sim.reset_many(reset.ids, reset.seeds, reset.settings)
+                if not len(queries):
+                    self.t_sim += now() - tick
+                    turn = earliest
+                    continue
+                turn += 1
+                var observed = self.sim.frames(queries)
+                self.t_sim += now() - tick
+                observed.reverse()
+                var seats = List[Int]()
+                for env in range(width):
+                    if len(seats) == len(queries) or queries[len(seats)] != env:
+                        frames.append(Frame())
+                        continue
+                    var frame = observed.pop()
+                    if frame.to_play < 0 or frame.to_play >= len(
+                        games[env].seats
+                    ):
+                        raise Error("invalid seat in training frame")
+                    games[env].history.augment(self.history, frame)
+                    seats.append(frame.to_play)
+                    frames.append(frame^)
+                var asked = now()
+                if self.policy.gpu:
+                    self.infer_device(
+                        frames, queries, games, threads, logits, values
+                    )
+                else:
+                    self.infer(frames, queries, games, threads, logits, values)
+                t_infer += now() - asked
+                var actions = List[Int]()
+                for i in range(len(queries)):
+                    var env = queries[i]
+                    actions.append(
+                        self.choose(
+                            env,
+                            games[env],
+                            frames[env].copy(),
+                            logits[i],
+                            values[i],
+                            version,
+                        )
+                    )
+                    collected += 1
+                tick = now()
+                var outcomes = self.sim.step_many(queries, actions)
+                self.t_sim += now() - tick
+                for i in range(len(queries)):
+                    var env = queries[i]
+                    collected -= self.settle(
+                        env, games[env], seats[i], outcomes[i], limit, batch
+                    )
+                    if not games[env].active:
+                        live -= 1
+                    self.discard_check(batch)
+                continue
             for env in range(width):
                 ref game = games[env]
                 if not game.active:
@@ -484,11 +657,7 @@ struct Worker(Movable):
                 )
                 if not game.active:
                     live -= 1
-                if batch.errors + batch.truncated >= max(32, batch.games * 4):
-                    raise Error(
-                        "too many discarded games, check simulator and"
-                        " train.max_game_steps"
-                    )
+                self.discard_check(batch)
         if self.hints:
             batch.hints = self.hints.value().stats()
         var total = now() - began

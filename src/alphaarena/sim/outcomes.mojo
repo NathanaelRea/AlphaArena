@@ -32,5 +32,3 @@ def check_outcome(outcome: Outcome, players: Int, shared: Bool = False) raises:
             (not outcome.done or i >= players * width) and value != 0
         ):
             raise Error("Invalid outcome scalar")
-
-

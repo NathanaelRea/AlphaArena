@@ -1,0 +1,47 @@
+# Same seed schedule, actor count, reset scheduling and PPO budget for every run.
+# The ungrouped variant changes the model. All other variants use grouped inputs.
+[[variants]]
+name = "bf16"
+binary = "target/release/alphaarena"
+config = "benchmarks/speed/sts2_grouped.toml"
+warmup_updates = 2
+expected_updates = 12
+timeout_s = 265
+
+[[variants]]
+name = "ungrouped"
+binary = "target/release/alphaarena"
+config = "benchmarks/speed/sts2_grouped.toml"
+overrides = [
+    'simulator.command=["python3","{repo_root}/benchmarks/speed/sts2_adapter.py","--async-reset"]',
+    'model.token_group=""',
+]
+warmup_updates = 2
+expected_updates = 12
+timeout_s = 265
+
+[[variants]]
+name = "fp32"
+binary = "target/release/alphaarena"
+config = "benchmarks/speed/sts2_grouped.toml"
+overrides = ["model.bf16=false"]
+warmup_updates = 2
+expected_updates = 12
+timeout_s = 265
+
+[[variants]]
+name = "sequential"
+binary = "target/release/alphaarena"
+config = "benchmarks/speed/sts2_grouped.toml"
+overrides = ["train.overlap=false"]
+warmup_updates = 2
+expected_updates = 12
+timeout_s = 265
+
+[[variants]]
+name = "bf16_repeat"
+binary = "target/release/alphaarena"
+config = "benchmarks/speed/sts2_grouped.toml"
+warmup_updates = 2
+expected_updates = 12
+timeout_s = 265

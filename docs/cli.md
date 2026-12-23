@@ -123,9 +123,10 @@ teachers and cloning predict one frame at a time and always run on the CPU; aski
 - The native `.aa` checkpoint format stores weights, optimizer state, moving averages and training
   metadata. Old PyTorch `.pt` files cannot be loaded. Keep a multiplayer run's `pool/` alongside its
   checkpoints to retain previous self-play opponents.
-- Actors collect complete games in synchronized jobs. PPO training and inference use float32.
-  Legacy `model.compile`, `model.bf16` and `model.attention` settings have no effect. Random number
-  streams and throughput differ from the earlier implementation.
+- Actors collect complete games. The default uses synchronous collection and float32.
+  See [model options](config.md#model-the-network) for mixed precision, GPU embeddings and the
+  device value head. GPU Adam, batched simulation and overlapped collection are opt-in training
+  settings. Keep `inflight/` with a pipelined checkpoint to resume its queued job.
 - External games can use the C ABI, stdio or a Unix socket. The two built-in Mojo games use
   `simulator.kind = "mojo"`. The former Python module interface has been removed.
 

@@ -129,6 +129,14 @@ struct Pool(Movable):
                     label += "_"
                 # The first link is kept, so a source run that trains on cannot change this member.
                 var local = String(directory, "/pool/frozen/", label, ".aa")
+                var retained = String(
+                    parent_dir(parent_dir(checkpoint)),
+                    "/pool/frozen/",
+                    label,
+                    ".aa",
+                )
+                if checkpoint and exists(retained):
+                    file = retained.copy()
                 if not exists(local):
                     if not exists(file):
                         raise Error(
@@ -145,6 +153,17 @@ struct Pool(Movable):
                 row.set("file", Json(local))
                 row.set("source", Json(given))
                 self.members.append(row^)
+            # Snapshot capture appends after frozen opponents. Restore those
+            # slots in the order saved, or a resumed draw can pick a different
+            # opponent even when all the random numbers and seeds match.
+            var ordered = List[Json]()
+            for i in range(len(saved)):
+                var slot = self.find(saved[i]["id"].s(), saved[i]["kind"].s())
+                if slot >= 0:
+                    ordered.append(self.members.pop(slot))
+            for member in self.members:
+                ordered.append(member.copy())
+            self.members = ordered^
 
     def find(self, id: String, kind: String) -> Int:
         for i in range(len(self.members)):
@@ -271,6 +290,30 @@ struct Pool(Movable):
             choice.set("id", Json(row["kind"].s() + ":" + row["id"].s()))
             out.append(choice^)
         return out^
+
+    def rebase(self, mut batch: Batch, opponents: List[Json]):
+        """Point the trajectories of a job assigned earlier at today's slots. `opponents` is the
+        job's `assign`. A capture since then may have evicted a snapshot, which moves the members
+        after it down a slot. A member that left keeps its kind bit and loses its slot.
+        """
+        for i in range(len(batch.trajectories)):
+            ref t = batch.trajectories[i]
+            var slot = pool_slot(t.opponents)
+            if slot < 0:
+                continue
+            var current = -1
+            for choice in opponents:
+                if choice["slot"].i(-1) != slot:
+                    continue
+                for j in range(len(self.members)):
+                    ref row = self.members[j]
+                    if (
+                        row["kind"].s() + ":" + row["id"].s()
+                        == choice["id"].s()
+                    ):
+                        current = j
+                break
+            t.opponents = (t.opponents & 255) | ((current + 1) << 8)
 
     def observe(mut self, batch: Batch, mut stats: Json):
         """Score by seat and by pool member, and how far each member's result fell from its peak."""

@@ -1,7 +1,8 @@
 # Adapted from AlphaDefect (https://github.com/hmty-CHEN/AlphaDefect-Public, MIT, (c) 2026 Qiyue Chen), python/sts2rl/train.py at 51b6ccb.
 """Clipped PPO, with behavior values and log probabilities held fixed for all epochs."""
 from std.math import exp, log, sqrt, isfinite, expm1, log1p, cos, pi
-from std.sys import num_logical_cores
+from std.sys import num_logical_cores, has_accelerator
+from .gpu_loss import device_loss
 from max.algorithm import parallelize
 from alphaarena.data import Json, Rng, now
 from alphaarena.model import Net, FramePointer, frame_pointer
@@ -12,7 +13,7 @@ from .rollout import Step, Batch, Reward, gae, log_probs
 
 def learner_threads(tc: Json, net: Net) -> Int:
     """Threads for the gradient of one minibatch: `train.learner_threads`, or every logical core
-    when it is 0. With a model on a GPU they run each sample's embeddings and value head.
+    when it is 0. With a GPU model they handle the remaining host portions of each batch.
 
     The threads come from the Mojo runtime's pool, which a process copied by a bare `fork` (without
     exec) does not have: such a process must train with `train.learner_threads = 1`."""
@@ -26,9 +27,17 @@ def gradient_buffers(net: Net, threads: Int) -> List[List[Vec]]:
     # need one buffer for host gradients when the caller requests one thread.
     if threads < 2 and not net.gpu:
         return buffers^
+    # With both ends of the model on the device, the host only stages
+    # logit and value derivatives. Preserve the worker count without
+    # allocating and summing a full parameter arena per worker.
+    var all_device = (
+        net.gpu
+        and not net.gpu.value().host_value
+        and net.gpu.value().embedding.stride > 0
+    )
     for _ in range(threads):
         var g = List[Vec]()
-        for i in range(len(net.grads)):
+        for i in range(0 if all_device else len(net.grads)):
             g.append(zeros(len(net.grads[i])))
         buffers.append(g^)
     return buffers^
@@ -152,6 +161,8 @@ def parallel_minibatch(
 struct DeviceTiming:
     """Host and device portions of the PPO backward pass, per update."""
     var batches: Int
+    var tokens: Int
+    var rows: Int
     var loss: Float64
     var head: Float64
     var device: Float64
@@ -160,6 +171,8 @@ struct DeviceTiming:
 
     def __init__(out self):
         self.batches = 0
+        self.tokens = 0
+        self.rows = 0
         self.loss = 0
         self.head = 0
         self.device = 0
@@ -181,6 +194,7 @@ def device_minibatch(
     mut acc: Array[Float64, 5],
     mut clock: Array[Float64, 6],
     mut phases: DeviceTiming,
+    resident: Bool,
 ) raises -> Bool:
     """The PPO gradient of one minibatch with the network on a GPU, summed into `net.grads`.
 
@@ -207,59 +221,92 @@ def device_minibatch(
         for j in range(first, end):
             part.append(frames[j])
         var tick = now()
-        var staged = net.forward_batch(part, True, len(local))
+        var staged = net.forward_batch(part, True, len(local), resident)
         var mid = now()
         clock[0] += mid - tick
-        var d_logits = List[List[Float32]]()
-        var d_values = List[Float32]()
-        for j in range(first, end):
-            var pair = indices[start + j]
-            ref step = batch.trajectories[pair[0]].steps[pair[1]]
-            var loss = objective(
-                step,
-                staged.logits[j - first],
-                Float64(staged.values[j - first]),
-                clip,
-                entropy,
-                value_coef,
-                size,
-                value_scale,
-            )
-            if (
-                not isfinite(loss.policy)
-                or not isfinite(loss.value)
-                or not isfinite(loss.kl)
-            ):
-                return False
-            acc[0] += loss.policy
-            acc[1] += loss.value
-            acc[2] += loss.entropy
-            acc[3] += loss.kl
-            acc[4] += loss.clipped
-            d_logits.append(loss.d_logits.copy())
-            d_values.append(loss.d_value)
-        phases.loss += now() - mid
         # Net.unstage records cumulative times. Sample around this call to
         # exclude imitation and keep the existing synchronization boundaries.
         var head = net.gpu.value().seconds[4]
         var device = net.gpu.value().seconds[5]
         var embed = net.gpu.value().seconds[6]
-        net.backward_batch(staged, d_logits, d_values, local)
+        if resident:
+            comptime if has_accelerator():
+                ref stats = net.params[net.value_norm].value
+                if not device_loss(
+                    net.gpu.value(),
+                    net.gpu_value.value(),
+                    batch,
+                    indices,
+                    start + first,
+                    size,
+                    stats[0],
+                    stats[1],
+                    clip,
+                    entropy,
+                    value_coef,
+                    value_scale,
+                    acc,
+                ):
+                    return False
+                phases.loss += max(
+                    Float64(0),
+                    now()
+                    - mid
+                    - (net.gpu.value().seconds[5] - device)
+                    - (net.gpu.value().seconds[4] - head),
+                )
+            else:
+                raise Error("GPU loss needs a device build")
+        else:
+            var d_logits = List[List[Float32]]()
+            var d_values = List[Float32]()
+            for j in range(first, end):
+                var pair = indices[start + j]
+                ref step = batch.trajectories[pair[0]].steps[pair[1]]
+                var loss = objective(
+                    step,
+                    staged.logits[j - first],
+                    Float64(staged.values[j - first]),
+                    clip,
+                    entropy,
+                    value_coef,
+                    size,
+                    value_scale,
+                )
+                if (
+                    not isfinite(loss.policy)
+                    or not isfinite(loss.value)
+                    or not isfinite(loss.kl)
+                ):
+                    return False
+                acc[0] += loss.policy
+                acc[1] += loss.value
+                acc[2] += loss.entropy
+                acc[3] += loss.kl
+                acc[4] += loss.clipped
+                d_logits.append(loss.d_logits.copy())
+                d_values.append(loss.d_value)
+            phases.loss += now() - mid
+            net.backward_batch(staged, d_logits, d_values, local)
         clock[1] += now() - mid
         var elapsed = net.gpu.value().seconds[5] - device
         phases.batches += 1
+        phases.tokens += net.gpu.value().tokens
+        phases.rows += net.gpu.value().trunk_rows
         phases.head += net.gpu.value().seconds[4] - head
         phases.device += elapsed
         phases.embed += net.gpu.value().seconds[6] - embed
         phases.slowest = max(phases.slowest, elapsed)
         first = end
     for w in range(len(local)):
-        for i in range(len(net.grads)):
+        for i in range(len(local[w])):
             var dst = net.grads[i].unsafe_ptr()
             var src = local[w][i].unsafe_ptr()
             for k in range(len(net.grads[i])):
                 dst[unsafe_offset=k] += src[unsafe_offset=k]
-    net.add_device_grads()
+    # With the device optimizer the device's gradients stay there for `Net.update`.
+    if not net.device_optimizer:
+        net.add_device_grads()
     return True
 
 
@@ -484,6 +531,29 @@ def update_timed(
     mut distiller: Distiller,
     mut timing: Json,
 ) raises:
+    """`update_steps`. With `train.gpu_optimizer` the device holds part of the optimizer while
+    it runs; the host holds the whole network again when this returns or raises.
+    """
+    try:
+        update_steps(
+            net, batch, reward, version, tc, rng, stats, distiller, timing
+        )
+    except error:
+        net.end_device_optimizer()
+        raise error
+
+
+def update_steps(
+    mut net: Net,
+    mut batch: Batch,
+    reward: Reward,
+    version: Int,
+    tc: Json,
+    mut rng: Rng,
+    mut stats: Json,
+    mut distiller: Distiller,
+    mut timing: Json,
+) raises:
     """PPO, plus an imitation minibatch per PPO minibatch while `distiller` is active.
 
     Demonstrations stay outside `batch`, so they never enter PPO ratios or advantages.
@@ -516,6 +586,23 @@ def update_timed(
     var device = Bool(net.gpu)
     var local = gradient_buffers(net, learner_threads(tc, net))
     var phases = DeviceTiming()
+    var resident = (
+        device
+        and tc["gpu_loss"].b()
+        and not net.gpu.value().host_value
+        and net.gpu.value().embedding.stride > 0
+    )
+    # Opt in: Adam and the weight average of the device's parameters run on the device. An
+    # imitation minibatch runs the whole network on the CPU, so those updates stay on the host.
+    var moved = now()
+    var on_device = (
+        device
+        and tc["gpu_optimizer"].b()
+        and not imitate
+        and len(indices) > 0
+        and net.begin_device_optimizer()
+    )
+    var moving = now() - moved
     for epoch in range(epochs):
         if not len(indices):
             break
@@ -547,6 +634,7 @@ def update_timed(
                     acc,
                     clock,
                     phases,
+                    resident,
                 )
             elif len(local) > 1:
                 good = parallel_minibatch(
@@ -563,7 +651,10 @@ def update_timed(
                     acc,
                     clock,
                 )
-            for j in range(start, start + size if len(local) < 2 else start):
+            # A one-thread device minibatch has already run above.
+            for j in range(
+                start, start + size if not device and len(local) < 2 else start
+            ):
                 var pair = indices[j]
                 ref step = batch.trajectories[pair[0]].steps[pair[1]]
                 var tick = now()
@@ -638,13 +729,24 @@ def update_timed(
     if imitate:
         distiller.report(version, stats)
     var trained = now()
-    net.update_ema(
+    net.update_ema_device(
         min(tc["ema_decay"].f(), Float64(version + 2) / Float64(version + 11))
     )
+    var averaged = now()
+    net.end_device_optimizer()
+    timing.set("gpu_optimizer", Json(on_device))
+    if on_device:
+        timing.set("optimizer_sync", Json(moving + now() - averaged))
     timing.set("threads", Json(max(1, len(local))))
     timing.set("device", Json(device))
     if device:
+        timing.set("gpu_loss", Json(resident))
+        timing.set("bf16", Json(net.gpu.value().bf16))
+        timing.set("gpu_embeddings", Json(net.gpu.value().embedding.stride > 0))
+        timing.set("gpu_value", Json(not net.gpu.value().host_value))
         timing.set("device_batches", Json(phases.batches))
+        timing.set("input_tokens", Json(phases.tokens))
+        timing.set("trunk_rows", Json(phases.rows))
         timing.set("loss_s", Json(phases.loss))
         timing.set("head_backward_s", Json(phases.head))
         timing.set("device_backward_s", Json(phases.device))
@@ -655,6 +757,6 @@ def update_timed(
     timing.set("merge", Json(clock[2]))
     timing.set("optimizer", Json(clock[4]))
     timing.set("imitation", Json(clock[5]))
-    timing.set("ema", Json(now() - trained))
+    timing.set("ema", Json(averaged - trained))
     timing.set("forward_thread_s", Json(clock[0]))
     timing.set("backward_thread_s", Json(clock[1]))
