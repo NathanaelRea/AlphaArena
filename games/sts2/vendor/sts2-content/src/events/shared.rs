@@ -1304,10 +1304,17 @@ fn grave_confront(state: &mut RunState) -> EventOutcome {
         state.add_card_to_deck_with_hooks(card, sts2_core::relic_effects::AddSource::EventGain);
     }
     // The player then picks one Exhaust card to enchant with Soul's Power.
-    let has_target = state.master_deck.iter().any(|c| {
+    let eligible = |c: &sts2_core::cards::Card| {
         c.enchantments.is_empty() && sts2_core::card_effects::card_exhausts(c.card_id)
-    });
-    if has_target {
+    };
+    let targets = state.master_deck.iter().filter(|c| eligible(c)).count();
+    if targets == 1 {
+        // A single candidate is enchanted directly, with no selection screen.
+        if let Some(card) = state.master_deck.iter_mut().find(|c| eligible(c)) {
+            card.enchantments
+                .push((sts2_core::cards::EnchantmentId::SoulsPower, 1));
+        }
+    } else if targets > 1 {
         state.pending_deck_enchants.push(sts2_core::PendingDeckEnchant {
             enchantment: sts2_core::cards::EnchantmentId::SoulsPower,
             amount: 1,

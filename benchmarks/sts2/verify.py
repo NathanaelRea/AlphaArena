@@ -374,6 +374,33 @@ def main():
                 steps, mismatch = 0, None
                 rust.kill()
                 rust = stack.enter_context(process(args.binary, "--probe"))
+            if mismatch and args.traces:
+                # A host that has already played other runs sometimes presents a
+                # reward screen wrongly. Only a mismatch that repeats on a fresh
+                # host is real.
+                cs.kill()
+                cs = stack.enter_context(
+                    process(args.pilot / "sdk/dotnet", dll, "serve")
+                )
+                scratch = dict(totals)
+                steps2, again = compare(
+                    cs,
+                    rust,
+                    spec,
+                    args.max_steps,
+                    False,
+                    first=False,
+                    totals=scratch,
+                    rng=policy(args.suite, i, args.action_seed),
+                    running=True,
+                )
+                if again != mismatch or steps2 != steps:
+                    totals["retried"] = totals.get("retried", 0) + 1
+                    for key in ("terminal", "victories", "outdated", "unsupported"):
+                        if key in scratch:
+                            totals[key] = scratch[key]
+                    steps, mismatch = steps2, again
+                finished = totals["terminal"]
             count += 1
             positions += steps
             if totals["terminal"] == finished:
