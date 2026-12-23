@@ -2921,6 +2921,10 @@ impl RunManager {
             if crate::shop::is_shop_entry_available(inv.potions[idx].price) {
                 inv.potions[idx].price = price;
             }
+            // Likewise a potion a relic refused (Sozu): it comes back at its price.
+            for vetoed in inv.vetoed_potions.iter_mut().filter(|v| v.0 == idx) {
+                vetoed.1 = price;
+            }
         }
         let removal = !inv.removal_used && !self.run_state.removal_offer_order().is_empty();
         if removal {
