@@ -2157,9 +2157,11 @@ pub fn discard_pile_into_draw_pile_signaling(
     // pins were referring to the now-empty pre-reshuffle draw pile).
     player.pinned_top.clear();
     player.pinned_bottom.clear();
+    let perfect_fit = perfect_fit_top_order(&player.discard, cards);
     player.draw.extend(player.discard.drain(..));
     presort_draw_for_reshuffle(player, cards);
     shuffle(player, rng);
+    float_perfect_fit(player, &perfect_fit);
     // Phase 6+: apply_enchantment_shuffle_order(state.draw, is_initial_shuffle=False)
     // Bead `sts2-rs-jlc`: the caller now fires the `after_shuffle`
     // relic-bus channel based on the returned signal.
@@ -2177,9 +2179,34 @@ pub fn shuffle_draw_and_discard(
     player.pinned_bottom.clear();
     let mut merged: smallvec::SmallVec<[CardUid; 32]> = player.discard.drain(..).collect();
     merged.extend(player.draw.drain(..));
+    let perfect_fit = perfect_fit_top_order(&merged, cards);
     player.draw.extend(merged);
     presort_draw_for_reshuffle(player, cards);
     shuffle(player, rng);
+    float_perfect_fit(player, &perfect_fit);
+}
+
+/// The Perfect Fit cards of a pile about to be shuffled, in the order they
+/// end up on top of the draw pile: each is moved to the top in pile order,
+/// so the last one in the pile is drawn first.
+fn perfect_fit_top_order(pile: &[CardUid], cards: &CardStore) -> smallvec::SmallVec<[CardUid; 4]> {
+    pile.iter()
+        .rev()
+        .copied()
+        .filter(|uid| {
+            cards
+                .get((uid.get() as usize).saturating_sub(1))
+                .is_some_and(|c| c.has_enchantment(EnchantmentId::PerfectFit))
+        })
+        .collect()
+}
+
+fn float_perfect_fit(player: &mut PlayerCombatState, top: &[CardUid]) {
+    if top.is_empty() {
+        return;
+    }
+    player.draw.retain(|uid| !top.contains(uid));
+    player.draw.insert_many(0, top.iter().copied());
 }
 
 /// Number of shuffles that occurred during the most recent
