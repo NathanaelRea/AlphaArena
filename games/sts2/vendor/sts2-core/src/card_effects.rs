@@ -3554,6 +3554,9 @@ pub fn generate_free_attack_in_hand(state: &mut CombatState) {
     // double-allocation by NOT calling spawn here and instead
     // directly pushing the sampled uid to hand.
     set_card_var(state, new_uid, crate::cards::VarKey::FreeThisTurn, 1);
+    // The card counts as created this combat (Supermassive).
+    state.player.generated_cards_this_combat =
+        state.player.generated_cards_this_combat.saturating_add(1);
     let _ = crate::cards::try_add_to_hand(&mut state.player, new_uid);
 }
 
