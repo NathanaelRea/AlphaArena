@@ -998,6 +998,9 @@ impl RunSession {
                 } else if let sts2_core::runstate::CardRewardReroll::UpgradedTypeRarity(card_type, rarity) = self.rm.sls2_card_reward_reroll() {
                     let cards = sts2_content::events::act2_hive_wave_b::future_of_potions_roll(&mut self.rm.run_state, card_type, rarity);
                     self.rm.sls2_set_rerolled_card_reward(&cards);
+                } else if self.rm.sls2_card_reward_reroll() == sts2_core::runstate::CardRewardReroll::EventBaseOdds {
+                    let cards = sts2_content::events::shared_wave_b::trial_card_reward_roll(&mut self.rm.run_state);
+                    self.rm.sls2_set_rerolled_card_reward(&cards);
                 } else {
                     self.rm.sls2_reroll_card_reward();
                 }

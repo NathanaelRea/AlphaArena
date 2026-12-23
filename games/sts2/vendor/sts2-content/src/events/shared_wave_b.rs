@@ -1730,14 +1730,22 @@ fn trial_noble_innocent(state: &mut RunState) -> EventOutcome {
 fn trial_nondescript_guilty(state: &mut RunState) -> EventOutcome {
     trial_add_curse(state, CardId::Doubt);
     for _ in 0..2 {
-        let cards: Vec<sts2_core::cards::Card> = crate::cards::spec_index::roll_event_card_reward_options_no_upgrade(state, 3)
-            .into_iter()
-            .filter_map(|id| card_pod_from_id(id, false))
-            .collect();
-        let cards = state.offer_card_slate(cards, true);
-        state.pending_rewards.push(Reward::Card(CardReward::from_cards(&cards)));
+        let cards = trial_card_reward_roll(state);
+        let mut reward = CardReward::from_cards(&cards);
+        // Driftwood rolls the same kind of cards again.
+        reward.reroll = sts2_core::runstate::CardRewardReroll::EventBaseOdds;
+        state.pending_rewards.push(Reward::Card(reward));
     }
     EventOutcome::finished("Guilty: Doubt and two card rewards.")
+}
+
+/// One of Trial's card rewards: three cards at base odds, without upgrades.
+pub fn trial_card_reward_roll(state: &mut RunState) -> Vec<sts2_core::cards::Card> {
+    let cards: Vec<sts2_core::cards::Card> = crate::cards::spec_index::roll_event_card_reward_options_no_upgrade(state, 3)
+        .into_iter()
+        .filter_map(|id| card_pod_from_id(id, false))
+        .collect();
+    state.offer_card_slate(cards, true)
 }
 
 fn trial_nondescript_innocent(state: &mut RunState) -> EventOutcome {

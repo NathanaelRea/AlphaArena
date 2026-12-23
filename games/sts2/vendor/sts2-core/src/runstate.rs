@@ -268,6 +268,8 @@ pub enum CardRewardReroll {
     /// Three upgraded cards of one type and rarity on the rewards stream, as
     /// The Future of Potions offers.
     UpgradedTypeRarity(crate::cards::CardType, crate::card_rewards::RewardRarity),
+    /// An event's card reward at base odds without upgrades, as Trial offers.
+    EventBaseOdds,
 }
 
 impl CardReward {
