@@ -2812,7 +2812,10 @@ fn beautiful_bracelet_v0111(rs: &mut RunState) {
         .enumerate()
         .filter_map(|(i, card)| {
             let spec = pool.iter().find(|s| s.id == card.card_id)?;
-            crate::enchantments::can_enchant_card(spec, card, ench).then_some(i)
+            // A card that is already Swift (Wing Charm) is not picked again.
+            (!card.has_enchantment(ench)
+                && crate::enchantments::can_enchant_card(spec, card, ench))
+            .then_some(i)
         })
         .collect();
     rs.rng.niche.shuffle(&mut eligible);
