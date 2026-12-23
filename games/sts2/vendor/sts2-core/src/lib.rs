@@ -5447,7 +5447,11 @@ impl CombatState {
                 // The auto-played Strike left the hand: during the play phase
                 // an emptied hand fires `after_hand_emptied` again (Unceasing
                 // Top draws once more). The turn-start hand draw does not.
+                // While another card is still being played (Pillage's draw
+                // loop, or a Pommel Strike that drew this Strike) the check
+                // waits for that card to finish.
                 if self.phase == CombatPhase::PlayerPlayPhase
+                    && self.player.play.is_empty()
                     && self.pending_choice.is_none()
                     && !self.is_over
                 {
