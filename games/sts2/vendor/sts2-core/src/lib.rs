@@ -5289,26 +5289,13 @@ impl CombatState {
                 crate::event_log::flash_player_power(self, PowerKind::Iteration);
                 crate::cards::draw_via_state(self, iteration_amount);
             }
-            if chains_stacks > 0
-                && self.combat_log.bound_cards_afflicted_by_chains_this_turn < chains_stacks
-            {
-                if let Some(c) = self.cards.get_mut(idx) {
-                    if c.affliction.is_none()
-                        && crate::card_afflictions::CardAffliction::can_afflict_card_type(
-                            crate::card_afflictions::CardAfflictionKind::Bound,
-                            c.card_type,
-                        )
-                        && c.set_affliction(crate::card_afflictions::CardAffliction::new(
-                            crate::card_afflictions::CardAfflictionKind::Bound,
-                            1,
-                        ))
-                    {
-                        self.combat_log.bound_cards_afflicted_by_chains_this_turn = self
-                            .combat_log
-                            .bound_cards_afflicted_by_chains_this_turn
-                            .saturating_add(1);
-                    }
-                }
+            // A Strike that Hellraiser plays straight out of the draw is
+            // judged by Chains of Binding only once that play has finished:
+            // the cards the play draws (Pommel Strike, Iron Club) take the
+            // binding slots first.
+            let chains_after_play = is_strike && has_alive_enemy;
+            if !chains_after_play {
+                self.bind_drawn_card_with_chains(idx, chains_stacks);
             }
             if automation_present {
                 let seated = crate::coop::has_seats(self).then(|| self.player_power_uids());
@@ -5361,14 +5348,19 @@ impl CombatState {
                 && has_alive_enemy
             {
                 auto_play_uids.push(uid);
-            } else if let Some(pos) = confused_after_play.iter().position(|u| *u == uid) {
-                // Not played after all: Confused rolls its cost as for any draw.
-                confused_after_play.remove(pos);
-                let rolled = self.run_rng.combat_energy_costs.next_int(0, 3) as i8;
-                if let Some(c) = self.cards.get_mut(idx) {
-                    c.cost = rolled;
-                    c.set_combat_var(crate::cards::VarKey::StompCostReductionThisTurn, 0);
-                    c.set_combat_var(crate::cards::VarKey::CostAbsolutelySet, 1);
+            } else {
+                if chains_after_play {
+                    self.bind_drawn_card_with_chains(idx, chains_stacks);
+                }
+                if let Some(pos) = confused_after_play.iter().position(|u| *u == uid) {
+                    // Not played after all: Confused rolls its cost as for any draw.
+                    confused_after_play.remove(pos);
+                    let rolled = self.run_rng.combat_energy_costs.next_int(0, 3) as i8;
+                    if let Some(c) = self.cards.get_mut(idx) {
+                        c.cost = rolled;
+                        c.set_combat_var(crate::cards::VarKey::StompCostReductionThisTurn, 0);
+                        c.set_combat_var(crate::cards::VarKey::CostAbsolutelySet, 1);
+                    }
                 }
             }
         }
@@ -5430,9 +5422,19 @@ impl CombatState {
             if let Some(pos) = self.player.hand.iter().position(|u| *u == uid) {
                 self.player.hand.remove(pos);
                 self.player.play.push(uid);
+                // A Strike bound earlier this turn (shuffled back and drawn
+                // again) counts as the turn's Bound play.
+                let was_bound = self.cards.get(idx).is_some_and(|c| {
+                    c.affliction.is_some_and(|a| {
+                        a.kind == crate::card_afflictions::CardAfflictionKind::Bound
+                    })
+                });
                 crate::combat_loop::resolve_auto_played_card(
                     self, uid, /*force_exhaust=*/ false,
                 );
+                if was_bound {
+                    self.combat_log.chains_bound_card_played_this_turn = true;
+                }
                 played = true;
             }
             if roll_after && !(played && crate::combat_loop::combat_is_ending(self)) {
@@ -5443,6 +5445,7 @@ impl CombatState {
                     c.set_combat_var(crate::cards::VarKey::CostAbsolutelySet, 1);
                 }
             }
+            self.bind_drawn_card_with_chains(idx, chains_stacks);
             if played {
                 // The auto-played Strike left the hand: during the play phase
                 // an emptied hand fires `after_hand_emptied` again (Unceasing
@@ -5457,6 +5460,33 @@ impl CombatState {
                 {
                     crate::combat_loop::check_for_empty_hand(self);
                 }
+            }
+        }
+    }
+
+    /// Chains of Binding: afflict a just-drawn card with Bound while fewer
+    /// than `chains_stacks` cards have been bound this turn.
+    fn bind_drawn_card_with_chains(&mut self, idx: usize, chains_stacks: u32) {
+        if chains_stacks == 0
+            || self.combat_log.bound_cards_afflicted_by_chains_this_turn >= chains_stacks
+        {
+            return;
+        }
+        if let Some(c) = self.cards.get_mut(idx) {
+            if c.affliction.is_none()
+                && crate::card_afflictions::CardAffliction::can_afflict_card_type(
+                    crate::card_afflictions::CardAfflictionKind::Bound,
+                    c.card_type,
+                )
+                && c.set_affliction(crate::card_afflictions::CardAffliction::new(
+                    crate::card_afflictions::CardAfflictionKind::Bound,
+                    1,
+                ))
+            {
+                self.combat_log.bound_cards_afflicted_by_chains_this_turn = self
+                    .combat_log
+                    .bound_cards_afflicted_by_chains_this_turn
+                    .saturating_add(1);
             }
         }
     }
