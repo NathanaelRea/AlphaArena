@@ -2,15 +2,60 @@
 
 import io
 import json
+import shutil
+import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import verify
 from cases import PlayCards, policy, variations
 
-EXAM = verify.RUNS / "aa-sts2-upstream/data/exams/boss3_exam.json"
+EXAM = verify.RUNS / "sts2-data/boss3_exam.json"
 BINARY = verify.HERE / "target/release/aa-sts2"
+
+
+class InputTests(unittest.TestCase):
+    def test_offline_setup_only_reuses_verified_regular_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = root / "benchmarks/sts2/prepare.sh"
+            script.parent.mkdir(parents=True)
+            shutil.copy2(verify.HERE / "prepare.sh", script)
+            data = root / "runs/sts2-data"
+            data.mkdir(parents=True)
+            for name in (
+                "vocab.txt",
+                "no_downside_relics.txt",
+                "tables.json",
+                EXAM.name,
+            ):
+                shutil.copyfile(EXAM.parent / name, data / name)
+
+            # A missing local source makes any attempt to fetch fresh data fail.
+            cmd = [script, root / "missing"]
+            subprocess.run(cmd, check=True, capture_output=True)
+            vocab = data / "vocab.txt"
+            vocab.write_text("wrong version")
+            self.assertNotEqual(
+                subprocess.run(cmd, check=False, capture_output=True).returncode, 0
+            )
+            vocab.unlink()
+            vocab.symlink_to(EXAM.parent / "vocab.txt")
+            self.assertNotEqual(
+                subprocess.run(cmd, check=False, capture_output=True).returncode, 0
+            )
+            self.assertTrue(vocab.is_symlink())
+
+    def test_probe_bounds_unterminated_requests(self):
+        reply = subprocess.check_output(
+            [BINARY, "--probe"], input=b" " * (8 * 1024 * 1024 + 1), timeout=10
+        )
+        self.assertEqual(
+            json.loads(reply), {"ok": False, "error": "probe request too large"}
+        )
 
 
 class CaseTests(unittest.TestCase):

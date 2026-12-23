@@ -6,14 +6,17 @@ MIT License, Copyright (c) 2026 Qiyue Chen. The license text, with that copyrigh
 
 ## Optional STS2 simulator
 
-[`benchmarks/sts2/engine.patch`](benchmarks/sts2/engine.patch) modifies the
-[AlphaDefect Rust engine](https://github.com/hmty-CHEN/AlphaDefect-Public/tree/51b6ccb/rust-engine)
-at the revision below. It includes context from the MIT-licensed `sts2-serve` and the
-vendored `sts2-core` and `sts2-content` crates. Those two crates are based on
-[Spire Mentor](https://github.com/tfriedel/spire-mentor/tree/8786e93b77a9762d475db80c725f2f0cb43ea00b),
-MIT License, Copyright (c) 2025-2026 Thomas Friedel. See [LICENSE](LICENSE).
-The build stages the external source and its original notices locally. Slay the Spire 2
-belongs to Mega Crit. No Steam assemblies, game assets or player snapshots are included.
+[`games/sts2`](games/sts2) contains the Rust simulator adapted from
+[AlphaDefect](https://github.com/hmty-CHEN/AlphaDefect-Public/tree/51b6ccb/rust-engine).
+Qiyue Chen's [MIT license](games/sts2/LICENSE) also covers the original comparison
+helpers adapted in [normalization.py](benchmarks/sts2/normalization.py).
+The engine includes code based on [Spire Mentor](https://github.com/tfriedel/spire-mentor/tree/8786e93b77a9762d475db80c725f2f0cb43ea00b),
+MIT License, Copyright (c) 2025-2026 Thomas Friedel. See the [original license and exclusions](games/sts2/vendor/LICENSE)
+and the [import record](games/sts2/UPSTREAM.md).
+
+Slay the Spire 2 belongs to Mega Crit. The game, game-derived catalogs, exported
+observation tables and player snapshots are external inputs. The repository
+license does not extend to them.
 
 ## Source files
 

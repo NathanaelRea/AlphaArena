@@ -10,10 +10,7 @@ use sts2_serve::obs::vocab;
 fn fight(index: usize, seed: &str, health: Option<u32>) -> Sts2 {
     static EXAM: OnceLock<Value> = OnceLock::new();
     let exam = EXAM.get_or_init(|| {
-        serde_json::from_str(include_str!(
-            "../../../runs/aa-sts2-upstream/data/exams/boss3_exam.json"
-        ))
-        .unwrap()
+        serde_json::from_str(include_str!("../../../runs/sts2-data/boss3_exam.json")).unwrap()
     });
     let mut spec = exam["items"][index]["spec"].clone();
     spec["seed"] = json!(seed);

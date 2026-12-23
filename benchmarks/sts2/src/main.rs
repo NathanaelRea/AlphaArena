@@ -1,6 +1,10 @@
 use aa_sts2::Sts2;
 use serde_json::{Value, json};
-use std::io::{self, BufRead};
+use std::io::{self, BufRead, Read};
+
+// Probe requests contain at most one practice snapshot. Limit the read before
+// deserialization, including when the sender never terminates a line.
+const MAX_PROBE_BYTES: u64 = 8 * 1024 * 1024;
 
 fn main() {
     if std::env::args().nth(1).as_deref() != Some("--probe") {
@@ -8,7 +12,22 @@ fn main() {
     }
     // Keep the verification channel separate from the training pipe.
     let mut game = None;
-    for line in io::stdin().lock().lines().map_while(Result::ok) {
+    let mut input = io::stdin().lock();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match input
+            .by_ref()
+            .take(MAX_PROBE_BYTES + 1)
+            .read_line(&mut line)
+        {
+            Ok(0) | Err(_) => break,
+            Ok(n) if n as u64 > MAX_PROBE_BYTES => {
+                println!("{}", json!({"ok":false, "error":"probe request too large"}));
+                break;
+            }
+            Ok(_) => {}
+        }
         let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let req: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
             match req["op"].as_str() {
