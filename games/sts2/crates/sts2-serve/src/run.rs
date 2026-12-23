@@ -474,8 +474,13 @@ impl RunSession {
     /// Foul Potion 只能在商店扔向商人，随商店一起处理。
     fn push_potion_actions(&mut self) {
         use sts2_core::potions::PotionKind as P;
+        // Foul Potion can be thrown at the merchant for as long as the player
+        // stands in the shop room, including on the map after leaving the shop.
+        let room = self.rm.run_state.current_room.map(|r| r.room_type);
+        let shop = self.rm.phase() == Phase::Shop
+            || (self.rm.phase() == Phase::MapChoice && room == Some(sts2_core::runstate::RoomType::Shop));
         for (i, k) in self.rm.run_state.potions.iter().enumerate() {
-            if matches!(k, P::Ambergris | P::FruitJuice | P::EntropicBrew | P::BloodPotion) {
+            if matches!(k, P::Ambergris | P::FruitJuice | P::EntropicBrew | P::BloodPotion) || (shop && *k == P::FoulPotion) {
                 self.choices.push(RunChoice::UsePotion(i));
             }
         }
@@ -547,6 +552,8 @@ impl RunSession {
                 rs.heal(amt);
             }
             P::FruitJuice => rs.gain_max_hp(5),
+            // Thrown at the merchant: gain 100 gold.
+            P::FoulPotion => rs.gain_gold(100),
             P::EntropicBrew => {
                 // 栏有空就用 CombatPotionGeneration 流生成战斗外随机药水，直到满或放不进
                 let cap = usize::try_from(rs.max_potion_slots.max(0)).unwrap_or(0);
