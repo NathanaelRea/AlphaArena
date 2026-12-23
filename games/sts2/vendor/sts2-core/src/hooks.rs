@@ -1458,10 +1458,14 @@ fn auto_play_random_attack_from_hand(state: &mut CombatState) {
     if let Some(pos) = state.player.hand.iter().position(|u| *u == chosen) {
         let uid = state.player.hand.remove(pos);
         state.player.play.push(uid);
+        let plays_started = state.player.card_plays_started_this_turn;
         crate::combat_loop::resolve_auto_played_card(state, uid, /*force_exhaust=*/ false);
         // The play may have emptied the hand: Unceasing Top draws, and a
-        // further Stampede stack can play what it drew.
-        if state.pending_choice.is_none()
+        // further Stampede stack can play what it drew. A card that a play
+        // limit (Sloth, Normality) sent to the discard pile unplayed is not
+        // a play, and Unceasing Top does not draw for it.
+        if state.player.card_plays_started_this_turn != plays_started
+            && state.pending_choice.is_none()
             && state.pending_autoplay_resume.is_none()
             && !state.is_over
         {
