@@ -210,7 +210,10 @@ impl RunSession {
         if self.deck_select.is_none() {
             self.deck_select = self.open_deck_select();
         }
-        if self.deck_select.is_none() && phase == Phase::Shop && self.rm.sls2_take_free_shop_removal() {
+        // Rewards a taken relic offers (Cauldron's potions) are shown before
+        // Lord's Parasol goes on to the shop's potions and card removal.
+        let relic_rewards_open = self.rewards.is_some() || !self.rm.run_state.sls2_staged_potions.is_empty() || !self.rm.run_state.relic_rewards.is_empty();
+        if self.deck_select.is_none() && phase == Phase::Shop && !relic_rewards_open && self.rm.sls2_take_free_shop_removal() {
             // Lord's Parasol: the free card removal cannot be declined.
             let options = self.rm.run_state.removal_offer_order();
             self.deck_select = Some(DeckSelect { kind: DeckKind::ShopRemoval, cancelable: false, options, min: 1, max: 1, picked: Vec::new() });
