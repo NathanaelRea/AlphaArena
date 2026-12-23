@@ -5085,12 +5085,15 @@ impl CombatState {
         };
 
         let has_hellraiser = self.player_power_amount(PowerKind::Hellraiser) > 0;
+        // While the last enemy is down but will revive (Test Subject between
+        // phases) the fight is not ending: Hellraiser still plays the drawn
+        // Strike, which fizzles into the discard pile.
         let has_alive_enemy = has_hellraiser
-            && self.enemy_uids.iter().any(|uid| {
+            && (self.enemy_uids.iter().any(|uid| {
                 self.creatures
                     .iter()
                     .any(|c| c.id == uid.0 && c.current_hp > 0)
-            });
+            }) || !crate::combat_loop::combat_is_ending(self));
         let hellraiser_all_hittable_infinite =
             has_hellraiser && self.all_hittable_enemies_show_infinite_hp();
 
