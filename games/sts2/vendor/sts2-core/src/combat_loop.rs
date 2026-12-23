@@ -3080,12 +3080,25 @@ fn perform_intent(
             if let Some(effect) = attack_effect_fn {
                 effect(state, enemy_uid);
             }
+            let mut blew_up = false;
             if let Some(c) = state
                 .creatures
                 .iter_mut()
                 .find(|c| c.id == enemy_uid.0 && c.current_hp > 0)
             {
                 c.current_hp = 0;
+                blew_up = true;
+            }
+            // Dying to its own blow is a death like any other for the relics
+            // that watch enemies die (Gremlin Horn pays out on a Gas Bomb).
+            if blew_up {
+                let _ = crate::relic_effects::dispatch_after_death(
+                    state,
+                    &hooks::AfterDeathCtx {
+                        dead: enemy_uid,
+                        dead_side: crate::Side::Enemy,
+                    },
+                );
             }
         }
         Some(Intent::Escape) => {
