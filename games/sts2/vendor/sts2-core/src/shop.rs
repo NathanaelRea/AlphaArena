@@ -838,6 +838,10 @@ pub fn buy_potion(
         return ShopPurchaseOutcome::PotionBeltFull;
     }
     if !run_state.procure_potion(crate::runstate::PotionReward::with_kind(potion_kind)) {
+        // A procure veto (Sozu): the game takes the potion off the shelf
+        // without charging gold or granting it. Leaving the entry in
+        // place let a policy repeat the same no-op purchase forever.
+        inv.potions[index].price = SHOP_ENTRY_SOLD_OUT_PRICE;
         return ShopPurchaseOutcome::PotionBeltFull;
     }
     run_state.gain_gold(-price);
