@@ -4474,22 +4474,24 @@ pub struct CardPlayFinish {
 
 /// The game settles where a played card will go, and spends the Rebound stack
 /// that sends it to the top of the draw pile, before the card's effect runs:
-/// while the card waits for a choice (Headbutt, Burning Pact, Armaments) the
-/// stack is already gone. Without a choice the order is not visible, so the
-/// stack is spent here only when the play pauses.
-fn spend_rebound_before_choice(state: &mut CombatState, mut fin: CardPlayFinish) -> CardPlayFinish {
-    if fin.rebound_spent_before_choice {
-        return fin;
-    }
-    let card = &fin.card;
+/// the stack is already gone while the card waits for a choice (Headbutt,
+/// Burning Pact, Armaments) and while it plays other cards (Beat Down).
+/// Returns whether a stack was spent.
+fn spend_rebound_before_effect(
+    state: &mut CombatState,
+    card: &crate::cards::Card,
+    corruption_active_pre_dispatch: bool,
+    nostalgia_prior_attacks_skills: u32,
+    rebound_amount_at_play_start: i32,
+) -> bool {
     let is_dupe = card.combat_var(VarKey::IsDupe) != 0;
     let leaves_play_elsewhere = crate::card_effects::card_exhausts_inst(card)
-        || (card.card_type == cards::CardType::Skill && fin.corruption_active_pre_dispatch)
+        || (card.card_type == cards::CardType::Skill && corruption_active_pre_dispatch)
         || card.card_type == cards::CardType::Power
         || is_dupe
         || matches!(card.card_id, cards::CardId::ShiningStrike | cards::CardId::ParticleWall);
     if leaves_play_elsewhere {
-        return fin;
+        return false;
     }
     let is_attack_or_skill = matches!(
         card.card_type,
@@ -4498,12 +4500,27 @@ fn spend_rebound_before_choice(state: &mut CombatState, mut fin: CardPlayFinish)
     if resolve_draw_top_redirect(
         state,
         is_attack_or_skill,
-        i64::from(fin.nostalgia_prior_attacks_skills) + 1,
-        fin.rebound_amount_at_play_start,
+        i64::from(nostalgia_prior_attacks_skills) + 1,
+        rebound_amount_at_play_start,
     ) == Some(DrawTopRedirect::Rebound)
     {
         consume_rebound_stack(state);
-        fin.rebound_spent_before_choice = true;
+        return true;
+    }
+    false
+}
+
+/// A replay that pauses for a choice spends the stack the same way, if the
+/// first run of the effect has not already done so.
+fn spend_rebound_before_choice(state: &mut CombatState, mut fin: CardPlayFinish) -> CardPlayFinish {
+    if !fin.rebound_spent_before_choice {
+        fin.rebound_spent_before_choice = spend_rebound_before_effect(
+            state,
+            &fin.card,
+            fin.corruption_active_pre_dispatch,
+            fin.nostalgia_prior_attacks_skills,
+            fin.rebound_amount_at_play_start,
+        );
     }
     fin
 }
@@ -4797,6 +4814,16 @@ pub fn play_card(state: &mut CombatState, hand_index: u8, target: Option<u8>) ->
     // engine treats identically to `Resolved` for state-machine purposes —
     // the energy/hand/discard plumbing still runs, matching Python's
     // behaviour for cards whose factories yield empty `EffectsList`s.
+    // The Rebound stack that will send this card to the top of the draw pile
+    // is spent before the effect runs: cards the effect plays (Beat Down)
+    // find it gone, and a Rebound among them leaves its own stack behind.
+    let rebound_spent_before_effect = spend_rebound_before_effect(
+        state,
+        &card,
+        corruption_active_pre_dispatch,
+        nostalgia_prior_attacks_skills,
+        rebound_amount_at_play_start,
+    );
     let _result = crate::card_effects::dispatch_for_card(state, card_uid, card.card_id, target_uid);
 
 
@@ -4814,7 +4841,7 @@ pub fn play_card(state: &mut CombatState, hand_index: u8, target: Option<u8>) ->
         first_in_series_before,
         rebound_amount_at_play_start,
         nostalgia_prior_attacks_skills,
-        rebound_spent_before_choice: false,
+        rebound_spent_before_choice: rebound_spent_before_effect,
         resume_stage: 0,
         replays_done: 0,
     };
