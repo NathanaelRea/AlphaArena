@@ -6730,6 +6730,7 @@ mod tests {
             }],
             removal_cost: 75,
             removal_used: false,
+            vetoed_potions: Vec::new(),
         }
     }
 

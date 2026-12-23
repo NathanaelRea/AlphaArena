@@ -381,6 +381,9 @@ pub struct ShopInventory {
     /// `true` iff the remove-card slot has been consumed this shop
     /// visit. Mirrors Python `ShopInventory.removal_used`.
     pub removal_used: bool,
+    /// Potions whose purchase was vetoed (Sozu), as `(index, price)`.
+    /// They are off the shelf until the next completed purchase.
+    pub vetoed_potions: Vec<(usize, i32)>,
 }
 
 impl ShopInventory {
@@ -397,6 +400,16 @@ impl ShopInventory {
             potions: Vec::new(),
             removal_cost: CARD_REMOVAL_BASE_COST,
             removal_used: false,
+            vetoed_potions: Vec::new(),
+        }
+    }
+
+    /// A completed purchase puts vetoed potions back on the shelf.
+    pub fn restock_vetoed_potions(&mut self) {
+        for (index, price) in std::mem::take(&mut self.vetoed_potions) {
+            if let Some(entry) = self.potions.get_mut(index) {
+                entry.price = price;
+            }
         }
     }
 }
@@ -685,6 +698,7 @@ pub fn purchase_card_removal(
     let card = run_state.master_deck.remove(deck_idx);
     run_state.card_shop_removals_used = run_state.card_shop_removals_used.saturating_add(1);
     inv.removal_used = true;
+    inv.restock_vetoed_potions();
     inv.removal_cost =
         card_removal_cost(run_state.card_shop_removals_used, run_state.ascension_level);
     PurchaseCardRemovalResult::Removed { card, gold_spent }
@@ -805,6 +819,7 @@ pub fn buy_card(
         &mut inv.colorless_cards[index - character_len]
     };
     entry.price = SHOP_ENTRY_SOLD_OUT_PRICE;
+    inv.restock_vetoed_potions();
     let _ = crate::run_effects::dispatch_on_item_purchased(run_state, price);
     ShopPurchaseOutcome::Bought
 }
@@ -851,6 +866,7 @@ pub fn buy_relic(
     let _ = crate::run_effects::dispatch_after_obtained(run_state);
     run_state.last_obtained_relic = None;
     inv.relics[index].price = SHOP_ENTRY_SOLD_OUT_PRICE;
+    inv.restock_vetoed_potions();
     let _ = crate::run_effects::dispatch_on_item_purchased(run_state, price);
     ShopPurchaseOutcome::Bought
 }
@@ -895,8 +911,9 @@ pub fn buy_potion(
     }
     if !run_state.procure_potion(crate::runstate::PotionReward::with_kind(potion_kind)) {
         // A procure veto (Sozu): the game takes the potion off the shelf
-        // without charging gold or granting it. Leaving the entry in
-        // place let a policy repeat the same no-op purchase forever.
+        // without charging gold or granting it, until the next completed
+        // purchase puts it back.
+        inv.vetoed_potions.push((index, entry.price));
         inv.potions[index].price = SHOP_ENTRY_SOLD_OUT_PRICE;
         return ShopPurchaseOutcome::PotionBeltFull;
     }
