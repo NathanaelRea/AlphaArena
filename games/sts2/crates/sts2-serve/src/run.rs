@@ -382,6 +382,10 @@ impl RunSession {
                     // 普通事件房间要先抽出具体事件（内核的 bind_pending_event，不消耗随机数以外的状态）
                     self.rm.bind_pending_event();
                 }
+                // Fake Merchant：游戏里是商店界面（六件假遗物加离开），不是事件选项
+                if !is_neow && self.rm.open_fake_merchant_shop() {
+                    return self.refresh();
+                }
                 let rs = &self.rm.run_state;
                 if is_neow {
                     let o = rs.neow_offers.unwrap();

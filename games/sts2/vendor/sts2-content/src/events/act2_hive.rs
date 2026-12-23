@@ -591,30 +591,7 @@ pub const ENDLESS_CONVEYOR: EventSpec = EventSpec {
 
 pub const FAKE_MERCHANT_BUY_COST: i32 = 50;
 
-const FAKE_MERCHANT_STREAM: &str = "FAKE_MERCHANT";
-
-const FAKE_MERCHANT_INVENTORY: [RelicId; 9] = [
-    RelicId::FakeAnchor,
-    RelicId::FakeBloodVial,
-    RelicId::FakeHappyFlower,
-    RelicId::FakeLeesWaffle,
-    RelicId::FakeMango,
-    RelicId::FakeOrichalcum,
-    RelicId::FakeSneckoEye,
-    RelicId::FakeStrikeDummy,
-    RelicId::FakeVenerableTeaSet,
-];
-
-const FAKE_MERCHANT_STOCK_SIZE: usize = 6;
-
-fn fake_merchant_stock(state: &RunState) -> Vec<RelicId> {
-    let mut idx: Vec<usize> = (0..FAKE_MERCHANT_INVENTORY.len()).collect();
-    state.rng.named(FAKE_MERCHANT_STREAM).shuffle(&mut idx);
-    idx.truncate(FAKE_MERCHANT_STOCK_SIZE);
-    idx.into_iter()
-        .map(|i| FAKE_MERCHANT_INVENTORY[i])
-        .collect()
-}
+use sts2_core::shop::fake_merchant_stock;
 
 fn fake_merchant_buy(state: &mut RunState) -> EventOutcome {
     state.gold = state.gold.saturating_sub(FAKE_MERCHANT_BUY_COST);

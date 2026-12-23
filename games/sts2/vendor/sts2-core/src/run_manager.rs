@@ -1232,6 +1232,9 @@ impl RunManager {
             (Phase::BossRelic, RunAction::PickBossRelic { idx }) => self.do_boss_relic_pick(idx),
             (Phase::Shop, RunAction::LeaveShop) => {
                 self.shop_inventory = None;
+                if self.run_state.current_event == Some(crate::events::EventId::FakeMerchant) {
+                    let _ = self.run_state.exit_event_room();
+                }
                 self.phase = Phase::MapChoice;
                 ActionResult::Advanced
             }
@@ -2696,7 +2699,27 @@ impl RunManager {
         }
     }
 
+    /// Present the bound `FakeMerchant` event as the shop screen the game
+    /// shows for it: fake relics for sale plus leave. Returns `true` when the
+    /// phase switched to [`Phase::Shop`].
+    pub fn open_fake_merchant_shop(&mut self) -> bool {
+        if self.phase != Phase::Event
+            || self.run_state.current_event != Some(crate::events::EventId::FakeMerchant)
+        {
+            return false;
+        }
+        self.shop_inventory = Some(crate::shop::generate_fake_merchant_inventory(
+            &mut self.run_state,
+        ));
+        self.phase = Phase::Shop;
+        true
+    }
+
     fn restock_slot_if_courier(&mut self, slot: crate::shop::ShopSlot) {
+        // The fake merchant never restocks its shelf.
+        if self.run_state.current_event == Some(crate::events::EventId::FakeMerchant) {
+            return;
+        }
         if !self
             .run_state
             .owns_active_relic(crate::relics::RelicId::TheCourier)

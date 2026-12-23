@@ -244,6 +244,62 @@ pub fn merchant_price_with_modifiers(relics: &[crate::relics::RelicId], base_pri
     ((i64::from(base_price) * num) / den) as i32
 }
 
+// ── Fake merchant (event) ────────────────────────────────────────────
+
+/// The fake relics the `FakeMerchant` event can stock, in the order the
+/// event's shuffle starts from.
+pub const FAKE_MERCHANT_RELICS: [crate::relics::RelicId; 9] = {
+    use crate::relics::RelicId;
+    [
+        RelicId::FakeAnchor,
+        RelicId::FakeBloodVial,
+        RelicId::FakeHappyFlower,
+        RelicId::FakeLeesWaffle,
+        RelicId::FakeMango,
+        RelicId::FakeOrichalcum,
+        RelicId::FakeSneckoEye,
+        RelicId::FakeStrikeDummy,
+        RelicId::FakeVenerableTeaSet,
+    ]
+};
+
+/// Relics on the fake merchant's shelf.
+pub const FAKE_MERCHANT_STOCK_SIZE: usize = 6;
+
+/// Base price of a fake relic before the merchant's relic price jitter.
+pub const FAKE_MERCHANT_RELIC_BASE_COST: i32 = 50;
+
+/// The fake merchant's shelf, in display order: the event's own stream
+/// shuffles the nine fake relics and the first six are stocked.
+#[must_use]
+pub fn fake_merchant_stock(run_state: &crate::runstate::RunState) -> Vec<crate::relics::RelicId> {
+    let mut relics = FAKE_MERCHANT_RELICS.to_vec();
+    run_state.rng.named("FAKE_MERCHANT").shuffle(&mut relics);
+    relics.truncate(FAKE_MERCHANT_STOCK_SIZE);
+    relics
+}
+
+/// The fake merchant's shop screen: six fake relics, each priced at
+/// [`FAKE_MERCHANT_RELIC_BASE_COST`] with the usual relic jitter (one
+/// Shops read per relic, in shelf order); no cards, potions or removal.
+#[must_use]
+pub fn generate_fake_merchant_inventory(run_state: &mut crate::runstate::RunState) -> ShopInventory {
+    let mut inv = ShopInventory::empty();
+    inv.removal_used = true;
+    for relic_id in fake_merchant_stock(run_state) {
+        let factor = run_state.rng.shops.next_float_range(
+            MERCHANT_RELIC_PRICE_VARIANCE_MIN,
+            MERCHANT_RELIC_PRICE_VARIANCE_MAX,
+        );
+        inv.relics.push(ShopRelicEntry {
+            relic_rarity: ShopRelicRarity::Shop,
+            relic_id: Some(relic_id),
+            price: (f64::from(FAKE_MERCHANT_RELIC_BASE_COST) * factor).round_ties_even() as i32,
+        });
+    }
+    inv
+}
+
 // ── Inventory PODs ───────────────────────────────────────────────────
 
 /// One card-slot entry in the merchant inventory. Mirrors Python's
