@@ -1686,7 +1686,21 @@ fn listener_paels_tooth_after_combat_end(rs: &mut RunState) -> EffectResult {
         let name = rs.paels_tooth_stored[i].card_id.to_python_name();
         name.strip_suffix("_CARD").unwrap_or(name)
     });
-    let mut card = rs.paels_tooth_stored.remove(order[idx]);
+    // The stash gives up the first card that looks like the drawn one (same
+    // id, upgrade and enchantment), so among lookalikes the earliest leaves
+    // and a different card ahead of the drawn one moves up a place.
+    let drawn = rs.paels_tooth_stored[order[idx]];
+    let first_alike = order
+        .iter()
+        .copied()
+        .find(|&i| {
+            let c = &rs.paels_tooth_stored[i];
+            c.card_id == drawn.card_id
+                && c.upgraded == drawn.upgraded
+                && c.enchantments == drawn.enchantments
+        })
+        .unwrap_or(order[idx]);
+    let mut card = rs.paels_tooth_stored.remove(first_alike);
     // GH #793: the run build's upgrade delta.
     let _ = card.upgrade_for(rs.game_version);
     rs.add_card_to_deck_with_hooks(card, sts2_core::relic_effects::AddSource::RelicGain);
