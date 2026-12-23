@@ -160,7 +160,10 @@ pub(crate) fn move_card_from_draw_to_hand_by_type(
         .copied()
         .filter(|uid| {
             let idx = uid.0.get() as usize - 1;
+            // Quest cards (Spoils Map, ...) have a type of their own in the
+            // game; they are stored as Skills here and match no type filter.
             state.cards[idx].card_type == kind
+                && !sts2_core::run_manager::sls2_is_quest_card(state.cards[idx].card_id)
         })
         .collect();
     candidates.sort_by(|a, b| {
