@@ -1675,7 +1675,14 @@ fn listener_paels_tooth_after_combat_end(rs: &mut RunState) -> EffectResult {
     // `next_int_exclusive(0, len)` returns `[0, len)`. Storage capped
     // at PAELS_TOOTH_CARDS so the i32 cast is safe.
     let idx = rs.rng.rewards.next_int_exclusive(0, len as i32) as usize;
-    let mut card = rs.paels_tooth_stored.remove(idx);
+    // The game draws from the stash ordered alphabetically by card id, not
+    // in the order the cards were picked (observed on the real game).
+    let mut order: Vec<usize> = (0..len).collect();
+    order.sort_by_key(|&i| {
+        let name = rs.paels_tooth_stored[i].card_id.to_python_name();
+        name.strip_suffix("_CARD").unwrap_or(name)
+    });
+    let mut card = rs.paels_tooth_stored.remove(order[idx]);
     // GH #793: the run build's upgrade delta.
     let _ = card.upgrade_for(rs.game_version);
     rs.add_card_to_deck_with_hooks(card, sts2_core::relic_effects::AddSource::RelicGain);
