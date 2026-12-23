@@ -4925,6 +4925,10 @@ impl CombatState {
             if hellraiser_may_play && self.player.hand.contains(&uid) {
                 crate::enchantment_hooks::dispatch_on_card_drawn(self, uid, from_hand_draw);
             }
+            // A draw made by what this card set off (a Pommel Strike that
+            // Hellraiser played) is not this draw's card: Pillage judges the
+            // card it drew itself.
+            self.last_drawn_card = Some(uid);
             if self.pending_choice.is_some() {
                 if let Some(inner) = self.pending_draw_resume.as_mut() {
                     // An inner draw opened a picker. Finish it before taking
