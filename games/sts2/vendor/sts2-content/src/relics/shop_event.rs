@@ -1444,7 +1444,7 @@ fn listener_iron_club(state: &mut CombatState, _ctx: &CardEventCtx) -> EffectRes
         }
     }
     if should_draw {
-        let _ = state.draw_into_hand(1);
+        let _ = state.draw_into_hand_card_effect(1);
         EffectResult::Resolved
     } else {
         EffectResult::NotImplemented
