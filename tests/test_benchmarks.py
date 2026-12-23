@@ -27,7 +27,7 @@ class TestSuiteValidation(unittest.TestCase):
         active = {c["case_id"] for c in bundle["cases"] if c["status"] == "active"}
         self.assertEqual(
             active,
-            {"toy", "toy_mp", "solitaire_draw1", "solitaire_draw3", "deckbuilder", "hextrade"},
+            {"toy", "toy_mp", "solitaire_draw1", "solitaire_draw3", "deckbuilder", "hextrade", "idle_factory", "paperclips"},
         )
         sts2 = bundle["cases_by_id"]["sts2"]
         self.assertEqual(sts2["status"], "external_placeholder")
@@ -71,6 +71,10 @@ class TestStatisticsAndRegressions(unittest.TestCase):
         self.assertAlmostEqual(rv["mean"], 0.4)
         self.assertAlmostEqual(rv["std"], 0.2)
         self.assertAlmostEqual(rv["span"], 0.4)
+
+    def test_primary_scalar_can_distinguish_two_winning_policies(self) -> None:
+        entry = {"win_rate": 1.0, "score": 1.0, "scalars": {"speed": 0.6}}
+        self.assertEqual(lib._extract_primary_metric(entry, "speed"), 0.6)
 
     def test_per_game_regression_not_hidden_by_other_game_improvement(self) -> None:
         baseline = {

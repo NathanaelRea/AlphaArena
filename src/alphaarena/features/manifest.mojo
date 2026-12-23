@@ -20,7 +20,7 @@ def _lookahead_on(cfg: Json) -> Bool:
 
 
 comptime RECIPE_KNOBS = (
-    "train.gamma train.gae_lambda train.segment_steps train.total_updates"
+    "train.gamma train.duration_field train.gae_lambda train.segment_steps train.total_updates"
     " train.steps_per_update train.max_game_steps train.truncation"
     " train.entropy_coef train.entropy_coef_final train.entropy_decay_start"
     " train.entropy_decay_end train.entropy_schedule reward.win reward.loss"

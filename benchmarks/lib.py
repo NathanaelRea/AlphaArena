@@ -330,7 +330,7 @@ def validate_suite(
     if not manifest.get("regression", {}).get("aggregate_hiding_forbidden", False):
         errors.append("suite.toml: regression.aggregate_hiding_forbidden must be true")
 
-    expected_active = {"toy", "toy_mp", "solitaire_draw1", "solitaire_draw3", "deckbuilder", "hextrade"}
+    expected_active = {"toy", "toy_mp", "solitaire_draw1", "solitaire_draw3", "deckbuilder", "hextrade", "idle_factory", "paperclips"}
     seen_active: set[str] = set()
     seen_placeholders: set[str] = set()
 
@@ -1040,6 +1040,8 @@ def run_solitaire_planning(
 def _extract_primary_metric(entry: dict[str, Any], primary_key: str) -> float | None:
     if primary_key in entry and entry[primary_key] is not None:
         return float(entry[primary_key])
+    if primary_key in entry.get("scalars", {}):
+        return float(entry["scalars"][primary_key])
     if "score" in entry and entry["score"] is not None:
         return float(entry["score"])
     if "win_rate" in entry and entry["win_rate"] is not None:

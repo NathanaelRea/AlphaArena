@@ -4,7 +4,7 @@ See [automated playtesting](automated-playtesting.md) for the end-to-end `playte
 counterfactuals, paired rule trials, populations, hardware selection and transfer studies.
 
 
-AlphaArena maintains a versioned benchmark suite in `benchmarks/` covering the six built-in game
+AlphaArena maintains a versioned benchmark suite in `benchmarks/` covering the eight built-in game
 configurations plus a future external adapter placeholder for Slay the Spire 2 (`sts2`). All
 scripts use the Python 3.11+ standard library only and invoke the `uv run alphaarena` launcher
 directly. No model binaries (`.aa`, `.pt`) are committed into git; only lightweight, reproducible
@@ -12,7 +12,7 @@ JSON and Markdown summaries are stored under `benchmarks/summaries/`.
 
 ## Public contract
 
-- **Suite manifest**: `benchmarks/suite.toml` (`schema_version = 1`, `suite_version = "1.0.0"`).
+- **Suite manifest**: `benchmarks/suite.toml` (`schema_version = 1`, `suite_version = "1.1.0"`).
 - **Per-case manifests**: `benchmarks/cases/<case_id>.toml`, each versioned independently and
   recording rules, draw mode, hidden-information boundary, disjoint seed partitions, seating and
   per-seat rotations, opponents, random and scripted (`reference`) baselines, separated policy
@@ -21,7 +21,7 @@ JSON and Markdown summaries are stored under `benchmarks/summaries/`.
   - Training seeds start at `train_start = 100000` and grow monotonically.
   - Validation seeds (`eval_start = 0`, `eval_count` per game) are used for CI suites, sweeps,
     leagues, and optimizer selection/confirmation.
-  - Reserved final test seeds (`test_start = 90000`, `test_count = 2400`) are strictly disjoint
+  - Reserved final test seeds (`test_start = 90000`, `test_count per case`) are strictly disjoint
     from both validation and training seeds and are **never** touched by benchmark tuning or CI.
 - **Policy separation** (never conflated into one number):
   1. `greedy` — deterministic argmax EMA policy (`eval.greedy=true`, `eval.use_ema=true`), single pass.
@@ -44,6 +44,8 @@ JSON and Markdown summaries are stored under `benchmarks/summaries/`.
 | `solitaire_draw1` | `klondike` (`configs/solitaire.toml`) | 1p, `draw=1` | `0..999` | — | `win_rate` | ~0.509 | Active |
 | `solitaire_draw3` | `klondike` (`configs/solitaire.toml`) | 1p, `draw=3` | `0..999` | — | `win_rate` | ~0.171 | Active |
 | `deckbuilder` | `deckbuilder` (`configs/deckbuilder.toml`) | 1p, `ascension=0` | `0..499` | — | `win_rate` | ~0.323 | Active |
+| `idle_factory` | [Idle Factory](../games/idle_factory/README.md) | 1p, 900 seconds | `0..511` | — | `win_rate` | ~0.520 | Active |
+| `paperclips` | [Universal Paperclips](../games/paperclips/README.md) | 1p, 100% exploration | `0..127` | — | `speed` | ~0.71 | Active |
 | `hextrade` | `hextrade` (`configs/hextrade.toml`) | 3p, `seed % 3` rotation | `0..999` | `reference`, `random` | `score` (fair 0.333) | ~1.00 vs random | Active (held-out transfer) |
 | `sts2` | `sts2` (external adapter) | 1p, `pipe`/`socket` | `0..499` | — | `win_rate` | external | `external_placeholder` |
 

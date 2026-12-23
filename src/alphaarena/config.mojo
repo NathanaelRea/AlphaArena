@@ -189,6 +189,7 @@ def defaults() raises -> Json:
   "epochs": 2,
   "gae_lambda": 0.95,
   "gamma": 0.997,
+  "duration_field": "",
   "gpu_loss": false,
   "gpu_optimizer": false,
   "learner_threads": 0,

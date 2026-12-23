@@ -36,3 +36,7 @@ No code from these files is in AlphaArena; they informed its design (what to eva
 `python/sts2rl/features.py`, `python/sts2rl/config.py`, `python/sts2rl/evaluate.py`, `python/sts2rl/greedy.py`, `python/sts2rl/infer.py`,
 `python/sts2rl/replay.py`, `python/sts2rl/value_probe.py`, `python/sts2env/env.py`,
 `python/sts2env/sim_client.py`, `tools/eval_seeds.py`, `tools/deviation_report.py`, `tools/replay_text.py`.
+
+## Universal Paperclips
+
+See the [game-specific notice](games/paperclips/NOTICE.md) for the credits and supplied sources of the headless benchmarking adaptation.

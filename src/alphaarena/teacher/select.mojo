@@ -67,6 +67,8 @@ def player_policy(
     """The student's action distribution at `env` on its own inputs, for selection scores.
     """
     var n = len(sim.frame(env).action_id)
+    if player.forest:
+        return player.forest.value().policy(sim.frame(env))
     if not player.net:
         if player.name == "reference":
             var q = List[Float64](length=n, fill=0.0)

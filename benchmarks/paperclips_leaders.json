@@ -1,0 +1,38 @@
+{
+  "as_of_utc": "2026-12-23",
+  "category": "Any% Patch 2",
+  "url": "https://www.speedrun.com/upc?h=any-patch-2&x=jdz8wx6d",
+  "api": "https://www.speedrun.com/api/v1/leaderboards/46w334q1/category/jdz8wx6d?embed=players",
+  "rules": "https://www.speedrun.com/api/v1/games/upc/categories",
+  "verified_runs": 27,
+  "podium": [
+    {
+      "place": 1,
+      "runner": "Christopho",
+      "url": "https://www.speedrun.com/upc/runs/ydxglqjz",
+      "realtime_s": 5626,
+      "igt_s": 5622
+    },
+    {
+      "place": 2,
+      "runner": "Esth",
+      "url": "https://www.speedrun.com/upc/runs/znp0789m",
+      "realtime_s": 5649,
+      "igt_s": 5476
+    },
+    {
+      "place": 3,
+      "runner": "Kragnir",
+      "url": "https://www.speedrun.com/upc/runs/ywk52e9y",
+      "realtime_s": 5704,
+      "igt_s": 5672
+    }
+  ],
+  "best_igt": {
+    "place": 17,
+    "runner": "speteman",
+    "url": "https://www.speedrun.com/upc/runs/zn5g1q3z",
+    "realtime_s": 8227,
+    "igt_s": 5252
+  }
+}

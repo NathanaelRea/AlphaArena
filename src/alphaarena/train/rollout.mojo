@@ -155,9 +155,25 @@ struct Reward(Copyable, Movable):
     var win_only: Bool
     var scalar_weights: List[Float64]
     var fields: List[FieldTerm]
+    var duration_column: Int
 
     def __init__(out self, schema: Json, cfg: Json) raises:
         var rc = cfg["reward"]
+        self.duration_column = -1
+        var field = cfg.path("train.duration_field").s()
+        if field:
+            if schema.path("players.max").i(1) != 1:
+                raise Error(
+                    "train.duration_field requires a single-player game"
+                )
+            self.duration_column = find_name(schema["action_fields"], field)
+            if (
+                schema["action_fields"][self.duration_column]["kind"].s()
+                != "float"
+            ):
+                raise Error(
+                    "train.duration_field must name a float action field"
+                )
         self.win = rc["win"].f(1)
         self.loss = rc["loss"].f()
         self.win_only = rc["win_only"].b()
@@ -192,12 +208,39 @@ struct Reward(Copyable, Movable):
             )
 
     def outcome(self, score: Float64) -> Float64:
-        """Outcome reward for a game score; reward.win_only counts only full wins (score >= 1)."""
+        """Outcome reward for a game score; reward.win_only counts only full wins (score >= 1).
+        """
         if self.win_only:
             return self.win if score >= 1 else self.loss
         return self.loss + (self.win - self.loss) * score
 
-    def apply(self, mut traj: Trajectory, gamma: Float64) raises:
+    def discounts(
+        self, traj: Trajectory, gamma: Float64
+    ) raises -> List[Float64]:
+        var result = List[Float64]()
+        if self.duration_column >= 0:
+            for step in traj.steps:
+                # History and lookahead can append columns to each raw action.
+                var width = len(step.frame.action_fields) // len(
+                    step.frame.action_id
+                )
+                var offset = step.action * width + self.duration_column
+                var elapsed = Float64(step.frame.action_fields[offset])
+                if not isfinite(elapsed) or elapsed < 0:
+                    raise Error(
+                        "action duration must be finite and nonnegative"
+                    )
+                result.append(
+                    1.0 if elapsed == 0 or gamma == 1 else gamma**elapsed
+                )
+        return result^
+
+    def apply(
+        self,
+        mut traj: Trajectory,
+        gamma: Float64,
+        discounts: List[Float64] = [],
+    ) raises:
         if len(traj.scalars) != len(self.scalar_weights):
             raise Error("trajectory outcome does not match schema")
         var terminal = self.outcome(traj.score)
@@ -206,6 +249,9 @@ struct Reward(Copyable, Movable):
         if traj.truncated:
             # A cut game has no outcome; the bootstrap value stands in for its future.
             terminal = 0
+        if len(discounts):
+            # The outcome arrives at the end of the last commitment.
+            terminal *= discounts[len(discounts) - 1]
         for i in range(len(traj.steps)):
             traj.steps[i].reward = terminal if i + 1 == len(traj.steps) else 0
         for term in self.fields:
@@ -216,7 +262,8 @@ struct Reward(Copyable, Movable):
             for i in range(len(traj.steps) - 1, -1, -1):
                 var before = term.total(traj.steps[i].frame)
                 traj.steps[i].reward += term.weight * (
-                    gamma * after - before if term.delta else after
+                    (discounts[i] if len(discounts) else gamma) * after
+                    - before if term.delta else after
                 )
                 after = before
 
@@ -227,6 +274,7 @@ def gae(
     lam: Float64,
     segment: Int,
     bootstrap: Float64 = 0,
+    discounts: List[Float64] = [],
 ):
     """A segment boundary resets the trace, keeping the next seat value for TD.
     """
@@ -236,8 +284,12 @@ def gae(
         if segment > 0 and (i + 1) % segment == 0:
             trace = 0
         var value = steps[i].value
+        var discount = discounts[i] if len(discounts) else gamma
         trace = (
-            steps[i].reward + gamma * next_value - value + gamma * lam * trace
+            steps[i].reward
+            + discount * next_value
+            - value
+            + discount * lam * trace
         )
         steps[i].advantage = trace
         steps[i].target = value + trace
