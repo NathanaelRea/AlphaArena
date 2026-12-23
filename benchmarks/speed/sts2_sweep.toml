@@ -3,7 +3,7 @@
 [[variants]]
 name = "bf16"
 binary = "target/release/alphaarena"
-config = "benchmarks/speed/sts2.toml"
+config = "benchmarks/speed/sts2_dotnet.toml"
 warmup_updates = 2
 expected_updates = 8
 timeout_s = 180
@@ -11,7 +11,7 @@ timeout_s = 180
 [[variants]]
 name = "fp32"
 binary = "target/release/alphaarena"
-config = "benchmarks/speed/sts2.toml"
+config = "benchmarks/speed/sts2_dotnet.toml"
 overrides = ["model.bf16=false"]
 warmup_updates = 2
 expected_updates = 8
@@ -20,7 +20,7 @@ timeout_s = 180
 [[variants]]
 name = "sequential"
 binary = "target/release/alphaarena"
-config = "benchmarks/speed/sts2.toml"
+config = "benchmarks/speed/sts2_dotnet.toml"
 overrides = ["train.overlap=false"]
 warmup_updates = 2
 expected_updates = 8
@@ -29,7 +29,7 @@ timeout_s = 180
 [[variants]]
 name = "bf16_repeat"
 binary = "target/release/alphaarena"
-config = "benchmarks/speed/sts2.toml"
+config = "benchmarks/speed/sts2_dotnet.toml"
 warmup_updates = 2
 expected_updates = 8
 timeout_s = 180

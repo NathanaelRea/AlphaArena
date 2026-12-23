@@ -1,0 +1,1487 @@
+--- a/crates/sts2-serve/src/combat.rs
++++ b/crates/sts2-serve/src/combat.rs
+@@ -24,4 +24,8 @@
+     obs_info: crate::obs::combat::RunInfo,
+     obs_steps: i32,
++    seed: String,
++    pub previous: i32,
++    pub next: Option<&'static str>,
++    pub stage: i32,
+ }
+
+@@ -53,5 +57,5 @@
+         let master = VERSION.run_seed_hash(seed);
+         // 战斗用不到地图：建局时跳过地图生成（地图有自己的随机流，跳过不影响结果；开局约快 9 成，见 runstate::skip_map_generation）
+-        let mut rm = sts2_core::runstate::skip_map_generation(|| {
++        let rm = sts2_core::runstate::skip_map_generation(|| {
+             sts2_content::run_callbacks::new_run_manager_for_character_with_ascension(master as i32, cid, asc)
+                 .with_game_version(VERSION)
+@@ -69,5 +73,4 @@
+         rs.act_index = act + 1;
+         let enc_id = pick_encounter(rs.act1, act, seed, enc_spec)?;
+-        let enc = encounters::find(enc_id).ok_or_else(|| format!("未知遭遇 {enc_id}"))?;
+         // C# 的战斗模式只建局（Launch）、不进 Neow，所以没有 A2 的“开局只剩 80% 生命”，满血开战
+         rs.current_hp = rs.max_hp;
+@@ -78,7 +81,23 @@
+         apply_player_spec(rs, spec)?;
+
+-        // 遭遇的怪物组成用按遭遇命名的随机数（种子 + 总层数 + 遭遇名哈希），血量用 Niche 流。
+-        // C# 的 EnterRoomDebug 先把这一格写进地图历史再建房间，所以总层数为 1
+-        let floor = std::env::var("STS2_SERVE_FLOOR").ok().and_then(|s| s.parse().ok()).unwrap_or(1i64);
++        let adjacent = |key: &str| -> Result<Option<&'static str>, String> {
++            let Some(id) = spec[key].as_str().filter(|id| !id.is_empty()) else { return Ok(None) };
++            let id = id.trim_start_matches("ENCOUNTER.");
++            encounters::find(id).map(|e| Some(e.id)).ok_or_else(|| format!("unknown {key}: {id}"))
++        };
++        let previous = adjacent("prev_encounter")?.map_or(0, |id| crate::obs::vocab::model("ENCOUNTER", id));
++        let next = adjacent("next_encounter")?;
++        if previous != 0 && next.is_some() {
++            return Err("a practice chain has at most two fights".into());
++        }
++        let mut session = Self::enter(rm, seed, enc_id, 1)?;
++        session.previous = previous;
++        session.next = next;
++        Ok(session)
++    }
++
++    fn enter(mut rm: sts2_core::run_manager::RunManager, seed: &str, enc_id: &str, floor: i64) -> Result<Self, String> {
++        let enc = encounters::find(enc_id).ok_or_else(|| format!("unknown encounter: {enc_id}"))?;
++        let rs = &mut rm.run_state;
+         let mut enc_rng = rs.rng.named_at(floor, enc.id);
+         let roster_kinds = enc.roster(&mut enc_rng);
+@@ -96,9 +115,31 @@
+         let mut state = sts2_content::run_bridge::enter_combat_from_roster(rs, &roster, room);
+         state.assign_encounter_slots(enc.member_slots());
+-        obs_info.rm = Some(Box::new(rm.clone()));
++        obs_info.total_floor = floor as i32;
++        obs_info.run_relics = rs.relics.iter().map(|&id| {
++            let count = rs.relic_counters.get(&id).copied().unwrap_or_default();
++            (crate::obs::vocab::model("RELIC", id.to_python_name()), count)
++        }).collect();
++        obs_info.rm = Some(Box::new(rm));
+         let mut sel = Selection::default();
+         sel.settle(&mut state);
+         let actions = sel.legal(&state);
+-        Ok(Self { state, sel, actions, obs_info, obs_steps: 0 })
++        Ok(Self { state, sel, actions, obs_info, obs_steps: 0, seed: seed.to_owned(), previous: 0, next: None, stage: 0 })
++    }
++
++    pub fn run_state(&self) -> &sts2_core::runstate::RunState {
++        &self.obs_info.rm.as_ref().unwrap().run_state
++    }
++
++    pub fn observation(&self) -> crate::obs::Frame {
++        let mut fr = crate::obs::combat::encode(&self.state, &self.actions, self.sel.picked(), &self.obs_info, self.obs_steps, self.stage);
++        if !self.state.is_over && self.state.is_boss {
++            if self.previous != 0 {
++                fr.header[17] = fr.header[16];
++                fr.header[16] = self.previous;
++            } else if let Some(id) = self.next {
++                fr.header[17] = crate::obs::vocab::model("ENCOUNTER", id);
++            }
++        }
++        fr
+     }
+
+@@ -109,5 +150,17 @@
+         self.obs_steps += 1;
+         if self.state.is_over && self.state.player_won {
+-            crate::obs::note_win();
++            if let Some(next) = self.next.take() {
++                // Practice continues directly, without generating room rewards or resetting RNG.
++                let mut rm = *self.obs_info.rm.take().unwrap();
++                let rs = &mut rm.run_state;
++                sts2_content::run_bridge::exit_combat(rs, &self.state);
++                let _ = sts2_core::run_effects::dispatch_after_combat_end(rs);
++                let _ = rs.tick_guilty_after_combat_end();
++                let mut second = Self::enter(rm, &self.seed, next, 2)?;
++                second.previous = self.obs_info.boss_encounter;
++                second.stage = 1;
++                second.obs_steps = self.obs_steps;
++                *self = second;
++            }
+         }
+         Ok(())
+@@ -245,6 +298,8 @@
+     rs.gold = int("gold")?;
+     rs.max_potion_slots = int("max_potion_slot_count")?;
+-    if int("max_energy")? != 3 || int("base_orb_slot_count")? != 3 {
+-        return Err("玩家快照的基础能量或充能球位不是 3，Rust 端还不支持".into());
++    let slots = if rs.character_id == CharacterId::Defect { 3 } else { 0 };
++    rs.card_shop_removals_used = snap["extra_fields"]["card_shop_removals_used"].as_u64().unwrap_or(0) as u32;
++    if int("max_energy")? != 3 || int("base_orb_slot_count")? != slots {
++        return Err(format!("unsupported snapshot, expected 3 base energy and {slots} base orb slots"));
+     }
+
+@@ -343,5 +398,10 @@
+         R::Girya => int("TimesLifted"),
+         R::PumpkinCandle => int("KindleCount"),
+-        R::EmberTea => int("CombatsLeft"),
++        R::EmberTea | R::TeaOfDiscourtesy | R::BoneTea => int("CombatsLeft"),
++        R::BookOfFiveRings => int("CardsAdded"),
++        R::FishingRod | R::ToyBox => int("CombatsSeen"),
++        R::LastingCandy => int("CombatRewardsSeen"),
++        R::WingedBoots | R::SilverCrucible => int("TimesUsed"),
++        R::MawBank => flag("HasItemBeenBought"),
+         R::LizardTail => flag("WasUsed"),
+         R::VenerableTeaSet | R::FakeVenerableTeaSet => flag("GainEnergyInNextCombat"),
+--- a/crates/sts2-serve/src/decision.rs
++++ b/crates/sts2-serve/src/decision.rs
+@@ -129,4 +129,9 @@
+         }
+     }
++    // The solver promotes some plays. The headless action index follows hand order.
++    out.sort_by_key(|choice| match choice {
++        Choice::Core(Action::PlayCard { hand_index, .. }) => u16::from(*hand_index),
++        _ => u16::MAX,
++    });
+     out
+ }
+--- a/crates/sts2-serve/src/obs/combat.rs
++++ b/crates/sts2-serve/src/obs/combat.rs
+@@ -145,5 +145,5 @@
+     f[5] = st.player.max_hp as f32;
+     if in_combat {
+-        f[6] = f32::from(st.player.energy);
++        f[6] = st.player.energy as f32;
+         f[7] = f32::from(st.player.max_energy);
+         f[8] = f32::from(st.player.stars);
+@@ -179,5 +179,5 @@
+         for &u in &st.enemy_uids {
+             let illusion = creature(st, u).is_some_and(|c| c.powers.iter().any(|&p| st.powers.get_by_id(p.0).is_some_and(|p| p.kind == sts2_core::PowerKind::Illusion)));
+-            if alive(st, u) || illusion {
++            if alive(st, u) || illusion || creature(st, u).is_some_and(|c| c.species == Some(sts2_core::MonsterKind::TestSubject)) {
+                 e.add_creature(u, slot);
+                 slot += 1;
+@@ -516,4 +516,12 @@
+ }
+
++fn passive_triggers(st: &CombatState, i: usize) -> f32 {
++    if i == 0 && st.relics.iter().any(|r| !r.is_melted && r.kind == sts2_core::RelicKind::GoldPlatedCables) {
++        2.0
++    } else {
++        1.0
++    }
++}
++
+ /// 回合结束预演（C# `EndTurnPreview`）：敌人 16–19、玩家 16–17，见 观测格式.md 生物记录。只算充能球。
+ fn end_turn_preview(e: &Enc<'_>) -> SmallMap<CreatureUid, [f32; 4]> {
+@@ -525,8 +533,9 @@
+     let mut frost = 0.0f32;
+     let focus = focus_bonus(st);
+-    for orb in &st.player.orbs.slots {
++    for (i, orb) in st.player.orbs.slots.iter().filter(|o| !matches!(o, Orb::Empty)).enumerate() {
++        let repeats = passive_triggers(st, i);
+         match orb {
+             Orb::Lightning if !hittable.is_empty() => {
+-                let v = focus_scaled(3, focus) as f32;
++                let v = repeats * focus_scaled(3 + sts2_core::orbs::lightning_orb_bonus(st), focus) as f32;
+                 for u in &hittable {
+                     *passive.get_mut(u).unwrap() += v / hittable.len() as f32;
+@@ -534,10 +543,11 @@
+             }
+             Orb::Glass { current_passive } => {
+-                let v = focus_scaled(*current_passive, focus) as f32;
++                let first = focus_scaled(*current_passive, focus) as f32;
++                let v = first + (repeats - 1.0) * (first - 1.0).max(0.0);
+                 for u in &hittable {
+                     *passive.get_mut(u).unwrap() += v;
+                 }
+             }
+-            Orb::Frost => frost += focus_scaled(2, focus) as f32,
++            Orb::Frost => frost += repeats * focus_scaled(2, focus) as f32,
+             _ => {}
+         }
+@@ -847,5 +857,5 @@
+             relic_power_order(st, &mut pws);
+         }
+-        for pu in pws {
++        for (rank, pu) in pws.into_iter().enumerate() {
+             let Some(p) = st.powers.get_by_id(pu.0) else { continue };
+             self.fr.begin();
+@@ -853,4 +863,10 @@
+             let pid = vocab::power(p.kind);
+             self.fr.f[1] = f32::from(u8::from(is_debuff(p.kind)));
++            self.fr.f[2] = p.amount as f32;
++            self.fr.f[7] = rank as f32;
++            if p.kind == sts2_core::PowerKind::WitheringPresence {
++                self.fr.f[2] = (p.amount - p.counter) as f32;
++                self.fr.f[4] = self.fr.f[2];
++            }
+             self.fr.emit(Tok::Power, pid, zone, tok, 0);
+         }
+@@ -1003,9 +1019,10 @@
+     fn add_orbs(&mut self, player_tok: i32) {
+         let focus = focus_bonus(self.st);
++        let bonus = sts2_core::orbs::lightning_orb_bonus(self.st);
+         let mut i = 0;
+         for orb in &self.st.player.orbs.slots {
+             let (key, passive, evoke) = match *orb {
+                 Orb::Empty => continue,
+-                Orb::Lightning => ("ORB.LIGHTNING_ORB", focus_scaled(3, focus), focus_scaled(8, focus)),
++                Orb::Lightning => ("ORB.LIGHTNING_ORB", focus_scaled(3 + bonus, focus), focus_scaled(8 + bonus, focus)),
+                 Orb::Frost => ("ORB.FROST_ORB", focus_scaled(2, focus), focus_scaled(5, focus)),
+                 Orb::Dark { stored } => ("ORB.DARK_ORB", focus_scaled(6, focus), stored.saturating_add(DARK_ORB_BASE_EVOKE)),
+@@ -1020,4 +1037,5 @@
+             self.fr.f[1] = passive as f32;
+             self.fr.f[2] = evoke as f32;
++            self.fr.f[3] = passive_triggers(self.st, i);
+             self.fr.emit(Tok::Orb, vocab::id(key), Zone::Ally, player_tok, 0);
+             i += 1;
+@@ -1036,6 +1054,32 @@
+         if kind == Tok::Card {
+             self.cards.insert(u, t);
++            self.card_modifiers(c, zone, t);
+         }
+         t
++    }
++
++    pub(super) fn card_modifiers(&mut self, c: &Card, zone: Zone, owner: i32) {
++        use sts2_content::cards::colorless::{mad_science_variant_of, TinkerTimeRider as Rider};
++        let mut emit = |key: &str, amount: i32| {
++            self.fr.begin();
++            self.fr.f[0] = amount as f32;
++            self.fr.emit(Tok::Power, vocab::id(key), zone, owner, 0);
++        };
++        let repeats = c.base_replay_count + sts2_core::enchantment_hooks::enchant_play_count_bonus(c);
++        if repeats > 0 {
++            emit("CARDMOD:REPLAY", repeats);
++        }
++        if c.card_id == CardId::MadScience {
++            let (kind, rider) = mad_science_variant_of(c);
++            emit(&format!("TINKER:TYPE.{kind:?}").to_ascii_uppercase(), 0);
++            let value = match rider {
++                Rider::None => return,
++                Rider::Violence | Rider::Wisdom => 3,
++                Rider::Sapping | Rider::Energized | Rider::Expertise => 2,
++                Rider::Choking => 6,
++                Rider::Chaos | Rider::Curious | Rider::Improvement => 1,
++            };
++            emit(&format!("TINKER:RIDER.{rider:?}").to_ascii_uppercase(), value);
++        }
+     }
+
+--- a/crates/sts2-serve/src/obs/mod.rs
++++ b/crates/sts2-serve/src/obs/mod.rs
+@@ -102,4 +102,5 @@
+     SelectedCard = 13,
+     RouteSummary = 14,
++    CombatStat = 15,
+ }
+
+--- a/crates/sts2-serve/src/obs/run.rs
++++ b/crates/sts2-serve/src/obs/run.rs
+@@ -330,5 +330,7 @@
+         self.e.card_feats(c, false);
+         let ench = c.enchantments.first().map_or(vocab::PAD, |&(en, _)| vocab::enchantment(en));
+-        self.e.fr.emit(Tok::Card, vocab::card(c.card_id), zone, -1, ench)
++        let token = self.e.fr.emit(Tok::Card, vocab::card(c.card_id), zone, -1, ench);
++        self.e.card_modifiers(c, zone, token);
++        token
+     }
+
+--- a/crates/sts2-serve/src/run.rs
++++ b/crates/sts2-serve/src/run.rs
+@@ -81,4 +81,5 @@
+
+ /// 牌组选牌的进度：照 C# 选牌决策逐张收集，选满或确认时再按选牌顺序交给内核。
++#[derive(Clone)]
+ struct DeckSelect {
+     kind: DeckKind,
+@@ -104,4 +105,5 @@
+ /// 外层奖励界面：领了一个遗物、它获得时又提供了一组奖励（C# 嵌套的 RewardsCmd.OfferCustom，如 Neow's Bones 里领
+ /// Small Capsule、Lost Coffer、Kaleidoscope）时，外层剩下的东西先收起来，内层界面关闭后再放回。
++#[derive(Clone)]
+ struct OuterRewards {
+     screen: RewardsScreen,
+@@ -112,4 +114,5 @@
+ }
+
++#[derive(Clone)]
+ pub struct RunSession {
+     pub rm: RunManager,
+@@ -159,8 +162,6 @@
+         // 事件选项直接给的遗物（如 Neow 选中的遗物）照游戏直接获得；遗物获得时附带的奖励（RewardsSet）由暂存模式进奖励界面
+         rm.run_state.direct_event_relic_grant = true;
+-        // 选幕：照我们 C# 引擎的 HeadlessRun.CreateRun —— `new Rng((uint)GetDeterministicHashCode(seed), "act_selection")`。
+-        // v0.111.0 的哈希是 64 位，C# 引擎截成了 32 位；真游戏（StartRunLobby）不截。这里先跟 C# 引擎一致，
+-        // 换引擎时再两边一起改（决策记录第 142 条）。
+-        let act_seed = u64::from(VERSION.seed_hash(seed) as u32);
++        // v0.111.1 passes the full 64-bit seed to the act selection stream.
++        let act_seed = VERSION.seed_hash(seed);
+         let acts = sts2_core::act_selection::roll_acts_for(
+             VERSION,
+@@ -828,4 +829,6 @@
+                 // C# 买成功后清掉本次进店的失败记录（取消过的删牌重新提供）
+                 if self.rm.take_action(RunAction::ShopBuyRelic { idx: i }) == sts2_core::run_manager::ActionResult::Advanced {
++                    // A purchase can open a nested offer, e.g. Cauldron's five potions.
++                    self.rm.sls2_after_relic_claim();
+                     self.shop_removal_failed = false;
+                 }
+--- a/vendor/sts2-content/src/cards/defect/all_for_one.rs
++++ b/vendor/sts2-content/src/cards/defect/all_for_one.rs
+@@ -28,5 +28,5 @@
+         if let Some(pos) = state.player.discard.iter().position(|u| *u == uid) {
+             state.player.discard.remove(pos);
+-            state.player.hand.push(uid);
++            let _ = sts2_core::cards::try_add_to_hand(&mut state.player, uid);
+         }
+     }
+--- a/vendor/sts2-content/src/cards/defect/capacitor.rs
++++ b/vendor/sts2-content/src/cards/defect/capacitor.rs
+@@ -4,7 +4,5 @@
+ /// Capacitor. Cost 1, Power. Gain 2 orb slots. P7-7 retrofit.
+ pub(crate) fn play_capacitor(state: &mut CombatState, _t: Option<CreatureUid>) -> EffectResult {
+-    if state.player.orbs.capacity == 0 {
+-        state.player.orbs = sts2_core::OrbSlots::with_default_capacity();
+-    }
++    // Zero slots after losing the final slot is a valid starting capacity.
+     // Bead `sts2-rs-2kuv9`: C# `Capacitor.cs` `RepeatVar(2)` with `OnUpgrade
+     // UpgradeValueBy(1m)` → 2 base / 3 upgraded orb slots.
+--- a/vendor/sts2-content/src/cards/defect/compact.rs
++++ b/vendor/sts2-content/src/cards/defect/compact.rs
+@@ -23,4 +23,7 @@
+         .collect();
+     let spec = status_specs::fuel();
++    // Batch transforms record the position as each original is removed,
++    // then insert the replacements in that order.
++    let mut replacements = Vec::new();
+     for uid in status_uids {
+         let mut fuel = card_from_spec(&spec);
+@@ -32,5 +35,13 @@
+             let _ = fuel.upgrade_for(state.game_version);
+         }
+-        let _ = state.transform_card(uid, fuel);
++        if let Some(new) = state.transform_card(uid, fuel) {
++            if let Some(index) = state.player.hand.iter().position(|&card| card == new) {
++                state.player.hand.remove(index);
++                replacements.push((index, new));
++            }
++        }
++    }
++    for (index, new) in replacements {
++        state.player.hand.insert(index, new);
+     }
+     EffectResult::Resolved
+--- a/vendor/sts2-content/src/cards/defect/scrape.rs
++++ b/vendor/sts2-content/src/cards/defect/scrape.rs
+@@ -15,14 +15,25 @@
+     let _ = deal_damage_player_to_enemy(state, t, base);
+     let draws = if current_card_upgraded(state) { 5 } else { 4 };
+-    let pre = state.player.hand.len();
+-    let _ = sts2_core::cards::draw_via_state(state, draws);
+-    let post = state.player.hand.len();
++    // Scrape discards only its own draws. An Iteration draw triggered
++    // by a Status lands in the same hand but belongs to the power.
++    let mut drawn = smallvec::SmallVec::<[sts2_core::CardUid; 5]>::new();
++    for _ in 0..draws {
++        let before = state.player.hand.len();
++        if sts2_core::cards::draw_via_state(state, 1) == 0 {
++            break;
++        }
++        if let Some(&uid) = state.player.hand.get(before) {
++            drawn.push(uid);
++        }
++        if state.pending_choice.is_some() {
++            break;
++        }
++    }
+     // Filter the drawn cards to the non-0-cost / X-cost set (C#
+     // `Scrape.cs:32` `EnergyCost.GetWithModifiers(Local) != 0 || CostsX`;
+     // X-cost is encoded here as `cost == -1`, so `cost != 0` covers both).
+     let v0111 = state.game_version >= sts2_core::GameVersion::V0_111_0;
+-    let to_discard: smallvec::SmallVec<[sts2_core::CardUid; 8]> = state.player.hand[pre..post]
+-        .iter()
+-        .copied()
++    let to_discard: smallvec::SmallVec<[sts2_core::CardUid; 8]> = drawn
++        .into_iter()
+         .filter(|&uid| {
+             let idx = uid.0.get() as usize - 1;
+--- a/vendor/sts2-content/src/cards/ironclad/mangle.rs
++++ b/vendor/sts2-content/src/cards/ironclad/mangle.rs
+@@ -22,38 +22,18 @@
+     // C# Mangle.cs OnUpgrade bumps StrengthLoss 10->15. Bead `sts2-rs-ja5qw`.
+     let amt = if current_upgraded(state) { 15 } else { 10 };
+-    // C# `PowerCmd.Apply<ManglePower>` first folds the amount through
+-    // Artifact (`ModifyPowerAmountReceived` → zeroed if the target has
+-    // Artifact, since ManglePower is a visible Debuff), THEN passes that
+-    // already-modified amount to `ManglePower.BeforeApplied`, which applies
+-    // `Sign * amount` (= `-amount`) Strength (`TemporaryStrengthPower.cs:123-131`,
+-    // `PowerCmd.cs:92-93`). So Artifact suppresses BOTH the ManglePower
+-    // instance and the internal `-Strength`. Mirror that by applying
+-    // ManglePower (Artifact-aware) first and only applying the `-Strength`
+-    // leg when the target has NO active Artifact to absorb the debuff (a
+-    // zeroed ManglePower amount makes `Sign * amount = -0` a no-op).
+-    // Bead `sts2-rs-q6bix`.
+-    let absorbed_by_artifact = target_has_active_artifact(state, t);
++    // Use the actual change: Artifact can block it and Unsettling Lamp can double it.
++    let stacks = |st: &CombatState| {
++        st.creatures.iter().find(|c| c.id == t.0)
++            .and_then(|c| c.powers.iter().filter_map(|id| st.powers.get_by_id(id.0))
++                .find(|power| power.kind == PowerKind::ManglePower))
++            .map_or(0, |power| power.amount)
++    };
++    let before = stacks(state);
+     apply_power_to_enemy(state, t, PowerKind::ManglePower, amt);
+-    if !absorbed_by_artifact {
+-        // BeforeApplied: -StrengthLoss Strength to the target (signed apply,
+-        // since `apply_power_to_enemy` rejects non-positive amounts).
+-        apply_power_signed_to_creature(state, t, PowerKind::Strength, -amt);
++    let applied = stacks(state) - before;
++    if applied > 0 {
++        apply_power_signed_to_creature(state, t, PowerKind::Strength, -applied);
+     }
+     EffectResult::Resolved
+-}
+-
+-/// True if `target` currently has an Artifact stack (`amount > 0`) that will
+-/// absorb the ManglePower debuff — mirroring the gate in
+-/// `card_effects::try_consume_artifact_for_debuff`.
+-fn target_has_active_artifact(state: &CombatState, target: CreatureUid) -> bool {
+-    let Some(creature) = state.creatures.iter().find(|c| c.id == target.0) else {
+-        return false;
+-    };
+-    creature.powers.iter().any(|uid| {
+-        state
+-            .powers
+-            .iter()
+-            .any(|p| p.id == uid.0 && p.kind == PowerKind::Artifact && p.amount > 0)
+-    })
+ }
+
+--- a/vendor/sts2-content/src/cards/status/tests.rs
++++ b/vendor/sts2-content/src/cards/status/tests.rs
+@@ -530,5 +530,5 @@
+     install_pool();
+
+-    let gained = |upgraded: bool| -> i8 {
++    let gained = |upgraded: bool| -> i32 {
+         let mut state = CombatState::default();
+         let card_uid = NonZeroU32::new(1).expect("nz");
+--- a/vendor/sts2-content/src/events/shared_wave_b.rs
++++ b/vendor/sts2-content/src/events/shared_wave_b.rs
+@@ -396,8 +396,8 @@
+ /// X-cost (that exclusion is `Slither.CanEnchant`-specific), so
+ /// `cost == -1` attacks (Whirlwind) stay eligible. `Nimble.CanEnchant`
+-/// additionally requires `card.GainsBlock` (`Nimble.cs:7-14`, proxied by
+-/// `base_block > 0`) — the real DLL offers only the deck's block-gaining
++/// additionally requires `card.GainsBlock` (`Nimble.cs:7-14`) — the real DLL offers only the deck's block-gaining
+ /// Skills for the Nimble pick (2026-07-18 shadow-replay census).
+ fn self_help_card_eligible(
++    version: sts2_core::GameVersion,
+     c: &sts2_core::cards::Card,
+     card_type: sts2_core::cards::CardType,
+@@ -407,5 +407,5 @@
+         && c.enchantments.is_empty()
+         && (c.cost >= 0 || c.is_x_cost())
+-        && (enchantment != sts2_core::cards::EnchantmentId::Nimble || c.base_block > 0)
++        && (enchantment != sts2_core::cards::EnchantmentId::Nimble || c.eligible_for_nimble(version))
+ }
+
+@@ -419,5 +419,5 @@
+         .master_deck
+         .iter()
+-        .any(|c| self_help_card_eligible(c, card_type, enchantment))
++        .any(|c| self_help_card_eligible(state.game_version, c, card_type, enchantment))
+ }
+
+@@ -438,5 +438,5 @@
+         .master_deck
+         .iter()
+-        .filter(|c| self_help_card_eligible(c, card_type, enchantment))
++        .filter(|c| self_help_card_eligible(state.game_version, c, card_type, enchantment))
+         .count();
+     if state.interactive_card_transform && eligible > 1 {
+@@ -452,5 +452,5 @@
+         .master_deck
+         .iter_mut()
+-        .find(|c| self_help_card_eligible(c, card_type, enchantment))
++        .find(|c| self_help_card_eligible(state.game_version, c, card_type, enchantment))
+     {
+         // Auto mode (parity-fuzz / headless) takes the first eligible
+@@ -2697,4 +2697,5 @@
+             .expect("Battle Trance registered");
+         assert!(self_help_card_eligible(
++            sts2_core::GameVersion::V0_107_1,
+             &defend,
+             CardType::Skill,
+@@ -2702,4 +2703,5 @@
+         ));
+         assert!(!self_help_card_eligible(
++            sts2_core::GameVersion::V0_107_1,
+             &trance,
+             CardType::Skill,
+--- a/vendor/sts2-content/src/potions/all.rs
++++ b/vendor/sts2-content/src/potions/all.rs
+@@ -543,7 +543,5 @@
+     });
+     if let Some(kind) = rolled {
+-        if state.player.potions.len() < state.player.effective_potion_slots() {
+-            state.player.potions.push(kind);
+-        }
++        state.player.add_potion_first_free_slot(kind);
+     }
+ }
+@@ -574,5 +572,5 @@
+             break;
+         };
+-        state.player.potions.push(kind);
++        state.player.add_potion_first_free_slot(kind);
+     }
+ }
+--- a/vendor/sts2-content/src/relics/rare.rs
++++ b/vendor/sts2-content/src/relics/rare.rs
+@@ -273,32 +273,16 @@
+
+ // ---------------------------------------------------------------------------
+-// Issue #50 — FrozenEgg / MoltenEgg / ToxicEgg auto-upgrade listeners
+-// ---------------------------------------------------------------------------
+-//
+-// Each egg watches one `CardType` (Power / Attack / Skill) and sets
+-// `card.upgraded = true` on every freshly-encountered card of that
+-// type. Mirrors Python `rare.py::FrozenEgg / MoltenEgg / ToxicEgg`
+-// (`should_upgrade_card_on_obtain` semantics: every applicable card
+-// added to the master deck — reward, event, merchant — is upgraded
+-// pre-add). Curse/Status cards never upgrade.
+-
+-fn upgrade_cards_of_type(cards: &mut [Card], ct: CardType) -> bool {
++// Apply the build-specific stat delta as well as the upgrade marker. A
++// reward can pass through both the offer and deck-add hooks.
++fn upgrade_cards_of_type(cards: &mut [Card], ct: CardType, rs: &RunState) -> bool {
+     let mut any = false;
+     for card in cards {
+-        if card.card_type == ct && !card.upgraded {
+-            card.upgraded = true;
+-            any = true;
+-        }
++        any |= upgrade_card_of_type(card, ct, rs);
+     }
+     any
+ }
+
+-fn upgrade_card_of_type(card: &mut Card, ct: CardType) -> bool {
+-    if card.card_type == ct && !card.upgraded {
+-        card.upgraded = true;
+-        true
+-    } else {
+-        false
+-    }
++fn upgrade_card_of_type(card: &mut Card, ct: CardType, rs: &RunState) -> bool {
++    card.card_type == ct && card.is_upgradable() && card.upgrade_for(rs.game_version)
+ }
+
+@@ -313,5 +297,5 @@
+         return EffectResult::NotImplemented;
+     }
+-    if upgrade_cards_of_type(cards, CardType::Power) {
++    if upgrade_cards_of_type(cards, CardType::Power, rs) {
+         EffectResult::Resolved
+     } else {
+@@ -326,5 +310,5 @@
+         return EffectResult::NotImplemented;
+     }
+-    if upgrade_card_of_type(card, CardType::Power) {
++    if upgrade_card_of_type(card, CardType::Power, rs) {
+         EffectResult::Resolved
+     } else {
+@@ -343,5 +327,5 @@
+         return EffectResult::NotImplemented;
+     }
+-    if upgrade_card_of_type(card, CardType::Power) {
++    if upgrade_card_of_type(card, CardType::Power, rs) {
+         EffectResult::Resolved
+     } else {
+@@ -355,5 +339,5 @@
+         return EffectResult::NotImplemented;
+     }
+-    if upgrade_cards_of_type(cards, CardType::Attack) {
++    if upgrade_cards_of_type(cards, CardType::Attack, rs) {
+         EffectResult::Resolved
+     } else {
+@@ -366,5 +350,5 @@
+         return EffectResult::NotImplemented;
+     }
+-    if upgrade_card_of_type(card, CardType::Attack) {
++    if upgrade_card_of_type(card, CardType::Attack, rs) {
+         EffectResult::Resolved
+     } else {
+@@ -381,5 +365,5 @@
+         return EffectResult::NotImplemented;
+     }
+-    if upgrade_card_of_type(card, CardType::Attack) {
++    if upgrade_card_of_type(card, CardType::Attack, rs) {
+         EffectResult::Resolved
+     } else {
+@@ -393,5 +377,5 @@
+         return EffectResult::NotImplemented;
+     }
+-    if upgrade_cards_of_type(cards, CardType::Skill) {
++    if upgrade_cards_of_type(cards, CardType::Skill, rs) {
+         EffectResult::Resolved
+     } else {
+@@ -404,5 +388,5 @@
+         return EffectResult::NotImplemented;
+     }
+-    if upgrade_card_of_type(card, CardType::Skill) {
++    if upgrade_card_of_type(card, CardType::Skill, rs) {
+         EffectResult::Resolved
+     } else {
+@@ -419,5 +403,5 @@
+         return EffectResult::NotImplemented;
+     }
+-    if upgrade_card_of_type(card, CardType::Skill) {
++    if upgrade_card_of_type(card, CardType::Skill, rs) {
+         EffectResult::Resolved
+     } else {
+@@ -1563,5 +1547,5 @@
+         assert_eq!(
+             state.player.energy,
+-            i8::try_from(IVORY_TILE_ENERGY).unwrap()
++            IVORY_TILE_ENERGY
+         );
+     }
+@@ -1579,5 +1563,5 @@
+         assert_eq!(
+             state.player.energy,
+-            i8::try_from(IVORY_TILE_ENERGY).unwrap()
++            IVORY_TILE_ENERGY
+         );
+     }
+--- a/vendor/sts2-content/src/relics/shop_event.rs
++++ b/vendor/sts2-content/src/relics/shop_event.rs
+@@ -562,13 +562,24 @@
+     // `random_card_from_rarity` + fresh `Card::pod_defaults()`.
+     register_after_obtained(RelicId::Astrolabe, listener_astrolabe as AfterObtainedRunFn);
+-    // Bead `sts2-rs-p6dj`: real `after_side_turn_start` listener for
+-    // `PaelsFlesh::ENERGY = 1` (Python `shop_event.py::PaelsFlesh`).
+-    // From player round 3 onward, +1 energy each player turn.
+-    // Combat-side `on_trigger_paels_flesh` stays a `resolved_marker`;
+-    // this is the side-turn-start listener that fires the energy gain.
+-    register_after_side_turn_start(
++    // Pael's Flesh grants energy before the opening draw. A reshuffle can
++    // suspend that draw on a Stratagem pick, where the energy is visible.
++    sts2_core::relic_effects::register_owned_after_energy_reset(
+         RelicId::PaelsFlesh,
+-        listener_paels_flesh as AfterSideTurnStartFn,
++        RelicKind::PaelsFlesh,
++        |state| {
++            if state.game_version >= sts2_core::GameVersion::V0_111_0 {
++                listener_paels_flesh(state, Side::Player)
++            } else {
++                EffectResult::NotImplemented
++            }
++        },
+     );
++    register_after_side_turn_start(RelicId::PaelsFlesh, |state, side| {
++        if state.game_version < sts2_core::GameVersion::V0_111_0 {
++            listener_paels_flesh(state, side)
++        } else {
++            EffectResult::NotImplemented
++        }
++    });
+     // Bead `sts2-rs-83sa`: real `modify_rewards` listener for BlackStar.
+     // Python `shop_event.py::BlackStar.modify_rewards` appends a
+@@ -2484,6 +2495,5 @@
+         return EffectResult::NotImplemented;
+     }
+-    let new_energy = (i32::from(state.player.energy) - BREAD_LOSE_ENERGY).max(0);
+-    state.player.energy = i8::try_from(new_energy).unwrap_or(0);
++    state.player.energy = (state.player.energy - BREAD_LOSE_ENERGY).max(0);
+     EffectResult::Resolved
+ }
+@@ -9962,5 +9972,5 @@
+         assert_eq!(
+             state.player.energy,
+-            before + i8::try_from(PAELS_FLESH_ENERGY).unwrap()
++            before + PAELS_FLESH_ENERGY
+         );
+     }
+@@ -10022,5 +10032,5 @@
+         assert_eq!(
+             state.player.energy,
+-            before + i8::try_from(SEAL_OF_GOLD_ENERGY).unwrap(),
++            before + SEAL_OF_GOLD_ENERGY,
+             "gains 1 energy"
+         );
+@@ -10174,5 +10184,5 @@
+         assert_eq!(
+             state.player.energy,
+-            before + i8::try_from(VERY_HOT_COCOA_ENERGY).unwrap()
++            before + VERY_HOT_COCOA_ENERGY
+         );
+     }
+@@ -13364,5 +13374,5 @@
+         assert_eq!(
+             state.player.energy,
+-            before + i8::try_from(SEAL_OF_GOLD_ENERGY).unwrap(),
++            before + SEAL_OF_GOLD_ENERGY,
+             "gains energy at the exact boundary (gold == COST)"
+         );
+--- a/vendor/sts2-content/src/relics/uncommon.rs
++++ b/vendor/sts2-content/src/relics/uncommon.rs
+@@ -1104,5 +1104,11 @@
+         return DamageMul::ONE;
+     }
+-    if (relic.counter + 1) % PEN_NIB_THRESHOLD != 0 {
++    // Nested attacks (e.g. Uproar) resolve before the outer attack's after-play hook.
++    let pending = state.player.play.iter().filter(|&&uid| {
++        sts2_core::card_by_uid(&state.cards, uid)
++            .is_some_and(|c| c.card_type == sts2_core::cards::CardType::Attack
++                && c.combat_var(sts2_core::cards::VarKey::PendingBatchAutoPlay) == 0)
++    }).count() as i32;
++    if (relic.counter + pending.max(1)) % PEN_NIB_THRESHOLD != 0 {
+         return DamageMul::ONE;
+     }
+--- a/vendor/sts2-content/src/run_bridge.rs
++++ b/vendor/sts2-content/src/run_bridge.rs
+@@ -604,5 +604,10 @@
+         };
+         if let Some(r) = combat.relics.iter().find(|r| r.kind == kind) {
+-            rs.relic_counters.insert(relic_id, r.counter);
++            // These counters last one combat, including in back-to-back boss fights.
++            let counter = match relic_id {
++                sts2_core::RelicId::PaelsTears | sts2_core::RelicId::BurningSticks => 0,
++                _ => r.counter,
++            };
++            rs.relic_counters.insert(relic_id, counter);
+         }
+     }
+--- a/vendor/sts2-core/src/card_effects.rs
++++ b/vendor/sts2-core/src/card_effects.rs
+@@ -4708,5 +4708,5 @@
+     // directly pushing the sampled uid to hand.
+     set_card_var(state, new_uid, crate::cards::VarKey::FreeThisTurn, 1);
+-    state.player.hand.push(new_uid);
++    let _ = crate::cards::try_add_to_hand(&mut state.player, new_uid);
+ }
+
+--- a/vendor/sts2-core/src/cards.rs
++++ b/vendor/sts2-core/src/cards.rs
+@@ -1197,4 +1197,12 @@
+     }
+
++    /// Expect a Fight switched from energy to calculated block in v0.111.
++    /// Its strength-dependent amount is absent from the flat block field.
++    #[must_use]
++    pub fn eligible_for_nimble(&self, version: crate::GameVersion) -> bool {
++        self.base_block > 0
++            || (version >= crate::GameVersion::V0_111_0 && self.card_id == CardId::ExpectAFight)
++    }
++
+     /// The downstream relic bodies (`BoneTea`, `HistoryCourse`,
+     /// `FragrantMushroom`) can still call `card.upgrade()` unconditionally for
+@@ -3039,5 +3047,5 @@
+ ///
+ /// Only the turn-start hand draw (`fromHandDraw == true`) bypasses it.
+-pub(crate) fn card_effect_draw_blocked(state: &crate::CombatState) -> bool {
++pub fn card_effect_draw_blocked(state: &crate::CombatState) -> bool {
+     if state.player_power_amount(crate::PowerKind::NoDraw) > 0 {
+         return true;
+@@ -3056,4 +3064,5 @@
+     if state.pending_choice.is_some() && state.pending_draw_resume.is_none() {
+         state.pending_draw_resume = Some(crate::PendingDrawResume {
++            outer_hand_draw: 0,
+             remaining: n,
+             from_hand_draw: false,
+--- a/vendor/sts2-core/src/combat_loop.rs
++++ b/vendor/sts2-core/src/combat_loop.rs
+@@ -841,7 +841,7 @@
+         .expect("max_energy fits in i8 after clamp");
+     if hooks::dispatch_should_reset_energy(state, &CombatLifecycleCtx::default()) {
+-        state.player.energy = max_energy_i8;
++        state.player.energy = max_energy_i32.max(0);
+     } else {
+-        state.player.energy = state.player.energy.saturating_add(max_energy_i8);
++        state.player.energy = state.player.energy.saturating_add(max_energy_i32.max(0));
+     }
+     state.player.max_energy = max_energy_i8;
+@@ -1339,4 +1339,8 @@
+         // and the popped card's pin is cleared.
+         let top_uid = cards::pop_top_card(&mut state.player, &mut state.run_rng.shuffle);
++        // Mayhem collects its whole batch before playing the first card.
++        // Unstarted siblings are not attacks in progress for Pen Nib.
++        state.cards[top_uid.0.get() as usize - 1]
++            .set_combat_var(crate::cards::VarKey::PendingBatchAutoPlay, 1);
+         state.player.play.push(top_uid);
+         ap.collected.push(top_uid);
+@@ -1795,4 +1799,8 @@
+     // `after_side_turn_start` (Akabeko / Lantern / BloodVial), Bombardment,
+     // Mayhem, the phase advance — must not run until the pick resolves.
++    // A lethal turn-start power resolves victory before a relic can open a picker.
++    if combat_is_ending(state) && state.coop.seat_run.is_none() {
++        return check_combat_end(state);
++    }
+     if !state.is_over && relic_channel_live(state, PlannedChannel::AfterPlayerTurnStart) {
+         if let Some(next) =
+@@ -1833,5 +1841,5 @@
+             .count();
+         if plasma_count > 0 {
+-            let add = i8::try_from(plasma_count).unwrap_or(i8::MAX);
++            let add = i32::try_from(plasma_count).unwrap_or(i32::MAX);
+             state.player.energy = state.player.energy.saturating_add(add);
+         }
+@@ -1871,5 +1879,5 @@
+         return StepResult::Advanced;
+     }
+-    if !side_turn_start_fired && !state.is_over {
++    if !side_turn_start_fired && !combat_is_ending(state) {
+         crate::coop::run_seat_stage(state, crate::coop::SeatRun::Setup);
+         if !state.is_over {
+@@ -3519,4 +3527,5 @@
+     if shadow_first {
+         consuming_shadow_evoke(state);
++        state.combat_log.block_before_late_turn_end = state.player.block;
+     }
+     hooks::dispatch_after_turn_end(state, &TurnSideCtx { side: Side::Player });
+@@ -3607,23 +3616,16 @@
+ /// sls2：玩家能力列表里 Consuming Shadow 是否排在所有临时集中能力（Focused Strike / Hotfix）之前（且两者都有）。
+ fn consuming_shadow_precedes_temp_focus(state: &CombatState) -> bool {
+-    let mut seen_shadow = false;
+-    let mut any_temp_focus = false;
+     for uid in state.player_power_uids() {
+         match state.powers.get_by_id(uid.0).map(|p| p.kind) {
+-            Some(crate::PowerKind::ConsumingShadow) if !any_temp_focus => seen_shadow = true,
+-            Some(crate::PowerKind::FocusedStrike | crate::PowerKind::Hotfix) => any_temp_focus = true,
++            Some(crate::PowerKind::ConsumingShadow) => return true,
++            Some(crate::PowerKind::FocusedStrike | crate::PowerKind::Hotfix
++                | crate::PowerKind::HyperbeamFocusDown | crate::PowerKind::Synchronize) => return false,
+             _ => {}
+         }
+     }
+-    seen_shadow && any_temp_focus
++    false
+ }
+
+ fn after_turn_end_seated_inner(state: &mut CombatState, with_consuming_shadow: bool) {
+-    // Bead `sts2-rs-j87`: parallel relic-effects bus drain.
+-    let live = relic_guarded_channel_live(state, GuardedChannel::AfterTurnEnd);
+-    let _ = dispatch_if_live(state, live, crate::EffectResult::NotImplemented, |state| {
+-        crate::relic_effects::dispatch_after_turn_end(state, Side::Player)
+-    });
+-
+     // C# `SmoggyPower.AfterSideTurnEnd` (`SmoggyPower.cs:47-62`): the owner
+     // (always the player at this pin) participates in this side turn, so every
+@@ -3645,6 +3647,15 @@
+     // ordering. Bead `sts2-rs-defect-consuming-shadow`.
+     if with_consuming_shadow {
++        let before = state.player.block;
+         consuming_shadow_evoke(state);
+-    }
++        state.combat_log.block_before_late_turn_end += state.player.block - before;
++    }
++
++    // Parrying Shield checks after the block from evoking a Frost orb.
++    // Bead `sts2-rs-j87`: parallel relic-effects bus drain.
++    let live = relic_guarded_channel_live(state, GuardedChannel::AfterTurnEnd);
++    let _ = dispatch_if_live(state, live, crate::EffectResult::NotImplemented, |state| {
++        crate::relic_effects::dispatch_after_turn_end(state, Side::Player)
++    });
+ }
+
+@@ -7894,7 +7905,6 @@
+     // deducts zero. `effective_cost` is i32 ≥ 0; clamp to i8 before
+     // subtraction because `state.player.energy` is i8.
+-    let cost_i8: i8 = i8::try_from(effective_cost.clamp(0, i32::from(i8::MAX)))
+-        .expect("clamp keeps value in i8 range");
+-    state.player.energy = state.player.energy.saturating_sub(cost_i8);
++    let cost = effective_cost.max(0);
++    state.player.energy = state.player.energy.saturating_sub(cost);
+     // Bead `sts2-rs-n4wd`: X-cost surface. For X-cost cards
+     // (`card.cost == -1` and not an UNPLAYABLE Curse/Status sentinel),
+@@ -7930,5 +7940,5 @@
+         // play, so a non-X card stamps its paid cost too. RightHandHand's late
+         // effect and IvoryTile's `after_card_played` read it off the card.
+-        let paid = i32::from(cost_i8);
++        let paid = cost;
+         state.cards[card_idx].energy_spent = paid;
+         paid
+@@ -8072,5 +8082,5 @@
+     // (`CardModel.cs:1944-1950`). See the capture site in [`play_card`].
+     if weighted_drain != 0 {
+-        state.player.energy = state.player.energy.saturating_sub(weighted_drain).max(0);
++        state.player.energy = state.player.energy.saturating_sub(i32::from(weighted_drain)).max(0);
+     }
+
+@@ -8278,5 +8288,5 @@
+         // Bead `sts2-rs-7ert6`.
+         if weighted_drain != 0 {
+-            state.player.energy = state.player.energy.saturating_sub(weighted_drain).max(0);
++            state.player.energy = state.player.energy.saturating_sub(i32::from(weighted_drain)).max(0);
+         }
+         // Bead `sts2-rs-replay-choice`: resolve THIS replay's choice inline
+@@ -8436,5 +8446,5 @@
+             // `extra_plays` loop above. Bead `sts2-rs-7ert6`.
+             if weighted_drain != 0 {
+-                state.player.energy = state.player.energy.saturating_sub(weighted_drain).max(0);
++                state.player.energy = state.player.energy.saturating_sub(i32::from(weighted_drain)).max(0);
+             }
+             // Bead `sts2-rs-replay-choice`: resolve this Echo replay's choice
+@@ -8569,10 +8579,6 @@
+     // of their normal result pile (exhaust for DramaticEntrance, discard for a
+     // plain 0-cost Attack). `resolved_cost` is the energy actually spent
+-    // (`ResourceInfo.EnergyValue`), not the printed cost. The per-turn tally
+-    // `zero_cost_attacks_played_this_turn` is C#'s `zeroCostAttacksPlayed`
+-    // (seeded on AfterApplied from this turn's history, reset AfterSideTurnStart):
+-    // it is incremented for EVERY 0-cost owner Attack below so a pre-Feral attack
+-    // still counts against the budget. Corruption's Skill→Exhaust override is
+-    // disjoint (Skills vs Attacks), so no precedence conflict.
++    // (`ResourceInfo.EnergyValue`), not the printed cost. Count redirects
++    // so newly gained stacks still work after replaying a returned attack.
+     let is_zero_cost_attack = card.card_type == cards::CardType::Attack && resolved_cost == 0;
+     let feral_returns_to_hand = is_zero_cost_attack
+@@ -8609,5 +8615,5 @@
+                 state.player.hand.insert(0, card_uid);
+             } else {
+-                state.player.discard.push(card_uid);
++                state.player.discard.insert(0, card_uid);
+             }
+         }
+@@ -8801,9 +8807,9 @@
+             state.player.skills_played_this_turn.saturating_add(1);
+     }
+-    // FeralPower budget tally (C# `zeroCostAttacksPlayed`): increment for EVERY
+-    // 0-energy owner Attack played this turn, whether or not Feral redirected it
+-    // above — a 0-cost attack played before Feral was applied still consumes the
+-    // budget. Read BEFORE this bump by the `feral_returns_to_hand` gate.
+-    if is_zero_cost_attack {
++    // Feral starts with the turn's earlier attacks. Once active, count
++    // the returns so a later stack can still redirect an attack.
++    if feral_returns_to_hand
++        || (is_zero_cost_attack && state.player_power_amount(crate::PowerKind::Feral) == 0)
++    {
+         state.combat_log.zero_cost_attacks_played_this_turn = state
+             .combat_log
+@@ -9781,9 +9787,4 @@
+             < i64::from(state.player_power_amount(crate::PowerKind::EchoForm).max(0)),
+     );
+-    state.player.cards_first_in_series_this_turn = state
+-        .player
+-        .cards_first_in_series_this_turn
+-        .saturating_add(1);
+-    bump_echo_form_series_tally(state);
+     // GH #637: Rebound stacks BEFORE this auto-play's `OnPlay`, for the result
+     // pile decided in `finish_auto_played_card` below. C# resolves the pile at
+@@ -9912,5 +9913,12 @@
+     // ally present, causing unintended effects (e.g. DemonicShield's 1 HP
+     // self-damage executing in single-player where no ally exists).
+-    if crate::card_effects::card_is_any_ally(top_card_id) && !state.has_any_ally_card_target() {
++    // An attack pulled by Uproar can have no target while Test Subject revives.
++    // Discard it without charging a play or firing on-play relics.
++    let missing_enemy = matches!(top_target_type, TargetType::Enemy)
++        && target_override.is_none()
++        && !state.enemy_uids.iter().any(|uid| {
++            crate::creature_by_id(&state.creatures, uid.0).is_some_and(|c| c.current_hp > 0)
++        });
++    if missing_enemy || (crate::card_effects::card_is_any_ally(top_card_id) && !state.has_any_ally_card_target()) {
+         if state.player.play.contains(&top_uid) {
+             // C# `MoveToResultPileWithoutPlaying` (`CardModel.cs:1621-1638`):
+@@ -9977,4 +9985,10 @@
+     }
+
++    // An unplayable card discarded by Mayhem does not consume Echo Form.
++    state.player.cards_first_in_series_this_turn = state
++        .player
++        .cards_first_in_series_this_turn
++        .saturating_add(1);
++    bump_echo_form_series_tally(state);
+     // C# `History.CardPlayStartedEntry` — the auto-play passed ShouldPlay
+     // and is now a started play for later Ringing/Sloth checks this turn.
+@@ -10280,5 +10294,5 @@
+             .player
+             .energy
+-            .saturating_sub(auto_weighted_drain)
++            .saturating_sub(i32::from(auto_weighted_drain))
+             .max(0);
+     }
+@@ -10587,4 +10601,9 @@
+     // curses/status returned early above (C# `MoveToResultPileWithoutPlaying`
+     // records no `CardPlayFinished`), so they stay excluded.
++    // Auto-play shares the manual play enchantment lifecycle, including
++    // after a selection suspends and resumes the card.
++    if !skip_dispatch {
++        crate::enchantment_hooks::dispatch_on_card_played(state, top_uid);
++    }
+     state.combat_log.player_card_plays_this_combat = state
+         .combat_log
+@@ -10632,4 +10651,6 @@
+
+     // Fire after_card_played on both buses.
++    // Commit the destination before after-play upgrades can remove Exhaust.
++    let self_exhausts = crate::card_effects::card_exhausts_inst(&state.cards[top_idx]);
+     let played_ctx = crate::relic_effects::CardEventCtx {
+         card_id: top_card_id,
+@@ -10651,4 +10672,7 @@
+         card_type: Some(top_card_type),
+     };
++    if !skip_dispatch {
++        crate::enchantment_hooks::dispatch_after_card_played(state, top_uid);
++    }
+     hooks::dispatch_after_card_played(state, &hook_played_ctx);
+
+@@ -10726,5 +10750,5 @@
+     // 0 when `skip_dispatch`, so the guard is belt-and-suspenders.
+     if !skip_dispatch {
+-        for _ in 0..extra_plays {
++        for replay in 0..extra_plays {
+             if state.is_over {
+                 break;
+@@ -10758,5 +10782,31 @@
+                 target_uid,
+             );
++            // An Echo Form replay can ask for a different card. Suspend
++            // before the replay's after-play hooks and retain the rest of
++            // the batch until the player answers this choice as well.
++            if auto_play_choice_should_surface(state) && state.pending_autoplay_resume.is_none() {
++                state.pending_autoplay_resume = Some(crate::PendingAutoplayResume {
++                    finish: AutoPlayFinish {
++                        top_uid,
++                        target_uid,
++                        force_exhaust,
++                        skip_dispatch,
++                        corruption_active_pre_dispatch,
++                        auto_resolved_cost,
++                        auto_card_is_ethereal,
++                        extra_plays: extra_plays - replay - 1,
++                        saved_play_snapshots,
++                        rebound_at_auto_play_start,
++                        nostalgia_redirect_at_auto_play_start,
++                    },
++                    remaining: smallvec::SmallVec::new(),
++                    force_exhaust,
++                    continuation: None,
++                    parent_chain: smallvec::SmallVec::new(),
++                });
++                return;
++            }
+             resolve_inline_auto_play_choices(state);
++            crate::enchantment_hooks::dispatch_on_card_played(state, top_uid);
+             state.combat_log.player_card_plays_this_combat = state
+                 .combat_log
+@@ -10773,4 +10823,5 @@
+                 state.combat_log.resolving_auto_play = prev;
+             }
++            crate::enchantment_hooks::dispatch_after_card_played(state, top_uid);
+             hooks::dispatch_after_card_played(state, &hook_played_ctx);
+             // Bead `sts2-rs-50un1`: each auto-play replay is its own C#
+@@ -10810,9 +10861,8 @@
+     // instead of exhaust/discard. `auto_resolved_cost` is C#
+     // `EnergyCost.GetResolved()` (== ResourceInfo.EnergyValue). The tally is
+-    // bumped once below for every 0-cost auto-played Attack.
++    // updated under the same conditions as the hand-play path.
+     let auto_is_zero_cost_attack =
+         top_card_type == cards::CardType::Attack && auto_resolved_cost == 0;
+     if state.player.play.contains(&top_uid) {
+-        let self_exhausts = crate::card_effects::card_exhausts_inst(&state.cards[top_idx]);
+         // CorruptionPower routes the owner's played Skills to Exhaust — the
+         // auto-play mirror of the same branch in `play_card`, using the
+@@ -10829,4 +10879,10 @@
+             && (state.combat_log.zero_cost_attacks_played_this_turn as i32)
+                 < state.player_power_amount(crate::PowerKind::Feral);
++        if feral_returns_to_hand
++            || (auto_is_zero_cost_attack && state.player_power_amount(crate::PowerKind::Feral) == 0)
++        {
++            state.combat_log.zero_cost_attacks_played_this_turn = state
++                .combat_log.zero_cost_attacks_played_this_turn.saturating_add(1);
++        }
+         if feral_returns_to_hand {
+             // C# `FeralPower.cs:60` — the auto-play mirror of the
+@@ -10848,5 +10904,5 @@
+                     state.player.hand.insert(0, top_uid);
+                 } else {
+-                    state.player.discard.push(top_uid);
++                    state.player.discard.insert(0, top_uid);
+                 }
+             }
+@@ -10996,14 +11052,4 @@
+     }
+
+-    // FeralPower budget tally: an auto-played 0-cost owner Attack consumes the
+-    // budget too (C# records a `CardPlayStartedEntry` for auto-plays). Bumped
+-    // after the routing read above, matching the hand-play path.
+-    if auto_is_zero_cost_attack {
+-        state.combat_log.zero_cost_attacks_played_this_turn = state
+-            .combat_log
+-            .zero_cost_attacks_played_this_turn
+-            .saturating_add(1);
+-    }
+-
+     // Bead `sts2-rs-afterimage-nested`: restore the caller's before-play
+     // snapshot transients that this nested play armed/consumed. See the
+@@ -13154,5 +13200,5 @@
+         let expected = i8::try_from(BASE_MAX_ENERGY).expect("BASE_MAX_ENERGY fits in i8");
+         assert_eq!(
+-            state.player.energy, expected,
++            state.player.energy, i32::from(expected),
+             "should_reset_energy=true path sets energy to BASE_MAX_ENERGY",
+         );
+@@ -13222,5 +13268,5 @@
+
+         let expected = i8::try_from(BASE_MAX_ENERGY).expect("BASE_MAX_ENERGY fits in i8");
+-        assert_eq!(state.player.energy, expected);
++        assert_eq!(state.player.energy, i32::from(expected));
+     }
+
+--- a/vendor/sts2-core/src/eval_wide.rs
++++ b/vendor/sts2-core/src/eval_wide.rs
+@@ -747,5 +747,5 @@
+     out[1] = state.player.max_hp as f32 / 100.0;
+     out[2] = state.player.block as f32 / max_hp;
+-    out[3] = f32::from(state.player.energy);
++    out[3] = state.player.energy as f32;
+     out[4] = f32::from(state.player.max_energy);
+     out[5] = f32::from(state.player.stars);
+--- a/vendor/sts2-core/src/hashing.rs
++++ b/vendor/sts2-core/src/hashing.rs
+@@ -916,5 +916,9 @@
+     state: &CombatState,
+ ) {
+-    p.energy.hash(h);
++    // Preserve the existing state keys throughout the original energy range.
++    match i8::try_from(p.energy) {
++        Ok(energy) => energy.hash(h),
++        Err(_) => p.energy.hash(h),
++    }
+     p.max_energy.hash(h);
+     p.stars.hash(h);
+--- a/vendor/sts2-core/src/hooks.rs
++++ b/vendor/sts2-core/src/hooks.rs
+@@ -14674,13 +14674,4 @@
+     }
+
+-    // ── React: WitheringPresence (Aeonglass boss, monster-owned power) ──
+-    // Decrement the per-card counter; every 6th player card adds a Wither to
+-    // hand. C# `WitheringPresencePower.AfterCardPlayed`. Bead `…wb8lk.2`.
+-    // present_kinds lane gate (perf): no live WitheringPresence ⇒ the
+-    // helper's arena pair-collection is provably empty.
+-    if power_kind_live(state, PowerKind::WitheringPresence) {
+-        withering_presence_after_card_played(state, ctx);
+-    }
+-
+     // ── React: MasterPlanner (Silent power) ────────────────────────────
+     // C# `MasterPlannerPower.AfterCardPlayed`: when the player plays a SKILL,
+@@ -14990,6 +14981,5 @@
+                     // clause as Storm above.
+                     crate::event_log::flash_player_power(state, PowerKind::Subroutine);
+-                    let gain = i8::try_from(amount.max(0)).unwrap_or(i8::MAX);
+-                    state.player.energy = state.player.energy.saturating_add(gain);
++                    state.player.energy = state.player.energy.saturating_add(amount.max(0));
+                 }
+             // SerpentForm is intentionally absent from this commutative apply
+@@ -15144,4 +15134,9 @@
+     }
+
++    // Ally powers (including Calamity) add their cards before the enemy's Wither.
++    if power_kind_live(state, PowerKind::WitheringPresence) {
++        withering_presence_after_card_played(state, ctx);
++    }
++
+     // ── React (ordered): player powers that hit enemies ─────────────────
+     // C# `Hook.AfterCardPlayed` (Hook.cs:181) fans out to
+@@ -20650,4 +20645,5 @@
+             state.pending_draw_resume,
+             Some(crate::PendingDrawResume {
++                outer_hand_draw: 0,
+                 remaining: 1,
+                 from_hand_draw: true,
+--- a/vendor/sts2-core/src/invariants.rs
++++ b/vendor/sts2-core/src/invariants.rs
+@@ -76,5 +76,5 @@
+ #[derive(Debug)]
+ pub struct PreStep {
+-    pub energy: i8,
++    pub energy: i32,
+     pub is_over: bool,
+     /// If the action being applied is `PlayCard`, the
+@@ -436,5 +436,5 @@
+             // The Weighted drain clamps at 0 rather than going negative
+             // (`PlayerCmd.LoseEnergy`), so the floor is part of the contract.
+-            let expected = (pre.energy - cost - weighted).max(0);
++            let expected = (pre.energy - i32::from(cost) - i32::from(weighted)).max(0);
+             let actual = state.player.energy;
+             // Cards whose own OnPlay gains energy (`PlayerCmd.GainEnergy`)
+--- a/vendor/sts2-core/src/lib.rs
++++ b/vendor/sts2-core/src/lib.rs
+@@ -1757,5 +1757,5 @@
+     pub deferred_draw_order: bool,
+
+-    pub energy: i8,
++    pub energy: i32,
+     pub max_energy: i8,
+     pub stars: i8,
+@@ -2798,4 +2798,6 @@
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub struct PendingDrawResume {
++    /// Remaining opening draw when Iteration suspended on a nested shuffle.
++    pub outer_hand_draw: i32,
+     /// Cards still to draw once the pending choice resolves (the card
+     /// whose reshuffle opened the choice has NOT been drawn yet).
+@@ -3213,15 +3215,6 @@
+     /// turn − the card's own effective cost). HelixDrill.cs:30-43.
+     pub energy_spent_this_turn: i32,
+-    /// Count of 0-energy **Attack** cards the player has played this turn
+-    /// (incl. auto-plays), reset at the player's side-turn start via
+-    /// [`Self::reset_per_turn`]. Drives
+-    /// `FeralPower.ModifyCardPlayResultPileTypeAndPosition` (C# `FeralPower.cs`):
+-    /// the first `Amount` such attacks return to Hand/Top instead of
+-    /// exhaust/discard. C# tracks this via a per-power `zeroCostAttacksPlayed`
+-    /// seeded (AfterApplied) from the turn's history and reset
+-    /// (AfterSideTurnStart); a plain per-turn tally is the equivalent — a
+-    /// pre-Feral 0-cost attack still counts against the budget (it incremented
+-    /// the tally) even though it wasn't redirected. Reads the energy ACTUALLY
+-    /// spent (`resolved_cost`/`ResourceInfo.EnergyValue`), not printed cost.
++    /// Zero-cost attacks before Feral plus its redirects this turn. Playing another
++    /// zero-cost attack after the last charge leaves future stacks available.
+     pub zero_cost_attacks_played_this_turn: u32,
+     /// Count of player card plays FINISHED this player-turn (incl. auto-plays),
+@@ -4640,5 +4633,5 @@
+
+     /// Grow the player's [`PlayerCombatState::energy`] by `amount`,
+-    /// saturating to `i8::MAX` and ignoring non-positive deltas.
++    /// saturating to `i32::MAX` and ignoring non-positive deltas.
+     ///
+     /// Mirrors `sts2-rl-agent@01c094d:sts2_env/core/combat.py::
+@@ -4683,6 +4676,5 @@
+             return;
+         }
+-        let new_energy = i32::from(self.player.energy).saturating_add(amount);
+-        self.player.energy = i8::try_from(new_energy.min(i32::from(i8::MAX))).unwrap_or(i8::MAX);
++        self.player.energy = self.player.energy.saturating_add(amount);
+     }
+
+@@ -7051,4 +7043,6 @@
+         self.after_shuffle_choice_listener_active()
+             || self.player_power_amount(PowerKind::Hellraiser) > 0
++            || (self.player_power_amount(PowerKind::Iteration) > 0
++                && self.player_power_amount(PowerKind::ChainsOfBinding) > 0)
+     }
+
+@@ -7121,4 +7115,5 @@
+                         // Suspend: the current card has NOT been drawn.
+                         self.pending_draw_resume = Some(PendingDrawResume {
++                            outer_hand_draw: 0,
+                             remaining,
+                             from_hand_draw,
+@@ -7182,6 +7177,17 @@
+             // `apply(Action::ResolveChoice)` finishes the parked auto-play (card
+             // → discard) BEFORE continuing this draw via `pending_draw_resume`.
+-            if self.pending_choice.is_some() && self.pending_draw_resume.is_none() {
++            if self.pending_choice.is_some() {
++                if let Some(inner) = self.pending_draw_resume.as_mut() {
++                    // An inner draw opened a picker. Finish it before taking
++                    // more cards for the outer draw.
++                    if from_hand_draw && !inner.from_hand_draw {
++                        inner.outer_hand_draw += remaining;
++                    } else {
++                        inner.remaining += remaining;
++                    }
++                    return moved;
++                }
+                 self.pending_draw_resume = Some(PendingDrawResume {
++                    outer_hand_draw: 0,
+                     remaining,
+                     from_hand_draw,
+@@ -7207,4 +7213,12 @@
+     pub(crate) fn resume_suspended_draw(&mut self, pdr: PendingDrawResume) -> Option<StepResult> {
+         let _ = self.draw_suspending(pdr.remaining, pdr.from_hand_draw);
++        if let Some(again) = self.pending_draw_resume.as_mut() {
++            again.outer_hand_draw += pdr.outer_hand_draw;
++            again.resume_turn_setup |= pdr.resume_turn_setup;
++            return Some(StepResult::PendingChoice);
++        }
++        if pdr.outer_hand_draw > 0 {
++            let _ = self.draw_suspending(pdr.outer_hand_draw, true);
++        }
+         if let Some(again) = self.pending_draw_resume.as_mut() {
+             again.resume_turn_setup |= pdr.resume_turn_setup;
+@@ -7518,6 +7532,5 @@
+             let is_x_cost_card = card.is_x_cost();
+             if card_id == crate::cards::CardId::Void {
+-                let new_energy = i32::from(self.player.energy).saturating_sub(1).max(0);
+-                self.player.energy = i8::try_from(new_energy).unwrap_or(0);
++                self.player.energy = self.player.energy.saturating_sub(1).max(0);
+             }
+             // Regent KinglyPunch (`KinglyPunch.cs::AfterCardDrawn`, bead
+@@ -7599,4 +7612,19 @@
+                     c.cost = c.cost.saturating_sub(1).max(0);
+                 }
++            }
++            // If Iteration was applied before Chains, resolve its nested
++            // draws before the original Status can consume a binding slot.
++            let iteration_first = iteration_amount > 0 && chains_stacks > 0
++                && card_type == crate::cards::CardType::Status
++                && self.combat_log.status_cards_drawn_this_turn == 0
++                && self.player_power_uids().iter()
++                    .filter_map(|uid| self.powers.get_by_id(uid.0))
++                    .filter(|p| matches!(p.kind, PowerKind::Iteration | PowerKind::ChainsOfBinding))
++                    .min_by_key(|p| p.id)
++                    .is_some_and(|p| p.kind == PowerKind::Iteration);
++            if iteration_first {
++                self.combat_log.status_cards_drawn_this_turn = 1;
++                crate::event_log::flash_player_power(self, PowerKind::Iteration);
++                crate::cards::draw_via_state(self, iteration_amount);
+             }
+             // Bead `sts2-rs-kese5` (f933s sub-1): ChainsOfBindingPower
+@@ -7709,5 +7737,5 @@
+             // batches (turn-start hand draw + effect draws) and clears at
+             // turn start, matching C#'s per-turn `CardDrawnEntry` history scan.
+-            if card_type == crate::cards::CardType::Status {
++            if !iteration_first && card_type == crate::cards::CardType::Status {
+                 self.combat_log.status_cards_drawn_this_turn = self
+                     .combat_log
+@@ -9575,6 +9603,13 @@
+             } = resume;
+             let prev_inline = state.autoplay_inline_resolve;
++            crate::combat_loop::finish_auto_played_card(state, finish);
++            if let Some(replay) = state.pending_autoplay_resume.as_mut() {
++                replay.remaining = remaining;
++                replay.force_exhaust = force_exhaust;
++                replay.continuation = continuation;
++                replay.parent_chain = parent_chain;
++                return StepResult::PendingChoice;
++            }
+             state.autoplay_inline_resolve = true;
+-            crate::combat_loop::finish_auto_played_card(state, finish);
+             // Play the remaining collected cards (Cascade-for-N where the
+             // surfacing card was not the last). Each runs with inline-resolve on
+@@ -19217,7 +19252,6 @@
+         assert_eq!(state.player.energy, 3, "negative is no-op");
+
+-        // Saturating behaviour — large amount clamps at i8::MAX.
+         state.gain_energy(1000);
+-        assert_eq!(state.player.energy, i8::MAX, "saturates at i8::MAX");
++        assert_eq!(state.player.energy, 1003);
+     }
+
+--- a/vendor/sts2-core/src/orbs.rs
++++ b/vendor/sts2-core/src/orbs.rs
+@@ -200,4 +200,6 @@
+     /// slots" power-on-play effect.
+     pub fn add_slots(&mut self, n: usize) {
++        // The game clips a multi-slot gain at ten, including the backing queue.
++        let n = n.min(10usize.saturating_sub(self.capacity()));
+         self.sized = true;
+         for _ in 0..n {
+@@ -343,5 +345,5 @@
+ #[inline]
+ #[must_use]
+-fn lightning_orb_bonus(state: &CombatState) -> i32 {
++pub fn lightning_orb_bonus(state: &CombatState) -> i32 {
+     i32::from(crate::relic_effects::helpers::player_owns_relic(
+         state,
+--- a/vendor/sts2-core/src/relic_effects/beating_remnant.rs
++++ b/vendor/sts2-core/src/relic_effects/beating_remnant.rs
+@@ -38,5 +38,7 @@
+         return EffectResult::NotImplemented;
+     }
+-    if damage <= 0 {
++    // A lethal hit does not advance the counter before a revive. In a
++    // multi-hit attack the next hit still gets the pre-death allowance.
++    if damage <= 0 || state.player.current_hp <= 0 {
+         return EffectResult::NotImplemented;
+     }
+--- a/vendor/sts2-core/src/relic_effects/centennial_puzzle.rs
++++ b/vendor/sts2-core/src/relic_effects/centennial_puzzle.rs
+@@ -18,5 +18,7 @@
+         return EffectResult::NotImplemented;
+     }
+-    if damage <= 0 {
++    // A lethal hit precedes revival. Leave the draw available until
++    // the player survives an unblocked hit.
++    if damage <= 0 || state.player.current_hp <= 0 {
+         return EffectResult::NotImplemented;
+     }
+--- a/vendor/sts2-core/src/relic_effects/channels.rs
++++ b/vendor/sts2-core/src/relic_effects/channels.rs
+@@ -3357,5 +3357,7 @@
+     }
+     let mut current = base_amount;
+-    for f in owned_listeners(registry_modify_hp_lost(), OwnedChannel::ModifyHpLost, state) {
++    // Reductions and remaining-loss caps do not commute (Tungsten Rod and
++    // Beating Remnant). Apply them in acquisition order, not registry order.
++    for (_, _, f) in collect_equip_order_listeners(registry_modify_hp_lost(), state) {
+         current = f(state, ctx, current);
+     }
+--- a/vendor/sts2-core/src/relic_effects/gremlin_horn.rs
++++ b/vendor/sts2-core/src/relic_effects/gremlin_horn.rs
+@@ -30,5 +30,8 @@
+     }
+     state.gain_energy(GREMLIN_HORN_ENERGY);
+-    let _ = crate::cards::draw_via_state(state, GREMLIN_HORN_CARDS);
++    // A draw after the last kill must not consume next combat's random costs.
++    if !crate::combat_loop::combat_is_ending(state) {
++        let _ = crate::cards::draw_via_state(state, GREMLIN_HORN_CARDS);
++    }
+     EffectResult::Resolved
+ }
+--- a/vendor/sts2-core/src/relic_effects/metronome.rs
++++ b/vendor/sts2-core/src/relic_effects/metronome.rs
+@@ -9,12 +9,16 @@
+         return EffectResult::NotImplemented;
+     }
++    let once_per_combat = state.game_version >= crate::GameVersion::V0_111_0;
+     let trip = if let Some(r) = metronome_relic_mut(state) {
+-        r.counter = r.counter.saturating_add(1);
++        // The meter stays full after firing until the combat ends.
+         if r.counter >= METRONOME_ORB_THRESHOLD {
++            return EffectResult::NotImplemented;
++        }
++        r.counter += 1;
++        let fired = r.counter == METRONOME_ORB_THRESHOLD;
++        if fired && !once_per_combat {
+             r.counter = 0;
+-            true
+-        } else {
+-            false
+         }
++        fired
+     } else {
+         return EffectResult::NotImplemented;
+--- a/vendor/sts2-core/src/relic_effects/mummified_hand.rs
++++ b/vendor/sts2-core/src/relic_effects/mummified_hand.rs
+@@ -53,8 +53,7 @@
+     let costs_now = |uid: &crate::CardUid| {
+         crate::card_by_uid(&state.cards, *uid).is_some_and(|c| {
+-            let energy_now = c.cost > 0
+-                && !c.is_x_cost()
+-                && c.combat_var(crate::cards::VarKey::FreeThisTurn) == 0
+-                && c.combat_var(crate::cards::VarKey::FreeUntilPlayed) == 0;
++            // Include local discounts such as Rocket Punch's stackable
++            // reduction, even when the printed cost remains positive.
++            let energy_now = !c.is_x_cost() && crate::hooks::effective_card_cost(state, *uid) > 0;
+             energy_now || crate::effective_star_cost(c) > 0
+         })
+--- a/vendor/sts2-core/src/relic_effects/tests.rs
++++ b/vendor/sts2-core/src/relic_effects/tests.rs
+@@ -7563,5 +7563,5 @@
+     state.player.energy = 0;
+     let _ = dispatch_after_side_turn_start(&mut state, Side::Player);
+-    assert_eq!(state.player.energy, PAELS_TEARS_ENERGY as i8);
++    assert_eq!(state.player.energy, PAELS_TEARS_ENERGY);
+     assert_eq!(
+         paels_tears_counter(&state),
+--- a/vendor/sts2-core/src/run_manager.rs
++++ b/vendor/sts2-core/src/run_manager.rs
+@@ -3360,4 +3360,9 @@
+         // case (A5P41 SmallCapsule).
+         self.drain_post_pick_deck_cards_if_settled();
++        // A shop relic can open a card reward while the merchant is still active.
++        if self.shop_inventory.is_some() {
++            self.phase = Phase::Shop;
++            return;
++        }
+         // Rewards offered by an intermediate event page have drained: back to
+         // the event for its next page (see `route_mid_event_rewards`).
+@@ -4104,5 +4109,5 @@
+     /// reject them, so the `cost == -1` exclusion is keyed to Slither.
+     /// `Nimble.CanEnchant` additionally requires `card.GainsBlock`
+-    /// (`Nimble.cs:7-14`) — proxied by `base_block > 0`; surfaced by the
++    /// (`Nimble.cs:7-14`), including calculated block. Surfaced by the
+     /// 2026-07-18 shadow-replay census (the real DLL offered only the
+     /// deck's Defends for SelfHelpBook's Nimble pick, the engine also
+@@ -4134,5 +4139,5 @@
+                     && c.enchantments.is_empty()
+                     && (c.cost >= 0 || (allow_x_cost && c.is_x_cost()))
+-                    && (!requires_block || c.base_block > 0)
++                    && (!requires_block || c.eligible_for_nimble(version))
+                     && (!spiral
+                         || (rarity.is_some_and(|f| f(c.card_id, version) == 1)

@@ -1,10 +1,47 @@
 # Timing Ironclad training
 
-This is a local performance test of AlphaArena with a separately installed game. It measures
-how quickly the learner trains on fresh decisions from live games. The trials start with
-random weights and are too short to assess playing strength or reproduce a learning curve.
+For fresh Ironclad A10 training, use [sts2.toml](sts2.toml). It loads the
+[native Rust simulator](../sts2/README.md#build-and-run) in process and runs four
+GPU actors with eight games each. Resets are immediate. GPU collection overlaps
+PPO training. The simulator requires a separate build from the pinned research
+source. The game installation is needed only for the .NET reference and live checks.
 
-## Run it
+Keep [the grouped .NET config](sts2_grouped.toml) for grouped format-28 checkpoints
+and [the original pilot config](sts2_dotnet.toml) for ungrouped ones. The Rust
+observation schema differs, so start new weights when switching to Rust.
+
+After building the CLI and simulator, run the [30-update Rust trial](sts2_rust_sustained.toml)
+from the repository root. The harness checks the checkpoint and fails the run
+on any discarded or stale steps. Use the middle rate over updates 3–29 to exclude
+startup and the last update. These short trials measure throughput only.
+
+```bash
+python3 benchmarks/speed/sts2_harness.py run \
+  --spec benchmarks/speed/sts2_rust_sustained.toml --baseline rust \
+  --out-dir "runs/sts2-rust-long-$(date +%s)"
+```
+
+### Native measurements
+
+On 22 December 2026, a Ryzen 7 9800X3D and RX 9070 XT ran the default Rust
+configuration for 30 updates. Updates 3–29 accepted 925,522 fresh decisions in
+134.69 seconds, or **6,872 decisions/s**. Including launch and shutdown, the
+run accepted 1,027,964 decisions in 152.41 seconds (6,745/s). All 540 optimizer
+steps completed. There were no errors, dropped games, truncations, discarded
+steps, skipped updates or stale steps. The policy won none of the 13,413 games.
+
+| Updates | Fresh decisions | Decisions/s | Decisions/game |
+|---|---:|---:|---:|
+| 3–11 | 304,826 | 6,914 | 60.2 |
+| 12–20 | 307,683 | 6,914 | 84.3 |
+| 21–29 | 313,013 | 6,790 | 109.9 |
+
+A 24-second sample measured 3.69 GiB total proportional set size for the learner
+and actors. The GPU averaged 96% busy. The .NET results below used more actors
+and a different observation schema, so timings across these sessions cannot
+isolate the cost of the simulator.
+
+## Run the .NET reference
 
 Use the checkout root on Linux with the research extra installed. The adapter needs the
 local pilot files under `runs/sts2-pilot` or an equivalent directory named by
@@ -60,7 +97,7 @@ PATH="$PWD/.venv/bin:$PATH" python3 benchmarks/speed/sts2_harness.py run \
 The harness writes a JSON report, Markdown summary, logs, metrics and checkpoints.
 It serializes runs on `/tmp/aa-9070.lock`, checks available memory and samples ROCm processes.
 The monitor can flag unrelated processes registered with the compute driver. It cannot
-detect every competing workload. The [original pilot](sts2.toml) and its [four-run sweep](sts2_sweep.toml)
+detect every competing workload. The [original pilot](sts2_dotnet.toml) and its [four-run sweep](sts2_sweep.toml)
 use five actors with 12 games each and eight updates, without token grouping or deferred resets.
 
 ## Measure CPU and memory pressure
@@ -133,6 +170,8 @@ when all games are waiting. This can change the order of trajectories in a batch
   schema processing, norm finalization and checkpoint publication still use the host.
 
 ## Local measurements
+
+These earlier measurements used the grouped .NET configuration.
 
 On 22 December 2026, the Ryzen 7 9800X3D and RX 9070 XT processed 1,104,732 fresh
 decisions in 247.83 seconds including startup and shutdown. The 30-update run had
