@@ -833,6 +833,28 @@ pub fn roll_character_reward_options_no_upgrade(rs: &mut RunState, count: usize)
     roll_reward_options_base_odds(rs, count, false, &[character], false)
 }
 
+/// The cards of a card reward an event hands out at base odds, without
+/// upgrades. It is still a card reward: relics reshape its pool (Dingy Rug
+/// adds the colorless cards).
+pub fn roll_event_card_reward_options_no_upgrade(rs: &mut RunState, count: usize) -> Vec<CardId> {
+    let opts =
+        rs.modify_card_reward_creation_options(sts2_core::runstate::CardRewardGenerationOptions {
+            card_creation_source: "other",
+            ..sts2_core::runstate::CardRewardGenerationOptions::default()
+        });
+    if opts.has_custom_card_pool {
+        return roll_reward_options_base_odds_in(rs, count, false, |rarity, version| {
+            opts.custom_card_ids
+                .iter()
+                .copied()
+                .filter(|&id| rarity_for_card_id_in(id, version) == Some(rarity))
+                .collect()
+        });
+    }
+    let character = rs.character_id;
+    roll_reward_options_base_odds(rs, count, false, &[character], false)
+}
+
 fn roll_filtered_character_reward_id(
     rs: &mut RunState,
     predicate: fn(&CardSpec) -> bool,
@@ -1145,6 +1167,19 @@ fn roll_reward_options_base_odds(
     character_ids: &[CharacterId],
     include_colorless: bool,
 ) -> Vec<CardId> {
+    roll_reward_options_base_odds_in(rs, count, consume_upgrade_roll, |rarity, version| {
+        eligible_ids_for_rarity_in(character_ids, include_colorless, rarity, version)
+    })
+}
+
+/// [`roll_reward_options_base_odds`] over any pool: `pool` lists the cards of
+/// a rarity, in pool order.
+fn roll_reward_options_base_odds_in(
+    rs: &mut RunState,
+    count: usize,
+    consume_upgrade_roll: bool,
+    pool: impl Fn(CardRarity, sts2_core::GameVersion) -> Vec<CardId>,
+) -> Vec<CardId> {
     use sts2_core::card_rewards::{
         combat_card_upgrade_base_chance, roll_for_upgrade_with_dotnet, RarityContext,
     };
@@ -1160,12 +1195,7 @@ fn roll_reward_options_base_odds(
         );
         let mut candidates: Vec<CardId>;
         loop {
-            candidates = eligible_ids_for_rarity_in(
-                character_ids,
-                include_colorless,
-                reward_rarity_to_card_rarity(rarity),
-                rs.game_version,
-            );
+            candidates = pool(reward_rarity_to_card_rarity(rarity), rs.game_version);
             candidates.retain(|id| !chosen.contains(id));
             if !candidates.is_empty() {
                 break;

@@ -1730,7 +1730,7 @@ fn trial_noble_innocent(state: &mut RunState) -> EventOutcome {
 fn trial_nondescript_guilty(state: &mut RunState) -> EventOutcome {
     trial_add_curse(state, CardId::Doubt);
     for _ in 0..2 {
-        let cards: Vec<sts2_core::cards::Card> = crate::cards::spec_index::roll_character_reward_options_no_upgrade(state, 3)
+        let cards: Vec<sts2_core::cards::Card> = crate::cards::spec_index::roll_event_card_reward_options_no_upgrade(state, 3)
             .into_iter()
             .filter_map(|id| card_pod_from_id(id, false))
             .collect();
