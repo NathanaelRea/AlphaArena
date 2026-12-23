@@ -2352,12 +2352,51 @@ pub fn dispatch_before_hand_draw(state: &mut CombatState) -> EffectResult {
     if is_empty_before_hand_draw() {
         return EffectResult::NotImplemented;
     }
+    // A relic that opens a choice here (Toolbox) holds back the relics
+    // obtained after it until the choice is made, so that walk runs in
+    // obtain order and can stop part-way.
+    if state.turn_number() == 1
+        && state
+            .relics
+            .iter()
+            .any(|r| !r.is_melted && r.kind == crate::RelicKind::Toolbox)
+    {
+        return before_hand_draw_in_obtain_order(state, 0);
+    }
     walk_guarded_event(
         registry_before_hand_draw(),
         GuardedChannel::BeforeHandDraw,
         state,
         |f, state| f(state),
     )
+}
+
+fn before_hand_draw_in_obtain_order(state: &mut CombatState, from: usize) -> EffectResult {
+    let owned = collect_equip_order_listeners(registry_before_hand_draw(), state);
+    let mut any_resolved = false;
+    for (i, (_, _, f)) in owned.iter().enumerate().skip(from) {
+        let had_choice = state.pending_choice.is_some();
+        any_resolved |= f(state) == EffectResult::Resolved;
+        if !had_choice && state.pending_choice.is_some() {
+            if i + 1 < owned.len() {
+                state.combat_log.before_hand_draw_resume_from = u8::try_from(i + 1).ok();
+            }
+            break;
+        }
+    }
+    if any_resolved {
+        EffectResult::Resolved
+    } else {
+        EffectResult::NotImplemented
+    }
+}
+
+/// Run the before-hand-draw effects a relic's choice held back (see
+/// [`dispatch_before_hand_draw`]).
+pub fn resume_before_hand_draw(state: &mut CombatState) {
+    if let Some(from) = state.combat_log.before_hand_draw_resume_from.take() {
+        let _ = before_hand_draw_in_obtain_order(state, usize::from(from));
+    }
 }
 
 /// Dispatch `after_side_turn_start` to every OWNED relic's listener, in

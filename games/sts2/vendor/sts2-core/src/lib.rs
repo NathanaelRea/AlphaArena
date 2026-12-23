@@ -2314,6 +2314,11 @@ pub struct TurnEvents {
     /// hit; drawn once the hit has landed on every target.
     pub aoe_deferred_horn_draws: u8,
 
+    /// Set while a relic's before-hand-draw choice (Toolbox) is open: the
+    /// position, in obtain order, of the first relic whose before-hand-draw
+    /// effect still has to run once the choice is made.
+    pub before_hand_draw_resume_from: Option<u8>,
+
     /// Creatures that died inside the current all-enemies hit; the other
     /// creatures' reactions to those deaths (Crab Rage) run once the hit
     /// has landed on every target.
@@ -6369,6 +6374,11 @@ fn resolve_choice_atomic(
             return crate::combat_loop::resume_after_foregone_select(state, draw_count);
         }
         if let Some(draw_count) = state.pending_relic_hand_draw_resume.take() {
+            crate::relic_effects::resume_before_hand_draw(state);
+            if state.pending_choice.is_some() {
+                state.pending_relic_hand_draw_resume = Some(draw_count);
+                return crate::StepResult::PendingChoice;
+            }
             return crate::combat_loop::resume_after_relic_hand_draw_select(state, draw_count);
         }
     }
