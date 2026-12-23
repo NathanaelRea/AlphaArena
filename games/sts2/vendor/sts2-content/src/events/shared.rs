@@ -1322,7 +1322,7 @@ fn grave_confront(state: &mut RunState) -> EventOutcome {
     }
     // The player then picks one Exhaust card to enchant with Soul's Power.
     let eligible = |c: &sts2_core::cards::Card| {
-        c.enchantments.is_empty() && sts2_core::card_effects::card_exhausts(c.card_id)
+        c.enchantments.is_empty() && sts2_core::card_effects::card_exhausts_inst(c)
     };
     let targets = state.master_deck.iter().filter(|c| eligible(c)).count();
     if targets == 1 {

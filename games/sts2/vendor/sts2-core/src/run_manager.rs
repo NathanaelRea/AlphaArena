@@ -3135,7 +3135,7 @@ impl RunManager {
                     && c.enchantments.is_empty()
                     && (c.cost >= 0 || (allow_x_cost && c.is_x_cost()))
                     && (!requires_block || c.eligible_for_nimble(version))
-                    && (!requires_exhaust || crate::card_effects::card_exhausts(c.card_id))
+                    && (!requires_exhaust || crate::card_effects::card_exhausts_inst(c))
                     && (!spiral
                         || (rarity.is_some_and(|f| f(c.card_id, version) == 1)
                             && (c.tags.contains(crate::cards::CardTag::Strike)
