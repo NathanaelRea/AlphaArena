@@ -212,6 +212,17 @@ def compare(cs, rust, spec, limit, controlled, first, rng, totals, running=False
         if h[0] == 28 and h[15] and recorded is not None:
             # The host cannot present this decision. Nothing later is comparable.
             totals["unsupported"] = totals.get("unsupported", 0) + 1
+            print(
+                json.dumps(
+                    {
+                        "unsupported": spec.get("seed"),
+                        "step": step,
+                        "decision": result["state"].get("decision"),
+                        "actions": result.get("actions", [])[:4],
+                    }
+                ),
+                flush=True,
+            )
             return step + 1, None
         if h[0] != 28 or h[15]:
             raise RuntimeError(f"unexpected host format or decision {h}")
