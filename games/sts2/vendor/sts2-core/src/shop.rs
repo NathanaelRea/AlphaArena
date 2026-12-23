@@ -463,6 +463,13 @@ pub fn roll_potion_rarity(rng: &mut crate::dotnet_rng::Rng) -> ShopPotionRarity 
     }
 }
 
+/// A base price times its rolled variance factor, rounded half to even.
+/// The game multiplies in single precision, so a product a hair under a
+/// half (167.4999982) lands on the half and rounds to the even neighbour.
+fn jittered_price(base: f64, factor: f64) -> i32 {
+    (base as f32 * factor as f32).round_ties_even() as i32
+}
+
 /// Rolled card price. Mirrors Python `card_price(rarity, rng,
 /// is_colorless, on_sale)` (`shop.py:52-60`). Advances RNG by exactly
 /// one `next_float_range` draw, after the colorless multiplier is
@@ -482,7 +489,7 @@ pub fn card_price(
         MERCHANT_CARD_PRICE_VARIANCE_MIN,
         MERCHANT_CARD_PRICE_VARIANCE_MAX,
     );
-    let mut cost = (base * factor).round_ties_even() as i32;
+    let mut cost = jittered_price(base, factor);
     if on_sale {
         cost /= SALE_PRICE_DIVISOR;
     }
@@ -498,7 +505,7 @@ pub fn potion_price(rarity: ShopPotionRarity, rng: &mut crate::dotnet_rng::Rng) 
         MERCHANT_POTION_PRICE_VARIANCE_MIN,
         MERCHANT_POTION_PRICE_VARIANCE_MAX,
     );
-    (base * factor).round_ties_even() as i32
+    jittered_price(base, factor)
 }
 
 /// Rolled relic price. Mirrors Python `relic_price(merchant_cost, rng)`
@@ -511,7 +518,7 @@ pub fn relic_price(rarity: ShopRelicRarity, rng: &mut crate::dotnet_rng::Rng) ->
         MERCHANT_RELIC_PRICE_VARIANCE_MIN,
         MERCHANT_RELIC_PRICE_VARIANCE_MAX,
     );
-    (base * factor).round_ties_even() as i32
+    jittered_price(base, factor)
 }
 
 // ── Inventory-roll generator (bead `sts2-rs-64mq2`) ──────────────────
