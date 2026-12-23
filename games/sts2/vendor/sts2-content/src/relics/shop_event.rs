@@ -1643,10 +1643,15 @@ fn listener_mystic_lighter(state: &CombatState, ctx: &ModifyDamageCtx) -> i32 {
     let Some(card_id) = ctx.card else {
         return 0;
     };
+    // Enchantments belong to one card instance, so look the card up by uid:
+    // matching on `CardId` would read the first copy of that card instead.
     let is_enchanted_attack = state
         .cards
         .iter()
-        .find(|c| c.card_id == card_id)
+        .find(|c| match ctx.card_uid {
+            Some(uid) => c.uid == uid,
+            None => c.card_id == card_id,
+        })
         .is_some_and(|c| c.card_type == CardType::Attack && !c.enchantments.is_empty());
     if is_enchanted_attack {
         MYSTIC_LIGHTER_EXTRA_DAMAGE
