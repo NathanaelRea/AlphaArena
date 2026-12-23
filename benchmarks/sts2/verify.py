@@ -9,7 +9,7 @@ import os
 import struct
 import subprocess
 import sys
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import normalization as diff
@@ -183,14 +183,19 @@ def canonical_pair(reference, result, running):
 
 def compare(cs, rust, spec, limit, controlled, first, rng, totals, running=False):
     request = {"op": "reset", "spec": spec}
+    recorded = spec.get("actions")
     if running:
-        request = {"op": "reset", "mode": "run", "seed": spec["seed"]}
+        request = {
+            "op": "reset",
+            "mode": "run",
+            "seed": spec["seed"],
+            "ascension": spec.get("ascension", 10),
+        }
         data = host(
             cs,
             obs_format=28,
             privileged=True,
             character="IRONCLAD",
-            ascension=10,
             route_summary=True,
             **request,
         )
@@ -244,7 +249,15 @@ def compare(cs, rust, spec, limit, controlled, first, rng, totals, running=False
         if step + 1 == limit:
             break
         action = 0
-        if isinstance(rng, PlayCards):
+        if recorded is not None:
+            if step == len(recorded):
+                return step + 1, None  # the training stall rule ended this game
+            action = recorded[step]
+            if action >= h[3]:
+                # An engine fix changed this game after the recording.
+                totals["outdated"] = totals.get("outdated", 0) + 1
+                return step + 1, None
+        elif isinstance(rng, PlayCards):
             action = rng.choose(a["choices"])
         elif rng:
             action = rng.randrange(h[3])
@@ -262,6 +275,15 @@ def main():
     )
     cases.add_argument(
         "--runs", type=int, help="compare full A10 Ironclad runs from AA0 onward"
+    )
+    cases.add_argument(
+        "--traces",
+        type=Path,
+        nargs="+",
+        help="replay runs recorded with AA_STS2_TRACE (JSON lines)",
+    )
+    parser.add_argument(
+        "--min-floor", type=int, default=0, help="skip traces ending below this floor"
     )
     parser.add_argument(
         "--suite",
@@ -303,10 +325,9 @@ def main():
     dll = args.pilot / "preview/Sts2Headless/bin/Release/net9.0/Sts2Headless.dll"
     matched = count = positions = 0
     totals = {"terminal": 0, "second_fight": 0, "victories": 0}
-    with (
-        process(args.pilot / "sdk/dotnet", dll, "serve") as cs,
-        process(args.binary, "--probe") as rust,
-    ):
+    with ExitStack() as stack:
+        cs = stack.enter_context(process(args.pilot / "sdk/dotnet", dll, "serve"))
+        rust = stack.enter_context(process(args.binary, "--probe"))
         specs = pairs()
         if args.exam:
             specs = variations(json.loads(args.exam.read_text())["items"], args.suite)
@@ -314,23 +335,37 @@ def main():
             specs = ({"seed": f"AA{i}"} for i in range(args.runs))
         if args.replays:
             specs = replay_specs(cs, args.replays)
+        if args.traces:
+            specs = [
+                trace
+                for path in args.traces
+                for trace in map(json.loads, path.read_text().splitlines())
+                if trace["floor"] >= args.min_floor
+            ]
         for i, spec in enumerate(specs):
             if i % args.shards != args.shard or (selected and i not in selected):
                 continue
+            finished = totals["terminal"]
             steps, mismatch = compare(
                 cs,
                 rust,
                 spec,
                 1 if args.openings_only else args.max_steps,
-                not (args.exam or args.replays or args.runs)
+                not (args.exam or args.replays or args.runs or args.traces)
                 and args.action_seed is None,
                 first=count == 0,
                 totals=totals,
                 rng=policy(args.suite, i, args.action_seed),
-                running=args.runs is not None,
+                running=args.runs is not None or bool(args.traces),
             )
             count += 1
             positions += steps
+            if totals["terminal"] == finished:
+                # The host keeps pending work from a run that stops early.
+                cs.kill()
+                cs = stack.enter_context(
+                    process(args.pilot / "sdk/dotnet", dll, "serve")
+                )
             if mismatch:
                 print(
                     json.dumps(
@@ -338,6 +373,8 @@ def main():
                             "case": i,
                             "step": steps,
                             "seed": spec["seed"],
+                            "ascension": spec.get("ascension"),
+                            "floor": spec.get("floor"),
                             "encounter": spec.get("encounter"),
                             "difference": mismatch,
                         }

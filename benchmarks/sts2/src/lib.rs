@@ -2,7 +2,8 @@
 mod observation;
 mod rules;
 
-use std::sync::OnceLock;
+use std::io::Write;
+use std::sync::{Mutex, OnceLock};
 
 use aa_sim::{Frame, Game, Outcome, Settings};
 use serde_json::{Value, json};
@@ -27,6 +28,26 @@ pub struct Sts2 {
     steps: i32,
     wins: i32,
     limits: rules::Limits,
+    trace: Option<Trace>,
+}
+
+// Opt-in record of the engine actions in each run, for replay against the game.
+#[derive(Clone)]
+struct Trace {
+    seed: String,
+    ascension: u8,
+    actions: Vec<u16>,
+}
+
+fn trace_file() -> Option<&'static Mutex<std::fs::File>> {
+    static FILE: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
+    FILE.get_or_init(|| {
+        let dir = std::env::var_os("AA_STS2_TRACE")?;
+        let path = std::path::Path::new(&dir).join(format!("{}.jsonl", std::process::id()));
+        let file = std::fs::OpenOptions::new().create(true).append(true).open(path);
+        Some(Mutex::new(file.expect("open the STS2 trace file")))
+    })
+    .as_ref()
 }
 
 // Practice is opt-in. Do not silently train on the held-out boss exam.
@@ -67,10 +88,18 @@ fn collect_relics(run: &mut RunSession) -> Result<(), String> {
 }
 
 impl Sts2 {
-    pub fn run(seed: &str) -> Result<Self, String> {
+    pub fn run(seed: &str, ascension: u8) -> Result<Self, String> {
         obs::run::set_route_summary(true);
-        let r = RunSession::start(&json!({"character":"IRONCLAD","ascension":10,"seed":seed}))?;
-        Ok(Self::start(Episode::Run(Box::new(r))))
+        let r = RunSession::start(
+            &json!({"character":"IRONCLAD","ascension":ascension,"seed":seed}),
+        )?;
+        let mut game = Self::start(Episode::Run(Box::new(r)));
+        game.trace = trace_file().map(|_| Trace {
+            seed: seed.into(),
+            ascension,
+            actions: Vec::new(),
+        });
+        Ok(game)
     }
 
     pub fn practice(spec: &Value) -> Result<Self, String> {
@@ -84,6 +113,7 @@ impl Sts2 {
             steps: 0,
             wins: 0,
             limits: rules::Limits::default(),
+            trace: None,
         }
     }
 
@@ -195,6 +225,9 @@ impl Sts2 {
             Episode::Practice(c) => c.step(action)?,
         }
         self.steps += 1;
+        if let Some(trace) = &mut self.trace {
+            trace.actions.push(action as u16);
+        }
         if was_fighting && (self.combat().is_none() || self.floor() != floor) {
             if !self.is_over() || self.won() {
                 self.wins += 1;
@@ -214,7 +247,7 @@ impl Game for Sts2 {
         let mut game = if settings.cat_name("mode") == "practice" {
             Self::practice(&practice_spec(seed))
         } else {
-            Self::run(&format!("AA{seed}"))
+            Self::run(&format!("AA{seed}"), settings.int("ascension") as u8)
         }
         .unwrap_or_else(|e| panic!("STS2 reset: {e}"));
         game.check_limits();
@@ -239,6 +272,16 @@ impl Game for Sts2 {
         self.advance(action)
             .unwrap_or_else(|e| panic!("STS2 step: {e}"));
         self.check_limits();
+        if self.is_over()
+            && let Some(trace) = self.trace.take()
+            && let Some(file) = trace_file()
+        {
+            let line = json!({
+                "seed": trace.seed, "ascension": trace.ascension, "actions": trace.actions,
+                "won": self.won(), "floor": self.floor(), "stalled": self.limits.stalled,
+            });
+            writeln!(file.lock().unwrap(), "{line}").expect("write the STS2 trace");
+        }
     }
 
     fn is_over(&self) -> bool {

@@ -32,7 +32,9 @@ fn main() {
             let req: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
             match req["op"].as_str() {
                 Some("reset") if req["mode"] == "run" => {
-                    game = Some(Sts2::run(req["seed"].as_str().ok_or("expected run seed")?)?);
+                    let ascension = req["ascension"].as_u64().unwrap_or(10).min(10) as u8;
+                    let seed = req["seed"].as_str().ok_or("expected run seed")?;
+                    game = Some(Sts2::run(seed, ascension)?);
                 }
                 Some("reset") if req["spec"].is_object() => {
                     game = Some(Sts2::practice(&req["spec"])?)

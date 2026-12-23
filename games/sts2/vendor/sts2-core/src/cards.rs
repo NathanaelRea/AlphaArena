@@ -781,8 +781,21 @@ impl Card {
     /// Its strength-dependent amount is absent from the flat block field.
     #[must_use]
     pub fn eligible_for_nimble(&self, version: crate::GameVersion) -> bool {
+        // The game checks for a block variable. These cards have one that the
+        // flat block field leaves at zero.
         self.base_block > 0
             || (version >= crate::GameVersion::V0_111_0 && self.card_id == CardId::ExpectAFight)
+            || matches!(
+                self.card_id,
+                CardId::DemonicShield
+                    | CardId::MadScience
+                    | CardId::Mimic
+                    | CardId::Mirage
+                    | CardId::Sacrifice
+                    | CardId::SecondWind
+                    | CardId::SovereignBlade
+                    | CardId::Stack
+            )
     }
 
     /// The downstream relic bodies (`BoneTea`, `HistoryCourse`,

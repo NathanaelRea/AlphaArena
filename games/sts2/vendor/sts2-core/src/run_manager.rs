@@ -2368,6 +2368,28 @@ impl RunManager {
                         reward.enchantments.clone(),
                     ))
                 }
+                // The reward screen shows every card reward at once, so the game
+                // rolls each of them when the screen opens.
+                Reward::Card(reward) if self.run_state.sls2_stage_rewards => {
+                    if reward.options.is_empty() {
+                        let roller = self
+                            .callbacks
+                            .generate_noncombat_card_reward_options
+                            .or(self.callbacks.generate_card_reward_options);
+                        let options = roller.map(|f| f(&mut self.run_state)).unwrap_or_default();
+                        let upgraded =
+                            std::mem::take(&mut self.run_state.card_reward_upgraded_flags);
+                        let enchantments =
+                            std::mem::take(&mut self.run_state.card_reward_enchantments);
+                        if let Reward::Card(reward) = &mut self.run_state.pending_rewards[i] {
+                            reward.options = options;
+                            reward.upgraded = upgraded;
+                            reward.enchantments = enchantments;
+                        }
+                    }
+                    i += 1;
+                    continue;
+                }
                 Reward::Card(_) => break, // later drain rolls this one
                 _ => None,
             };

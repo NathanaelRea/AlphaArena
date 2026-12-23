@@ -121,7 +121,7 @@ fn act_selection_uses_all_64_seed_bits() {
         ("AA4", "LAGAVULIN_MATRIARCH_BOSS"),
         ("AA5", "SOUL_FYSH_BOSS"),
     ] {
-        let data = Sts2::run(seed).unwrap().probe().unwrap();
+        let data = Sts2::run(seed, 10).unwrap().probe().unwrap();
         let expected = vocab::id(&format!("ENCOUNTER.{boss}"));
         assert_ne!(expected, 0);
         assert_eq!(data["header"][16], expected, "{seed}");
@@ -206,7 +206,7 @@ fn zero_cost_attacks_before_the_first_feral_count_towards_it() {
 #[test]
 fn small_capsule_automatically_collects_listed_relics() {
     for (seed, relic) in [("AA10", "LUCKY_FYSH"), ("AA49", "RED_MASK")] {
-        let mut game = Sts2::run(seed).unwrap();
+        let mut game = Sts2::run(seed, 10).unwrap();
         game.advance(1).unwrap();
         let data = game.probe().unwrap();
         assert_eq!(data["state"]["decision"], "Map");
@@ -220,7 +220,7 @@ fn small_capsule_automatically_collects_listed_relics() {
 
 #[test]
 fn petrified_toad_remains_optional_and_can_be_taken_or_skipped() {
-    let mut game = Sts2::run("AA93").unwrap();
+    let mut game = Sts2::run("AA93", 10).unwrap();
     game.advance(1).unwrap();
     let data = game.probe().unwrap();
     assert_eq!(
@@ -299,7 +299,7 @@ fn metronome_fires_on_the_seventh_orb_and_stays_spent_on_the_fourteenth() {
 
 // Minimal prefixes of full campaigns encountered in the batched throughput test.
 fn campaign(seed: &str, actions: &[usize]) -> Value {
-    let mut game = Sts2::run(seed).unwrap();
+    let mut game = Sts2::run(seed, 10).unwrap();
     for &action in actions {
         assert!(action < game.n_actions());
         game.step(action);
@@ -341,7 +341,7 @@ fn campaign_molten_egg_upgrades_strike_damage_from_large_capsule() {
 
 #[test]
 fn campaign_cauldron_offers_potions_then_returns_to_shop() {
-    let mut game = Sts2::run("AA33197").unwrap();
+    let mut game = Sts2::run("AA33197", 10).unwrap();
     for action in [
         2, 0, 3, 1, 1, 0, 4, 2, 1, 0, 0, 2, 1, 1, 2, 0, 0, 0, 3, 3, 1, 3, 0, 1, 0, 0, 2, 0, 0, 0,
         4, 8,
