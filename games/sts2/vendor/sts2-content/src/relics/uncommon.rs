@@ -771,16 +771,43 @@ fn listener_pen_nib_modify_damage(state: &CombatState, ctx: &hooks::DamageCtx) -
     if !is_player_or_osty {
         return DamageMul::ONE;
     }
+    if (relic.counter + pen_nib_pending_attacks(state)) % PEN_NIB_THRESHOLD != 0 {
+        return DamageMul::ONE;
+    }
+    DamageMul::new(2, 1)
+}
+
+/// Attacks being played that Pen Nib has not counted yet (at least the one
+/// whose damage is being computed).
+fn pen_nib_pending_attacks(state: &CombatState) -> i32 {
     // Nested attacks (e.g. Uproar) resolve before the outer attack's after-play hook.
     let pending = state.player.play.iter().filter(|&&uid| {
         sts2_core::card_by_uid(&state.cards, uid)
             .is_some_and(|c| c.card_type == sts2_core::cards::CardType::Attack
                 && c.combat_var(sts2_core::cards::VarKey::PendingBatchAutoPlay) == 0)
     }).count() as i32;
-    if (relic.counter + pending.max(1)) % PEN_NIB_THRESHOLD != 0 {
-        return DamageMul::ONE;
+    pending.max(1)
+}
+
+/// Rescales a damage value computed for the attack being played to the value
+/// of a card still in hand, as `(num, den)`. Pen Nib doubles a hand card when
+/// that card would be the tenth attack, i.e. the one after the attack in play.
+pub(crate) fn pen_nib_hand_card_rescale(state: &CombatState) -> (i64, i64) {
+    let Some(relic) = state
+        .relics
+        .iter()
+        .find(|r| !r.is_melted && r.kind == RelicKind::PenNib)
+    else {
+        return (1, 1);
+    };
+    let played = relic.counter + pen_nib_pending_attacks(state);
+    let in_play_doubled = played % PEN_NIB_THRESHOLD == 0;
+    let next_doubled = (played + 1) % PEN_NIB_THRESHOLD == 0;
+    match (in_play_doubled, next_doubled) {
+        (true, false) => (1, 2),
+        (false, true) => (2, 1),
+        _ => (1, 1),
     }
-    DamageMul::new(2, 1)
 }
 
 /// `PenNib::after_card_played` listener body — bead `sts2-rs-w46z`.

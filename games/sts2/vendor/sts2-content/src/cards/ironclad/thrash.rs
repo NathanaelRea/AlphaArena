@@ -48,10 +48,16 @@ pub(crate) fn play_thrash(state: &mut CombatState, target: Option<CreatureUid>) 
             true,
             state.game_version,
         );
-        let (term_num, mut term_den) = card_effects::player_modified_card_damage_frac(
+        let (mut term_num, mut term_den) = card_effects::player_modified_card_damage_frac(
             state,
             exhausted_base - vigor + relic_add + enchant_add,
         );
+        // The absorbed card is valued as a card in hand, not as the attack in
+        // play: Pen Nib doubles it when it would be the next (tenth) attack,
+        // and not when Thrash itself is the tenth.
+        let (nib_num, nib_den) = crate::relics::uncommon::pen_nib_hand_card_rescale(state);
+        term_num = term_num.saturating_mul(nib_num);
+        term_den = term_den.saturating_mul(nib_den);
         if state.player_power_amount(PowerKind::Gigantification) == 1 {
             term_den = term_den.saturating_mul(3);
         }
