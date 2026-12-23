@@ -5469,6 +5469,16 @@ impl CombatState {
         );
     }
 
+    /// Banshee's Cry costs 2 less for the rest of the combat each time an
+    /// Ethereal card is played, wherever the Banshee's Cry currently is.
+    pub fn discount_banshees_cry_on_ethereal_played(&mut self) {
+        for c in &mut self.cards {
+            if c.card_id == crate::cards::CardId::BansheesCry && c.cost > 0 {
+                c.cost = (c.cost - 2).max(0);
+            }
+        }
+    }
+
     fn discount_card_cost_on_play(&mut self, card_id: crate::cards::CardId, bank: cards::VarKey) {
         if !self.cards.holds_id(card_id) {
             #[cfg(debug_assertions)]

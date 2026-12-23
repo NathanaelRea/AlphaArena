@@ -5019,6 +5019,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
             .combat_log
             .ethereal_cards_played_this_combat
             .saturating_add(1);
+        state.discount_banshees_cry_on_ethereal_played();
     }
 
     if card.card_type == crate::cards::CardType::Skill {
@@ -5109,6 +5110,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
                 .combat_log
                 .ethereal_cards_played_this_combat
                 .saturating_add(1);
+            state.discount_banshees_cry_on_ethereal_played();
         }
         if card.card_type == crate::cards::CardType::Skill {
             state.discount_pinpoint_on_skill_played();
@@ -5201,6 +5203,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
                     .combat_log
                     .ethereal_cards_played_this_combat
                     .saturating_add(1);
+                state.discount_banshees_cry_on_ethereal_played();
             }
             // Per-replay `AfterCardPlayedLate` (see the initial-play site).
             crate::card_effects::fire_late_effects(state, &hook_played_ctx);
@@ -5883,6 +5886,7 @@ fn auto_play_tally_finished(
             .combat_log
             .ethereal_cards_played_this_combat
             .saturating_add(1);
+        state.discount_banshees_cry_on_ethereal_played();
     }
     if card_type == crate::cards::CardType::Attack {
         state.discount_stomp_on_attack_played();
