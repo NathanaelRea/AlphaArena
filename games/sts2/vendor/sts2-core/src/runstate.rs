@@ -2696,13 +2696,18 @@ impl RunState {
             RestSiteOption::Clone if self.sls2_real_mode => {
                 // Each Clone-enchanted card gains a copy at the end of the
                 // deck; the copy keeps the enchantment. No random numbers.
+                // The copy is a card added to the deck like any other:
+                // Molten Egg upgrades it, Lucky Fysh pays for it.
                 let copies: Vec<Card> = self
                     .master_deck
                     .iter()
                     .filter(|c| c.has_enchantment(crate::cards::EnchantmentId::Clone))
                     .cloned()
                     .collect();
-                self.master_deck.extend(copies);
+                self.add_cards_to_deck_with_hooks(
+                    copies,
+                    crate::relic_effects::AddSource::Other,
+                );
                 RestSiteActionOutcome::Cloned
             }
             RestSiteOption::Dig
