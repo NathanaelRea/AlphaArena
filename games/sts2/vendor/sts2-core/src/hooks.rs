@@ -2821,7 +2821,9 @@ fn power_modify_damage_multiplicative(
             }
         }
         PowerKind::Hang => {
-            if owner != Some(ctx.target) || power.amount <= 0 {
+            // Only the Hang card's own hit is multiplied; relic damage that
+            // lands while Hang is in play (Kusarigama) is not.
+            if owner != Some(ctx.target) || power.amount <= 0 || !ctx.props.is_powered() {
                 return DamageMul::ONE;
             }
             let from_hang_card = state
