@@ -341,6 +341,12 @@ pub fn dispatch_after_damage_received_on_monster_powers(
         let Some(c) = state.creatures.iter().find(|c| c.id == target.0) else {
             return EffectResult::NotImplemented;
         };
+        // A later hit of a multi-hit attack can land on a monster the earlier
+        // hit already killed; its powers no longer react (a dead Entomancer's
+        // Personal Hive adds no Dazed).
+        if c.current_hp <= 0 {
+            return EffectResult::NotImplemented;
+        }
         c.powers
             .iter()
             .filter_map(|pu| state.powers.get_by_id(pu.0).map(|p| p.kind))
