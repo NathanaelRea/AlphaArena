@@ -9497,6 +9497,17 @@ pub fn effective_star_cost_in_combat(state: &CombatState, card: &crate::cards::C
 
 #[inline]
 pub(crate) fn push_card_play_actions(state: &CombatState, out: &mut SmallVec<[Action; 16]>) {
+    push_card_play_actions_with(state, out, false);
+}
+
+/// `targetless_enemy_plays`: also emit an untargeted play for an
+/// `Enemy`-target card when no enemy is alive (Whispering Earring keeps
+/// auto-playing onto a corpse that is about to revive).
+pub(crate) fn push_card_play_actions_with(
+    state: &CombatState,
+    out: &mut SmallVec<[Action; 16]>,
+    targetless_enemy_plays: bool,
+) {
     // Player card plays.
     let alive_enemies: SmallVec<[u8; 8]> = state
         .enemy_uids
@@ -9724,6 +9735,12 @@ pub(crate) fn push_card_play_actions(state: &CombatState, out: &mut SmallVec<[Ac
         match effective_target {
             cards::TargetType::Enemy => {
                 if alive_enemies.is_empty() {
+                    if targetless_enemy_plays {
+                        out.push(Action::PlayCard {
+                            hand_index: hi_u8,
+                            target: None,
+                        });
+                    }
                 } else {
                     for ei in &alive_enemies {
                         out.push(Action::PlayCard {

@@ -1405,7 +1405,10 @@ fn whispering_earring_auto_play(state: &mut CombatState) -> bool {
 
 fn whispering_earring_first_playable(state: &CombatState) -> Option<crate::CardUid> {
     let mut acts: smallvec::SmallVec<[crate::Action; 16]> = smallvec::SmallVec::new();
-    crate::push_card_play_actions(state, &mut acts);
+    // With every enemy down but the fight not over (a corpse about to
+    // revive), the Earring still plays affordable enemy-target cards; they
+    // resolve without a target.
+    crate::push_card_play_actions_with(state, &mut acts, true);
     let first = acts
         .iter()
         .filter_map(|a| match a {
