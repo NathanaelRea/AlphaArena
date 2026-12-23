@@ -4,7 +4,8 @@ kind = "capi"
 library = "benchmarks/sts2/target/release/libaa_sts2.so"
 
 [settings.train]
-ascension = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+# Weighted toward the target ascension: a third of games at 10, half at 8-10.
+ascension = [0, 2, 4, 5, 6, 7, 8, 9, 10, 10, 10, 10]
 
 [settings.eval]
 ascension = 10
