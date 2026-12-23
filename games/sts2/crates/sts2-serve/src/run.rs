@@ -59,6 +59,8 @@ pub enum RunChoice {
     TreasureSkip,
     /// 休息处：选第 i 个选项（内核 rest_site_options 的下标）。
     Rest(usize),
+    /// Rest site that stayed open after an option was used (Miniature Tent): leave.
+    RestLeave,
     /// 休息处锻造：升级第 i 张候选牌（内核挂起的选牌）。
     Smith(usize),
     /// “从几张牌里选一张”（内核带 card_offer_choose_screen 标记的卡牌奖励，如 Hefty Tablet）：选第 i 张。
@@ -130,6 +132,9 @@ pub struct RunSession {
     deck_select: Option<DeckSelect>,
     /// 本次进店已取消过删牌（不再提供）。离开商店时清掉。
     shop_removal_failed: bool,
+    /// Rest-site options already used at this site, while it stays open
+    /// (Miniature Tent). Cleared when the site closes.
+    rest_used: Vec<std::mem::Discriminant<sts2_core::runstate::RestSiteOption>>,
     /// 最近一次选的事件选项（文本键）；走地图时清空。
     last_event_key: String,
     /// Neow 还没选（开局的第一个事件）。
@@ -180,7 +185,7 @@ impl RunSession {
         // 正式游戏的分支（与 C# 引擎的 FidelityPatches 一致）
         rm.run_state.sls2_real_mode = true;
         sts2_content::run_callbacks::initialize_run_setup(&mut rm);
-        let mut r = Self { rm, outer_rewards: Vec::new(), sel: Selection::default(), in_combat: false, rewards: None, deck_select: None, shop_removal_failed: false, neow_pending: true, obs_event_combat: false, crystal: None, last_event_key: String::new(), kind: String::new(), choices: Vec::new() };
+        let mut r = Self { rm, outer_rewards: Vec::new(), sel: Selection::default(), in_combat: false, rewards: None, deck_select: None, shop_removal_failed: false, rest_used: Vec::new(), neow_pending: true, obs_event_combat: false, crystal: None, last_event_key: String::new(), kind: String::new(), choices: Vec::new() };
         r.refresh();
         Ok(r)
     }
@@ -335,6 +340,11 @@ impl RunSession {
             self.kind = "Unsupported:PotionSwap".into();
             return;
         }
+        // The used option (and any reward it gave) has resolved, but the rest site stays open.
+        if !self.rest_used.is_empty() && phase == Phase::MapChoice {
+            self.rm.sls2_reopen_rest_site();
+            return self.refresh();
+        }
         match phase {
             Phase::Combat => {
                 let Some(c) = self.rm.combat.as_mut() else {
@@ -452,19 +462,29 @@ impl RunSession {
                     O::Mend => false,
                     _ => true,
                 };
-                let can_smith = opts.iter().any(|o| matches!(o, O::Smith { enabled: true }));
+                // Options already used at this site are gone.
+                let used = |o: &O| self.rest_used.contains(&std::mem::discriminant(o));
+                let can_smith = opts.iter().any(|o| matches!(o, O::Smith { enabled: true }) && !used(o));
                 // 满血屏蔽（C# RestDecision）：能锻造、休息一点血都回不了、又没有附带效果（Stone Humidifier、Dream Catcher、Tiny Mailbox）
                 let extra = [sts2_core::RelicId::StoneHumidifier, sts2_core::RelicId::DreamCatcher, sts2_core::RelicId::TinyMailbox]
                     .iter()
                     .any(|r| rs.owns_active_relic(*r));
                 let mask_heal = can_smith && rs.current_hp >= rs.max_hp && !extra;
                 for (i, o) in opts.iter().enumerate() {
-                    if !enabled(o) || (matches!(o, O::Rest) && mask_heal) {
+                    if !enabled(o) || used(o) || (matches!(o, O::Rest) && mask_heal) {
                         continue;
                     }
                     self.choices.push(RunChoice::Rest(i));
                 }
-                if self.choices.is_empty() {
+                if !self.rest_used.is_empty() {
+                    if self.choices.is_empty() {
+                        // Nothing left to use: the site closes.
+                        self.rest_used.clear();
+                        self.rm.sls2_leave_rest_site();
+                        return self.refresh();
+                    }
+                    self.choices.push(RunChoice::RestLeave);
+                } else if self.choices.is_empty() {
                     // 没有可用选项：C# 直接回到地图
                     if let Some(i) = (0..opts.len()).next() {
                         self.rm.take_action(RunAction::RestOption { idx: i });
@@ -787,6 +807,7 @@ impl RunSession {
             RunChoice::Map { col, .. } => {
                 self.last_event_key.clear();
                 self.obs_event_combat = false;
+                self.rest_used.clear();
                 self.rm.take_action(RunAction::Move { col });
             }
             RunChoice::Event { idx, key } if self.rm.phase() == Phase::BossRelic => {
@@ -958,7 +979,16 @@ impl RunSession {
             RunChoice::TreasureSkip => {
                 self.rm.sls2_treasure_pick(false);
             }
+            RunChoice::RestLeave => {
+                self.rest_used.clear();
+                self.rm.sls2_leave_rest_site();
+            }
             RunChoice::Rest(i) => {
+                // Miniature Tent keeps the other options available after this one.
+                let opt = self.rm.run_state.rest_site_options()[i];
+                if !self.rest_used.is_empty() || !self.rm.run_state.should_disable_remaining_rest_site_options(opt) {
+                    self.rest_used.push(std::mem::discriminant(&opt));
+                }
                 self.rm.take_action(RunAction::RestOption { idx: i });
                 // 休息给的奖励（Dream Catcher 的卡牌奖励、Tiny Mailbox 的药水）照 C# 进奖励界面
                 if !self.rm.run_state.pending_rewards.is_empty() {
@@ -1053,7 +1083,7 @@ impl RunSession {
                         let nth = (0..*i).filter(|&k| key(k) == key(*i)).count();
                         json!(["select", pc.options[*i].card_id.to_python_name(), u8::from(pc.options[*i].upgraded), nth])
                     }
-                    RunChoice::LeaveShop => json!(["leave"]),
+                    RunChoice::LeaveShop | RunChoice::RestLeave => json!(["leave"]),
                     RunChoice::BuyCard(i) | RunChoice::BuyRelic(i) | RunChoice::BuyPotion(i) => self.shop_entry_json(c, *i),
                     RunChoice::BuyRemoval => {
                         let rs = &self.rm.run_state;

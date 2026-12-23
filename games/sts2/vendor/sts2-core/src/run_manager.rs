@@ -1305,6 +1305,21 @@ impl RunManager {
         true
     }
 
+    /// Miniature Tent: the rest site stays open after an option was used.
+    /// Call once the option (and any reward it gave) has resolved to the map.
+    pub fn sls2_reopen_rest_site(&mut self) {
+        if self.phase == Phase::MapChoice {
+            self.phase = Phase::RestSite;
+        }
+    }
+
+    /// Leave a rest site that stayed open.
+    pub fn sls2_leave_rest_site(&mut self) {
+        if self.phase == Phase::RestSite && self.run_state.pending_choice.is_none() {
+            self.phase = Phase::MapChoice;
+        }
+    }
+
     /// Driftwood: how the card reward on display can be rolled again
     /// (`None` when it cannot).
     #[must_use]
