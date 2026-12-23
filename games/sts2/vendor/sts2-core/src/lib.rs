@@ -4761,8 +4761,22 @@ impl CombatState {
                     .cards_drawn_by_effect_this_turn
                     .saturating_add(1);
             }
-            crate::enchantment_hooks::dispatch_on_card_drawn(self, uid, from_hand_draw);
+            // A Strike that Hellraiser plays straight out of the draw never
+            // gets its enchantment's on-draw effect in the game (no Slither
+            // cost roll), so for those cards run the enchantment hook after
+            // the auto-play and only if the card stayed in hand.
+            let hellraiser_may_play = self.player_power_amount(PowerKind::Hellraiser) > 0
+                && self
+                    .cards
+                    .get(uid.0.get() as usize - 1)
+                    .is_some_and(|c| c.has_tag(crate::cards::CardTag::Strike));
+            if !hellraiser_may_play {
+                crate::enchantment_hooks::dispatch_on_card_drawn(self, uid, from_hand_draw);
+            }
             self.invoke_card_drawn_for_newly_drawn(hand_len_before, from_hand_draw);
+            if hellraiser_may_play && self.player.hand.contains(&uid) {
+                crate::enchantment_hooks::dispatch_on_card_drawn(self, uid, from_hand_draw);
+            }
             if self.pending_choice.is_some() {
                 if let Some(inner) = self.pending_draw_resume.as_mut() {
                     // An inner draw opened a picker. Finish it before taking
