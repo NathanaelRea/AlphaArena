@@ -140,7 +140,7 @@ pub fn spec_for(id: EventId) -> &'static EventSpec {
 pub fn present(state: &RunState) -> Option<Vec<EventOptionInfo>> {
     let id = state.current_event?;
     let spec = spec_for(id);
-    let mut opts = (spec.generate_options)(state, spec);
+    let mut opts = generate_options(state, spec);
     // Backfill the localized-template values from the spec. Roughly half the
     // events present themselves with a hand-written `generate_options` that
     // builds `EventOptionInfo` literals directly — those never see
@@ -160,6 +160,20 @@ pub fn present(state: &RunState) -> Option<Vec<EventOptionInfo>> {
     Some(opts)
 }
 
+/// The event's current option list. The first page is fixed on walking into
+/// the room, before room-entered relics (Maw Bank's gold) pay out, so until
+/// an option is taken its gold gates read the gold held at entry.
+fn generate_options(state: &RunState, spec: &'static EventSpec) -> Vec<EventOptionInfo> {
+    match state.event_entry_gold {
+        Some(gold) if gold != state.gold => {
+            let mut at_entry = state.clone();
+            at_entry.gold = gold;
+            (spec.generate_options)(&at_entry, spec)
+        }
+        _ => (spec.generate_options)(state, spec),
+    }
+}
+
 /// Resolve a choice for the event currently active in
 /// [`RunState::current_event`] by `option_id`. Applies the matching
 /// handler, clears `current_event` on a finished outcome, and
@@ -171,6 +185,7 @@ pub fn resolve(state: &mut RunState, option_id: &str) -> Option<EventOutcome> {
     let id = state.current_event?;
     let spec = spec_for(id);
     let opt = spec.options.iter().find(|o| o.option_id == option_id)?;
+    state.event_entry_gold = None;
     let outcome = (opt.handler)(state);
     // Bead sts2-rs-bv816: declarative effects fire BEFORE the
     // current_event slot is cleared so a hypothetical mid-chain
@@ -195,12 +210,13 @@ pub fn resolve_by_index(state: &mut RunState, option_idx: usize) -> Option<Event
     // presents `spec.options` in order, so this is identical. The presented
     // `option_id` then keys the handler in the static list. Bead
     // `sts2-rs-2guyj`.
-    let presented = (spec.generate_options)(state, spec);
+    let presented = generate_options(state, spec);
     let info = presented.get(option_idx)?;
     let opt = spec
         .options
         .iter()
         .find(|o| o.option_id == info.option_id)?;
+    state.event_entry_gold = None;
     let outcome = (opt.handler)(state);
     apply_event_effects(state, &outcome.effects);
     if outcome.finished {

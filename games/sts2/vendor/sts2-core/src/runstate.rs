@@ -886,6 +886,11 @@ pub struct RunState {
     pub sls2_real_mode: bool,
     pub sls2_rewards_no_skip: bool,
     pub sls2_event_layout_hps: Option<Vec<i32>>,
+    /// Gold held on walking into the current event room, before room-entered
+    /// relics (Maw Bank) paid out. An event fixes its first page of options
+    /// at that moment, so a gold-gated option is judged against this amount.
+    /// Cleared once an option is taken (later pages read the live gold).
+    pub event_entry_gold: Option<i32>,
 
     pub pending_card_selects: Vec<PendingCardSelect>,
 
@@ -1447,6 +1452,7 @@ impl Default for RunState {
             sls2_event_reward_rng: None,
             sls2_rewards_no_skip: false,
             sls2_event_layout_hps: None,
+            event_entry_gold: None,
             sls2_real_mode: false,
             pending_card_selects: Vec::new(),
             pending_card_grants: Vec::new(),
@@ -1998,6 +2004,7 @@ impl RunState {
             let _ = self.add_visited_coord(coord, Some(mpt), Some(room_type));
         }
         self.current_room = Some(room);
+        self.event_entry_gold = (room_type == RoomType::Event).then_some(self.gold);
         let _ = crate::run_effects::dispatch_after_room_entered(self, room_type);
     }
 
