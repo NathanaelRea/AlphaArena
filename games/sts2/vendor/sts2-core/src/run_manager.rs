@@ -2017,6 +2017,14 @@ impl RunManager {
                     self.phase = Phase::RunOver;
                     return ActionResult::Advanced;
                 }
+                if self.run_state.sls2_real_mode {
+                    // The first of the two final bosses gives nothing: no
+                    // gold, potion or card reward, only an empty reward
+                    // screen before the second boss.
+                    self.card_reward_options.clear();
+                    self.open_card_reward_phase();
+                    return ActionResult::Advanced;
+                }
                 let reward_room_type = self
                     .run_state
                     .current_room
