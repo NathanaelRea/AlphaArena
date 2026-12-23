@@ -260,6 +260,12 @@ pub fn enter_combat_from_roster(
             .get(&relic_id)
             .copied()
             .unwrap_or_else(|| kind.initial_counter());
+        // Lava Lamp's "took damage" flag lasts one combat.
+        let counter = if relic_id == sts2_core::RelicId::LavaLamp {
+            0
+        } else {
+            counter
+        };
         let raw = u32::try_from(i + 1).expect("relic count fits in u32");
         relics.push(sts2_core::Relic {
             id: NonZeroU32::new(raw).expect("non-zero"),
