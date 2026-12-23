@@ -4463,8 +4463,47 @@ pub struct CardPlayFinish {
     first_in_series_before: u32,
     rebound_amount_at_play_start: i32,
     nostalgia_prior_attacks_skills: u32,
+    /// The Rebound stack this play uses was already spent (the play paused
+    /// for a choice; see `spend_rebound_before_choice`).
+    rebound_spent_before_choice: bool,
     resume_stage: u8,
     replays_done: i32,
+}
+
+/// The game settles where a played card will go, and spends the Rebound stack
+/// that sends it to the top of the draw pile, before the card's effect runs:
+/// while the card waits for a choice (Headbutt, Burning Pact, Armaments) the
+/// stack is already gone. Without a choice the order is not visible, so the
+/// stack is spent here only when the play pauses.
+fn spend_rebound_before_choice(state: &mut CombatState, mut fin: CardPlayFinish) -> CardPlayFinish {
+    if fin.rebound_spent_before_choice {
+        return fin;
+    }
+    let card = &fin.card;
+    let is_dupe = card.combat_var(VarKey::IsDupe) != 0;
+    let leaves_play_elsewhere = crate::card_effects::card_exhausts_inst(card)
+        || (card.card_type == cards::CardType::Skill && fin.corruption_active_pre_dispatch)
+        || card.card_type == cards::CardType::Power
+        || is_dupe
+        || matches!(card.card_id, cards::CardId::ShiningStrike | cards::CardId::ParticleWall);
+    if leaves_play_elsewhere {
+        return fin;
+    }
+    let is_attack_or_skill = matches!(
+        card.card_type,
+        cards::CardType::Attack | cards::CardType::Skill
+    );
+    if resolve_draw_top_redirect(
+        state,
+        is_attack_or_skill,
+        i64::from(fin.nostalgia_prior_attacks_skills) + 1,
+        fin.rebound_amount_at_play_start,
+    ) == Some(DrawTopRedirect::Rebound)
+    {
+        consume_rebound_stack(state);
+        fin.rebound_spent_before_choice = true;
+    }
+    fin
 }
 
 pub fn play_card(state: &mut CombatState, hand_index: u8, target: Option<u8>) -> StepResult {
@@ -4773,6 +4812,7 @@ pub fn play_card(state: &mut CombatState, hand_index: u8, target: Option<u8>) ->
         first_in_series_before,
         rebound_amount_at_play_start,
         nostalgia_prior_attacks_skills,
+        rebound_spent_before_choice: false,
         resume_stage: 0,
         replays_done: 0,
     };
@@ -4781,6 +4821,7 @@ pub fn play_card(state: &mut CombatState, hand_index: u8, target: Option<u8>) ->
         if state.is_over {
             resolve_inline_auto_play_choices(state);
         } else {
+            let fin = spend_rebound_before_choice(state, fin);
             state.pending_play = Some(crate::PendingPlay { finish: fin });
             return StepResult::PendingChoice;
         }
@@ -4970,6 +5011,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
         first_in_series_before,
         rebound_amount_at_play_start,
         nostalgia_prior_attacks_skills,
+        rebound_spent_before_choice,
         resume_stage,
         replays_done,
     } = fin;
@@ -5137,9 +5179,9 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
                 resolve_inline_auto_play_choices(state);
             } else {
                 // sls2：把这次重放的选牌交给玩家，选完从这里续行（见 `resume_stage`）
-                state.pending_play = Some(crate::PendingPlay {
-                    finish: CardPlayFinish { resume_stage: 1, replays_done: replay_i, ..fin_copy },
-                });
+                let paused = CardPlayFinish { resume_stage: 1, replays_done: replay_i, ..fin_copy };
+                let paused = spend_rebound_before_choice(state, paused);
+                state.pending_play = Some(crate::PendingPlay { finish: paused });
                 return StepResult::PendingChoice;
             }
         }
@@ -5220,9 +5262,9 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
                     resolve_inline_auto_play_choices(state);
                 } else {
                     // sls2：Echo 重放的选牌同样交给玩家
-                    state.pending_play = Some(crate::PendingPlay {
-                        finish: CardPlayFinish { resume_stage: 2, replays_done: 0, ..fin_copy },
-                    });
+                    let paused = CardPlayFinish { resume_stage: 2, replays_done: 0, ..fin_copy };
+                    let paused = spend_rebound_before_choice(state, paused);
+                    state.pending_play = Some(crate::PendingPlay { finish: paused });
                     return StepResult::PendingChoice;
                 }
             }
@@ -5333,14 +5375,20 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
             // (overflow -> Discard at HAND_LIMIT), the accepted position from
             // bead `sts2-rs-653b`.
             state.move_card_to_hand(card_uid);
-        } else if let Some(which) = resolve_draw_top_redirect(
-            state,
-            is_attack_or_skill,
-            // sls2：用出牌开始时的快照（含本牌一次），不用结算时的计数（见 `nostalgia_prior_attacks_skills`）
-            i64::from(nostalgia_prior_attacks_skills) + 1,
-            rebound_amount_at_play_start,
-        ) {
-            fire_draw_top_redirect(state, which);
+        } else if let Some(which) = if rebound_spent_before_choice {
+            Some(DrawTopRedirect::Rebound)
+        } else {
+            resolve_draw_top_redirect(
+                state,
+                is_attack_or_skill,
+                // sls2：用出牌开始时的快照（含本牌一次），不用结算时的计数（见 `nostalgia_prior_attacks_skills`）
+                i64::from(nostalgia_prior_attacks_skills) + 1,
+                rebound_amount_at_play_start,
+            )
+        } {
+            if !rebound_spent_before_choice {
+                fire_draw_top_redirect(state, which);
+            }
             if let Some(pos) = state.player.play.iter().position(|&u| u == card_uid) {
                 state.player.play.remove(pos);
                 state.player.draw.insert(0, card_uid);
