@@ -70,7 +70,16 @@ fn f32_steps(base: f64, step: f64, v: f64) -> f32 {
     x
 }
 
-fn run_info(rs: &RunState) -> RunInfo {
+/// The game's floor number. Each act opens with an ancient's room that counts
+/// as a floor once walked into (Neow in act 1), on top of the visited map rooms.
+fn game_floor(r: &RunSession) -> i32 {
+    let rs = &r.rm.run_state;
+    let on_new_act_map = r.rm.sls2_ancient_stage() == 1;
+    rs.total_floor + i32::from(rs.act_index.max(1)) - i32::from(on_new_act_map)
+}
+
+fn run_info(r: &RunSession) -> RunInfo {
+    let rs = &r.rm.run_state;
     use sts2_core::runstate::RoomType;
     // 问号房几率：被抽中的重置为基数，没抽中的加一个基数
     let odds = |t: RoomType| {
@@ -82,7 +91,7 @@ fn run_info(rs: &RunState) -> RunInfo {
     RunInfo {
         act_index: i32::from(rs.act_index) - 1,
         act_id: vocab::id(act_name(rs)),
-        total_floor: rs.total_floor + 1,
+        total_floor: game_floor(r),
         ascension: i32::from(rs.ascension_level),
         unknown_odds: [odds(RoomType::Monster), odds(RoomType::Treasure), odds(RoomType::Shop)],
         potion_odds: f32_steps(sts2_core::card_rewards::POTION_REWARD_INITIAL_VALUE, sts2_core::card_rewards::POTION_REWARD_SWING, rs.potion_reward_odds.current_value),
@@ -127,7 +136,7 @@ pub fn encode_into(r: &RunSession, out: &mut super::Frame) {
     if let Some(st) = r.rm.combat.as_ref().filter(|st| !st.is_over && combat_choices) {
         let actions: Vec<crate::decision::Choice> =
             r.choices.iter().filter_map(|c| if let RunChoice::Combat(ch) = c { Some(ch.clone()) } else { None }).collect();
-        let mut info = run_info(rs);
+        let mut info = run_info(r);
         // 战斗房间（事件里打起来的战斗内核仍记为事件房间）
         let room = if st.is_boss {
             sts2_core::runstate::RoomType::Boss
@@ -157,7 +166,7 @@ pub fn encode_into(r: &RunSession, out: &mut super::Frame) {
         "GameOver" => Kind::GameOver,
         _ => Kind::Stuck,
     };
-    let mut info = run_info(rs);
+    let mut info = run_info(r);
     // 事件选项开打的战斗：C# 的当前房间换成战斗房间，直到走进下一个地图节点或回到事件（内核仍记为事件房间）
     if let Some(st) = r.rm.combat.as_ref().filter(|_| r.obs_event_combat() && kind != Kind::Event) {
         let room = if st.is_boss {
@@ -175,7 +184,7 @@ pub fn encode_into(r: &RunSession, out: &mut super::Frame) {
     o.e.fr.begin();
     let f = &mut o.e.fr.f;
     f[0] = info.act_index as f32;
-    f[1] = (rs.total_floor + 1) as f32;
+    f[1] = info.total_floor as f32;
     f[2] = info.ascension as f32;
     f[3] = rs.gold as f32;
     f[4] = rs.current_hp as f32;
@@ -254,7 +263,7 @@ pub fn encode_into(r: &RunSession, out: &mut super::Frame) {
     fr.header[4] = i32::from(kind == Kind::GameOver);
     fr.header[5] = i32::from(rs.is_over && rs.player_won);
     fr.header[6] = info.act_index;
-    fr.header[7] = rs.total_floor + 1;
+    fr.header[7] = info.total_floor;
     fr.header[8] = rs.current_hp;
     fr.header[9] = rs.max_hp;
     fr.header[10] = rs.gold;
