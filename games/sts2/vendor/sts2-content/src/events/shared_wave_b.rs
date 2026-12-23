@@ -66,15 +66,18 @@ const REFLECTIONS_STREAM: &str = "REFLECTIONS";
 
 /// `Reflections::shatter` — Python duplicates the entire deck and
 /// adds a BadLuck curse (`shared.py:1361-1376`). Each clone gets a
-/// fresh instance UID (drawn from the rewards RNG stream) so pile
-/// bookkeeping can tell the copies apart, matching Python's
-/// `CardInstance.clone(new_id)`.
+/// fresh instance UID so pile bookkeeping can tell the copies apart,
+/// matching Python's `CardInstance.clone(new_id)`. The UID is derived
+/// from the copy's position: the game draws no random numbers here, so
+/// the rewards stream must stay untouched.
 fn reflections_shatter(state: &mut RunState) -> EventOutcome {
     let original_len = state.master_deck.len();
     let mut clones = Vec::with_capacity(original_len);
     for i in 0..original_len {
-        let seed = state.rng.rewards.next_int_exclusive(0, i32::MAX) as u64;
-        clones.push(state.master_deck[i].clone_with_seed(seed));
+        let source = &state.master_deck[i];
+        let seed = u64::from(source.uid.0.get())
+            ^ (i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        clones.push(source.clone_with_seed(seed));
     }
     for clone in clones {
         state.add_card_to_deck_with_hooks(clone, sts2_core::relic_effects::AddSource::EventGain);
