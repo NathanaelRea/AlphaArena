@@ -331,6 +331,10 @@ pub enum CardTag {
     OstyAttack = 3,
     /// Shiv-family tag (e.g. Silent's generated `Shiv`).
     Shiv = 4,
+    /// Marker, not a game tag: this deck card was created by Bing Bong.
+    /// The game never copies such a card again when it re-enters the deck
+    /// (a stolen copy reclaimed from a Thieving Hopper).
+    BingBongCopy = 5,
 }
 
 impl CardTag {
@@ -394,6 +398,7 @@ impl CardTags {
             CardTag::Minion,
             CardTag::OstyAttack,
             CardTag::Shiv,
+            CardTag::BingBongCopy,
         ] {
             if self.contains(tag) {
                 out.push(tag);

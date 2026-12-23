@@ -3559,6 +3559,13 @@ impl RunState {
         let mut added: Vec<crate::run_effects::CardAddedRunCtx> = Vec::new();
         for mut card in cards {
             self.modify_card_being_added_to_deck(&mut card);
+            // A card Bing Bong created is never copied again, however it
+            // comes back to the deck.
+            let source = if card.tags.contains(crate::cards::CardTag::BingBongCopy) {
+                crate::relic_effects::AddSource::BingBongDuplicate
+            } else {
+                source
+            };
             added.push(crate::run_effects::CardAddedRunCtx {
                 card_id: card.card_id,
                 card_type: card.card_type,

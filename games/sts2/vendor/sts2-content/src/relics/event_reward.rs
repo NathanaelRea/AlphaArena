@@ -1261,7 +1261,7 @@ fn listener_bing_bong_run(rs: &mut RunState, ctx: &CardAddedRunCtx) -> EffectRes
     if !run_owns(rs, RelicId::BingBong) {
         return EffectResult::NotImplemented;
     }
-    let Some(clone) = rs
+    let Some(mut clone) = rs
         .master_deck
         .iter()
         .rev()
@@ -1270,6 +1270,7 @@ fn listener_bing_bong_run(rs: &mut RunState, ctx: &CardAddedRunCtx) -> EffectRes
     else {
         return EffectResult::NotImplemented;
     };
+    clone.tags = clone.tags.with(sts2_core::cards::CardTag::BingBongCopy);
     rs.add_card_to_deck_with_hooks(
         clone,
         sts2_core::relic_effects::AddSource::BingBongDuplicate,
@@ -4232,6 +4233,31 @@ mod tests {
             state.master_deck[1],
             sts2_core::cards::CardId::StrikeIronclad
         );
+    }
+
+    /// A Bing Bong copy that leaves the deck and comes back (a stolen card
+    /// reclaimed from a Thieving Hopper) is not copied again; the original
+    /// is.
+    #[test]
+    fn bing_bong_copy_readded_to_run_deck_is_not_copied_again() {
+        use sts2_core::relic_effects::AddSource;
+        crate::relics::dispatch::ensure_installed();
+        let mut rs = sts2_core::RunState::new();
+        rs.relics.push(RelicId::BingBong);
+        let card = sts2_core::build_card_for_version(
+            sts2_core::cards::CardId::Bash,
+            false,
+            rs.game_version,
+        )
+        .expect("Bash factory");
+        rs.add_card_to_deck_with_hooks(card, AddSource::Reward);
+        assert_eq!(rs.master_deck.len(), 2, "original + copy");
+        let copy = rs.master_deck.pop().expect("copy");
+        rs.add_card_to_deck_with_hooks(copy, AddSource::Reward);
+        assert_eq!(rs.master_deck.len(), 2, "the returning copy is not copied");
+        let original = rs.master_deck.remove(0);
+        rs.add_card_to_deck_with_hooks(original, AddSource::Reward);
+        assert_eq!(rs.master_deck.len(), 3, "the returning original is copied");
     }
 
     /// BingBongDuplicate-sourced add is the re-entry path; the
