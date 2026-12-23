@@ -2667,6 +2667,9 @@ pub fn dispatch_after_combat_victory(state: &mut CombatState) -> EffectResult {
     if is_empty_after_combat_victory() {
         return EffectResult::NotImplemented;
     }
+    // Meat on the Bone reads the hp the combat ended with, so it goes
+    // before the other victory heals instead of at its relic-id position.
+    super::meat_on_the_bone::heal_at_combat_victory(state);
     walk_guarded_event(
         registry_after_combat_victory(),
         GuardedChannel::AfterCombatVictory,
