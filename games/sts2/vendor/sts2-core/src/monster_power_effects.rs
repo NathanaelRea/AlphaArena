@@ -397,6 +397,11 @@ fn dampen_after_applied(
                 // Mark this card as downgraded by Dampen so we can re-upgrade
                 // it when Dampen is removed.
                 card.set_combat_var(crate::cards::VarKey::DampenDowngradedMarker, 1);
+                // The downgrade also strips an Ethereal the card was given
+                // for this combat (Ghost Seed's on a Strike+ or Defend+), and
+                // the upgrade that comes back with Dampen's end does not
+                // restore it.
+                card.set_combat_var(crate::cards::VarKey::EtherealThisCombat, 0);
             }
         }
     }
