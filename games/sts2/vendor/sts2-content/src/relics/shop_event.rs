@@ -2791,6 +2791,12 @@ fn listener_royal_stamp(rs: &mut RunState) -> EffectResult {
     if rs.last_obtained_relic != Some(RelicId::RoyalStamp) {
         return EffectResult::NotImplemented;
     }
+    // The game shuffles the eligible cards on the niche stream before it asks
+    // which one to stamp. The order is not shown, but the draws shift every
+    // later niche roll (monster HP), so spend them here.
+    let mut eligible =
+        enchantable_candidate_card_ids(rs, sts2_core::cards::EnchantmentId::RoyallyApproved);
+    rs.rng.niche.shuffle(&mut eligible);
     if try_queue_interactive_enchant(rs, sts2_core::cards::EnchantmentId::RoyallyApproved, 1, 1) {
         return EffectResult::Resolved;
     }
