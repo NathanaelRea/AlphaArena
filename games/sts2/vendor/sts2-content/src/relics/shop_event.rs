@@ -3375,9 +3375,9 @@ fn listener_wing_charm_card_reward(
     if cards.is_empty() {
         return EffectResult::NotImplemented;
     }
-    // Bead `sts2-rs-hm2eb` (943w7 Stage 3): dotnet `RunRngSet` reward
-    // stream, not the legacy Xoshiro `rewards_rng()` shim.
-    let idx = rs.rng.rewards.next_int_exclusive(0, cards.len() as i32) as usize;
+    // The card is picked on the Niche stream; the Rewards stream is left
+    // alone, so later reward rolls are unaffected by the relic.
+    let idx = rs.rng.niche.next_int_exclusive(0, cards.len() as i32) as usize;
     cards[idx].add_enchantment(EnchantmentId::Swift, WING_CHARM_SWIFT);
     EffectResult::Resolved
 }
