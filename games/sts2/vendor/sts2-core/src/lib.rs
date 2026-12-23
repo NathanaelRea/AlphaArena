@@ -5426,6 +5426,15 @@ impl CombatState {
                     c.set_combat_var(crate::cards::VarKey::StompCostReductionThisTurn, stomp);
                     c.set_combat_var(crate::cards::VarKey::CostAbsolutelySet, abs);
                 }
+                // The auto-played Strike left the hand: during the play phase
+                // an emptied hand fires `after_hand_emptied` again (Unceasing
+                // Top draws once more). The turn-start hand draw does not.
+                if self.phase == CombatPhase::PlayerPlayPhase
+                    && self.pending_choice.is_none()
+                    && !self.is_over
+                {
+                    crate::combat_loop::check_for_empty_hand(self);
+                }
             }
         }
     }
