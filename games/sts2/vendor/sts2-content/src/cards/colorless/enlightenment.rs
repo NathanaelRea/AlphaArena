@@ -18,22 +18,15 @@ use super::prelude::*;
 /// convention). For every card in hand: if it's not an X-cost card,
 /// set its cost to `min(cost, 1)`.
 ///
-/// The Python pin distinguishes upgraded (`set_combat_cost`,
-/// permanent across the combat) vs unupgraded
-/// (`set_temporary_cost_for_turn`, reverts at end of turn). The Rust
-/// port has no temporary-vs-combat cost-override surface yet — the
-/// silent.rs `play_setup` (line 1145) precedent for the same hand-cost
-/// mutation uses direct `card.cost = ...` assignment, which is
-/// effectively combat-permanent (Card.cost persists until end of
-/// combat reset). Both Enlightenment forms therefore collapse to
-/// "direct mutation" here. This is more permissive than the
-/// unupgraded Python form (the cost change does not revert at
-/// end-of-turn) but matches the upgraded form exactly. When the
-/// per-turn cost-override surface lands, the unupgraded form can
-/// switch to that and recover the end-of-turn revert semantic.
+/// Upgraded: the new cost lasts the whole combat (direct `card.cost`
+/// mutation). Unupgraded: it lasts this turn only, so the reduction is
+/// banked in `WireTransientCostThisTurn` and handed back at the next
+/// player turn start (the card may have been discarded and redrawn by
+/// then; it must show its normal cost again).
 ///
 /// Bead `sts2-rs-6ynt.8.4`.
 pub(crate) fn play_enlightenment(state: &mut CombatState, _t: Option<CreatureUid>) -> EffectResult {
+    let this_turn_only = !current_upgraded(state);
     let hand_uids: SmallVec<[CardUid; 16]> = state.player.hand.iter().copied().collect();
     for uid in hand_uids {
         let idx = uid.0.get() as usize - 1;
@@ -42,6 +35,11 @@ pub(crate) fn play_enlightenment(state: &mut CombatState, _t: Option<CreatureUid
                 continue;
             }
             if card.cost > ENLIGHTENMENT_COST_CAP {
+                if this_turn_only {
+                    let banked = card.combat_var(VarKey::WireTransientCostThisTurn);
+                    let delta = i32::from(card.cost - ENLIGHTENMENT_COST_CAP);
+                    card.set_combat_var(VarKey::WireTransientCostThisTurn, banked + delta);
+                }
                 card.cost = ENLIGHTENMENT_COST_CAP;
             }
         }
