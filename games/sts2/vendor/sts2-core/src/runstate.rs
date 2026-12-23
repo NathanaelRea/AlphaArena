@@ -891,6 +891,10 @@ pub struct RunState {
     /// at that moment, so a gold-gated option is judged against this amount.
     /// Cleared once an option is taken (later pages read the live gold).
     pub event_entry_gold: Option<i32>,
+    /// HP on walking into the current event room, before room-entered relics
+    /// (Planisphere's heal) acted. The game picks which event the room holds
+    /// at that moment, so event eligibility is judged against it.
+    pub event_entry_hp: Option<i32>,
 
     pub pending_card_selects: Vec<PendingCardSelect>,
 
@@ -1453,6 +1457,7 @@ impl Default for RunState {
             sls2_rewards_no_skip: false,
             sls2_event_layout_hps: None,
             event_entry_gold: None,
+            event_entry_hp: None,
             sls2_real_mode: false,
             pending_card_selects: Vec::new(),
             pending_card_grants: Vec::new(),
@@ -2005,6 +2010,7 @@ impl RunState {
         }
         self.current_room = Some(room);
         self.event_entry_gold = (room_type == RoomType::Event).then_some(self.gold);
+        self.event_entry_hp = (room_type == RoomType::Event).then_some(self.current_hp);
         let _ = crate::run_effects::dispatch_after_room_entered(self, room_type);
     }
 
