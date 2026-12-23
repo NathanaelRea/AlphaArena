@@ -1927,6 +1927,8 @@ pub enum ChoiceKind {
     RetainAtTurnEnd,
     AutoPlaySkillFromHand,
     TransformFromHand,
+    /// Dual Wield: add a copy of the chosen hand card to the hand.
+    CopyInHand,
 }
 
 impl ChoiceKind {
@@ -1971,6 +1973,7 @@ impl ChoiceKind {
         Self::RetainAtTurnEnd,
         Self::AutoPlaySkillFromHand,
         Self::TransformFromHand,
+        Self::CopyInHand,
     ];
 
     /// This variant's position in [`Self::ALL`].
@@ -2012,6 +2015,7 @@ impl ChoiceKind {
             Self::RetainAtTurnEnd => 29,
             Self::AutoPlaySkillFromHand => 30,
             Self::TransformFromHand => 31,
+            Self::CopyInHand => 32,
         }
     }
 }
@@ -6444,6 +6448,14 @@ fn resolve_choice_atomic(
                 }
                 ChoiceKind::AutoPlaySkillFromHand => {
                     resolve_auto_play_skill_from_hand(state, &pc, selection);
+                }
+                ChoiceKind::CopyInHand => {
+                    if let Some(uid) = selected_card_uid(&pc, selection) {
+                        let idx = uid.0.get() as usize - 1;
+                        if let Some(template) = state.cards.get(idx).copied() {
+                            let _ = crate::card_effects::spawn_card_into_hand(state, template);
+                        }
+                    }
                 }
                 ChoiceKind::CardSelect
                 | ChoiceKind::ExhaustPile

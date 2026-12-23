@@ -2263,13 +2263,12 @@ fn orange_dough_generates_two_distinct_colorless_into_hand_via_card_generation()
 }
 
 #[test]
-fn play_dual_wield_clones_leftmost_attack_or_power() {
+fn play_dual_wield_asks_which_attack_or_power_to_copy() {
     use sts2_core::cards::{Card, CardType, TargetType};
     use sts2_core::CardUid;
     install_pool();
     let (mut state, _euid) = fresh_state(CardId::DualWield, 0, 0);
-    // Seed hand with a Skill (non-clonable), a Power (target), and an
-    // Attack — the Power should be picked because it comes first.
+    // A Skill cannot be copied; the Power and the Attack are offered.
     let push_card = |state: &mut CombatState, ct: CardType| -> CardUid {
         let raw = u32::try_from(state.cards.len() + 1).unwrap();
         let uid = CardUid(NonZeroU32::new(raw).unwrap());
@@ -2294,6 +2293,11 @@ fn play_dual_wield_clones_leftmost_attack_or_power() {
     let cards_before = state.cards.len();
     let f = lookup(CardId::DualWield).expect("registered");
     f(&mut state, None);
+    let pc = state.pending_choice.as_ref().expect("two candidates open a selection");
+    assert_eq!(pc.kind, sts2_core::ChoiceKind::CopyInHand);
+    assert_eq!(pc.options.len(), 2);
+    assert_eq!(state.player.hand.len(), hand_before, "nothing copied before the pick");
+    let _ = sts2_core::resolve_choice_atomic_apply(&mut state, &[0]);
     assert_eq!(
         state.player.hand.len(),
         hand_before + 1,

@@ -1374,7 +1374,8 @@ fn choice_method(k: ChoiceKind) -> (usize, Option<usize>) {
         | K::TransfigureCardInHand
         | K::CloneChosenCardNextTurn
         | K::RetainAtTurnEnd
-        | K::AutoPlaySkillFromHand => (0, None),
+        | K::AutoPlaySkillFromHand
+        | K::CopyInHand => (0, None),
         K::ExhaustPile
         | K::AddFromDrawByType
         | K::AddFromDiscardFree
