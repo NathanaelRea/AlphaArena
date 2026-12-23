@@ -426,6 +426,11 @@ pub struct RunManager {
     /// Blood is +6; every other starter relic is 0). Cached at
     /// construction from the [`CharacterStarter`] registry.
     pub heal_after_combat: i32,
+    /// Combats entered so far in this run (map rooms and event fights). A
+    /// finished combat stays in `combat` until the next one starts, so this
+    /// is how a caller tells that one step entered a new combat, even one
+    /// that was already over before the first decision.
+    pub combats_entered: u32,
     /// Current phase. Set by `RunManager::new` to [`Phase::MapChoice`].
     phase: Phase,
     /// Injected content-layer callbacks. Default is all-`None` (every
@@ -688,6 +693,7 @@ impl RunManager {
             ascension_level,
             game_version,
             heal_after_combat: starter.heal_after_combat,
+            combats_entered: 0,
             phase: Phase::MapChoice,
             callbacks: ContentCallbacks::default(),
             card_reward_options: Vec::new(),
@@ -901,6 +907,7 @@ impl RunManager {
             self.run_state.current_room = Some(crate::runstate::Room::new(room_type));
         }
         self.combat = Some(combat);
+        self.combats_entered = self.combats_entered.saturating_add(1);
         self.phase = Phase::Combat;
     }
 
@@ -1759,6 +1766,7 @@ impl RunManager {
     fn enter_built_combat(&mut self, combat: CombatState) -> ActionResult {
         let over = combat.is_over;
         self.combat = Some(combat);
+        self.combats_entered = self.combats_entered.saturating_add(1);
         self.phase = Phase::Combat;
         if over {
             return self.exit_combat_and_transition();
