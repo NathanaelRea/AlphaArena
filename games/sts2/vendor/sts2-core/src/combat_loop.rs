@@ -819,7 +819,9 @@ pub(crate) fn finish_player_turn_setup(state: &mut CombatState) -> StepResult {
     // fires here (combat.py round-1 Imbued auto-play site). The
     // dispatcher early-outs when the draw pile carries no
     // enchantments; the per-card stub is a no-op at this surface bead.
-    crate::enchantment_hooks::dispatch_after_player_turn_start(state);
+    // (The Imbued auto-play itself runs after the turn-start relics — see
+    // `run_turn_start_relic_tail` — the game heals Blood Vial's 2 HP before
+    // an Imbued Offering takes its 6.)
 
     run_after_player_turn_start_cluster(state, pre_autoplay_power_uids, 0, None, false, None)
 }
@@ -1200,6 +1202,9 @@ pub(crate) fn run_turn_start_relic_tail(
         crate::coop::run_seat_stage(state, crate::coop::SeatRun::Setup);
         if !state.is_over {
             fire_after_side_turn_start(state);
+        }
+        if !state.is_over {
+            crate::enchantment_hooks::dispatch_after_player_turn_start(state);
         }
     }
 
