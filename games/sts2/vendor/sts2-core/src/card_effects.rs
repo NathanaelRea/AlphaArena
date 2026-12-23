@@ -841,6 +841,31 @@ pub fn apply_signed_attr_power(
     state.creatures[creature_idx].powers.push(PowerUid(new_id));
 }
 
+/// A card's Strength (Dexterity, Focus) loss on an enemy, after the relics that
+/// change a debuff the player gives: the game treats the negative amount as a
+/// debuff, so Unsettling Lamp doubles it and is used up by it.
+/// [`apply_signed_attr_power`] and the content-side signed appliers skip the
+/// relic chain; callers scale the loss here first.
+pub fn signed_debuff_amount_after_relics(
+    state: &mut CombatState,
+    target_uid: CreatureUid,
+    kind: PowerKind,
+    amount: i32,
+) -> i32 {
+    if amount >= 0 {
+        return amount;
+    }
+    fire_power_amount_observer_channels(
+        state,
+        None,
+        target_uid,
+        kind,
+        amount,
+        PowerAmountObserverPhase::Before,
+    );
+    pipe_power_amount_through_modify_chain(state, None, target_uid, kind, amount)
+}
+
 fn creature_ref_for(state: &CombatState, target_uid: CreatureUid) -> hooks::CreatureRef {
     if state.player.creature_uid.map(|u| u.0) == Some(target_uid.0) {
         hooks::CreatureRef::Player

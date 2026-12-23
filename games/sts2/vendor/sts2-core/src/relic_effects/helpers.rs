@@ -362,7 +362,14 @@ pub(crate) fn unsettling_lamp_eligible(ctx: &crate::hooks::PowerAmountCtx) -> bo
     from_a_card
         && applier_ok
         && target_is_enemy
-        && crate::afflictions::classify(ctx.power_kind).is_debuff()
+        && (crate::afflictions::classify(ctx.power_kind).is_debuff()
+            // A negative amount of an attribute power (Shared Fate's and
+            // Malaise's Strength loss) is a debuff too.
+            || (ctx.amount < 0
+                && matches!(
+                    ctx.power_kind,
+                    PowerKind::Strength | PowerKind::Dexterity | PowerKind::Focus
+                )))
 }
 
 /// `Metronome.on_orb_channeled` — increment the running orbs-channeled

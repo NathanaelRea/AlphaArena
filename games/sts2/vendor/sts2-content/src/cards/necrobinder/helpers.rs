@@ -125,7 +125,13 @@ pub(crate) fn lose_enemy_strength_as_debuff(state: &mut CombatState, target_uid:
     let Some(before) = strength(state) else {
         return;
     };
-    apply_power_signed_to_creature(state, target_uid, PowerKind::Strength, -loss);
+    let amount = sts2_core::card_effects::signed_debuff_amount_after_relics(
+        state,
+        target_uid,
+        PowerKind::Strength,
+        -loss,
+    );
+    apply_power_signed_to_creature(state, target_uid, PowerKind::Strength, amount);
     if strength(state).is_some_and(|after| after != before) {
         sts2_core::hooks::sleight_of_flesh_on_enemy_debuffed(state, target_uid);
     }
