@@ -2306,6 +2306,14 @@ pub struct TurnEvents {
 
     pub exhaust_sweep_ethereal: bool,
 
+    /// Set while one all-enemies hit is being applied target by target.
+    /// Transient: always false between actions.
+    pub aoe_hit_in_progress: bool,
+
+    /// Gremlin Horn draws owed for deaths inside the current all-enemies
+    /// hit; drawn once the hit has landed on every target.
+    pub aoe_deferred_horn_draws: u8,
+
     pub joss_paper_ethereal_count: u32,
 
     pub last_attack_skill_played: Option<(crate::cards::CardId, bool, Option<crate::CardUid>)>,

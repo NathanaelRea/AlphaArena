@@ -179,6 +179,8 @@ pub fn deal_damage_to_all_alive_enemies_counting_kills(
     }
     let mut total = 0_i32;
     let mut kills = 0_usize;
+    let outer_aoe = state.combat_log.aoe_hit_in_progress;
+    state.combat_log.aoe_hit_in_progress = true;
     for (target_uid, final_damage) in precomputed {
         // Per-iteration alive recheck: a previous iteration may have
         // killed a chained-listener target (or this very target through
@@ -200,6 +202,13 @@ pub fn deal_damage_to_all_alive_enemies_counting_kills(
         );
         total = total.saturating_add(outcome.hp_loss);
         kills += usize::from(outcome.was_target_killed);
+    }
+    state.combat_log.aoe_hit_in_progress = outer_aoe;
+    if !outer_aoe {
+        let owed = std::mem::take(&mut state.combat_log.aoe_deferred_horn_draws);
+        if owed > 0 && !crate::combat_loop::combat_is_ending(state) {
+            let _ = crate::cards::draw_via_state(state, i32::from(owed));
+        }
     }
     (total, kills)
 }
