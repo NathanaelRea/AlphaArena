@@ -11824,6 +11824,17 @@ fn dispatch_after_turn_end_body(state: &mut CombatState, ctx: &TurnSideCtx) {
                 tick_asleep_and_maybe_wake(state, uid);
             }
         }
+        // Slumber (Slumbering Beetle) ticks the same way, before the other
+        // turn-end powers: with Demise on it, the tick comes first and the
+        // Demise damage second. Slumber 2 → tick to 1 → the damage wakes it
+        // stunned with its Plating kept; Slumber 1 → the tick rolls it out
+        // (Plating shed) and the damage finds it already awake.
+        if power_kind_live(state, PowerKind::Slumber) {
+            let slumbering = creatures_with_live_power(state, PowerKind::Slumber);
+            for uid in slumbering {
+                tick_slumber_and_maybe_wake(state, uid, /* refresh_telegraph */ true);
+            }
+        }
     }
     // Powers act at turn end in the order they were gained, so a Dark Embrace
     // gained before No Draw tries its Ethereal draws while No Draw still
@@ -11971,16 +11982,6 @@ fn dispatch_after_turn_end_body(state: &mut CombatState, ctx: &TurnSideCtx) {
     if ctx.side == Side::Enemy {
         let effects = collect_on_turn_end_enemy_side(state, &TurnSelfCtx::default());
         apply_effects(state, &effects);
-    }
-    // The enemies' own turn-end lanes: once, never in a co-op seat pass.
-    if ctx.side == Side::Enemy && !state.coop.seat_pass {
-        if power_kind_live(state, PowerKind::Slumber) {
-            let slumbering = creatures_with_live_power(state, PowerKind::Slumber);
-            for uid in slumbering {
-                tick_slumber_and_maybe_wake(state, uid, /* refresh_telegraph */ true);
-            }
-        }
-
     }
 }
 

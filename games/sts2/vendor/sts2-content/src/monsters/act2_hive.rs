@@ -1286,12 +1286,15 @@ pub fn create_slumbering_beetle_ai() -> MonsterAi {
     );
     s.insert(
         "WAKE_UP_MOVE",
-        mv_eff(
-            "WAKE_UP_MOVE",
-            smallvec![Intent::Stun],
-            "ROLL_OUT_MOVE",
-            slumbering_beetle_wake_effect,
-        ),
+        // Must be performed once: a wake at the end of its own turn (Demise
+        // damage after the Slumber tick) still costs it the next turn.
+        MonsterState::Move(MoveState {
+            id: "WAKE_UP_MOVE",
+            effect: slumbering_beetle_wake_effect,
+            intents: smallvec![Intent::Stun],
+            follow_up: Some("ROLL_OUT_MOVE"),
+            must_perform_once: true,
+        }),
     );
     s.insert(
         "ROLL_OUT_MOVE",
