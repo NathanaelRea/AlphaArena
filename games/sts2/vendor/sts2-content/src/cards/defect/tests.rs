@@ -1491,8 +1491,8 @@ fn e0vm_modded_draws_and_bumps_slot_and_cost() {
     assert_eq!(state.player.hand.len(), hand_before + 1, "draw 1");
     assert_eq!(
         state.player.orbs.capacity(),
-        4,
-        "Modded on a fresh belt establishes the 3-slot Defect base + 1"
+        1,
+        "a player with no orb slots ends up with exactly one (the Defect's 3 base slots are not granted first)"
     );
     assert_eq!(
         state.cards[played_idx].cost,
@@ -1500,13 +1500,23 @@ fn e0vm_modded_draws_and_bumps_slot_and_cost() {
         "Modded's persistent cost bumps by 1"
     );
 
-    // Playing MODDED again on the now-established belt stacks +1 (4 -> 5).
+    // Playing MODDED again on the now-established belt stacks +1 (1 -> 2).
     state.player.play.push(played_uid);
     let _ = f(&mut state, None);
     assert_eq!(
         state.player.orbs.capacity(),
-        5,
+        2,
         "a second Modded stacks +1 on the established belt"
+    );
+
+    // The Defect starts combat with 3 slots, so Modded takes it to 4.
+    let (mut defect, _) = fresh_state(CardId::Modded, 0, 0);
+    defect.player.orbs = sts2_core::orbs::OrbSlots::with_default_capacity();
+    let _ = f(&mut defect, None);
+    assert_eq!(
+        defect.player.orbs.capacity(),
+        4,
+        "Modded on the Defect's 3-slot belt adds one"
     );
 }
 
