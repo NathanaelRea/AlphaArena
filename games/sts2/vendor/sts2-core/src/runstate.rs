@@ -3331,8 +3331,13 @@ impl RunState {
             act_index: act_index_0based,
             goopy_eligible_count: goopy,
             removable_count: self.removable_deck_card_count(),
-            // Ironclad never holds an event pet at this pin.
-            has_event_pet: false,
+            // The Byrdonis Egg in the deck counts as an event pet, as does
+            // the Byrdpip it hatches into: Pael then leaves Pael's Legion out.
+            has_event_pet: self.relics.contains(&RelicId::Byrdpip)
+                || self
+                    .master_deck
+                    .iter()
+                    .any(|c| c.card_id == crate::cards::CardId::ByrdonisEgg),
             instinct_eligible_count: instinct,
             swift_eligible_count: swift,
             // Headless `UnlockState.all` exposes all 5 characters; the
