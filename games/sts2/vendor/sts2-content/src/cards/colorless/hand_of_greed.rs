@@ -15,10 +15,9 @@ pub(crate) fn play_hand_of_greed(
         } else {
             HAND_OF_GREED_GOLD
         };
-        // The run's gold lives on the combat state during a fight and is
-        // written back when the fight ends. (The `gain_player_gold`
-        // accessor is never installed, so going through it granted nothing.)
-        state.gold = state.gold.saturating_add(gold);
+        // Goes through the relics that react to a gold gain (Bowler Hat,
+        // Dragon Fruit).
+        sts2_core::card_effects::gain_gold_in_combat(state, gold);
     }
     EffectResult::Resolved
 }

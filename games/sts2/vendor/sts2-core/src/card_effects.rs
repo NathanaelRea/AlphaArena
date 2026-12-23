@@ -866,6 +866,27 @@ pub fn signed_debuff_amount_after_relics(
     pipe_power_amount_through_modify_chain(state, None, target_uid, kind, amount)
 }
 
+/// Gold gained during a fight (Hand of Greed). The run's gold lives on the
+/// combat state until the fight ends, so the run-level gold listeners do not
+/// see it; the relics that react to a gold gain are applied here instead:
+/// Bowler Hat adds 25% (rounded down) and Dragon Fruit raises Max HP by 1,
+/// once per gain.
+pub fn gain_gold_in_combat(state: &mut CombatState, amount: i32) {
+    if amount <= 0 {
+        return;
+    }
+    let mut total = amount;
+    if state.relics.owns(crate::RelicKind::BowlerHat) {
+        total = total.saturating_add(amount.saturating_mul(25) / 100);
+    }
+    state.gold = state.gold.saturating_add(total);
+    if state.relics.owns(crate::RelicKind::DragonFruit) {
+        if let Some(player_uid) = state.player.creature_uid {
+            let _ = state.creature_gain_max_hp(player_uid, 1);
+        }
+    }
+}
+
 fn creature_ref_for(state: &CombatState, target_uid: CreatureUid) -> hooks::CreatureRef {
     if state.player.creature_uid.map(|u| u.0) == Some(target_uid.0) {
         hooks::CreatureRef::Player
