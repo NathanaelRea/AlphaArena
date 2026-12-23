@@ -8698,8 +8698,8 @@ pub fn modify_block(state: &CombatState, base_block: i32, ctx: &BlockCtx) -> i32
 
     if matches!(ctx.target, CreatureRef::Player) {
         let card = match ctx.card_source {
+            _ if ctx.props.contains(ValueProps::UNPOWERED) => None,
             Some(uid) => crate::card_by_uid(&state.cards, uid),
-            None if ctx.props.contains(ValueProps::UNPOWERED) => None,
             None => crate::card_effects::resolving_card_inst(state),
         };
         if let Some(card) = card {

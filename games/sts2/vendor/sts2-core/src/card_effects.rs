@@ -373,6 +373,23 @@ pub fn gain_block_player_with_props(state: &mut CombatState, base: i32, props: V
     } else {
         None
     };
+    gain_block_player_with_source(state, base, props, card_source)
+}
+
+/// Unpowered Block a card's own effect grants (Entrench's doubling): Dexterity
+/// and Frail leave it alone, but it is still Block gained from a card, so
+/// Vambrace doubles it and is used up by it.
+pub fn gain_block_player_unpowered_from_card(state: &mut CombatState, base: i32) -> i32 {
+    let card_source = resolving_card_uid(state);
+    gain_block_player_with_source(state, base, ValueProps::UNPOWERED, card_source)
+}
+
+fn gain_block_player_with_source(
+    state: &mut CombatState,
+    base: i32,
+    props: ValueProps,
+    card_source: Option<CardUid>,
+) -> i32 {
     let ctx = BlockCtx {
         target: CreatureRef::Player,
         props,

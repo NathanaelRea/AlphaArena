@@ -2,9 +2,10 @@
 use super::prelude::*;
 
 /// Entrench. Cost 2. Double current block. The gain is exactly the current
-/// Block: Dexterity does not change it.
+/// Block: Dexterity does not change it, but Vambrace doubles it as the first
+/// Block gained from a card.
 pub(crate) fn play_entrench(state: &mut CombatState, _t: Option<CreatureUid>) -> EffectResult {
     let extra = state.player.block;
-    sts2_core::card_effects::gain_block_player_unpowered(state, extra);
+    sts2_core::card_effects::gain_block_player_unpowered_from_card(state, extra);
     EffectResult::Resolved
 }
