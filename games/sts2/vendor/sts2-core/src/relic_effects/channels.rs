@@ -3170,6 +3170,13 @@ pub fn dispatch_after_damage_received(
         return EffectResult::NotImplemented;
     }
     let mut any_resolved = false;
+    // Red Skull reacts to the HP change itself, ahead of every relic that
+    // reacts to the damage: its Strength is already in place when Centennial
+    // Puzzle's draw makes Hellraiser play a Strike. Relic order does not
+    // matter in the game.
+    if damage > 0 && super::helpers::player_owns_relic(state, crate::RelicKind::RedSkull) {
+        super::helpers::red_skull_check_hp(state);
+    }
     for f in owned_listeners(
         registry_after_damage_received(),
         OwnedChannel::AfterDamageReceived,
