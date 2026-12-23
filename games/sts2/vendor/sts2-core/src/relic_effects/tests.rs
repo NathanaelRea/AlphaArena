@@ -4441,6 +4441,8 @@ fn kusarigama_before_side_turn_start_resets_counter() {
     give_player_relic(&mut state, RelicKind::Kusarigama);
     set_kusarigama_counter(&mut state, 2);
     let _ = dispatch_before_side_turn_start(&mut state, Side::Player);
+    assert_eq!(kusarigama_counter(&state), 2);
+    let _ = dispatch_before_side_turn_start(&mut state, Side::Enemy);
     assert_eq!(kusarigama_counter(&state), 0);
 }
 

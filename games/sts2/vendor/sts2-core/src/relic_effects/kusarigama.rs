@@ -5,7 +5,10 @@ pub(crate) fn on_before_side_turn_start_kusarigama(
     state: &mut CombatState,
     side: Side,
 ) -> EffectResult {
-    if side != Side::Player {
+    // The count ends with the player's turn, not at the start of the next
+    // one: an attack auto-played during the enemy turn (Centennial Puzzle's
+    // draw with Hellraiser) already counts toward the coming turn.
+    if side != Side::Enemy {
         return EffectResult::NotImplemented;
     }
     if let Some(r) = kusarigama_relic_mut(state) {
