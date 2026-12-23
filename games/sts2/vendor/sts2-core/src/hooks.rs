@@ -1487,7 +1487,20 @@ pub fn juggling_before_card_played_v0111(
     }
     if let Some(amount) = clone_amount {
         crate::event_log::flash_player_power(state, PowerKind::Juggling);
+        let first_new = state.cards.len();
         clone_card_to_hand(state, card_uid, amount, false);
+        // The copy of a Stomp keeps the cost the played Stomp had: the
+        // discount for this very play (applied right after this hook) does
+        // not reach a card created during the play.
+        let var = crate::cards::VarKey::StompCostReductionThisTurn;
+        for idx in first_new..state.cards.len() {
+            let c = &mut state.cards[idx];
+            let banked = c.combat_var(var);
+            if c.card_id == crate::cards::CardId::Stomp && c.cost > 0 && banked > 0 {
+                c.cost += 1;
+                c.set_combat_var(var, banked - 1);
+            }
+        }
     }
 }
 

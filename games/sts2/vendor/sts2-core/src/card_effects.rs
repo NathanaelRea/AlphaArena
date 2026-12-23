@@ -1851,8 +1851,12 @@ pub fn stamp_entered_combat_cost_backfill(state: &mut CombatState, uid: CardUid)
         _ => return,
     };
     let card = &mut state.cards[idx];
+    // A copy of a card that already banked this turn's plays (Juggling's
+    // clone of a discounted Stomp) carries that discount: only top it up.
     let shave = i32::try_from(plays)
         .unwrap_or(i32::MAX)
+        .saturating_sub(card.combat_var(var).max(0))
+        .max(0)
         .min(i32::from(card.cost.max(0)));
     if shave > 0 {
         card.cost -= shave as i8;
