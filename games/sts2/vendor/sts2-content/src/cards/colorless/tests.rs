@@ -5062,7 +5062,7 @@ fn auto_played_purity_surfaces_exhaust_choice() {
 }
 
 #[test]
-fn two_auto_played_purities_surface_first_then_resume_inline() {
+fn two_auto_played_purities_each_surface_their_choice() {
     install_pool();
     let (mut state, _euid) = fresh_state(CardId::Finesse, 0, 0);
     add_player_creature(&mut state);
@@ -5095,10 +5095,9 @@ fn two_auto_played_purities_surface_first_then_resume_inline() {
     // Resolve the surfaced choice under the SEQUENTIAL decomposition (bead
     // `sts2-rs-sopgf`): the first Purity's `min0/max3` exhaust takes one
     // incremental `[0]` pick (re-opens, no effect) then FINALIZE `[]` (exhaust
-    // 1, finish the first Purity). The resume then plays the second Purity with
-    // inline-resolve raised — its choice DRAINS via
-    // `resolve_inline_auto_play_choices` (which picks `min_select.max(1) == 1`
-    // option, exhaust 1), not surfaces.
+    // 1, finish the first Purity). The resume then plays the second Purity,
+    // which asks for its own selection as the game does; it is resolved the
+    // same way (one pick, then finalize).
     let pick0: smallvec::SmallVec<[u8; 4]> = [0u8].into_iter().collect();
     let _ = sts2_core::apply(
         &mut state,
@@ -5117,6 +5116,22 @@ fn two_auto_played_purities_surface_first_then_resume_inline() {
     );
 
     assert!(
+        state.pending_choice.is_some(),
+        "the second auto-played Purity surfaces its own exhaust choice"
+    );
+    let pick0: smallvec::SmallVec<[u8; 4]> = [0u8].into_iter().collect();
+    let _ = sts2_core::apply(
+        &mut state,
+        sts2_core::Action::ResolveChoice { selection: pick0 },
+    );
+    let _ = sts2_core::apply(
+        &mut state,
+        sts2_core::Action::ResolveChoice {
+            selection: smallvec::SmallVec::new(),
+        },
+    );
+
+    assert!(
         state.pending_choice.is_none(),
         "no choice may be left pending after the resume completes"
     );
@@ -5124,8 +5139,7 @@ fn two_auto_played_purities_surface_first_then_resume_inline() {
         state.pending_autoplay_resume.is_none(),
         "the suspended two-card auto-play resumed and finished"
     );
-    // Each Purity exhausts one hand card (first surfaced + first-legal, second
-    // inline option-0), so two total.
+    // Each Purity exhausts the one hand card picked for it, so two total.
     assert_eq!(
         state.player.hand.len(),
         hand_before - 2,
