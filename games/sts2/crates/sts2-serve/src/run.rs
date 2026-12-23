@@ -437,9 +437,13 @@ impl RunSession {
                         self.choices.push(RunChoice::Event { idx, key: o.loc_key.to_string() });
                     }
                 }
-                // The Future of Potions trades the potions on the belt, and the
-                // game offers no potion use while its options are open.
-                let trades_potions = self.rm.run_state.current_event == Some(sts2_core::events::EventId::TheFutureOfPotions);
+                // The Future of Potions and The Stone of All Time take potions
+                // from the belt, and the game offers no potion use while their
+                // options are open.
+                let trades_potions = matches!(
+                    self.rm.run_state.current_event,
+                    Some(sts2_core::events::EventId::TheFutureOfPotions | sts2_core::events::EventId::StoneOfAllTime)
+                );
                 if !is_neow && !trades_potions {
                     self.push_potion_actions();
                 }
