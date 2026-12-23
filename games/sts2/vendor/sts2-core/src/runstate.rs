@@ -3026,6 +3026,45 @@ impl RunState {
     /// the `is_allowed` content-gate (no `RelicInstance::is_allowed`
     /// in Rust at this pin; reintroduce when relic-prerequisite
     /// modeling lands).
+    /// Whether a relic pull may still return `id` at this point of the run.
+    ///
+    /// From the middle of the final act on (map row 7 of act 3, the row of its
+    /// treasure room), the game drops the relics that only pay off over many
+    /// more floors (gold, shop, rest-site, card-reward, potion-reward and
+    /// "?"-room relics) from a pool the first time it pulls from it, whatever
+    /// the pull is for (treasure, elite, event, merchant). Earlier pulls,
+    /// including the earlier rows of act 3, still return them.
+    #[must_use]
+    pub fn relic_pull_allowed(&self, id: RelicId) -> bool {
+        use RelicId::{
+            AmethystAubergine, BookOfFiveRings, BowlerHat, DragonFruit, FrozenEgg, Girya,
+            JuzuBracelet, LastingCandy, LuckyFysh, MealTicket, MoltenEgg, OldCoin, Planisphere,
+            Shovel, ToxicEgg, WhiteBeastStatue, WhiteStar,
+        };
+        let late = self.act_index > 3 || (self.act_index == 3 && self.act_floor >= 8);
+        !(late
+            && matches!(
+                id,
+                AmethystAubergine
+                    | BookOfFiveRings
+                    | BowlerHat
+                    | DragonFruit
+                    | FrozenEgg
+                    | Girya
+                    | JuzuBracelet
+                    | LastingCandy
+                    | LuckyFysh
+                    | MealTicket
+                    | MoltenEgg
+                    | OldCoin
+                    | Planisphere
+                    | Shovel
+                    | ToxicEgg
+                    | WhiteBeastStatue
+                    | WhiteStar
+            ))
+    }
+
     pub fn pop_relic_from_grab_bag(&mut self, rarity: RelicRarity) -> Option<RelicId> {
         self.pop_relic_from_grab_bag_where(rarity, |_| true)
     }
@@ -3088,7 +3127,12 @@ impl RunState {
         excluded: &[RelicId],
     ) -> Option<(Option<RelicRarity>, usize, RelicId)> {
         let owned: std::collections::BTreeSet<RelicId> = self.relics.iter().copied().collect();
-        let eligible = |id: &RelicId| !owned.contains(id) && !excluded.contains(id) && filter(*id);
+        let eligible = |id: &RelicId| {
+            !owned.contains(id)
+                && !excluded.contains(id)
+                && self.relic_pull_allowed(*id)
+                && filter(*id)
+        };
         for &candidate_rarity in rarity.fallback_order() {
             let Some(bucket) = self.relic_grab_bag_by_rarity.get(&candidate_rarity) else {
                 continue;
@@ -3110,14 +3154,17 @@ impl RunState {
     pub fn pop_relic_from_shared_grab_bag(&mut self, rarity: RelicRarity) -> Option<RelicId> {
         let owned: std::collections::BTreeSet<RelicId> = self.relics.iter().copied().collect();
         for &candidate_rarity in rarity.fallback_order() {
-            let Some(bucket) = self
-                .shared_relic_grab_bag_by_rarity
-                .get_mut(&candidate_rarity)
-            else {
+            let Some(bucket) = self.shared_relic_grab_bag_by_rarity.get(&candidate_rarity) else {
                 continue;
             };
-            if let Some(idx) = bucket.iter().position(|id| !owned.contains(id)) {
-                return Some(bucket.remove(idx));
+            let found = bucket
+                .iter()
+                .position(|id| !owned.contains(id) && self.relic_pull_allowed(*id));
+            if let Some(idx) = found {
+                return self
+                    .shared_relic_grab_bag_by_rarity
+                    .get_mut(&candidate_rarity)
+                    .map(|b| b.remove(idx));
             }
         }
         None
@@ -3130,24 +3177,25 @@ impl RunState {
     ) -> Option<(RelicId, RelicRarity)> {
         let owned: std::collections::BTreeSet<RelicId> = self.relics.iter().copied().collect();
         for &candidate_rarity in rarity.fallback_order() {
-            let Some(bucket) = self.relic_grab_bag_by_rarity.get_mut(&candidate_rarity) else {
+            let Some(bucket) = self.relic_grab_bag_by_rarity.get(&candidate_rarity) else {
                 continue;
             };
-            if let Some(idx) = bucket
-                .iter()
-                .rposition(|id| !owned.contains(id) && filter(*id))
-            {
-                let picked = bucket.remove(idx);
+            let found = bucket.iter().rposition(|id| {
+                !owned.contains(id) && self.relic_pull_allowed(*id) && filter(*id)
+            });
+            if let Some(idx) = found {
+                let picked = self
+                    .relic_grab_bag_by_rarity
+                    .get_mut(&candidate_rarity)
+                    .map(|b| b.remove(idx))?;
                 self.relic_grab_bag.retain(|&r| r != picked);
                 self.remove_relic_from_shared_grab_bag(picked);
                 return Some((picked, candidate_rarity));
             }
         }
-        if let Some(idx) = self
-            .relic_grab_bag_fallback
-            .iter()
-            .rposition(|id| !owned.contains(id) && filter(*id))
-        {
+        if let Some(idx) = self.relic_grab_bag_fallback.iter().rposition(|id| {
+            !owned.contains(id) && self.relic_pull_allowed(*id) && filter(*id)
+        }) {
             let picked = self.relic_grab_bag_fallback.remove(idx);
             self.relic_grab_bag.retain(|&r| r != picked);
             self.remove_relic_from_shared_grab_bag(picked);
