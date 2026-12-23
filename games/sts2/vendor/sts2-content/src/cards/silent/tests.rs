@@ -3135,7 +3135,8 @@ fn play_hidden_daggers_opens_discard_choice_then_resolves() {
     assert_eq!(r, EffectResult::Resolved);
 
     // A discard choice over exactly the 3 sentinels (not the Shivs) is
-    // open; nothing discarded yet; the 2 Shivs are already in hand.
+    // open; nothing discarded yet; the 2 Shivs only arrive once the
+    // discard has been chosen.
     let pc = state
         .pending_choice
         .as_ref()
@@ -3152,8 +3153,8 @@ fn play_hidden_daggers_opens_discard_choice_then_resolves() {
     assert!(state.player.discard.is_empty(), "no discard until resolved");
     assert_eq!(
         state.player.hand.len(),
-        5,
-        "3 sentinels + 2 freshly-spawned Shivs",
+        3,
+        "only the 3 sentinels: the Shivs are added after the discard",
     );
 
     // Resolve: discard the first two sentinels (selection [0, 1]).
