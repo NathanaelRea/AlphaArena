@@ -1795,6 +1795,17 @@ impl RunState {
         roll_relic_rarity(&mut self.rng.rewards)
     }
 
+    /// What a shop entry listed at `base_price` costs this player: the
+    /// merchant's price after The Courier and Membership Card. The Fake
+    /// Merchant event's shelf is not a merchant's and charges the listed price.
+    #[must_use]
+    pub fn shop_price(&self, base_price: i32) -> i32 {
+        if self.current_event == Some(crate::events::EventId::FakeMerchant) {
+            return base_price;
+        }
+        crate::shop::merchant_price_with_modifiers(&self.active_relics(), base_price)
+    }
+
     pub fn lose_relic(&mut self, relic_id: RelicId) -> bool {
         let Some(idx) = self.relics.iter().position(|&r| r == relic_id) else {
             return false;

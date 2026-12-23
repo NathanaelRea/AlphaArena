@@ -527,10 +527,9 @@ impl RunSession {
             return;
         };
         let gold = rs.gold;
-        let relics = rs.active_relics();
         // Compare the price the merchant actually charges (The Courier, Membership Card).
         let avail = |price: i32| {
-            sts2_core::shop::is_shop_entry_available(price) && sts2_core::shop::merchant_price_with_modifiers(&relics, price) <= gold
+            sts2_core::shop::is_shop_entry_available(price) && rs.shop_price(price) <= gold
         };
         let mut out = Vec::new();
         for (i, e) in inv.cards.iter().chain(inv.colorless_cards.iter()).enumerate() {
@@ -553,7 +552,7 @@ impl RunSession {
                 }
             }
         }
-        let removal_cost = sts2_core::shop::merchant_price_with_modifiers(&relics, inv.removal_cost);
+        let removal_cost = rs.shop_price(inv.removal_cost);
         if !inv.removal_used && !self.shop_removal_failed && gold >= removal_cost {
             out.push(RunChoice::BuyRemoval);
         }
@@ -1133,7 +1132,7 @@ impl RunSession {
                     RunChoice::BuyCard(i) | RunChoice::BuyRelic(i) | RunChoice::BuyPotion(i) => self.shop_entry_json(c, *i),
                     RunChoice::BuyRemoval => {
                         let rs = &self.rm.run_state;
-                        let cost = self.rm.shop_inventory().map_or(0, |inv| sts2_core::shop::merchant_price_with_modifiers(&rs.active_relics(), inv.removal_cost));
+                        let cost = self.rm.shop_inventory().map_or(0, |inv| rs.shop_price(inv.removal_cost));
                         json!(["buy", "REMOVAL", null, cost])
                     }
                     RunChoice::DeckConfirm | RunChoice::ChooseNone => json!(["confirm"]),
@@ -1151,8 +1150,7 @@ impl RunSession {
     /// 商品候选：["buy", 类别, 内容 ID（升级的牌加“+”）, 价格]（与 C# StateProbe 一致）。
     fn shop_entry_json(&self, c: &RunChoice, i: usize) -> Value {
         let Some(inv) = self.rm.shop_inventory() else { return json!(["buy"]) };
-        let relics = self.rm.run_state.active_relics();
-        let price = |p: i32| sts2_core::shop::merchant_price_with_modifiers(&relics, p);
+        let price = |p: i32| self.rm.run_state.shop_price(p);
         match c {
             RunChoice::BuyCard(_) => {
                 let e = inv.cards.iter().chain(inv.colorless_cards.iter()).nth(i).unwrap();

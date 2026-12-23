@@ -681,7 +681,7 @@ pub fn purchase_card_removal(
     if inv.removal_used {
         return PurchaseCardRemovalResult::AlreadyUsed;
     }
-    let cost = merchant_price_with_modifiers(&run_state.active_relics(), inv.removal_cost);
+    let cost = run_state.shop_price(inv.removal_cost);
     if run_state.gold < cost {
         return PurchaseCardRemovalResult::InsufficientGold;
     }
@@ -804,7 +804,7 @@ pub fn buy_card(
     if !is_shop_entry_available(entry.price) {
         return ShopPurchaseOutcome::SoldOut;
     }
-    let price = merchant_price_with_modifiers(&run_state.active_relics(), entry.price);
+    let price = run_state.shop_price(entry.price);
     if run_state.gold < price {
         return ShopPurchaseOutcome::CannotAfford;
     }
@@ -853,7 +853,7 @@ pub fn buy_relic(
     if !is_shop_entry_available(entry.price) {
         return ShopPurchaseOutcome::SoldOut;
     }
-    let price = merchant_price_with_modifiers(&run_state.active_relics(), entry.price);
+    let price = run_state.shop_price(entry.price);
     if run_state.gold < price {
         return ShopPurchaseOutcome::CannotAfford;
     }
@@ -898,7 +898,7 @@ pub fn buy_potion(
     if !is_shop_entry_available(entry.price) {
         return ShopPurchaseOutcome::SoldOut;
     }
-    let price = merchant_price_with_modifiers(&run_state.active_relics(), entry.price);
+    let price = run_state.shop_price(entry.price);
     if run_state.gold < price {
         return ShopPurchaseOutcome::CannotAfford;
     }
