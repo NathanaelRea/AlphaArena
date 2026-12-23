@@ -1977,6 +1977,12 @@ pub fn spawn_card_into_draw_pile_random_position(
         let idx = state.run_rng.shuffle.next_int(0, len as i32) as usize;
         state.player.draw.insert(idx, uid);
     }
+    // A card a card play creates counts as generated this combat whichever
+    // pile it lands in (read by Supermassive): Severance's draw-pile Soul.
+    if !state.player.play.is_empty() {
+        state.player.generated_cards_this_combat =
+            state.player.generated_cards_this_combat.saturating_add(1);
+    }
     fire_after_card_entered_combat(state, uid, PileKind::Draw, true);
     fire_card_generated_for_combat_powers(state, uid, true);
     uid
