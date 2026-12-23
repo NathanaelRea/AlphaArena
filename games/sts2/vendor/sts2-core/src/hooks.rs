@@ -3203,7 +3203,11 @@ pub fn after_damage_received(
         PowerKind::FlameBarrier => {
             // Python guard: `target is owner and dealer is not None and props.is_powered()`.
             let owner = owner_of_listener(state, listener)?;
-            if owner == ctx.target && ctx.props.is_powered() {
+            // A hit that takes the owner to 0 HP is not answered, even when
+            // Lizard Tail then revives them.
+            let owner_down =
+                matches!(owner, CreatureRef::Player) && state.player.current_hp <= 0;
+            if owner == ctx.target && ctx.props.is_powered() && !owner_down {
                 let mut effects = SmallVec::new();
                 effects.push(Effect::DealHpLoss {
                     dealer: owner,
