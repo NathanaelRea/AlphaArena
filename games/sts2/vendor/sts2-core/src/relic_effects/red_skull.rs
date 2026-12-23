@@ -13,16 +13,19 @@ pub(crate) fn on_before_combat_start_red_skull(state: &mut CombatState) -> Effec
     EffectResult::Resolved
 }
 
-/// `RedSkull.after_damage_received` — `if target is owner: _check_hp`.
+/// Red Skull re-checks the owner's health whenever any creature loses HP,
+/// not only the owner: a threshold crossed without an HP change (Paper Cuts
+/// lowering max HP) takes effect at the next hit that lands on anyone. A
+/// fully blocked hit changes no HP and does not re-check.
 pub(crate) fn on_after_damage_received_red_skull(
     state: &mut CombatState,
-    ctx: &crate::hooks::DamageCtx,
-    _damage: i32,
+    _ctx: &crate::hooks::DamageCtx,
+    damage: i32,
 ) -> EffectResult {
     if !player_owns_relic(state, crate::RelicKind::RedSkull) {
         return EffectResult::NotImplemented;
     }
-    if !matches!(ctx.target, crate::hooks::CreatureRef::Player) {
+    if damage <= 0 {
         return EffectResult::NotImplemented;
     }
     red_skull_check_hp(state);

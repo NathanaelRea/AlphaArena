@@ -5220,29 +5220,33 @@ fn red_skull_crossing_back_above_threshold_removes_strength() {
         target: crate::hooks::CreatureRef::Player,
         props: crate::hooks::ValueProps::NONE,
     };
-    let _ = dispatch_after_damage_received(&mut state, &ctx, 0);
+    let _ = dispatch_after_damage_received(&mut state, &ctx, 1);
     assert_eq!(red_skull_player_strength(&state), 0, "STR removed on rise");
     assert_eq!(red_skull_counter(&state), 0);
 }
 
 #[test]
 #[serial_test::serial(global_registry)]
-fn red_skull_enemy_damage_does_not_re_probe() {
+fn red_skull_enemy_hp_loss_re_probes_but_blocked_hit_does_not() {
     ensure_installed();
     let mut state = fresh_state_with_player(100, 80);
     give_player_relic(&mut state, RelicKind::RedSkull);
     let _ = dispatch_before_combat_start(&mut state);
-    // Mid-combat enemy takes damage — RedSkull only arms on PLAYER damage.
-    state.player.current_hp = 30; // pretend low but probe shouldn't fire
+    // The game re-checks Red Skull when any creature loses HP; a fully
+    // blocked hit (0 HP lost) does not re-check.
+    state.player.current_hp = 30;
     let enemy_uid = push_enemy(&mut state, 90, 20);
     let ctx = crate::hooks::DamageCtx {
         dealer: crate::hooks::CreatureRef::Player,
         target: crate::hooks::CreatureRef::Enemy(enemy_uid),
         props: crate::hooks::ValueProps::NONE,
     };
-    let _ = dispatch_after_damage_received(&mut state, &ctx, 10);
-    assert_eq!(red_skull_player_strength(&state), 0, "enemy damage inert");
+    let _ = dispatch_after_damage_received(&mut state, &ctx, 0);
+    assert_eq!(red_skull_player_strength(&state), 0, "blocked hit inert");
     assert_eq!(red_skull_counter(&state), 0);
+    let _ = dispatch_after_damage_received(&mut state, &ctx, 10);
+    assert_eq!(red_skull_player_strength(&state), 3, "enemy HP loss re-probes");
+    assert_eq!(red_skull_counter(&state), 1);
 }
 
 #[test]

@@ -774,6 +774,12 @@ fn apply_damage_with_final_impl(
         .is_some_and(|c| c.current_hp <= 0);
     if !(just_died && target_still_dead) {
         hooks::dispatch_after_damage_received_enemy_target(state, &ctx, hp_loss);
+    } else if hp_loss > 0
+        && crate::relic_effects::helpers::player_owns_relic(state, crate::RelicKind::RedSkull)
+    {
+        // A killing blow skips the damage-received hooks, but it is still an
+        // HP change, which Red Skull re-checks on.
+        crate::relic_effects::helpers::red_skull_check_hp(state);
     }
     hooks::dispatch_after_damage_given_enemy_target(
         state,
