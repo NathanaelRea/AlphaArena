@@ -417,11 +417,14 @@ fn catastrophe_auto_plays_picked_cards_to_discard() {
     install_pool();
     let (mut state, _euid) = fresh_state(CardId::Catastrophe, 0, 0);
     add_player_creature(&mut state);
-    // Two playable, non-drawing cards in the draw pile (Apparition
-    // grants Intangible to self — no pile churn to confound the
-    // routing assertion).
-    let d1 = push_draw_card_id(&mut state, CardId::Apparition);
-    let d2 = push_draw_card_id(&mut state, CardId::Apparition);
+    // Two playable, non-drawing cards in the draw pile (Entrench only
+    // doubles block — no pile churn to confound the routing assertion).
+    // It carries no Exhaust keyword, so the result pile is the discard
+    // whether or not another test in this process has installed the
+    // keyword registries (Apparition, used here before, exhausts once they
+    // are, which made this test depend on test order).
+    let d1 = push_draw_card_id(&mut state, CardId::Entrench);
+    let d2 = push_draw_card_id(&mut state, CardId::Entrench);
     let _ = lookup(CardId::Catastrophe).expect("registered")(&mut state, None);
     // Both picked cards were auto-played → resolved out of hand and
     // routed to discard; the draw pile is fully consumed.
