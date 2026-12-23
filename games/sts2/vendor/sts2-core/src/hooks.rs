@@ -10376,6 +10376,42 @@ pub fn consume_latched_vigor(state: &mut CombatState) {
     state.player.vigor_latch_card = None;
 }
 
+/// Spend the player's Gigantification as soon as the attack that used it has
+/// landed, when that attack card is about to open a card selection. Like
+/// Vigor, the game removes it when the attack finishes, before the selection
+/// is shown; without this it would stay visible until
+/// `dispatch_after_card_played`. Only the last stack is spent early: with
+/// more stacks the after-play decrement stays the single place that counts.
+pub fn consume_spent_gigantification(state: &mut CombatState) {
+    if !power_kind_live(state, PowerKind::Gigantification)
+        || state.player.attack_command_suppressed_this_play
+        || state.player.powered_hits_this_turn <= state.player.powered_hits_at_card_play_start
+    {
+        return;
+    }
+    let is_player_attack = crate::card_effects::resolving_card_inst(state).is_some_and(|c| {
+        c.card_type == crate::cards::CardType::Attack && !c.card_id.is_osty_attack()
+    });
+    if !is_player_attack {
+        return;
+    }
+    let pid = state.player_power_uids().into_iter().find_map(|uid| {
+        state
+            .powers
+            .get_by_id(uid.0)
+            .filter(|p| p.kind == PowerKind::Gigantification && p.amount == 1)
+            .map(|_| uid.0)
+    });
+    let Some(pid) = pid else {
+        return;
+    };
+    state.powers.retain(|p| p.id != pid);
+    state.player.powers.retain(|u| u.0 != pid);
+    for c in &mut state.creatures {
+        c.powers.retain(|u| u.0 != pid);
+    }
+}
+
 pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
     // ── Read-only listener walk ─────────────────────────────────────────
     // Listener bodies are `() -> ()` no-ops at this pin (`noop_hook!`). Perf

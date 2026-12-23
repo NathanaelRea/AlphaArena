@@ -34,6 +34,7 @@ pub(crate) fn play_headbutt(state: &mut CombatState, target: Option<CreatureUid>
     // selection opens.
     sts2_core::hooks::grant_latched_skittish(state);
     sts2_core::hooks::consume_latched_vigor(state);
+    sts2_core::hooks::consume_spent_gigantification(state);
     state.pending_choice = Some(sts2_core::PendingChoice {
         kind: sts2_core::ChoiceKind::PutBack,
         options,
