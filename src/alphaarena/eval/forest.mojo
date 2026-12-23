@@ -76,9 +76,12 @@ struct Forest(Movable):
     def policy(self, frame: Frame) raises -> List[Float64]:
         if len(frame.entities[0].fields) != self.size:
             raise Error("missing forest input")
-        var features = frame.entities[0].fields.copy()
-        for _ in range(self.count * (1 + self.width)):
-            features.append(0)
+        var features = List[Float32](
+            length=self.size + self.count * (1 + self.width), fill=0
+        )
+        ref src = frame.entities[0].fields
+        for i in range(self.size):
+            features[i] = src[i]
         for i in range(len(frame.action_id)):
             var code = frame.action_id[i]
             if (
@@ -103,7 +106,7 @@ struct Forest(Movable):
                 )
             votes[self.nodes[index].label] += 1
         var mass = Float64(0)
-        var policy = List[Float64]()
+        var policy = List[Float64](capacity=len(frame.action_id))
         for code in frame.action_id:
             var count = Float64(votes[code])
             policy.append(count)

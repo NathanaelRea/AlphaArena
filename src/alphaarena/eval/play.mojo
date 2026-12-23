@@ -631,7 +631,7 @@ def predict_round(
     queries: List[Int],
     threads: Int,
 ) raises:
-    """Only read-only network calls run in parallel."""
+    """Only read-only model calls run in parallel."""
     ref net = player.net.value()
     if net.gpu:
         # Keep the owning frames in turns until all the sub-batches finish.
@@ -687,12 +687,30 @@ def advance_round(
             ids.append(env)
     if not len(ids):
         return
+    # Fast path for single-player reference evaluation without interventions:
+    # skip frame encoding/decoding completely and batch reference + step calls.
+    if (
+        player.name == "reference"
+        and games[ids[0]].count == 1
+        and player.intervention.kind() != "object"
+    ):
+        var started = now()
+        var chosen = sim.references(ids)
+        var per_env_ms = (now() - started) * 1000.0 / Float64(len(ids))
+        for _ in range(len(ids)):
+            player.latency_ms.append(per_env_ms)
+        var outcomes = sim.step_many(ids, chosen)
+        outcomes.reverse()
+        for row in range(len(ids)):
+            games[ids[row]].accept(sim.schema, chosen[row], outcomes.pop())
+        return
     var started = now()
     var frames = sim.frames(ids)
     var frame_seconds = (now() - started) / Float64(len(ids))
     var actions = List[Int](length=len(ids), fill=0)
     var refs = List[Int]()
     var ref_rows = List[Int]()
+    var ref_is_player = List[Bool]()
     var turns = List[Decision](capacity=len(ids))
     var queries = List[Int](capacity=len(ids))
     var seen = Dict[List[Int], Int]()
@@ -706,6 +724,7 @@ def advance_round(
             if other.name == "reference":
                 refs.append(env)
                 ref_rows.append(row)
+                ref_is_player.append(False)
             elif other.name == "random":
                 if not len(frame.action_id):
                     raise Error("no legal actions")
@@ -714,11 +733,43 @@ def advance_round(
                 actions[row] = game.opponent_action(sim, env, other)
             continue
         var start = now()
-        if not len(frame.action_id):
-            raise Error("no legal actions")
         var forced = -1
         if player.intervention.kind() == "object":
             forced = game.intervention.override(sim, env, game.steps)
+        if player.name == "reference":
+            if forced >= 0:
+                actions[row] = forced
+                player.latency_ms.append((frame_seconds + (now() - start)) * 1000)
+            else:
+                refs.append(env)
+                ref_rows.append(row)
+                ref_is_player.append(True)
+            continue
+        if not len(frame.action_id):
+            raise Error("no legal actions")
+        if player.name == "random":
+            var act = forced if forced >= 0 else game.rng.rand(len(frame.action_id))
+            actions[row] = act
+            player.latency_ms.append((frame_seconds + (now() - start)) * 1000)
+            continue
+        if player.forest:
+            if forced >= 0:
+                actions[row] = forced
+            else:
+                var votes = player.forest.value().policy(frame)
+                var winner = 0
+                var remaining = Float64(1) if player.greedy else game.rng.uniform()
+                var picked = -1
+                for k in range(len(votes)):
+                    if votes[k] > votes[winner]:
+                        winner = k
+                    remaining -= votes[k]
+                    if not player.greedy and remaining < 0:
+                        picked = k
+                        break
+                actions[row] = picked if picked >= 0 else winner
+            player.latency_ms.append((frame_seconds + (now() - start)) * 1000)
+            continue
         player.inputs(sim, env, frame)
         var source = len(turns)
         var logits = List[Float32]()
@@ -736,13 +787,27 @@ def advance_round(
                 queries.append(source)
         var elapsed = frame_seconds + (now() - start)
         turns.append(
-            Decision(row, source, frame^, forced, elapsed, 0, logits^, String())
+            Decision(
+                row,
+                source,
+                frame^,
+                forced,
+                elapsed,
+                0,
+                logits^,
+                String(),
+            )
         )
     if len(refs):
+        var ref_start = now()
         var chosen = sim.references(refs)
+        var ref_ms = (now() - ref_start) * 1000.0 / Float64(len(refs))
         for i in range(len(refs)):
             actions[ref_rows[i]] = chosen[i]
-    predict_round(player, turns, queries, threads)
+            if ref_is_player[i]:
+                player.latency_ms.append(frame_seconds * 1000.0 + ref_ms)
+    if len(queries):
+        predict_round(player, turns, queries, threads)
     for i in range(len(turns)):
         ref turn = turns[i]
         if turn.error:
@@ -845,7 +910,16 @@ def play_schedule(
         resets.add(i, seeds[i], settings[i])
         indices.append(i)
     var remaining = len(seeds)
-    var concurrent = player.net and len(games) > 1
+    var concurrent = (
+        (
+            Bool(player.net)
+            or Bool(player.forest)
+            or player.name == "reference"
+            or player.name == "random"
+        )
+        and not player.planner
+        and len(games) > 1
+    )
     var threads = max_threads if max_threads > 0 else num_logical_cores()
     while remaining:
         resets.apply(sim)
