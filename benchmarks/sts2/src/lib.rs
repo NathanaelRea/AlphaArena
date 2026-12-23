@@ -170,6 +170,14 @@ impl Sts2 {
         )
     }
 
+    fn probe_unchecked(&self) -> Result<Value, String> {
+        let (decision, actions) = match &self.episode {
+            Episode::Practice(c) => (c.choice_json(), c.actions_json()),
+            Episode::Run(r) => (r.state_json()?["decision"].clone(), r.choices_json()),
+        };
+        Ok(json!({"decision": decision, "floor": self.floor(), "actions": actions}))
+    }
+
     // Diagnostic protocol only. Private piles and counters never pass through Game::describe.
     pub fn probe(&self) -> Result<Value, String> {
         let (state, choice, actions) = match &self.episode {
@@ -317,6 +325,11 @@ impl Game for Sts2 {
     fn encode(&self, f: &mut Frame) {
         let view = self.observation();
         assert_eq!(view.header[15], 0, "unsupported STS2 decision");
+        if self.n_actions() > 200
+            && let Ok(probe) = self.probe_unchecked()
+        {
+            eprintln!("STS2 wide decision: {probe}");
+        }
         view.encode(f, self.limits.end_turn);
     }
 }

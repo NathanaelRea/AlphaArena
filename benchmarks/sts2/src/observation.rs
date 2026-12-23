@@ -78,7 +78,7 @@ pub fn schema() -> Value {
         .action_fields(
             (0..obs::CAND_FEATS).map(|i| Field::float(&format!("preview{i}")).hint("previews")),
         )
-        .max_actions(96)
+        .max_actions(200)
         .scalars(["floor"]);
     for action in ACTIONS {
         schema = schema.action(
