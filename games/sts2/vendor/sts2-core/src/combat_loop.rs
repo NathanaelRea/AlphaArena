@@ -2196,6 +2196,10 @@ fn end_player_turn_phase_two_flush_tail(state: &mut CombatState) -> StepResult {
     // spawn) has the flag reset here. Remaining per-turn vars (Rage
     // extra damage etc.) follow when their cards land.
     clear_per_turn_card_vars(state);
+    // The per-turn Stomp/Pinpoint discounts end with the player's turn: a
+    // retained Stomp already shows its full cost during the enemy turn.
+    state.restore_stomp_costs_for_turn_start();
+    state.restore_pinpoint_costs_for_turn_start();
 
     if state.is_over || !state.enemy_uids.is_empty() {
         match check_combat_end(state) {
@@ -5886,9 +5890,6 @@ fn auto_play_tally_finished(
             .saturating_add(1);
         state.discount_banshees_cry_on_ethereal_played();
     }
-    if card_type == crate::cards::CardType::Attack {
-        state.discount_stomp_on_attack_played();
-    }
     if card_type == crate::cards::CardType::Skill {
         state.discount_pinpoint_on_skill_played();
     }
@@ -6212,6 +6213,11 @@ pub(crate) fn resolve_auto_played_card_with(
         auto_card_is_ethereal,
     );
     crate::hooks::juggling_before_card_played_v0111(state, top_uid, top_card_type);
+    // Stomp's shave lands before the card body, as for a hand play: it is
+    // already visible while the auto-played attack waits on a selection.
+    if top_card_type == cards::CardType::Attack {
+        state.discount_stomp_on_attack_played();
+    }
 
     let skip_dispatch = matches!(top_target_type, TargetType::Enemy) && target_uid.is_none();
 
@@ -6546,6 +6552,9 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
                 auto_card_is_ethereal,
             );
             crate::hooks::juggling_before_card_played_v0111(state, top_uid, top_card_type);
+            if top_card_type == cards::CardType::Attack {
+                state.discount_stomp_on_attack_played();
+            }
             let _ = crate::card_effects::dispatch_for_auto_played_card(
                 state,
                 top_uid,
