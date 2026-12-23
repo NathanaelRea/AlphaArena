@@ -1459,6 +1459,14 @@ fn auto_play_random_attack_from_hand(state: &mut CombatState) {
         let uid = state.player.hand.remove(pos);
         state.player.play.push(uid);
         crate::combat_loop::resolve_auto_played_card(state, uid, /*force_exhaust=*/ false);
+        // The play may have emptied the hand: Unceasing Top draws, and a
+        // further Stampede stack can play what it drew.
+        if state.pending_choice.is_none()
+            && state.pending_autoplay_resume.is_none()
+            && !state.is_over
+        {
+            crate::combat_loop::check_for_empty_hand(state);
+        }
     }
 }
 
