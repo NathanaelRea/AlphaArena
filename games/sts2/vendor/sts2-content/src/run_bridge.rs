@@ -407,6 +407,13 @@ pub fn exit_combat(rs: &mut RunState, combat: &CombatState) {
 
     rs.rng = combat.run_rng.clone();
 
+    if combat.player_won && combat.is_elite && rs.owns_active_relic(sts2_core::RelicId::WarHammer)
+    {
+        // War Hammer: four random cards of the deck are upgraded when an
+        // elite falls (the run-side victory listeners are not fired here).
+        let _ = rs.upgrade_random_cards_stable(4);
+    }
+
     if combat.player_won {
         // Improvement (Mad Science rider): each stack upgrades one random
         // upgradable card of the deck for good when the fight is won.
