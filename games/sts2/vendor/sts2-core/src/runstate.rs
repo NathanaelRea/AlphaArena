@@ -1860,6 +1860,27 @@ impl RunState {
         true
     }
 
+    /// Put a potion into belt slot `slot` when that slot is free (Alchemical
+    /// Coffer fills the slots it adds); otherwise into the first free slot.
+    pub fn add_potion_to_belt_slot(&mut self, kind: crate::potions::PotionKind, slot: u8) -> bool {
+        let cap = (self.max_potion_slots.max(0) as usize).min(crate::potions::MAX_POTIONS);
+        self.sync_potion_slot_indices();
+        if self.potions.len() >= cap
+            || usize::from(slot) >= cap
+            || self.potion_slot_indices.contains(&slot)
+        {
+            return self.add_potion_to_belt(kind);
+        }
+        let pos = self
+            .potion_slot_indices
+            .iter()
+            .position(|&s| s > slot)
+            .unwrap_or(self.potions.len());
+        self.potions.insert(pos, kind);
+        self.potion_slot_indices.insert(pos, slot);
+        true
+    }
+
     pub fn remove_potion_from_belt(&mut self, idx: usize) -> crate::potions::PotionKind {
         self.sync_potion_slot_indices();
         self.potion_slot_indices.remove(idx);

@@ -3728,14 +3728,17 @@ fn listener_alchemical_coffer(rs: &mut RunState) -> EffectResult {
     if rs.last_obtained_relic != Some(RelicId::AlchemicalCoffer) {
         return EffectResult::NotImplemented;
     }
+    // The new potions go into the slots the coffer adds, after the old ones.
+    let first_new = u8::try_from(rs.max_potion_slots.max(0)).unwrap_or(u8::MAX);
     rs.gain_potion_slots(ALCHEMICAL_COFFER_POTION_SLOTS);
     let kinds = crate::potions::all::create_random_potions_out_of_combat(
         &mut rs.rng.combat_potion_generation,
         rs.character_id,
         ALCHEMICAL_COFFER_POTION_SLOTS as usize,
     );
-    for kind in kinds {
-        if !rs.add_potion_to_belt(kind) {
+    for (i, kind) in kinds.into_iter().enumerate() {
+        let slot = first_new.saturating_add(u8::try_from(i).unwrap_or(u8::MAX));
+        if !rs.add_potion_to_belt_slot(kind, slot) {
             rs.potions_overflow_dropped += 1;
         }
     }
