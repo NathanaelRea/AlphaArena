@@ -2461,9 +2461,22 @@ fn listener_kaleidoscope(rs: &mut RunState) -> EffectResult {
     }
     let owner = rs.character_id;
     let rewards = crate::cards::spec_index::roll_kaleidoscope_card_rewards(rs, owner);
+    // These are ordinary card rewards: relics that change a card reward's
+    // options (Silken Tress enchanting the next one with Glam) apply.
+    let version = rs.game_version;
     for reward in rewards {
-        rs.pending_rewards
-            .push(Reward::Card(CardReward::from_options(reward)));
+        let cards: Vec<sts2_core::cards::Card> = reward
+            .iter()
+            .filter_map(|id| crate::cards::v0111::card_pod_for(*id, false, version))
+            .collect();
+        if cards.len() == reward.len() {
+            let cards = rs.offer_card_slate(cards, true);
+            rs.pending_rewards
+                .push(Reward::Card(CardReward::from_cards(&cards)));
+        } else {
+            rs.pending_rewards
+                .push(Reward::Card(CardReward::from_options(reward)));
+        }
     }
     EffectResult::Resolved
 }
