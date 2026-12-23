@@ -1005,6 +1005,7 @@ impl RunSession {
                 if self.rm.take_action(RunAction::ShopBuyRelic { idx: i }) == sts2_core::run_manager::ActionResult::Advanced {
                     // A purchase can open a nested offer, e.g. Cauldron's five potions.
                     self.rm.sls2_after_relic_claim();
+                    self.rm.sls2_restock_relic_slot(i);
                     self.shop_removal_failed = false;
                 }
             }

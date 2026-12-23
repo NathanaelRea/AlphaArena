@@ -2837,6 +2837,13 @@ impl RunManager {
         true
     }
 
+    /// The Courier's restock of a bought relic slot. The game rolls the
+    /// rewards the bought relic grants (Orrery's card rewards) first, and
+    /// the replacement relic after them, on the same Rewards stream.
+    pub fn sls2_restock_relic_slot(&mut self, idx: usize) {
+        self.restock_slot_if_courier(crate::shop::ShopSlot::Relic(idx));
+    }
+
     fn restock_slot_if_courier(&mut self, slot: crate::shop::ShopSlot) {
         // The fake merchant never restocks its shelf.
         if self.run_state.current_event == Some(crate::events::EventId::FakeMerchant) {
@@ -2934,7 +2941,11 @@ impl RunManager {
         };
         match crate::shop::buy_relic(&mut self.run_state, inv, idx) {
             crate::shop::ShopPurchaseOutcome::Bought => {
-                self.restock_slot_if_courier(crate::shop::ShopSlot::Relic(idx));
+                // With staged rewards the caller restocks after the bought
+                // relic's own rewards are rolled (`sls2_restock_relic_slot`).
+                if !self.run_state.sls2_stage_rewards {
+                    self.restock_slot_if_courier(crate::shop::ShopSlot::Relic(idx));
+                }
                 ActionResult::Advanced
             }
             other => ActionResult::ShopPurchaseFailed(other),
