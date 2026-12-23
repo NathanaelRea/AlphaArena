@@ -894,7 +894,9 @@ pub fn sls2_roll_card_reward(rs: &mut RunState, context: &'static str) -> sts2_c
     let opts = CardRewardGenerationOptions { context, ..CardRewardGenerationOptions::default() };
     let character = rs.character_id;
     let cards = crate::cards::spec_index::roll_card_reward_cards(rs, opts, character);
-    sts2_core::runstate::Reward::Card(sts2_core::runstate::CardReward::from_cards(&cards))
+    let mut reward = sts2_core::runstate::CardReward::from_cards(&cards);
+    reward.reroll = sts2_core::runstate::CardRewardReroll::Context(context);
+    sts2_core::runstate::Reward::Card(reward)
 }
 
 /// Offer up to 3 boss-relic choices from `run_state.boss_relic_pool`

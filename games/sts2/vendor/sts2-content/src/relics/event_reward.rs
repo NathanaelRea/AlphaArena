@@ -1309,13 +1309,7 @@ fn listener_dream_catcher(rs: &mut RunState, rewards: &mut Vec<Reward>) -> Effec
         return EffectResult::NotImplemented;
     }
     if rs.sls2_real_mode {
-        let opts = sts2_core::runstate::CardRewardGenerationOptions {
-            context: "regular",
-            ..sts2_core::runstate::CardRewardGenerationOptions::default()
-        };
-        let character = rs.character_id;
-        let cards = crate::cards::spec_index::roll_card_reward_cards(rs, opts, character);
-        rewards.push(Reward::Card(CardReward::from_cards(&cards)));
+        rewards.push(crate::run_callbacks::sls2_roll_card_reward(rs, "regular"));
         return EffectResult::Resolved;
     }
     let entry = rs

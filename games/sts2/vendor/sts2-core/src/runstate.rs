@@ -256,6 +256,9 @@ pub enum CardRewardReroll {
     Combat,
     /// The out-of-combat reward generator.
     NonCombat,
+    /// A reward a relic adds, rolled on the rewards stream with the given
+    /// rarity odds ("regular", "boss"): Dream Catcher, Prayer Wheel, White Star.
+    Context(&'static str),
     /// Three cards of one rarity on the event's own stream
     /// ([`RunState::sls2_event_reward_rng`]), as Crystal Sphere offers.
     EventRarity(crate::card_rewards::RewardRarity),

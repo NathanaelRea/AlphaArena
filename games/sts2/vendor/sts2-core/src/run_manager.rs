@@ -1338,13 +1338,24 @@ impl RunManager {
     /// the reward generator it came from. Each reward can be rolled again once.
     pub fn sls2_reroll_card_reward(&mut self) -> bool {
         use crate::runstate::CardRewardReroll as R;
+        if let R::Context(context) = self.sls2_card_reward_reroll() {
+            let Some(roll) = self.callbacks.sls2_roll_card_reward else { return false };
+            let crate::runstate::Reward::Card(reward) = roll(&mut self.run_state, context) else {
+                return false;
+            };
+            self.card_reward_options = reward.options;
+            self.card_reward_upgraded = reward.upgraded;
+            self.card_reward_enchantments = reward.enchantments;
+            self.card_reward_reroll = R::None;
+            return true;
+        }
         let roller = match self.sls2_card_reward_reroll() {
             R::Combat => self.callbacks.generate_card_reward_options,
             R::NonCombat => self
                 .callbacks
                 .generate_noncombat_card_reward_options
                 .or(self.callbacks.generate_card_reward_options),
-            R::None | R::EventRarity(_) | R::PoolRarity(..) => None,
+            R::None | R::Context(_) | R::EventRarity(_) | R::PoolRarity(..) => None,
         };
         let Some(roller) = roller else { return false };
         self.card_reward_options = roller(&mut self.run_state);
