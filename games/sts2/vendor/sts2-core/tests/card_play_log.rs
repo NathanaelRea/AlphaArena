@@ -220,6 +220,7 @@ fn cascade_logs_trigger_then_auto_plays_in_order() {
         last_added_card: None,
         is_elite: false,
         is_boss: false,
+        fur_coat_room: false,
         act_index: 1,
         active_attack: None,
         energy_wasted: 0,

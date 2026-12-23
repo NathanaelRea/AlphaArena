@@ -279,7 +279,17 @@ pub fn enter_combat_from_roster(
 
     state.act_index = rs.act_index;
 
-    spawn_roster(&mut state, roster);
+    let uids = spawn_roster(&mut state, roster);
+    // Fur Coat: enemies in a room it marked start at 1 HP.
+    state.fur_coat_room = rs.owns_active_relic(sts2_core::RelicId::FurCoat)
+        && rs
+            .current_room
+            .and_then(|r| r.map_coord)
+            .zip(rs.current_act_map.as_ref())
+            .is_some_and(|(coord, map)| map.is_marked_by(coord, sts2_core::RelicId::FurCoat));
+    for uid in uids {
+        state.apply_fur_coat_to(uid);
+    }
 
     state.is_elite = room_type == RoomType::Elite;
     state.is_boss = room_type == RoomType::Boss;

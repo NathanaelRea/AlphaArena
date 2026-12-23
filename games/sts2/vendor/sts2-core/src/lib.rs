@@ -2634,6 +2634,10 @@ pub struct CombatState {
 
     pub is_boss: bool,
 
+    /// Fur Coat marked this combat's map node: every enemy, including ones
+    /// that join mid-combat, starts at 1 HP (max HP unchanged).
+    pub fur_coat_room: bool,
+
     /// Act index (1, 2, or 3) snapshotted from
     /// [`crate::runstate::RunState::act_index`] at combat setup, so
     /// combat-side hooks can act-gate without threading the run state
@@ -2733,6 +2737,7 @@ impl Default for CombatState {
             last_added_card: None,
             is_elite: false,
             is_boss: false,
+            fur_coat_room: false,
             act_index: 1,
             active_attack: None,
             energy_wasted: 0,
@@ -4123,7 +4128,20 @@ impl CombatState {
         if self.phase != CombatPhase::Setup && self.relics.owns(RelicKind::PhilosophersStone) {
             crate::card_effects::apply_power_to_creature(self, uid, PowerKind::Strength, 1);
         }
+        self.apply_fur_coat_to(uid);
         uid
+    }
+
+    /// Drop a just-added enemy to 1 HP when Fur Coat marked this room.
+    pub fn apply_fur_coat_to(&mut self, uid: CreatureUid) {
+        if !self.fur_coat_room {
+            return;
+        }
+        if let Some(c) = self.creatures.iter_mut().find(|c| c.id == uid.0) {
+            if c.current_hp > 1 {
+                c.current_hp = 1;
+            }
+        }
     }
 
     /// Apply the static on-spawn self-buffs from
@@ -4254,6 +4272,7 @@ impl CombatState {
             ai: Some(ai),
         });
         self.enemy_uids.push(uid);
+        self.apply_fur_coat_to(uid);
         // Fire the spawn hook so listeners (e.g. relics / powers that
         // gate on creature additions) observe the new enemy. Python's
         // `add_enemy` only fires this when the combat has already

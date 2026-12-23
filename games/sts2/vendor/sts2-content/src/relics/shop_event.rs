@@ -3951,8 +3951,46 @@ fn listener_fur_coat_after_obtained(rs: &mut RunState) -> EffectResult {
     }
     if rs.fur_coat_act_index.is_none() {
         rs.fur_coat_act_index = Some(rs.act_index);
+        // The rooms are picked on pickup, from the current act's map.
+        if let Some(mut act_map) = rs.current_act_map.take() {
+            fur_coat_mark_rooms(rs, &mut act_map);
+            rs.current_act_map = Some(act_map);
+        }
     }
     EffectResult::Resolved
+}
+
+/// Mark Fur Coat's rooms: the act's Monster and Elite nodes in column-then-row
+/// order, shuffled by a fresh stream seeded from the run seed and the relic's
+/// id, first `fur_coat_combats` taken. No persistent RNG stream advances.
+fn fur_coat_mark_rooms(rs: &RunState, act_map: &mut sts2_core::map::ActMap) {
+    use sts2_core::map::{MapCoord, MapPointType};
+    let combats = fur_coat_combats(rs.game_version);
+    let existing_marks = act_map.marked_coords_for(RelicId::FurCoat).len();
+    if existing_marks >= combats {
+        return;
+    }
+    // The live nodes are the grid's (the arena also keeps pruned ones), and
+    // the grid is ordered by column, then row.
+    let special = [act_map.start, act_map.boss, act_map.second_boss];
+    let mut candidates: Vec<MapCoord> = act_map
+        .grid
+        .iter()
+        .filter(|&(_, idx)| !special.contains(&Some(*idx)))
+        .filter(|&(_, idx)| {
+            matches!(
+                act_map.point(*idx).point_type,
+                MapPointType::Monster | MapPointType::Elite
+            )
+        })
+        .map(|(coord, _)| *coord)
+        .collect();
+    candidates.sort_by_key(|c| (c.col, c.row));
+    let mut rng = rs.rng.named("FUR_COAT");
+    rng.shuffle(&mut candidates);
+    let needed = combats.saturating_sub(existing_marks);
+    let to_mark: Vec<MapCoord> = candidates.into_iter().take(needed).collect();
+    act_map.mark_rooms(to_mark, RelicId::FurCoat);
 }
 
 fn listener_fur_coat_modify_generated_map_late(
@@ -3960,34 +3998,13 @@ fn listener_fur_coat_modify_generated_map_late(
     act_map: &mut sts2_core::map::ActMap,
     act_index: u8,
 ) -> EffectResult {
-    use sts2_core::map::{MapCoord, MapPointType};
-
     if !rs.owns_active_relic(RelicId::FurCoat) {
         return EffectResult::NotImplemented;
     }
     if rs.fur_coat_act_index != Some(act_index) {
         return EffectResult::NotImplemented;
     }
-    // Idempotency: already marked the full quota on this map?
-    let combats = fur_coat_combats(rs.game_version);
-    let existing_marks = act_map.marked_coords_for(RelicId::FurCoat).len();
-    if existing_marks >= combats {
-        return EffectResult::Resolved;
-    }
-    let mut candidates: Vec<MapCoord> = act_map
-        .room_points()
-        .iter()
-        .filter(|p| matches!(p.point_type, MapPointType::Monster | MapPointType::Elite))
-        .map(|p| MapCoord::new(p.col(), p.row()))
-        .collect();
-    if candidates.is_empty() {
-        return EffectResult::NotImplemented;
-    }
-    let mut rng = rs.rng.named("FurCoat");
-    rng.shuffle(&mut candidates);
-    let needed = combats.saturating_sub(existing_marks);
-    let to_mark: Vec<MapCoord> = candidates.into_iter().take(needed).collect();
-    act_map.mark_rooms(to_mark, RelicId::FurCoat);
+    fur_coat_mark_rooms(rs, act_map);
     EffectResult::Resolved
 }
 
