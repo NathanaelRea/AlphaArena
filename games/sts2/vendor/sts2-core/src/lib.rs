@@ -5190,9 +5190,10 @@ impl CombatState {
         let mut auto_play_uids: smallvec::SmallVec<[CardUid; 4]> = smallvec::SmallVec::new();
         // Hellraiser plays a drawn Strike before Confused re-rolls its cost:
         // the play (and any copy made of the card, e.g. by Juggling) still
-        // sees the cost the card had in the draw pile; the rolled cost only
-        // shows on the card afterwards.
-        let mut pre_confused_costs: smallvec::SmallVec<[(CardUid, i8, i32, i32); 4]> =
+        // sees the cost the card had in the draw pile, the cards that play
+        // draws take their random costs first, and a play that ends the
+        // fight leaves the roll unspent for the next one.
+        let mut confused_after_play: smallvec::SmallVec<[CardUid; 4]> =
             smallvec::SmallVec::new();
         // Bead `sts2-rs-q6bix` (F-S): accumulated AutomationPower energy
         // gain, applied once after the per-card loop (deferred past the
@@ -5242,18 +5243,12 @@ impl CombatState {
                     c.base_damage = c.base_damage.saturating_add(inc);
                 }
             }
-            if confused && (canonical_cost >= 0 || is_x_cost_card) {
+            if confused && is_strike && canonical_cost >= 0 && !is_x_cost_card {
+                confused_after_play.push(uid);
+            } else if confused && (canonical_cost >= 0 || is_x_cost_card) {
                 let rolled = self.run_rng.combat_energy_costs.next_int(0, 3) as i8;
                 if let Some(c) = self.cards.get_mut(idx) {
                     if !is_x_cost_card {
-                        if is_strike {
-                            pre_confused_costs.push((
-                                uid,
-                                c.cost,
-                                c.combat_var(crate::cards::VarKey::StompCostReductionThisTurn),
-                                c.combat_var(crate::cards::VarKey::CostAbsolutelySet),
-                            ));
-                        }
                         c.cost = rolled;
                         c.set_combat_var(crate::cards::VarKey::StompCostReductionThisTurn, 0);
                         c.set_combat_var(crate::cards::VarKey::CostAbsolutelySet, 1);
@@ -5352,6 +5347,15 @@ impl CombatState {
                 && has_alive_enemy
             {
                 auto_play_uids.push(uid);
+            } else if let Some(pos) = confused_after_play.iter().position(|u| *u == uid) {
+                // Not played after all: Confused rolls its cost as for any draw.
+                confused_after_play.remove(pos);
+                let rolled = self.run_rng.combat_energy_costs.next_int(0, 3) as i8;
+                if let Some(c) = self.cards.get_mut(idx) {
+                    c.cost = rolled;
+                    c.set_combat_var(crate::cards::VarKey::StompCostReductionThisTurn, 0);
+                    c.set_combat_var(crate::cards::VarKey::CostAbsolutelySet, 1);
+                }
             }
         }
         for _ in 0..automation_flashes {
@@ -5406,30 +5410,26 @@ impl CombatState {
         }
 
         for uid in auto_play_uids {
+            let idx = (uid.get() as usize).saturating_sub(1);
+            let roll_after = confused_after_play.contains(&uid);
+            let mut played = false;
             if let Some(pos) = self.player.hand.iter().position(|u| *u == uid) {
                 self.player.hand.remove(pos);
                 self.player.play.push(uid);
-                let idx = (uid.get() as usize).saturating_sub(1);
-                let pre = pre_confused_costs.iter().find(|p| p.0 == uid).copied();
-                let mut rolled = None;
-                if let (Some((_, cost, stomp, abs)), Some(c)) = (pre, self.cards.get_mut(idx)) {
-                    rolled = Some((
-                        c.cost,
-                        c.combat_var(crate::cards::VarKey::StompCostReductionThisTurn),
-                        c.combat_var(crate::cards::VarKey::CostAbsolutelySet),
-                    ));
-                    c.cost = cost;
-                    c.set_combat_var(crate::cards::VarKey::StompCostReductionThisTurn, stomp);
-                    c.set_combat_var(crate::cards::VarKey::CostAbsolutelySet, abs);
-                }
                 crate::combat_loop::resolve_auto_played_card(
                     self, uid, /*force_exhaust=*/ false,
                 );
-                if let (Some((cost, stomp, abs)), Some(c)) = (rolled, self.cards.get_mut(idx)) {
-                    c.cost = cost;
-                    c.set_combat_var(crate::cards::VarKey::StompCostReductionThisTurn, stomp);
-                    c.set_combat_var(crate::cards::VarKey::CostAbsolutelySet, abs);
+                played = true;
+            }
+            if roll_after && !(played && crate::combat_loop::combat_is_ending(self)) {
+                let rolled = self.run_rng.combat_energy_costs.next_int(0, 3) as i8;
+                if let Some(c) = self.cards.get_mut(idx) {
+                    c.cost = rolled;
+                    c.set_combat_var(crate::cards::VarKey::StompCostReductionThisTurn, 0);
+                    c.set_combat_var(crate::cards::VarKey::CostAbsolutelySet, 1);
                 }
+            }
+            if played {
                 // The auto-played Strike left the hand: during the play phase
                 // an emptied hand fires `after_hand_emptied` again (Unceasing
                 // Top draws once more). The turn-start hand draw does not.
