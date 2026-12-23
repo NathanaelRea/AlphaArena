@@ -4964,7 +4964,10 @@ impl CombatState {
         let hellraiser_all_hittable_infinite =
             has_hellraiser && self.all_hittable_enemies_show_infinite_hp();
 
-        let confused = self.player_power_amount(PowerKind::Confused) > 0;
+        // Once the fight is decided the game no longer rolls a Confused
+        // cost for cards that are still being drawn (same as Slither).
+        let confused = self.player_power_amount(PowerKind::Confused) > 0
+            && !crate::combat_loop::combat_is_ending(self);
 
         let pagestorm_amount = self.player_power_amount(PowerKind::Pagestorm).max(0);
 
