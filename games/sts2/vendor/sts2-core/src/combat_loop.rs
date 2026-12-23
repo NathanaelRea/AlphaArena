@@ -3136,18 +3136,11 @@ fn perform_intent(
             }
             consume_attacker_vigor(state, enemy_uid);
             apply_suck_strength(state, enemy_uid, suck, sucked_hits);
-            // Re-resolve `effect_fn` against the live state: the pre-loop
-            // snapshot is stale if the dealer died mid-chain. Only fire
-            // when the dealer is still alive at chain end (Python
-            // semantics: post-attack effects don't run from a corpse).
-            let dealer_alive_at_end = state
-                .creatures
-                .iter()
-                .any(|c| c.id == enemy_uid.0 && c.current_hp > 0);
-            if dealer_alive_at_end {
-                if let Some(effect) = attack_effect_fn {
-                    effect(state, enemy_uid);
-                }
+            // The rest of the move still resolves when the dealer died
+            // mid-chain (Thorns): only its remaining hits are dropped, so a
+            // Gremlin Merc killed by its first hit still applies Weak.
+            if let Some(effect) = attack_effect_fn {
+                effect(state, enemy_uid);
             }
         }
         // ── Non-attack intents. ─────────────────────────────────────────

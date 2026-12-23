@@ -52,6 +52,10 @@ fn thievery_steal(state: &mut CombatState, owner: sts2_core::CreatureUid) {
     if state.is_over || state.player.current_hp <= 0 || state.gold <= 0 {
         return;
     }
+    // A thief that died during its own attack takes nothing.
+    if !state.creatures.iter().any(|c| c.id == owner.0 && c.current_hp > 0) {
+        return;
+    }
     let uids: smallvec::SmallVec<[sts2_core::PowerUid; 8]> = state
         .creatures
         .iter()
