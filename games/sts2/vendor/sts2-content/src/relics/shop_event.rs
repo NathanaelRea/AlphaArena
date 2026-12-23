@@ -3371,6 +3371,10 @@ fn listener_paels_growth(rs: &mut RunState) -> EffectResult {
     if rs.last_obtained_relic != Some(RelicId::PaelsGrowth) {
         return EffectResult::NotImplemented;
     }
+    // The player picks the card when there is a choice to make.
+    if try_queue_interactive_enchant(rs, sts2_core::cards::EnchantmentId::Clone, 4, 1) {
+        return EffectResult::Resolved;
+    }
     let _ = enchant_eligible_deck_cards(rs, sts2_core::cards::EnchantmentId::Clone, 4, 1);
     EffectResult::Resolved
 }
@@ -3704,6 +3708,31 @@ fn listener_archaic_tooth(rs: &mut RunState) -> EffectResult {
     EffectResult::Resolved
 }
 
+/// Claws, player-picked: the chosen deck cards leave the deck and a Maul for
+/// each joins it at the end, in the order given, keeping the original's
+/// upgrade and enchantments. The Mauls count as cards added to the deck.
+pub fn claws_transform(rs: &mut RunState, deck_indices: &[usize]) {
+    use sts2_core::cards::CardId;
+    rs.sls2_pending_claws = 0;
+    let mut mauls = Vec::new();
+    for &i in deck_indices {
+        let Some(old) = rs.master_deck.get_mut(i) else { continue };
+        if let Some(mut maul) = crate::cards::spec_index::card_pod_from_id(CardId::Maul, old.upgraded) {
+            maul.enchantments = std::mem::take(&mut old.enchantments);
+            mauls.push(maul);
+        }
+    }
+    let mut gone: Vec<usize> = deck_indices.iter().copied().filter(|&i| i < rs.master_deck.len()).collect();
+    gone.sort_unstable();
+    gone.dedup();
+    for i in gone.into_iter().rev() {
+        rs.master_deck.remove(i);
+    }
+    for maul in mauls {
+        rs.add_card_to_deck_with_hooks(maul, sts2_core::relic_effects::AddSource::Other);
+    }
+}
+
 /// `Claws::after_obtained` — rewrite the `card_id` of up to
 /// `CLAWS_CARDS = 6` deck cards to `CardId::Maul`, preserving upgrade
 /// + enchantment state (Python `shop_event.py::Claws.after_obtained`,
@@ -3715,6 +3744,11 @@ fn listener_claws(rs: &mut RunState) -> EffectResult {
     use sts2_core::cards::CardId;
     if rs.last_obtained_relic != Some(RelicId::Claws) {
         return EffectResult::NotImplemented;
+    }
+    // The player picks up to `CLAWS_CARDS` cards; see `claws_transform`.
+    if rs.interactive_card_transform {
+        rs.sls2_pending_claws = CLAWS_CARDS as u8;
+        return EffectResult::Resolved;
     }
     let mut transformed = 0_usize;
     for card in &mut rs.master_deck {

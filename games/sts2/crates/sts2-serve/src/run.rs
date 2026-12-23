@@ -85,6 +85,8 @@ enum DeckKind {
     Amalgamate(sts2_core::cards::CardTag),
     /// Pael's Tooth: choose the cards it takes out of the deck.
     PaelsTooth,
+    /// Claws: choose up to six cards to turn into Maul.
+    Claws,
 }
 
 /// 牌组选牌的进度：照 C# 选牌决策逐张收集，选满或确认时再按选牌顺序交给内核。
@@ -612,6 +614,8 @@ impl RunSession {
                 })
                 .collect();
             (DeckKind::PaelsTooth, options, usize::from(pc.max_select))
+        } else if rs.sls2_pending_claws > 0 {
+            (DeckKind::Claws, self.rm.transform_eligible_deck_indices(), usize::from(rs.sls2_pending_claws))
         } else if let Some(tag) = rs.sls2_pending_amalgamate {
             (DeckKind::Amalgamate(tag), sts2_content::events::shared::amalgamator_valid_indices(rs, tag), 2)
         } else if rs.pending_deck_removals > 0 {
@@ -636,6 +640,7 @@ impl RunSession {
         let optional = match kind {
             DeckKind::Enchant => rs.pending_deck_enchants_optional,
             DeckKind::Grant => rs.pending_card_grants.first().is_some_and(|g| g.optional),
+            DeckKind::Claws => true,
             _ => false,
         };
         let min = if optional { 0 } else { max };
@@ -655,6 +660,20 @@ impl RunSession {
             for i in taken.into_iter().rev() {
                 rs.master_deck.remove(i);
             }
+            return;
+        }
+        if matches!(ds.kind, DeckKind::Claws) {
+            // The game orders the chosen cards by where each stood among the cards still
+            // on offer when it was picked (ties in pick order), not by deck position.
+            let mut picks: Vec<(usize, usize)> = ds
+                .picked
+                .iter()
+                .enumerate()
+                .map(|(n, &p)| (p - ds.picked[..n].iter().filter(|&&q| q < p).count(), ds.options[p]))
+                .collect();
+            picks.sort_by_key(|&(pos, _)| pos);
+            let picks: Vec<usize> = picks.into_iter().map(|(_, i)| i).collect();
+            sts2_content::relics::shop_event::claws_transform(&mut self.rm.run_state, &picks);
             return;
         }
         if let DeckKind::Amalgamate(tag) = ds.kind {
@@ -703,7 +722,7 @@ impl RunSession {
                     let card = rs.master_deck[orig];
                     rs.add_card_to_deck_with_hooks(card, sts2_core::relic_effects::AddSource::RelicGain);
                 }
-                DeckKind::Amalgamate(_) | DeckKind::PaelsTooth => {} // 上面已整体处理
+                DeckKind::Amalgamate(_) | DeckKind::PaelsTooth | DeckKind::Claws => {} // 上面已整体处理
             }
             done.push(orig);
         }
@@ -1245,7 +1264,7 @@ impl RunSession {
             DeckKind::Removal | DeckKind::Amalgamate(_) | DeckKind::PaelsTooth => "Removal",
             DeckKind::ShopRemoval => "ShopRemoval",
             DeckKind::Upgrade => "Upgrade",
-            DeckKind::Transform => "Transform",
+            DeckKind::Transform | DeckKind::Claws => "Transform",
             DeckKind::Enchant => "Enchant",
             DeckKind::Grant => "Grant",
             DeckKind::Duplicate => "Duplicate",
