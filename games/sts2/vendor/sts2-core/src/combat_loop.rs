@@ -4155,6 +4155,7 @@ pub fn check_combat_end(state: &mut CombatState) -> StepResult {
         // walk the same powers-then-relics listener set; victory-only
         // listeners (e.g., BurningBlood's HEAL=6) fire here, then the
         // generic combat-end listeners fire below.
+        melt_toy_box_relic_due_this_combat(state);
         hooks::dispatch_after_combat_victory(state, &CombatLifecycleCtx::default());
         hooks::dispatch_after_combat_end(state, &CombatLifecycleCtx::default());
         // Bead `sts2-rs-j87`: parallel relic-effects bus drain. Order
@@ -4756,6 +4757,27 @@ pub fn play_card(state: &mut CombatState, hand_index: u8, target: Option<u8>) ->
     }
 
     finish_card_play(state, fin)
+}
+
+/// Toy Box melts its next wax relic when the third combat since the last melt
+/// is won, and its turn comes before the wax relics' (they were obtained
+/// after it): a relic melting in this combat does not get its own
+/// end-of-combat effect (Meat on the Bone does not heal). The run bridge
+/// advances the Toy Box count and records the melt after the combat; this
+/// marks the same relic early so the victory hooks skip it.
+fn melt_toy_box_relic_due_this_combat(state: &mut CombatState) {
+    const TOY_BOX_COMBATS: i32 = 3;
+    let due = state.relics.iter().any(|r| {
+        !r.is_melted
+            && r.kind == crate::RelicKind::ToyBox
+            && (r.counter.saturating_add(1)) % TOY_BOX_COMBATS == 0
+    });
+    if !due {
+        return;
+    }
+    if let Some(index) = state.relics.iter().position(|r| r.is_wax && !r.is_melted) {
+        state.relics.set_melted(index, true);
+    }
 }
 
 /// Whether a card counts as Ethereal for the "Ethereal cards played" tally
