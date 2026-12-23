@@ -97,6 +97,11 @@ fn play_rip_and_tear_hits_target_twice() {
     use sts2_core::{Creature, IntentHistory, MonsterId, MonsterKind};
     install_pool();
     let mut state = CombatState::default();
+    // A bare fixture's player defaults to 0 HP, which the engine reads as a
+    // lost fight (`combat_is_ending`); a decided fight resolves no auto-plays
+    // and picks no random targets. Keep the player alive.
+    state.player.current_hp = 80;
+    state.player.max_hp = 80;
     let enemy_id = NonZeroU32::new(1).expect("nz");
     state.creatures.push(Creature {
         id: enemy_id,
