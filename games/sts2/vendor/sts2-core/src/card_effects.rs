@@ -1519,6 +1519,12 @@ pub fn spawn_card_into_pile_with_origin(
         PileKind::Exhaust => state.player.exhaust.push(uid),
         PileKind::Hand => state.player.hand.push(uid),
     }
+    // A card the player creates counts as generated this combat whichever
+    // pile it lands in (read by Supermassive).
+    if added_by_player {
+        state.player.generated_cards_this_combat =
+            state.player.generated_cards_this_combat.saturating_add(1);
+    }
     fire_card_generation_listeners(state, uid, pile, added_by_player);
     uid
 }
@@ -1546,6 +1552,12 @@ pub fn spawn_card_into_draw_pile_random(
         let len = state.player.draw.len();
         let idx = state.run_rng.shuffle.next_int(0, len as i32) as usize;
         state.player.draw.insert(idx, uid);
+    }
+    // A card the player creates counts as generated this combat whichever
+    // pile it lands in (read by Supermassive).
+    if added_by_player {
+        state.player.generated_cards_this_combat =
+            state.player.generated_cards_this_combat.saturating_add(1);
     }
     fire_card_generation_listeners(state, uid, PileKind::Draw, added_by_player);
     uid
