@@ -1177,7 +1177,9 @@ pub(crate) fn run_turn_start_relic_tail(
         }
     }
 
-    if !state.is_over {
+    // A fight the earlier turn-start relics already decided (Festive Popper
+    // killing the last enemy) ends there: Blood Vial does not heal.
+    if !combat_is_ending(state) {
         crate::relic_effects::dispatch_after_player_turn_start_late(state);
     }
 
