@@ -227,6 +227,8 @@ def compare(cs, rust, spec, limit, controlled, first, rng, totals, running=False
         # Shared decision, player, campaign and boss fields. Format-specific
         # sizes, process counters and speculative hand previews are excluded.
         for i in (1, *range(3, 14), 15, 16, 17, *range(23, 29)):
+            if running and h[4] and not h[5] and i in (24, 25):
+                continue  # the host clears the boss in progress after a defeat
             expected = h[i] - (prior_wins if i == 12 else 0)
             if expected != result["header"][i]:
                 return step, (f"header[{i}]", expected, result["header"][i])

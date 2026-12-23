@@ -4457,6 +4457,7 @@ impl CombatState {
     }
 
     pub fn open_hand_choice(&mut self, pc: PendingChoice) {
+        crate::hooks::grant_latched_skittish(self);
         let auto = Self::kind_autoresolves_when_forced(pc.kind)
             && !pc.can_skip
             && pc.min_select >= 1
