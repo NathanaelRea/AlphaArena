@@ -2191,6 +2191,12 @@ impl RunState {
     pub fn obtain_relic(&mut self, relic_id: RelicId) {
         self.relics.push(relic_id);
         self.remove_relic_from_shared_grab_bag(relic_id);
+        // An obtained relic leaves the player's own pool as well, however it
+        // was granted: losing it later (Relic Trader) does not bring it back.
+        for bucket in self.relic_grab_bag_by_rarity.values_mut() {
+            bucket.retain(|&r| r != relic_id);
+        }
+        self.relic_grab_bag.retain(|&r| r != relic_id);
         if let Some(kind) = relic_id.to_relic_kind() {
             let initial = kind.initial_counter();
             if initial != 0 {
