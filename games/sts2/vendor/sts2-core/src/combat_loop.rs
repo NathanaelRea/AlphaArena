@@ -4758,6 +4758,9 @@ pub fn play_card(state: &mut CombatState, hand_index: u8, target: Option<u8>) ->
     finish_card_play(state, fin)
 }
 
+/// Whether a card counts as Ethereal for the "Ethereal cards played" tally
+/// (Pull From Below, Banshee's Cry): its own keyword, a this-combat grant
+/// (Ghost Seed), or Hex on the player when the play finishes.
 pub fn card_is_ethereal_at_play(state: &CombatState, card: &crate::cards::Card) -> bool {
     crate::card_effects::card_ethereal_inst(card)
         || card.combat_var(crate::cards::VarKey::EtherealThisCombat) != 0
@@ -5018,7 +5021,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
             state.player.cards_played_this_turn[idx].saturating_add(1);
     }
 
-    if crate::card_effects::card_ethereal_inst(&card) {
+    if card_is_ethereal_at_play(state, &card) {
         state.combat_log.ethereal_cards_played_this_combat = state
             .combat_log
             .ethereal_cards_played_this_combat
@@ -5109,7 +5112,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
             state.player.cards_played_this_turn[idx] =
                 state.player.cards_played_this_turn[idx].saturating_add(1);
         }
-        if crate::card_effects::card_ethereal_inst(&card) {
+        if card_is_ethereal_at_play(state, &card) {
             state.combat_log.ethereal_cards_played_this_combat = state
                 .combat_log
                 .ethereal_cards_played_this_combat
@@ -5202,7 +5205,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
             stamp_last_attack_skill_played(state, &card, card_uid);
             // Combat-long ETHEREAL tally also counts each Echo replay (mirrors
             // the per-turn tally above).
-            if crate::card_effects::card_ethereal_inst(&card) {
+            if card_is_ethereal_at_play(state, &card) {
                 state.combat_log.ethereal_cards_played_this_combat = state
                     .combat_log
                     .ethereal_cards_played_this_combat
@@ -5884,7 +5887,7 @@ fn auto_play_tally_finished(
     if state
         .cards
         .get(card_idx)
-        .is_some_and(crate::card_effects::card_ethereal_inst)
+        .is_some_and(|c| card_is_ethereal_at_play(state, c))
     {
         state.combat_log.ethereal_cards_played_this_combat = state
             .combat_log
