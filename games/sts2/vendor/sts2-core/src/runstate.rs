@@ -1151,6 +1151,11 @@ pub struct RunState {
 
     pub pending_deck_enchants: Vec<PendingDeckEnchant>,
 
+    /// The queued enchant picks are an "up to N" selection (Kifuda,
+    /// Gnarled Hammer, Beautiful Bracelet): the player may confirm with
+    /// fewer cards picked, which drops the rest of the queue.
+    pub pending_deck_enchants_optional: bool,
+
     pub interactive_potion_swap: bool,
 
     /// Potion-reward kinds awaiting an interactive full-belt swap
@@ -1465,6 +1470,7 @@ impl Default for RunState {
             interactive_card_transform: false,
             pending_deck_transforms: Vec::new(),
             pending_deck_enchants: Vec::new(),
+            pending_deck_enchants_optional: false,
             interactive_potion_swap: false,
             pending_potion_swaps: Vec::new(),
             potions_overflow_dropped: 0,

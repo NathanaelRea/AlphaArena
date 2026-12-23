@@ -3066,8 +3066,25 @@ impl RunManager {
         let stacks = card.enchantment(entry.enchantment);
         card.enchantments
             .set(entry.enchantment, stacks + entry.amount);
+        if self.run_state.pending_deck_enchants.is_empty() {
+            self.run_state.pending_deck_enchants_optional = false;
+        }
         self.settle_after_deck_pick();
         ActionResult::Advanced
+    }
+
+    /// Confirm an "up to N" enchant selection early: the picks not made
+    /// are given up. No-op unless the queued picks are optional.
+    pub fn skip_optional_deck_enchants(&mut self) {
+        if !self.run_state.pending_deck_enchants_optional {
+            return;
+        }
+        self.run_state.pending_deck_enchants_optional = false;
+        if self.run_state.pending_deck_enchants.is_empty() {
+            return;
+        }
+        self.run_state.pending_deck_enchants.clear();
+        self.settle_after_deck_pick();
     }
 
     fn do_smith_card_at(&mut self, idx: usize) -> ActionResult {

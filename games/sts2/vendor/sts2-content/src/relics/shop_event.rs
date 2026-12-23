@@ -2568,6 +2568,9 @@ fn try_queue_interactive_enchant(
                 secondary_type,
             });
     }
+    // The three-card relics read "up to 3": the game's selection can be
+    // confirmed with fewer (or no) cards picked. Single-card picks cannot.
+    rs.pending_deck_enchants_optional = count > 1;
     true
 }
 

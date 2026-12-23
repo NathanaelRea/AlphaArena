@@ -587,7 +587,9 @@ impl RunSession {
             return None;
         };
         let max = count.min(options.len());
-        Some(DeckSelect { kind, cancelable: false, options, min: max, max, picked: Vec::new() })
+        // “至多 N 张”的附魔（Kifuda 等）可以少选或不选就确认
+        let min = if kind == DeckKind::Enchant && rs.pending_deck_enchants_optional { 0 } else { max };
+        Some(DeckSelect { kind, cancelable: false, options, min, max, picked: Vec::new() })
     }
 
     /// 选牌选完：按选牌顺序逐张交给内核，把“原选项”换算成内核当时的下标。
@@ -654,6 +656,10 @@ impl RunSession {
                 DeckKind::Amalgamate(_) | DeckKind::PaelsTooth => {} // 上面已整体处理
             }
             done.push(orig);
+        }
+        if ds.kind == DeckKind::Enchant {
+            // 没选满就确认：剩下的名额作废
+            self.rm.skip_optional_deck_enchants();
         }
     }
 
