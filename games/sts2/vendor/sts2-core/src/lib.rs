@@ -5434,6 +5434,7 @@ impl CombatState {
             let idx = (uid.get() as usize).saturating_sub(1);
             let roll_after = confused_after_play.contains(&uid);
             let mut played = false;
+            let mut resolved = false;
             if let Some(pos) = self.player.hand.iter().position(|u| *u == uid) {
                 self.player.hand.remove(pos);
                 self.player.play.push(uid);
@@ -5444,6 +5445,7 @@ impl CombatState {
                         a.kind == crate::card_afflictions::CardAfflictionKind::Bound
                     })
                 });
+                let plays_started = self.player.card_plays_started_this_turn;
                 crate::combat_loop::resolve_auto_played_card(
                     self, uid, /*force_exhaust=*/ false,
                 );
@@ -5451,6 +5453,9 @@ impl CombatState {
                     self.combat_log.chains_bound_card_played_this_turn = true;
                 }
                 played = true;
+                // A Strike that fizzled into its pile (no enemy to hit while
+                // Test Subject is down between phases) was not played.
+                resolved = self.player.card_plays_started_this_turn != plays_started;
             }
             if roll_after && !(played && crate::combat_loop::combat_is_ending(self)) {
                 let rolled = self.run_rng.combat_energy_costs.next_int(0, 3) as i8;
@@ -5461,10 +5466,11 @@ impl CombatState {
                 }
             }
             self.bind_drawn_card_with_chains(idx, chains_stacks);
-            if played {
+            if played && resolved {
                 // The auto-played Strike left the hand: during the play phase
                 // an emptied hand fires `after_hand_emptied` again (Unceasing
-                // Top draws once more). The turn-start hand draw does not.
+                // Top draws once more). The turn-start hand draw does not,
+                // and neither does a Strike that fizzled without being played.
                 // While another card is still being played (Pillage's draw
                 // loop, or a Pommel Strike that drew this Strike) the check
                 // waits for that card to finish.
