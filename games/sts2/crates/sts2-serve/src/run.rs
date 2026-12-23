@@ -137,6 +137,12 @@ pub struct RunSession {
     /// Rest-site options already used at this site, while it stays open
     /// (Miniature Tent). Cleared when the site closes.
     rest_used: Vec<std::mem::Discriminant<sts2_core::runstate::RestSiteOption>>,
+    /// Cook was chosen and its card selection has no card picked yet: the
+    /// selection can still be cancelled.
+    cook_open: bool,
+    /// Cook's selection was cancelled at this site: the site reopens
+    /// without it.
+    cook_cancelled: bool,
     /// 最近一次选的事件选项（文本键）；走地图时清空。
     last_event_key: String,
     /// Neow 还没选（开局的第一个事件）。
@@ -187,7 +193,7 @@ impl RunSession {
         // 正式游戏的分支（与 C# 引擎的 FidelityPatches 一致）
         rm.run_state.sls2_real_mode = true;
         sts2_content::run_callbacks::initialize_run_setup(&mut rm);
-        let mut r = Self { rm, outer_rewards: Vec::new(), sel: Selection::default(), in_combat: false, rewards: None, deck_select: None, shop_removal_failed: false, rest_used: Vec::new(), neow_pending: true, obs_event_combat: false, crystal: None, last_event_key: String::new(), kind: String::new(), choices: Vec::new() };
+        let mut r = Self { rm, outer_rewards: Vec::new(), sel: Selection::default(), in_combat: false, rewards: None, deck_select: None, shop_removal_failed: false, rest_used: Vec::new(), cook_open: false, cook_cancelled: false, neow_pending: true, obs_event_combat: false, crystal: None, last_event_key: String::new(), kind: String::new(), choices: Vec::new() };
         r.refresh();
         Ok(r)
     }
@@ -476,7 +482,7 @@ impl RunSession {
                     _ => true,
                 };
                 // Options already used at this site are gone.
-                let used = |o: &O| self.rest_used.contains(&std::mem::discriminant(o));
+                let used = |o: &O| self.rest_used.contains(&std::mem::discriminant(o)) || (self.cook_cancelled && matches!(o, O::Cook { .. }));
                 let can_smith = opts.iter().any(|o| matches!(o, O::Smith { enabled: true }) && !used(o));
                 // 满血屏蔽（C# RestDecision）：能锻造、休息一点血都回不了、又没有附带效果（Stone Humidifier、Dream Catcher、Tiny Mailbox）
                 let extra = [sts2_core::RelicId::StoneHumidifier, sts2_core::RelicId::DreamCatcher, sts2_core::RelicId::TinyMailbox]
@@ -654,11 +660,16 @@ impl RunSession {
             _ => false,
         };
         let min = if optional { 0 } else { max };
-        Some(DeckSelect { kind, cancelable: false, options, min, max, picked: Vec::new() })
+        // Meat Cleaver's Cook can be backed out of before the first card is picked.
+        let cancelable = self.cook_open && kind == DeckKind::Removal;
+        Some(DeckSelect { kind, cancelable, options, min, max, picked: Vec::new() })
     }
 
     /// 选牌选完：按选牌顺序逐张交给内核，把“原选项”换算成内核当时的下标。
     fn apply_deck_select(&mut self, ds: DeckSelect) {
+        if ds.kind == DeckKind::Removal {
+            self.cook_open = false;
+        }
         if matches!(ds.kind, DeckKind::PaelsTooth) {
             let rs = &mut self.rm.run_state;
             rs.pending_choice = None;
@@ -837,6 +848,7 @@ impl RunSession {
                 self.last_event_key.clear();
                 self.obs_event_combat = false;
                 self.rest_used.clear();
+                self.cook_cancelled = false;
                 self.rm.take_action(RunAction::Move { col });
                 // A fight won by its own opening effects, before any decision,
                 // still ends on a fight's reward screen (closed with "leave").
@@ -1047,6 +1059,7 @@ impl RunSession {
                     self.rest_used.push(std::mem::discriminant(&opt));
                 }
                 self.rm.take_action(RunAction::RestOption { idx: i });
+                self.cook_open = matches!(opt, sts2_core::runstate::RestSiteOption::Cook { .. }) && self.rm.run_state.pending_deck_removals > 0;
                 // 休息给的奖励（Dream Catcher 的卡牌奖励、Tiny Mailbox 的药水）照 C# 进奖励界面
                 if !self.rm.run_state.pending_rewards.is_empty() {
                     self.rm.sls2_after_relic_claim();
@@ -1059,6 +1072,18 @@ impl RunSession {
                 if let Some(ds) = self.deck_select.take() {
                     if ds.kind == DeckKind::ShopRemoval {
                         self.shop_removal_failed = true;
+                    } else if ds.kind == DeckKind::Removal && self.cook_open {
+                        // Nothing is removed or gained; the rest site reopens
+                        // without Cook.
+                        use sts2_core::runstate::{COOK_CARDS_TO_REMOVE, COOK_MAX_HP_GAIN_V0111};
+                        let rs = &mut self.rm.run_state;
+                        rs.pending_deck_removals = rs.pending_deck_removals.saturating_sub(COOK_CARDS_TO_REMOVE);
+                        rs.pending_post_removal_max_hp_gain = (rs.pending_post_removal_max_hp_gain - COOK_MAX_HP_GAIN_V0111).max(0);
+                        let cook = std::mem::discriminant(&sts2_core::runstate::RestSiteOption::Cook { enabled: true });
+                        self.rest_used.retain(|d| *d != cook);
+                        self.cook_open = false;
+                        self.cook_cancelled = true;
+                        self.rm.sls2_reopen_rest_site();
                     }
                 }
             }
