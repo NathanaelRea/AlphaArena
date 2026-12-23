@@ -8504,29 +8504,20 @@ pub fn modify_damage_frac(
     base_den: i64,
     ctx: &DamageCtx,
 ) -> i32 {
-    let mut additive: i32 = 0;
-    let mut power_mul = DamageMul::ONE;
-    let mut cap: i32 = i32::MAX;
-    for listener in iter_power_listeners(state) {
-        additive = additive.saturating_add(modify_damage_additive(state, listener, ctx));
-        power_mul = power_mul.compose(modify_damage_multiplicative(state, listener, ctx));
-        cap = cap.min(modify_damage_cap(state, listener, ctx));
-    }
-    for listener in iter_relic_listeners(state) {
-        additive = additive.saturating_add(modify_damage_additive(state, listener, ctx));
-        power_mul = power_mul.compose(modify_damage_multiplicative(state, listener, ctx));
-        cap = cap.min(modify_damage_cap(state, listener, ctx));
-    }
-    let relic_mul = if relic_channel_live(state, PlannedChannel::ModifyDamageMultiplicative) {
-        crate::relic_effects::dispatch_modify_damage_multiplicative(state, ctx)
-    } else {
-        DamageMul::ONE
-    };
-    let mul = power_mul.compose(relic_mul);
-    // after_add = (base_num/base_den) + additive  →  rational over base_den.
-    let add_num = base_num.saturating_add(i64::from(additive).saturating_mul(base_den));
-    let after_mul = mul.apply_frac(add_num, base_den);
-    after_mul.min(cap).max(0)
+    // Same fold as [`modify_damage`], the played card's enchantments
+    // (Vigorous, Sharp, ...) included, over a rational base:
+    // ((base + enchant add) x enchant mul + additive) x mul, floored once.
+    let parts = modify_damage_parts(state, ctx);
+    let den = i128::from(base_den.max(1));
+    let em_n = i128::from(parts.enchant_mul.num);
+    let em_d = i128::from(parts.enchant_mul.den);
+    let scaled = (i128::from(base_num) + i128::from(parts.enchant_add) * den) * em_n
+        + i128::from(parts.additive) * em_d * den;
+    let n = scaled * i128::from(parts.mul.num);
+    let d = den * em_d * i128::from(parts.mul.den);
+    let after_mul =
+        i32::try_from(n.div_euclid(d)).unwrap_or(if n < 0 { i32::MIN } else { i32::MAX });
+    after_mul.min(parts.cap).max(0)
 }
 
 #[must_use]
