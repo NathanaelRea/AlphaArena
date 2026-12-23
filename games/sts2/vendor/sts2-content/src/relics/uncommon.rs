@@ -453,10 +453,9 @@ fn listener_bowler_hat_should_gain_gold(
 ///         self._is_applying_bonus = False
 /// ```
 ///
-/// The recursive `gain_gold(bonus)` is intentional: other gold-
-/// channel listeners (e.g. DragonFruit's `+1 Max HP per positive
-/// gold gain`) MUST observe the bonus too. The re-entry guard
-/// only suppresses BowlerHat's own re-fire, matching Python.
+/// The game does not gain gold a second time for the bonus (observed: Bowler
+/// Hat + Dragon Fruit give +1 Max HP per gold reward, not +2), so the bonus is
+/// credited directly without re-firing the gold-gained listeners.
 /// Ownership-gated. Bead `sts2-rs-b31s6`.
 fn listener_bowler_hat_on_gold_gained(rs: &mut RunState, _amount: i32) -> EffectResult {
     if !rs.owns_active_relic(RelicId::BowlerHat) {
@@ -474,11 +473,10 @@ fn listener_bowler_hat_on_gold_gained(rs: &mut RunState, _amount: i32) -> Effect
         return EffectResult::NotImplemented;
     }
     rs.relic_counters.insert(RelicId::BowlerHat, 0);
-    rs.bowler_hat_applying_bonus = true;
-    let fraction = std::mem::take(&mut rs.gold_gain_fraction);
-    rs.gain_gold(bonus);
-    rs.gold_gain_fraction = fraction;
-    rs.bowler_hat_applying_bonus = false;
+    // The bonus is part of the same gold gain: the game raises the amount
+    // rather than gaining gold a second time, so Dragon Fruit counts one
+    // gain, not two.
+    rs.gold = rs.gold.saturating_add(bonus);
     EffectResult::Resolved
 }
 
