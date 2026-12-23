@@ -255,6 +255,10 @@ pub fn install_pool() {
         RelicId::DingyRug,
         listener_dingy_rug as ModifyCardRewardCreationOptionsRunFn,
     );
+    register_modify_card_reward_creation_options(
+        RelicId::PrismaticGem,
+        listener_prismatic_gem as ModifyCardRewardCreationOptionsRunFn,
+    );
     register_after_obtained(RelicId::Orrery, listener_orrery as AfterObtainedRunFn);
     // Bead `sts2-rs-beda`: real `after_obtained` listener for
     // `LeafyPoultice::MAX_HP_LOSS = 10` (Python
@@ -2152,6 +2156,30 @@ fn listener_pumpkin_candle_rest_site_options(
     options.push(RestSiteOption::Kindle);
     EffectResult::Resolved
 }
+
+/// Prismatic Gem: card rewards draw from every character's pool.
+fn listener_prismatic_gem(
+    rs: &mut RunState,
+    opts: &mut CardRewardGenerationOptions,
+) -> EffectResult {
+    if !rs.owns_active_relic(RelicId::PrismaticGem) {
+        return EffectResult::NotImplemented;
+    }
+    if !opts.allow_card_pool_modifications || opts.has_custom_card_pool {
+        return EffectResult::NotImplemented;
+    }
+    opts.character_ids = PRISMATIC_GEM_CHARACTERS.to_vec();
+    EffectResult::Resolved
+}
+
+/// Pool order of the widened card reward (it fixes which card a draw lands on).
+const PRISMATIC_GEM_CHARACTERS: [sts2_core::CharacterId; 5] = [
+    sts2_core::CharacterId::Ironclad,
+    sts2_core::CharacterId::Silent,
+    sts2_core::CharacterId::Regent,
+    sts2_core::CharacterId::Necrobinder,
+    sts2_core::CharacterId::Defect,
+];
 
 /// `DingyRug::modify_card_reward_creation_options` — replace the
 /// implicit character pool with an explicit `custom_card_ids` slate
