@@ -1359,7 +1359,7 @@ impl RunManager {
                 .callbacks
                 .generate_noncombat_card_reward_options
                 .or(self.callbacks.generate_card_reward_options),
-            R::None | R::Context(_) | R::EventRarity(_) | R::PoolRarity(..) => None,
+            R::None | R::Context(_) | R::EventRarity(_) | R::PoolRarity(..) | R::UpgradedTypeRarity(..) => None,
         };
         let Some(roller) = roller else { return false };
         self.card_reward_options = roller(&mut self.run_state);

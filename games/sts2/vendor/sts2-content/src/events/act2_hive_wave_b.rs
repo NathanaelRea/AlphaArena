@@ -696,6 +696,38 @@ fn the_future_of_potions_trade(state: &mut RunState, slot: usize) -> EventOutcom
     let card_type = future_of_potions_card_types(state)[slot];
     state.remove_potion_from_belt(slot);
 
+    let reward_rarity = match rarity {
+        CardRarity::Rare => sts2_core::card_rewards::RewardRarity::Rare,
+        CardRarity::Uncommon => sts2_core::card_rewards::RewardRarity::Uncommon,
+        _ => sts2_core::card_rewards::RewardRarity::Common,
+    };
+    let cards = future_of_potions_roll(state, card_type, reward_rarity);
+    if cards.is_empty() {
+        return EventOutcome::finished("The machine had nothing to give.");
+    }
+    let count = cards.len();
+    let mut reward = sts2_core::runstate::CardReward::from_cards(&cards);
+    // Driftwood rolls the same kind of cards again.
+    reward.reroll = sts2_core::runstate::CardRewardReroll::UpgradedTypeRarity(card_type, reward_rarity);
+    state.pending_rewards.push(sts2_core::runstate::Reward::Card(reward));
+    EventOutcome::finished(format!(
+        "Fed the machine a potion for {count} upgraded cards to choose from."
+    ))
+}
+
+/// The Future of Potions' card reward: three upgraded cards of one type and
+/// rarity from the character's pool, rolled on the rewards stream.
+pub fn future_of_potions_roll(
+    state: &mut RunState,
+    card_type: CardType,
+    rarity: sts2_core::card_rewards::RewardRarity,
+) -> Vec<sts2_core::cards::Card> {
+    use sts2_core::card_rewards::RewardRarity as R;
+    let rarity = match rarity {
+        R::Common => CardRarity::Common,
+        R::Uncommon => CardRarity::Uncommon,
+        R::Rare => CardRarity::Rare,
+    };
     let mut pool = future_of_potions_pool(state, rarity, card_type);
     let mut cards: Vec<sts2_core::cards::Card> = Vec::with_capacity(3);
     for _ in 0..3 {
@@ -710,9 +742,6 @@ fn the_future_of_potions_trade(state: &mut RunState, slot: usize) -> EventOutcom
         }
     }
     let mut cards = state.offer_card_slate(cards, true);
-    if cards.is_empty() {
-        return EventOutcome::finished("The machine had nothing to give.");
-    }
     for c in &mut cards {
         if c.is_upgradable() {
             if let Some(up) = crate::cards::v0111::card_pod_for(c.card_id, true, state.game_version) {
@@ -722,13 +751,7 @@ fn the_future_of_potions_trade(state: &mut RunState, slot: usize) -> EventOutcom
             }
         }
     }
-    let count = cards.len();
-    state
-        .pending_rewards
-        .push(sts2_core::runstate::Reward::Card(sts2_core::runstate::CardReward::from_cards(&cards)));
-    EventOutcome::finished(format!(
-        "Fed the machine a potion for {count} upgraded cards to choose from."
-    ))
+    cards
 }
 
 fn future_of_potions_vars(

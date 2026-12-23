@@ -265,6 +265,9 @@ pub enum CardRewardReroll {
     /// Three cards of one rarity from one character's pool on the rewards
     /// stream, as Colorful Philosophers offers.
     PoolRarity(crate::potions::CharacterId, crate::card_rewards::RewardRarity),
+    /// Three upgraded cards of one type and rarity on the rewards stream, as
+    /// The Future of Potions offers.
+    UpgradedTypeRarity(crate::cards::CardType, crate::card_rewards::RewardRarity),
 }
 
 impl CardReward {
