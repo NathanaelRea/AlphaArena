@@ -265,7 +265,12 @@ pub fn relic_trader_allowed(state: &RunState) -> bool {
 /// in the relic list but the trader never offers to take it).
 #[must_use]
 pub fn relic_trader_can_take(state: &RunState, id: sts2_core::relics::RelicId) -> bool {
-    crate::relics::tradable::relic_is_tradable(id) && !state.melted_relics.contains(&id)
+    use sts2_core::relics::RelicId;
+    // A Lizard Tail that has already revived the player is spent, and the
+    // trader does not take it.
+    let spent = id == RelicId::LizardTail
+        && state.relic_counters.get(&RelicId::LizardTail).copied().unwrap_or(0) != 0;
+    crate::relics::tradable::relic_is_tradable(id) && !state.melted_relics.contains(&id) && !spent
 }
 
 /// Every localized-template value for one option: the static
