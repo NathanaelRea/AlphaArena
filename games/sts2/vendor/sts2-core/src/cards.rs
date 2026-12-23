@@ -421,8 +421,8 @@ impl CardTags {
 
 /// Card type. Mirrors `sts2_env/core/enums.py::CardType`.
 ///
-/// `Quest` is intentionally omitted for Phase 1 — token deck only contains
-/// the standard five buckets. Phase 6 may add it.
+/// `Quest` is the type of the unplayable quest cards (Spoils Map, Lantern
+/// Key, Byrdonis Egg, Dowsing): the game does not count them as Skills.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CardType {
     Attack,
@@ -430,6 +430,7 @@ pub enum CardType {
     Power,
     Curse,
     Status,
+    Quest,
 }
 
 impl CardType {
@@ -445,7 +446,9 @@ impl CardType {
             CardType::Skill => 1,
             CardType::Power => 2,
             CardType::Curse => 3,
-            CardType::Status => 4,
+            // Quest cards are unplayable, so they never reach the counter;
+            // they share the last bucket to keep the array at five.
+            CardType::Status | CardType::Quest => 4,
         }
     }
 }

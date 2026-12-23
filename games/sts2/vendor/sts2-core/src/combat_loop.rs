@@ -4297,7 +4297,7 @@ pub fn consume_free_card_power(
         CardType::Attack => PowerKind::FreeAttack,
         CardType::Skill => PowerKind::FreeSkill,
         CardType::Power => PowerKind::FreePower,
-        CardType::Curse | CardType::Status => return None,
+        CardType::Curse | CardType::Status | CardType::Quest => return None,
     };
     // J07: this runs on every card play and almost never finds a Free*
     // power. `present_kinds` is a superset of every live kind, so with no
