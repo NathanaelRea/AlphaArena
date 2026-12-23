@@ -24,8 +24,8 @@ the actors and, for the Python games, their interpreters). The row splits `updat
   publish    writing the checkpoint
 
 With --eval the run instead trains one update with `eval.every=1`, so the background evaluator
-runs once on an idle machine, and the row holds its `eval_s` (one evaluation is one process on
-one thread, at low priority, every `eval.every` updates).
+runs once on an idle machine, and the row holds its `eval_s`. The low-priority process uses
+`eval.envs`, `eval.background_device` and `eval.background_threads`.
 
 Rows already in the output file for the same label count as done, so an interrupted sweep
 resumes. With --lock every run holds that file's lock (flock), so other work on the machine can interleave

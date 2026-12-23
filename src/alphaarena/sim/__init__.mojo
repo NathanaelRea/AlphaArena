@@ -44,7 +44,7 @@ struct Sim(Movable):
     var resets: Dict[Int, Int]
     var frame_rows: Optional[FrameBuffers]
     var outcome_rows: Optional[BatchOutcomes]
-    """Buffers of the native grouped calls, made on first use with one row per environment."""
+    """Native call buffers, reused by single-frame and grouped observations."""
 
     def __init__(out self, cfg: Json, n_envs: Int) raises:
         if n_envs <= 0 or n_envs > Int(Int32.MAX):
@@ -223,7 +223,12 @@ struct Sim(Movable):
         self.check_env(env)
         if self.native:
             var start = self.start_call()
-            var frame = self.native.value().observe(self.schema, env)
+            if not self.frame_rows:
+                self.frame_rows = FrameBuffers(self.schema, 1)
+            self.native.value().observe_many(
+                [Int32(env)], self.frame_rows.value()
+            )
+            var frame = self.frame_rows.value().frame(0)
             self.record_call(start)
             return frame^
         return self.binary_frame(env)
@@ -426,7 +431,7 @@ struct Sim(Movable):
     def frames(mut self, ids: List[Int]) raises -> List[Frame]:
         """`frame` for every environment in `ids`, in that order."""
         self.check_envs(ids)
-        var result = List[Frame]()
+        var result = List[Frame](capacity=len(ids))
         if len(ids) == 0:
             return result^
         if self.json_frames or (not self.native and not self.remote):
@@ -434,8 +439,10 @@ struct Sim(Movable):
                 result.append(self.frame(env))
             return result^
         if self.native:
-            if not self.frame_rows:
-                self.frame_rows = FrameBuffers(self.schema, self.n_envs)
+            if not self.frame_rows or len(
+                self.frame_rows.value().to_play
+            ) < len(ids):
+                self.frame_rows = FrameBuffers(self.schema, len(ids))
             var start = self.start_call()
             self.native.value().observe_many(
                 self.native_ids(ids), self.frame_rows.value()
@@ -551,6 +558,35 @@ struct Sim(Movable):
         if self.kind == "toy":
             return self.duels[env].reference()
         return self.markets[env].reference()
+
+    def references(mut self, ids: List[Int]) raises -> List[Int]:
+        """Reference actions for a round, in the same order as the requested IDs.
+        """
+        self.check_envs(ids)
+        var result = List[Int](capacity=len(ids))
+        if not len(ids):
+            return result^
+        self.need("reference_bot")
+        if self.native:
+            var actions = List[Int32](length=len(ids), fill=0)
+            self.native.value().reference_many(self.native_ids(ids), actions)
+            for action in actions:
+                result.append(Int(action))
+        elif self.remote:
+            var payload = List[UInt8]()
+            put_word(payload, UInt32(len(ids)))
+            for env in ids:
+                put_word(payload, UInt32(env))
+            var data = self.remote.value().call(10, payload)
+            if len(data) != 4 * len(ids):
+                raise Error("Simulator reference response has the wrong size")
+            var offset = 0
+            for _ in ids:
+                result.append(Int(Int32(word(data, offset))))
+        else:
+            for env in ids:
+                result.append(self.reference(env))
+        return result^
 
     def describe(mut self, env: Int) raises -> String:
         self.check_env(env)
@@ -738,3 +774,44 @@ struct Sim(Movable):
         if self.kind == "toy":
             return self.duels[env].heuristic()
         return self.markets[env].heuristic()
+
+
+struct Reset(Movable):
+    """The games of one round that start with the same settings, for one grouped reset.
+    """
+
+    var settings: Json
+    var text: String
+    var ids: List[Int]
+    var seeds: List[Int]
+
+    def __init__(out self, settings: Json, text: String):
+        self.settings = settings.copy()
+        self.text = text.copy()
+        self.ids = []
+        self.seeds = []
+
+
+struct Resets(Movable):
+    """Collect environments that can share a reset call within one round."""
+
+    var groups: List[Reset]
+
+    def __init__(out self):
+        self.groups = []
+
+    def add(mut self, env: Int, seed: Int, settings: Json):
+        var text = settings.dump()
+        var group = 0
+        while group < len(self.groups) and self.groups[group].text != text:
+            group += 1
+        if group == len(self.groups):
+            self.groups.append(Reset(settings, text))
+        self.groups[group].ids.append(env)
+        self.groups[group].seeds.append(seed)
+
+    def apply(mut self, mut sim: Sim) raises:
+        for i in range(len(self.groups)):
+            ref group = self.groups[i]
+            sim.reset_many(group.ids, group.seeds, group.settings)
+        self.groups.clear()

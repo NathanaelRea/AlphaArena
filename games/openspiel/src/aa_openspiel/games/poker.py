@@ -7,7 +7,11 @@ head only). tests/test_hidden_information.py checks both directions on every inf
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from .base import GameSpec, action
+
+REFERENCE_DIR = Path(__file__).resolve().parents[3] / "target" / "reference"
 
 
 class PokerSpec(GameSpec):
@@ -137,15 +141,49 @@ class PokerSpec(GameSpec):
         """A near-equilibrium average policy from OpenSpiel's CFR+ (solved once, on first use):
         information state string -> action -> probability."""
         if self._policy is None:
-            import pyspiel
-
-            solver = pyspiel.CFRPlusSolver(self.game)
-            for _ in range(int(self.options.get("reference_iterations", self.reference_iterations))):
-                solver.evaluate_and_update_policy()
-            average = solver.average_policy()  # only valid while the solver is alive
-            self._policy = {key: dict(average.action_probabilities(states[0][0]))
-                            for key, states in self.infosets().items()}
+            iterations = int(self.options.get("reference_iterations", self.reference_iterations))
+            if self.options.get("cache_reference", False):
+                try:
+                    self._load_or_solve(iterations)
+                except OSError:
+                    pass  # A read-only checkout can still run the solver in memory.
+            if self._policy is None:
+                self._solve(iterations)
         return self._policy
+
+    def _solve(self, iterations: int) -> None:
+        import pyspiel
+
+        solver = pyspiel.CFRPlusSolver(self.game)
+        for _ in range(iterations):
+            solver.evaluate_and_update_policy()
+        average = solver.average_policy()  # only valid while the solver is alive
+        self._policy = {key: dict(average.action_probabilities(states[0][0]))
+                        for key, states in self.infosets().items()}
+
+    def _load_or_solve(self, iterations: int) -> None:
+        """Share the deterministic strategy between processes. Each game still samples its own moves."""
+        import fcntl
+        import hashlib
+        import json
+        import pyspiel
+
+        spec = ["cfr-plus-v1", pyspiel.__version__, self.version, str(self.game), iterations]
+        key = hashlib.sha256(json.dumps(spec).encode()).digest()
+        REFERENCE_DIR.mkdir(parents=True, exist_ok=True)
+        with (REFERENCE_DIR / (key.hex() + ".policy")).open("a+b") as cache:
+            # Actors can reach their first reference seat at the same time.
+            fcntl.flock(cache, fcntl.LOCK_EX)
+            cache.seek(0)
+            digest, payload = cache.read(32), cache.read()
+            if digest == hashlib.sha256(key + payload).digest():
+                self._policy = {k: dict(pairs) for k, pairs in json.loads(payload).items()}
+                return
+            self._solve(iterations)
+            payload = json.dumps({k: list(p.items()) for k, p in self._policy.items()}).encode()
+            cache.seek(0)
+            cache.truncate()
+            cache.write(hashlib.sha256(key + payload).digest() + payload)
 
     def reference(self, state, rng):
         probs = self.reference_policy()[state.information_state_string()]

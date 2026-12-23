@@ -9,6 +9,7 @@ kind = "pipe"
 command = ["games/openspiel/run", "--stdio", "--game", "leduc_poker"]
 [simulator.options]
 reference_iterations = 300          # CFR+ iterations behind the reference bot, solved on its first move (about 2 s)
+cache_reference = true             # Share the solved policy across local processes
 
 [settings.train]
 probe = 0                           # 1 is for the exploitability probe only (docs/openspiel.md)

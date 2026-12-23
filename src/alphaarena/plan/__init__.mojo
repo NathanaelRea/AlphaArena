@@ -542,8 +542,7 @@ struct Planner(Movable):
         """The checkpoint's policy logits for the seat to play, from that seat's frame."""
         var frame = sim.frame(env)
         add_hints(sim, env, frame, self.cfg)
-        var prediction = self.net.value().predict(frame)
-        ref logits = prediction[0]
+        var logits = self.net.value().predict_policy(frame)
         var out = List[Float64]()
         for i in range(len(logits)):
             out.append(Float64(logits[i]))
