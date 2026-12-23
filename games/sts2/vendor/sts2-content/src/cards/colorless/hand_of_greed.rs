@@ -15,7 +15,10 @@ pub(crate) fn play_hand_of_greed(
         } else {
             HAND_OF_GREED_GOLD
         };
-        gain_player_gold(gold);
+        // The run's gold lives on the combat state during a fight and is
+        // written back when the fight ends. (The `gain_player_gold`
+        // accessor is never installed, so going through it granted nothing.)
+        state.gold = state.gold.saturating_add(gold);
     }
     EffectResult::Resolved
 }
