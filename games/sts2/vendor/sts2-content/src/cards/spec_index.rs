@@ -835,7 +835,7 @@ pub fn roll_character_reward_options_no_upgrade(rs: &mut RunState, count: usize)
 
 /// The cards of a card reward an event hands out at base odds, without
 /// upgrades. It is still a card reward: relics reshape its pool (Dingy Rug
-/// adds the colorless cards).
+/// adds the colorless cards, Prismatic Gem the other characters' cards).
 pub fn roll_event_card_reward_options_no_upgrade(rs: &mut RunState, count: usize) -> Vec<CardId> {
     let opts =
         rs.modify_card_reward_creation_options(sts2_core::runstate::CardRewardGenerationOptions {
@@ -851,8 +851,12 @@ pub fn roll_event_card_reward_options_no_upgrade(rs: &mut RunState, count: usize
                 .collect()
         });
     }
-    let character = rs.character_id;
-    roll_reward_options_base_odds(rs, count, false, &[character], false)
+    let characters = if opts.character_ids.is_empty() {
+        vec![rs.character_id]
+    } else {
+        opts.character_ids
+    };
+    roll_reward_options_base_odds(rs, count, false, &characters, opts.include_colorless)
 }
 
 fn roll_filtered_character_reward_id(
