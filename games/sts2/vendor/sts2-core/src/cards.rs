@@ -3952,6 +3952,8 @@ mod tests {
     fn draw_via_state_fires_slither_reroll_on_effect_draw() {
         use crate::CombatState;
         let mut state = CombatState::default();
+        // The reroll is skipped once the fight is decided, so keep the player alive.
+        state.player.current_hp = 10;
         let mut enchanted = Card {
             uid: uid(1),
             card_id: CardId::ShrugItOff,
