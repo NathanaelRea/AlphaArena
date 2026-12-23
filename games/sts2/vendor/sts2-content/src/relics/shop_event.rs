@@ -3679,11 +3679,27 @@ fn listener_archaic_tooth(rs: &mut RunState) -> EffectResult {
             _ => None,
         }
     };
-    for card in &mut rs.master_deck {
-        if let Some(target) = mapping(card.card_id) {
-            card.card_id = target;
-            break;
-        }
+    // The game takes the starter card out and adds its replacement as a new
+    // card, so the replacement sits at the end of the deck. Rebuild it from
+    // its own spec (a bare id flip would keep the starter's cost and damage),
+    // carrying over the upgrade and enchantments.
+    let found = rs
+        .master_deck
+        .iter()
+        .position(|card| mapping(card.card_id).is_some());
+    if let Some(idx) = found {
+        let old = rs.master_deck[idx];
+        let target = mapping(old.card_id).expect("position matched the mapping");
+        let mut new = crate::cards::spec_index::card_pod_from_id(target, old.upgraded)
+            .unwrap_or_else(|| {
+                let mut c = old;
+                c.card_id = target;
+                c
+            });
+        new.uid = old.uid;
+        new.enchantments = old.enchantments;
+        rs.master_deck.remove(idx);
+        rs.master_deck.push(new);
     }
     EffectResult::Resolved
 }
