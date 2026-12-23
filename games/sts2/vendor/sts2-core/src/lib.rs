@@ -5152,6 +5152,12 @@ impl CombatState {
         const CACOPHONY_CARDS: i32 = 33;
 
         let mut auto_play_uids: smallvec::SmallVec<[CardUid; 4]> = smallvec::SmallVec::new();
+        // Hellraiser plays a drawn Strike before Confused re-rolls its cost:
+        // the play (and any copy made of the card, e.g. by Juggling) still
+        // sees the cost the card had in the draw pile; the rolled cost only
+        // shows on the card afterwards.
+        let mut pre_confused_costs: smallvec::SmallVec<[(CardUid, i8, i32, i32); 4]> =
+            smallvec::SmallVec::new();
         // Bead `sts2-rs-q6bix` (F-S): accumulated AutomationPower energy
         // gain, applied once after the per-card loop (deferred past the
         // `self.powers` borrow).
@@ -5204,6 +5210,14 @@ impl CombatState {
                 let rolled = self.run_rng.combat_energy_costs.next_int(0, 3) as i8;
                 if let Some(c) = self.cards.get_mut(idx) {
                     if !is_x_cost_card {
+                        if is_strike {
+                            pre_confused_costs.push((
+                                uid,
+                                c.cost,
+                                c.combat_var(crate::cards::VarKey::StompCostReductionThisTurn),
+                                c.combat_var(crate::cards::VarKey::CostAbsolutelySet),
+                            ));
+                        }
                         c.cost = rolled;
                         c.set_combat_var(crate::cards::VarKey::StompCostReductionThisTurn, 0);
                         c.set_combat_var(crate::cards::VarKey::CostAbsolutelySet, 1);
@@ -5359,9 +5373,27 @@ impl CombatState {
             if let Some(pos) = self.player.hand.iter().position(|u| *u == uid) {
                 self.player.hand.remove(pos);
                 self.player.play.push(uid);
+                let idx = (uid.get() as usize).saturating_sub(1);
+                let pre = pre_confused_costs.iter().find(|p| p.0 == uid).copied();
+                let mut rolled = None;
+                if let (Some((_, cost, stomp, abs)), Some(c)) = (pre, self.cards.get_mut(idx)) {
+                    rolled = Some((
+                        c.cost,
+                        c.combat_var(crate::cards::VarKey::StompCostReductionThisTurn),
+                        c.combat_var(crate::cards::VarKey::CostAbsolutelySet),
+                    ));
+                    c.cost = cost;
+                    c.set_combat_var(crate::cards::VarKey::StompCostReductionThisTurn, stomp);
+                    c.set_combat_var(crate::cards::VarKey::CostAbsolutelySet, abs);
+                }
                 crate::combat_loop::resolve_auto_played_card(
                     self, uid, /*force_exhaust=*/ false,
                 );
+                if let (Some((cost, stomp, abs)), Some(c)) = (rolled, self.cards.get_mut(idx)) {
+                    c.cost = cost;
+                    c.set_combat_var(crate::cards::VarKey::StompCostReductionThisTurn, stomp);
+                    c.set_combat_var(crate::cards::VarKey::CostAbsolutelySet, abs);
+                }
             }
         }
     }
