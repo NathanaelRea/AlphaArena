@@ -5372,6 +5372,12 @@ pub fn after_turn_end(
             Some(effects)
         }
         PowerKind::Strangle => {
+            // Strangle lasts through the turn of the creature it is on: it is
+            // still listed while the enemy acts after the player's turn.
+            let owner = owner_of_listener(state, listener)?;
+            if creature_ref_side(owner) != ctx.side {
+                return None;
+            }
             let mut effects = SmallVec::new();
             effects.push(Effect::RemovePower { listener });
             Some(effects)
