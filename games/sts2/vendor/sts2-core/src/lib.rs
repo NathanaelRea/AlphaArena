@@ -4568,6 +4568,11 @@ impl CombatState {
         crate::hooks::grant_latched_skittish(self);
         crate::hooks::consume_latched_vigor(self);
         crate::hooks::consume_spent_gigantification(self);
+        // A fight already decided asks for no choice: Brand's own HP loss
+        // can kill the last enemy through Inferno before its exhaust pick.
+        if self.is_over || crate::combat_loop::combat_is_ending(self) {
+            return;
+        }
         let auto = Self::kind_autoresolves_when_forced(pc.kind)
             && !pc.can_skip
             && pc.min_select >= 1
@@ -13531,6 +13536,8 @@ mod tests {
     #[test]
     fn open_hand_choice_autoresolves_forced_single_option() {
         let mut s = CombatState::default();
+        // A living player: a decided fight opens no choice at all.
+        s.player.current_hp = 1;
         let pc = PendingChoice {
             kind: ChoiceKind::ExhaustFromHand,
             options: vec![ChoiceOption {
@@ -13555,6 +13562,8 @@ mod tests {
     #[test]
     fn open_hand_choice_skippable_single_option_surfaces() {
         let mut s = CombatState::default();
+        // A living player: a decided fight opens no choice at all.
+        s.player.current_hp = 1;
         let pc = PendingChoice {
             kind: ChoiceKind::ExhaustFromHand,
             options: vec![ChoiceOption {
@@ -13579,6 +13588,8 @@ mod tests {
     #[test]
     fn open_hand_choice_non_fromhand_kind_surfaces() {
         let mut s = CombatState::default();
+        // A living player: a decided fight opens no choice at all.
+        s.player.current_hp = 1;
         let pc = PendingChoice {
             kind: ChoiceKind::CardSelect,
             options: vec![ChoiceOption {
