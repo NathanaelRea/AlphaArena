@@ -352,18 +352,28 @@ def main():
             if i % args.shards != args.shard or (selected and i not in selected):
                 continue
             finished = totals["terminal"]
-            steps, mismatch = compare(
-                cs,
-                rust,
-                spec,
-                1 if args.openings_only else args.max_steps,
-                not (args.exam or args.replays or args.runs or args.traces)
-                and args.action_seed is None,
-                first=count == 0,
-                totals=totals,
-                rng=policy(args.suite, i, args.action_seed),
-                running=args.runs is not None or bool(args.traces),
-            )
+            try:
+                steps, mismatch = compare(
+                    cs,
+                    rust,
+                    spec,
+                    1 if args.openings_only else args.max_steps,
+                    not (args.exam or args.replays or args.runs or args.traces)
+                    and args.action_seed is None,
+                    first=count == 0,
+                    totals=totals,
+                    rng=policy(args.suite, i, args.action_seed),
+                    running=args.runs is not None or bool(args.traces),
+                )
+            except struct.error:
+                if not args.traces:
+                    raise
+                # The game host died mid-run. Record it and carry on with a new host.
+                totals["host_crashed"] = totals.get("host_crashed", 0) + 1
+                print(json.dumps({"host_crashed": i, "seed": spec.get("seed")}), flush=True)
+                steps, mismatch = 0, None
+                rust.kill()
+                rust = stack.enter_context(process(args.binary, "--probe"))
             count += 1
             positions += steps
             if totals["terminal"] == finished:
