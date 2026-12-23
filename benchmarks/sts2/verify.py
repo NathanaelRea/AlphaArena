@@ -365,7 +365,7 @@ def main():
                     rng=policy(args.suite, i, args.action_seed),
                     running=args.runs is not None or bool(args.traces),
                 )
-            except struct.error:
+            except (struct.error, RuntimeError, BrokenPipeError):
                 if not args.traces:
                     raise
                 # The game host died mid-run. Record it and carry on with a new host.
