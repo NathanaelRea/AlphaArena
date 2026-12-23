@@ -2083,6 +2083,9 @@ pub enum PostChoiceEffect {
     GainStrength(i32),
     DrawCards(i32),
     ApplyPlayerPower(PowerKind, i32),
+    /// Add `count` Shivs to the hand once the choice has resolved
+    /// (Hidden Daggers: the discard happens before the Shivs arrive).
+    AddShivsToHand { count: u8, upgraded: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -7002,6 +7005,21 @@ fn apply_post_choice_effect(state: &mut CombatState, effect: Option<PostChoiceEf
                 apply_player_power_legacy(state, kind, amount);
             }
         }
+        Some(PostChoiceEffect::AddShivsToHand { count, upgraded }) => {
+            for _ in 0..count {
+                let Some(card) =
+                    build_card_for_version(crate::cards::CardId::Shiv, upgraded, state.game_version)
+                else {
+                    break;
+                };
+                let _ = crate::card_effects::spawn_card_into_pile_with_origin(
+                    state,
+                    card,
+                    crate::card_effects::PileKind::Hand,
+                    true,
+                );
+            }
+        }
         // Non-positive magnitudes and `None` are no-ops.
         Some(_) | None => {}
     }
@@ -7051,6 +7069,7 @@ fn resolve_discard_from_hand(state: &mut CombatState, pc: &PendingChoice, select
         })
         .collect();
     let _ = crate::card_effects::discard_hand_cards_with_hooks(state, &uids);
+    apply_post_choice_effect(state, pc.post_effect);
 }
 
 fn resolve_discard_from_hand_and_draw(
