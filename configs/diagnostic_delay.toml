@@ -1,0 +1,52 @@
+# See docs/diagnostics.md for the control, expected scores and difficulty sweep.
+[simulator]
+kind = "capi"
+library = "target/release/libaa_diagnostics.so"
+
+[settings.train]
+task = "delay"
+length = 6
+
+[settings.eval]
+task = "delay"
+length = 6
+
+[seeds]
+train_start = 100000
+eval_start = 0
+eval_count = 512
+test_start = 90000
+test_count = 2048
+
+[reward]
+win = 1.0
+loss = 0.0
+
+[model]
+d_model = 32
+n_layers = 1
+n_heads = 2
+ff_mult = 2
+cat_dim = 8
+head_hidden = 64
+
+[train]
+device = "cpu"
+actor_device = "cpu"
+n_actors = 2
+envs_per_actor = 32
+lr = 1e-3
+gamma = 1.0
+steps_per_update = 2048
+epochs = 4
+minibatch = 512
+total_updates = 50
+checkpoint_every = 10
+time_limit_minutes = 5.0
+
+[eval]
+games = 512
+envs = 32
+every = 10
+device = "cpu"
+max_steps = 80

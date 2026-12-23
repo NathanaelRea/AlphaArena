@@ -4,14 +4,22 @@ import json
 from itertools import combinations
 
 SIZES = {
+    "micro": (32, 1, 2),
+    "compact": (48, 2, 2),
+    "light": (64, 2, 4),
     "tiny": (80, 2, 4),
+    "base": (96, 3, 4),
+    "standard": (128, 3, 4),
     "small": (160, 4, 4),
+    "wide": (192, 4, 4),
+    "deep": (256, 6, 8),
     "medium": (320, 6, 8),
     "large": (512, 10, 8),
     "xl": (768, 12, 12),
 }
 STRATEGIES = (
     "size",
+    "sampling",
     "ppo",
     "exploration",
     "reward",
@@ -34,7 +42,7 @@ def flags(values):
     ]
 
 
-def split_seeds(cfg, games):
+def split_seeds(cfg, games, *, audit=False):
     from pathlib import Path
 
     s = cfg["seeds"]
@@ -55,8 +63,9 @@ def split_seeds(cfg, games):
         pool = list(range(s["eval_start"], s["eval_start"] + s["eval_count"]))
     if not isinstance(pool, list) or not all(type(x) is int for x in pool):
         raise ValueError("expected a list of integer seeds")
-    if len(pool) < 2 * games or len(set(pool)) != len(pool):
-        raise ValueError("need at least 2 * --games distinct validation seeds")
+    parts = 3 if audit else 2
+    if len(pool) < parts * games or len(set(pool)) != len(pool):
+        raise ValueError(f"need at least {parts} * --games distinct validation seeds")
     for seed in pool:
         if (
             type(seed) is not int
@@ -64,7 +73,10 @@ def split_seeds(cfg, games):
             or (s["test_start"] <= seed < s["test_start"] + s["test_count"])
         ):
             raise ValueError("invalid validation seed or overlap with train/test")
-    return {"selection": pool[:games], "confirmation": pool[-games:]}
+    panels = {"selection": pool[:games], "confirmation": pool[-games:]}
+    if audit:
+        panels["audit"] = pool[games : 2 * games]
+    return panels
 
 
 def recipe(name, strategy, overrides, reason, **extra):
@@ -72,6 +84,19 @@ def recipe(name, strategy, overrides, reason, **extra):
 
 
 CONTROL = recipe("control", "control", {}, "Unchanged PPO control")
+
+
+def neighboring_sizes(model):
+    """Bracket the resolved control by approximate transformer block weight count.
+
+    With fixed ff_mult, block weight count scales as width squared times depth.
+    At either end try two presets on the available side. Never duplicate the control.
+    """
+    target = model["n_layers"] * model["d_model"] ** 2
+    sizes = sorted((depth * width**2, name) for name, (width, depth, _) in SIZES.items())
+    smaller = [name for cost, name in reversed(sizes) if cost < target]
+    larger = [name for cost, name in sizes if cost > target]
+    return smaller[:1] + larger[:1] if smaller and larger else (smaller or larger)[:2]
 
 
 def candidates(cfg, schema, raw, args):
@@ -91,7 +116,8 @@ def candidates(cfg, schema, raw, args):
         else:
             choices.append(recipe(name, strategy, changes, reason, **extra))
 
-    for size in args.sizes:
+    sizes = neighboring_sizes(model) if args.sizes == ["auto"] else args.sizes
+    for size in sizes:
         width, layers, heads = SIZES[size]
         add(
             size,
@@ -104,6 +130,13 @@ def candidates(cfg, schema, raw, args):
             },
             f"Measure capacity at width {width}, depth {layers}",
         )
+    add(
+        "sampled" if cfg["eval"]["greedy"] else "greedy",
+        "sampling",
+        {"eval.greedy": not cfg["eval"]["greedy"]},
+        "Compare greedy and sampled actions on the same trained weights",
+        shared=True,
+    )
     add(
         "credit",
         "ppo",
@@ -123,6 +156,16 @@ def candidates(cfg, schema, raw, args):
         "Ablate bounded acting-seat history",
         requires="history" in cfg or "public history unavailable",
     )
+    history = cfg.get("history", {})
+    if history.get("enabled") and history["length"] < 64:
+        length = min(64, 2 * history["length"])
+        add(
+            "long-history",
+            "memory",
+            {"history.length": length},
+            f"Keep the last {length} public actions to test whether earlier cues matter",
+            requires=not args.checkpoint or "history length changes require a scratch comparison",
+        )
     groups = cfg["hints"]["disable_groups"]
     public = {
         f.get("hint_group")
@@ -246,6 +289,9 @@ def candidates(cfg, schema, raw, args):
 
 def combine(winners):
     for a, b in combinations(winners, 2):
+        if a["strategy"] == b["strategy"] == "memory":
+            # Disabling history makes a second edit to its length meaningless.
+            continue
         x, y = a["overrides"], b["overrides"]
         if x and y and not a.get("planner") and not b.get("planner") and x.keys().isdisjoint(y):
             return recipe(

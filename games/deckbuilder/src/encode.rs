@@ -85,7 +85,7 @@ pub fn encode(g: &Deckbuilder, s: &mut Frame) {
     );
 
     if g.in_combat() {
-        let can_play = g.phase == Phase::Combat;
+        let can_play = g.can_play_cards();
         for &c in &g.hand {
             let cost = c.cost();
             card_entity(s, c, ZONE_HAND, can_play && cost >= 0 && cost <= g.energy, -1.0);
@@ -164,6 +164,49 @@ pub fn encode(g: &Deckbuilder, s: &mut Frame) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redealing_preserves_public_entities_and_action_previews() {
+        let spec = aa_sim::spec::<Deckbuilder>();
+        let (mut real, mut sample) = (Frame::new(spec), Frame::new(spec));
+        let mut rng = aa_sim::Rng::new(44);
+        let mut changed = 0;
+        for seed in 12000..12012 {
+            let mut g = Deckbuilder::start(seed, 0);
+            while !g.is_done() {
+                let mut world = g.redeal(Some(&mut rng));
+                // Recompute actions too, so copying a cached preview cannot hide a leak.
+                world.refresh_actions();
+                real.clear();
+                sample.clear();
+                encode(&g, &mut real);
+                encode(&world, &mut sample);
+                for (t, entity) in spec.entity_types.iter().enumerate() {
+                    assert_eq!(real.ids(t), sample.ids(t));
+                    for row in 0..real.count(t) {
+                        for (k, field) in entity.fields.iter().enumerate() {
+                            let a = real.row(t, row)[k];
+                            let b = sample.row(t, row)[k];
+                            if field.privileged {
+                                changed += usize::from(a != b);
+                            } else {
+                                assert_eq!(a, b, "{}.{}", entity.name, field.name);
+                            }
+                        }
+                    }
+                }
+                assert_eq!(real.n_actions(), sample.n_actions());
+                for i in 0..real.n_actions() {
+                    assert_eq!(real.action_type(i), sample.action_type(i));
+                    assert_eq!(real.action_id(i), sample.action_id(i));
+                    assert_eq!(real.action_slots(i), sample.action_slots(i));
+                    assert_eq!(real.action_fields(i), sample.action_fields(i));
+                }
+                g.apply(crate::bot::choose(&g));
+            }
+        }
+        assert!(changed > 0);
+    }
 
     #[test]
     fn draw_order_is_hidden_except_in_the_privileged_field() {

@@ -18,6 +18,16 @@ AXES = {
 }
 
 
+def opening_scores(game, seeds, scores):
+    """Collapse two seat rotations of the same starting position before inference."""
+    if game not in ("chess", "skirmish"):
+        return scores
+    values = dict(zip(seeds, scores, strict=True))
+    if len(values) != len(seeds) or len(values) < 4 or any(seed ^ 1 not in values for seed in seeds):
+        raise ValueError("need at least two complete opening pairs per validation panel")
+    return [(values[s] + values[s + 1]) / 2 for s in sorted(values) if s % 2 == 0]
+
+
 def paired(control: list[list[float]], candidate: list[list[float]], minimum: float, looks: int = 1) -> dict:
     """Decide whether `candidate` beats `control` by at least `minimum`.
 

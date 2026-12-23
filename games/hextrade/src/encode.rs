@@ -312,6 +312,56 @@ mod tests {
         assert!(checked > 1000);
     }
 
+    /// Construct twins by playing different secret choices, independently of the sampler.
+    /// Seat zero sees the same history, including the other players' answers to its offer.
+    #[test]
+    fn hidden_provisions_contract_order_and_future_rolls_do_not_influence_search() {
+        use crate::game::tests::find;
+        use aa_sim::Rng;
+
+        for n in [3, 4] {
+            let mut a = after_setup(31, n, 0);
+            let mut b = Hextrade::new(31, n);
+            while b.in_setup() {
+                let action =
+                    if b.phase == Phase::Provisions && b.to_play != 0 { find(&b, Act::Provisions(1)) } else { 0 };
+                b.apply(action);
+            }
+            assert_ne!(a.seats[1].hand, b.seats[1].hand);
+            b.deck.reverse();
+            b.dice = Rng::new(875);
+            for phase in [Phase::Main, Phase::Choose] {
+                assert_eq!((a.phase, b.phase), (phase, phase));
+                assert_eq!((a.to_play, b.to_play), (0, 0));
+                assert_ne!(a.state_key(), b.state_key());
+                assert_eq!(public_view(&frame(&a)), public_view(&frame(&b)));
+                assert_eq!(bot::choose(&a), bot::choose(&b));
+                assert_eq!(a.observation_key(), b.observation_key());
+                for seed in 0..12 {
+                    let x = a.redeal(&mut Rng::new(seed)).unwrap();
+                    let y = b.redeal(&mut Rng::new(seed)).unwrap();
+                    assert_eq!(x.state_key(), y.state_key());
+                    assert_eq!(public_view(&frame(&x)), public_view(&frame(&a)));
+                    if phase == Phase::Choose {
+                        let trade = offer(x.offer);
+                        for seat in &x.seats[1..n] {
+                            assert!(seat.hand[trade.get] >= trade.get_n);
+                        }
+                    }
+                }
+                if phase == Phase::Main {
+                    for g in [&mut a, &mut b] {
+                        // Ask for two reed. Both secret choices include at least one extra reed.
+                        g.apply(find(g, Act::Propose(27)));
+                        while g.phase == Phase::Answer {
+                            g.apply(find(g, Act::Accept));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn ownership_is_relative_to_the_acting_seat() {
         let g = after_setup(31, 4, 0);

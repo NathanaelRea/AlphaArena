@@ -43,14 +43,57 @@ Run the argument vector from the same checkout to replay validation. Only after 
 your choice, append `--seeds test` to that vector for final scoring. Keep the resulting
 scores outside the experiment directory. Do not use them to select a different model.
 
+## Automatic size selection
+
+Use a scratch comparison to test the configured network against its two nearest
+alternatives. For example, allow three minutes of native training per branch
+within a one-hour experiment, including three confirmation replicas per finalist.
+
+```bash
+uv run alphaarena optimize configs/hextrade.toml --out runs/hextrade-size \
+  --strategies size --sizes auto --budget-hours 1 --seconds 180 \
+  --replicas 3 --games 96 --objective strongest
+```
+
+The optimizer resolves the model after `--set` edits. It orders presets by
+`n_layers * d_model²`, an approximation to transformer block weight count at
+fixed feed-forward multiplier. It takes one smaller and one larger preset, or
+two on the available side at an endpoint. For Hextrade's 128 × 3 control this
+selects 96 × 3 and 160 × 4. Head hidden width is twice the candidate width.
+`--dry-run` shows the exact overrides without training.
+
+Both neighbors survive the grace cutoff. The ordinary screening limits,
+confirmation reserve and cumulative deadline still apply. With only the size
+strategy and the default two finalist slots, both successful candidates within
+the latency limit get independent confirmation against the control if time
+allows. The objective ranks confirmed gains. A smaller model with inconclusive
+evidence cannot displace the control. Use `--objective training-efficiency`
+with a fixed step target to favor shorter training among confirmed alternatives.
+
+Compare actual parameter counts, scores, training times and p95 latency in
+`decision.md` or `decision.json` under `selection.size_screen`. Screening uses
+one training seed. Check the confirmation intervals and failures before
+adopting the patch. Repeat in a fresh directory with `--steps` in place of
+`--seconds` to distinguish sample efficiency from throughput.
+
+## Testing the history window
+
+With history enabled, a scratch run using `--strategies memory` compares the
+configured window against disabling it and doubling its length up to 64 actions.
+At the upper limit only the ablation runs. With history off, the alternative
+enables it at the configured length. Even a mixed strategy screen keeps both memory alternatives
+through the first cutoff because early scores can be close to guessing.
+[The recall experiment](diagnostics.md#can-the-optimizer-repair-the-recall-failure)
+tests whether this recovers information that otherwise drops out of view.
+
 ## Trial design
 
 - The unchanged control always runs. `--strategies none` measures just that control.
-  Choose a comma-separated subset of `size,architecture,ppo,exploration,reward,hints,memory,critic,selfplay,teacher,search,longer`.
+  Choose a comma-separated subset of `size,sampling,architecture,ppo,exploration,reward,hints,memory,critic,selfplay,teacher,search,longer`.
   Unsupported alternatives and failed branches have separate explanations.
-- `--sizes tiny,small,medium,large,xl` opts into all widths. Only tiny is enabled by
-  default. The presets span roughly 150 thousand to 60 million parameters. Counts depend on
-  the schema. Each evaluation records the actual count and float32 weight bytes. Peak RSS
+- Choose explicit presets from `micro,compact,light,tiny,base,standard,small,wide,deep,medium,large,xl`
+  or use `--sizes auto` alone. Only tiny is enabled by default. Presets span
+  32 × 1 through 768 × 12. Counts depend on the schema. Each evaluation records the actual count and float32 weight bytes. Peak RSS
   also includes optimizer state, activations and workers. Set `--memory-mb` to bound RSS.
 - Compare equal update counts with `--updates`, environment step targets with `--steps`,
   or native training seconds with `--seconds`. The last two stop at the next update boundary

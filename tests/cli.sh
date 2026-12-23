@@ -5,7 +5,7 @@ dir=$(mktemp -d)
 trap 'rm -rf -- "$dir"' EXIT
 toy=configs/toy.toml
 mp=configs/toy_mp.toml
-for cmd in schema check check-determinism bench serve check-gpu train actor eval compare sweep league plateau report trial checkpoint; do
+for cmd in solve optimize schema check check-determinism bench serve check-gpu train actor eval compare sweep league plateau report trial checkpoint; do
     ./alphaarena "$cmd" --help | grep -q usage
 done
 if ./alphaarena schema "$toy" --set train.unknown=3 2>/dev/null; then exit 1; fi
@@ -15,6 +15,24 @@ if ./alphaarena eval "$toy" --seeds test --player random --set seeds.test_start=
 ./alphaarena schema "$toy" --json - | jq -e '.game == "toy_duel" and (.hash | length) == 64' >/dev/null
 ./alphaarena check-determinism "$mp" --games 4 --snapshot-tests 4 --json - | jq -e '.ok' >/dev/null
 ./alphaarena bench "$toy" --hints --envs 2 --seconds 0.05 --json - | jq -e '.steps_per_second > 0' >/dev/null
+
+./alphaarena eval configs/diagnostic_recall.toml --seeds 12 --player reference \
+    --record-actions --json "$dir/perfect.json" > "$dir/perfect.log"
+grep -q 'at least 99% wins' "$dir/perfect.log"
+jq -e '.near_perfect and .wins == 12 and all(.games_detail[]; (.actions | length) == .steps)' "$dir/perfect.json" >/dev/null
+
+./alphaarena eval configs/skirmish.toml --seeds 16 --player reference --opponent reference \
+    --settings bot=optimal --record-actions --json "$dir/seats.json" > "$dir/seats.log"
+grep -q 'seat 0 of 2 won 8/8' "$dir/seats.log"
+jq -e '(.near_perfect | not) and .wins == 8 and .near_perfect_seats == {"seat 0 of 2":{"games":8,"wins":8}}' "$dir/seats.json" >/dev/null
+python3 -m benchmarks.audit "$dir/seats.json" --replay configs/skirmish.toml >/dev/null
+
+./alphaarena eval configs/skirmish.toml --seeds 2 --player reference --opponent reference \
+    --set eval.max_steps=1 --record-actions --json "$dir/limits.json" > "$dir/limits.log"
+jq -e '.max_steps == 1' "$dir/limits.json" >/dev/null
+grep -q '2/2 games ended with errors or cutoffs' "$dir/limits.log"
+python3 -m benchmarks.audit "$dir/limits.json" --replay configs/skirmish.toml --allow-cutoffs \
+    | jq -e '.cutoffs == [0,1]' >/dev/null
 
 small=(--set train.steps_per_update=32 --set train.minibatch=16 --set train.epochs=1 --set train.checkpoint_every=1)
 ./alphaarena train "$toy" --run-dir "$dir/run" "${small[@]}" --set train.total_updates=2 --set eval.games=4 --set eval.every=1

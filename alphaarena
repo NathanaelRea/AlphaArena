@@ -1,9 +1,11 @@
 #!/bin/sh
 set -eu
 root=$(dirname "$(readlink -f "$0")")
-if [ "${1-}" = optimize ]; then
+if [ "${1-}" = optimize ] || [ "${1-}" = solve ]; then
+    mode=$1
     shift
     export PYTHONPATH="$root${PYTHONPATH:+:$PYTHONPATH}"
+    if [ "$mode" = solve ]; then set -- solve "$@"; fi
     exec "${PYTHON:-python3}" -m optimizer "$@"
 fi
 exec "${ALPHAARENA_BIN:-$root/target/release/alphaarena}" "$@"

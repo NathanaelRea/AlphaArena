@@ -9,7 +9,7 @@ from .evidence import diagnostics, prioritize, profile, screen_teacher
 from .recipes import CONTROL, candidates, combine, split_seeds
 from .runner import BINARY, Runner, command, cost_report
 from .store import ancestry, digest, environment, identity, read, write
-from .validation import paired, rank
+from .validation import opening_scores, paired, rank
 
 
 def simulator_digest(cfg):
@@ -39,7 +39,7 @@ def prepare(a, budget):
         for split, seeds in exp["deals"].items():
             if read(root / (split + ".json")) != seeds:
                 raise ValueError("saved seed split changed")
-        if split_seeds(exp["config"], a.games) != exp["deals"]:
+        if split_seeds(exp["config"], a.games, audit=getattr(a, "solve", False)) != exp["deals"]:
             raise ValueError("validation seed pool changed")
         return exp
     if a.resume and not (root / "request.json").exists():
@@ -64,8 +64,9 @@ def prepare(a, budget):
     schema, cfg = read(root / "schema.json"), read(root / "config.json")
     if cfg.get("plan", {}).get("diagnostic_true_deal") or cfg["hints"]["lookahead"]["enabled"]:
         raise ValueError("optimizer excludes true-deal diagnostics and exact-snapshot lookahead")
-    deals = split_seeds(cfg, a.games)
+    deals = split_seeds(cfg, a.games, audit=getattr(a, "solve", False))
     for key, seeds in deals.items():
+        opening_scores(schema["game"], seeds, seeds)
         write(root / (key + ".json"), seeds)
     parent = ancestry(a.checkpoint, a.start, schema, cfg)
     choices, skipped = candidates(cfg, schema, read(root / "raw.json"), a)
@@ -141,20 +142,30 @@ def screen(run, choices, skipped):
     choices += screen_teacher(run, baseline, skipped)
     rows = []
     for recipe in choices:
-        if recipe.get("planner") or recipe.get("multiplier") or recipe.get("teacher"):
+        if recipe.get("shared") or recipe.get("planner") or recipe.get("multiplier") or recipe.get("teacher"):
             continue
         row = run.branch(recipe, stage)
         if row:
             rows.append(row)
     if grace:
+        # Both neighboring sizes need a full screen. With only two alternatives,
+        # eliminating one on the first update would make the second finalist useless.
         promoted = promote(rows, (len(rows) + 1) // 2)
+        # A recall policy can look indistinguishable from guessing before
+        # the first successful update. Give both memory controls a full trial.
+        protected = {"memory"}
+        if a.sizes == ["auto"]:
+            protected.add("size")
+        promoted.extend(
+            r for r in rows if r["recipe"]["strategy"] in protected and r not in promoted
+        )
         for row in rows:
             if row not in promoted:
                 skipped[row["name"]] = "below successive-halving cutoff after grace"
         rows = [r for old in promoted if (r := run.branch(old["recipe"], "screen", previous=old))]
     for recipe in choices:
-        if recipe.get("planner") or recipe.get("multiplier") or recipe.get("teacher"):
-            row = run.branch(recipe, "screen", reuse=baseline if recipe.get("planner") else None)
+        if recipe.get("shared") or recipe.get("planner") or recipe.get("multiplier") or recipe.get("teacher"):
+            row = run.branch(recipe, "screen", reuse=baseline if recipe.get("planner") or recipe.get("shared") else None)
             if row:
                 rows.append(row)
     rows.sort(key=lambda r: -r["score"])
@@ -177,6 +188,11 @@ def screen(run, choices, skipped):
         "finalists": finalists,
         "skipped": skipped,
         "scores": {r["name"]: r["score"] for r in [baseline, *rows]},
+        "size_screen": {
+            r["name"]: {key: r.get(key) for key in ("parameters", "score", "training_s", "p95_ms")}
+            for r in [baseline, *rows]
+            if r is baseline or r["recipe"]["strategy"] == "size"
+        },
     }
     write(a.out / "selection-plan.json", frozen)
     return frozen
@@ -216,14 +232,16 @@ def confirm(run, frozen):
     options = [aggregate(base, "baseline")]
     for candidate in frozen["finalists"]:
         rows = [
-            run.branch(candidate, "confirm", i, reuse=base[i - 1] if candidate.get("planner") else None)
+            run.branch(candidate, "confirm", i, reuse=base[i - 1] if candidate.get("planner") or candidate.get("shared") else None)
             for i in seeds
         ]
         if not all(rows):
             continue
+        game = run.schema["game"]
+        panel = run.exp["deals"]["confirmation"]
         evidence = paired(
-            [r["scores"] for r in base],
-            [r["scores"] for r in rows],
+            [opening_scores(game, panel, r["scores"]) for r in base],
+            [opening_scores(game, panel, r["scores"]) for r in rows],
             a.minimum,
             looks=max(1, len(frozen["scores"]) - 1),
         )
@@ -295,6 +313,19 @@ def publish(run, frozen, options):
             f"| {r['name']} | {r['score']:.4f} | {r['decision']} | {interval} | "
             f"{r['p95_ms']:.3f} | {r['training_s']:.2f} | {r['evaluation_s']:.2f} | {r['peak_mb']} |"
         )
+    if len(frozen.get("size_screen", {})) > 1:
+        lines += [
+            "",
+            "## Network sizes on selection deals",
+            "",
+            "| Player | Parameters | Score | Training s | p95 ms |",
+            "|---|---:|---:|---:|---:|",
+        ]
+        for name, trial in frozen["size_screen"].items():
+            lines.append(
+                f"| {name} | {trial['parameters']} | {trial['score']:.4f} | "
+                f"{trial['training_s']:.2f} | {trial['p95_ms']:.3f} |"
+            )
     lines += ["", "## Evidence"]
     for r in options:
         scores = ", ".join(f"{v['score']:.3f}" for v in r["replicas"])

@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Relay Skirmish · First-seat advantage</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light dark;--a:var(--chart-1,#067f84);--b:var(--chart-2,#c86b26);--line:var(--border,#8886);--shade:var(--secondary,#9992)}
+body{max-width:840px;margin:0 auto;font:14px/1.45 var(--font-sans,system-ui,sans-serif);font-variant-numeric:tabular-nums}
+h2,p{margin:0 0 10px}h2{font-size:17px}
+label{display:grid;gap:4px;font-size:13px;font-weight:600}
+button,select{font:inherit;border:1px solid var(--line);border-radius:6px;padding:7px;color:inherit;background:var(--card,Canvas);cursor:pointer;min-width:0}
+button:hover,button:focus-visible,select:focus-visible{outline:2px solid var(--ring,currentColor)}
+section{padding:14px 0;border-bottom:1px solid var(--line)}
+.controls,.summary,.detail,.legend{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+.controls label,.summary div{flex:1}
+.summary{margin:12px 0 4px;gap:10px}.summary strong{display:block;font-size:clamp(19px,4vw,28px);line-height:1.25}
+.small,.legend,.summary{font-size:13px}
+#bar{display:flex;border-radius:5px;overflow:hidden;height:13px;margin:12px 0 8px}
+#bar i{transition:none}.legend span:before{content:"";display:inline-block;width:9px;height:9px;border-radius:2px;background:var(--tone);margin-right:6px}
+#grid{display:grid;grid-template-columns:57px repeat(5,minmax(0,1fr));align-items:center;text-align:center;gap:4px;font-size:13px;margin:10px 0}
+#grid button{padding:10px 0;font-weight:600;border:1px solid transparent}
+#grid button[aria-pressed=true]{border:2px solid currentColor;padding:9px 0}
+.detail{flex-wrap:nowrap;gap:18px;margin-top:14px}
+#board{display:grid;grid-template-columns:repeat(5,1fr);gap:2px;width:142px;flex:none}
+#board i{position:relative;display:grid;place-content:center;aspect-ratio:1;border-radius:3px;font:bold 14px var(--font-mono,monospace);background:var(--shade)}
+#board i.cover:after{content:"+";position:absolute;right:1px;top:-2px;font-size:11px}
+.detail article{flex:1;min-width:0}.detail select{max-width:100%;margin:4px 0}
+table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:5px 0;text-align:right}td:first-child,th:first-child{text-align:left}th{border-bottom:1px solid var(--line)}
+@media(max-width:480px){#grid{grid-template-columns:46px repeat(5,1fr);font-size:12px;gap:2px}#board{width:110px}.summary{gap:6px;font-size:12px}.detail{gap:12px}.legend{gap:9px}}
+</style>
+<section>
+<div class="controls"><label>Opening<select id="opening"></select></label><label>Scoring<select id="scoring"></select></label></div>
+<div class="summary">
+<div>First-seat score<strong id="score"></strong></div>
+<div>Draw rate<strong id="draw"></strong></div>
+<div>One-sided groups<strong id="pure"></strong></div>
+</div>
+<div id="bar"></div>
+<div class="legend" id="legend"></div>
+</section>
+<section>
+<h2>Which starting positions favor the first pilot?</h2>
+<p class="small">Each cell shows the first pilot’s score under perfect play across 120 cover layouts. Columns give the starting file. Rows give the file of the upper wall. Select a cell to inspect it.</p>
+<div id="grid"></div>
+<div id="detail" class="detail">
+<div id="board" aria-label="Initial board"></div>
+<article>
+<strong id="group"></strong>
+<div class="small" id="counts"></div>
+<select id="layout" aria-label="Board seed"></select>
+<div id="winner"></div>
+</article>
+</div>
+</section>
+<section id="comparison"></section>
+<p class="small" style="margin-top:10px">A starts. B moves second. # marks a wall, + cover and R a relay. A win earns one point and a draw earns half. A one-sided group has the same forced winner on all 120 layouts.</p>
+<script>
+const data=/*DATA*/;
+const el=id=>document.getElementById(id);
+const percent=v=>(100*v).toFixed(1)+'%';
+const options=(id,values,selected)=>{
+  for(const v of new Set(values)) el(id).add(new Option(v.replaceAll('_',' '),v));
+  el(id).value=selected;
+};
+const rules=Object.keys(data.exact).map(k=>k.split('/'));
+options('opening',rules.map(r=>r[0]),'slow');
+options('scoring',rules.map(r=>r[1]),'grounded');
+const files='ABCDE',walls=[0,1,3,4];
+const groups=walls.flatMap(w=>[0,1,2,3,4].map(x=>({x,w,ids:[]})));
+data.layouts.forEach((r,i)=>groups[5*walls.indexOf(r[2])+r[1]].ids.push(i));
+let selected=0,index=groups[0].ids[0];
+const tones=['var(--b)','var(--line)','var(--a)'];
+const result=()=>el('opening').value+'/'+el('scoring').value;
+function stats(ids){
+  const raw=data.exact[result()],n=[0,0,0];
+  for(const i of ids)n[raw[i]]++;
+  return {n,score:(n[2]+n[1]/2)/ids.length};
+}
+function showBoard(){
+  const [seed,x,w,...cover]=data.layouts[index];
+  el('winner').textContent=['B can force a win','Forced draw','A can force a win'][data.exact[result()][index]];
+  el('board').replaceChildren();
+  for(let i=0;i<25;i++){
+    const item=document.createElement('i');
+    const key=Math.min(i,24-i);
+    item.textContent=i===x?'A':i===24-x?'B':key===w+5?'#':key===11?'R':cover.includes(key)?'+':'';
+    if(cover.includes(key) && item.textContent!=='+')item.className='cover';
+    if(key===x)item.style.background='color-mix(in srgb,'+tones[i===x?2:0]+' 46%, transparent)';
+    el('board').append(item);
+  }
+}
+function choose(i){
+  selected=i;
+  const {x,w,ids}=groups[i],{n}=stats(ids);
+  el('group').textContent='Start '+files[x]+' · Wall '+files[w];
+  el('counts').textContent=n[2]+' A wins · '+n[1]+' draws · '+n[0]+' B wins';
+  el('layout').replaceChildren();
+  for(const j of ids)el('layout').add(new Option('Seed '+data.layouts[j][0],j));
+  if(!ids.includes(index))index=ids[0];
+  el('layout').value=index;
+  el('grid').querySelectorAll('button').forEach((b,k)=>b.setAttribute('aria-pressed',k===i));
+  showBoard();
+}
+function render(){
+  const {n,score}=stats(Array.from(data.layouts.keys()));
+  el('score').textContent=(100*score).toFixed(2)+'%';
+  el('draw').textContent=percent(n[1]/data.layouts.length);
+  el('bar').replaceChildren();
+  el('legend').replaceChildren();
+  for(const k of [2,1,0]){
+    const bar=document.createElement('i'),legend=document.createElement('span');
+    bar.style.flex=n[k];bar.style.background=tones[k];
+    legend.style.setProperty('--tone',tones[k]);
+    legend.textContent=['B wins','Draws','A wins'][k]+' '+n[k].toLocaleString('en-US');
+    el('bar').append(bar);el('legend').append(legend);
+  }
+  const grid=el('grid');
+  grid.innerHTML='<span></span>'+Array.from(files,c=>'<b>'+c+'</b>').join('');
+  let pure=0;
+  groups.forEach(({x,w,ids},i)=>{
+    const {score}=stats(ids);
+    if(score===0||score===1)pure++;
+    if(!x){
+      const label=document.createElement('b');label.textContent='Wall '+files[w];grid.append(label);
+    }
+    const b=document.createElement('button');
+    b.textContent=Math.round(100*score)+'%';
+    b.title='Start '+files[x]+' · Wall '+files[w]+' · '+percent(score);
+    b.setAttribute('aria-label',b.title);
+    b.style.background='color-mix(in srgb,'+tones[score>0.5?2:0]+' '+(Math.abs(score-0.5)*84+4)+'%, transparent)';
+    b.onclick=()=>choose(i);grid.append(b);
+  });
+  el('pure').textContent=pure+' / 20';
+  choose(selected);
+  const learned=data.learned[result()];
+  el('comparison').innerHTML=learned?'<h2>What trained policies actually played</h2><table><thead><tr><th>Players</th><th>Games</th><th>A score</th><th>Draws</th></tr></thead><tbody>'+
+    ['mirror','cross'].map(k=>'<tr><td>'+(k==='mirror'?'Same policy':'Different policies')+'</td><td>'+learned[k][0].toLocaleString('en-US')+'</td><td>'+percent(learned[k][1])+'</td><td>'+percent(learned[k][2])+'</td></tr>').join('')+'</tbody></table>':
+    'This rule pair has exact outcomes only. Retrained round robins cover standard and slow openings with standard or grounded scoring.';
+}
+el('opening').onchange=el('scoring').onchange=render;
+el('layout').onchange=()=>{index=Number(el('layout').value);showBoard()};
+render();
+</script>
+</html>

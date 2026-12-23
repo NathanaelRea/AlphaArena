@@ -10,9 +10,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from lib import REPO_ROOT, eval_json_seed_scores, paired_from_maps, set_override_args, wilson_ci
+from lib import (
+    REPO_ROOT,
+    eval_json_seed_scores,
+    paired_from_maps,
+    set_override_args,
+    wilson_ci,
+)
 
-from transfer import stats
+from transfer import recovery, stats
 from transfer.probe import track_availability
 from transfer.proc import run_step
 
@@ -20,7 +26,7 @@ NO_LOOKAHEAD = "hints.lookahead.enabled=false"
 
 
 def game_recipe(recipe: dict[str, Any], metric: str, disabled_hints: list[str]) -> dict[str, Any]:
-    """Keep the input schema and game objective identical in all three tracks."""
+    """Keep the input schema and game objective identical in all tracks."""
     terms = [] if metric == "score" else [{"scalar": metric, "weight": 1.0}]
     return recipe | {
         "inputs": ["model.privileged_critic=false", "hints.disable_groups=" + json.dumps(disabled_hints)],
@@ -43,6 +49,7 @@ class Context:
     work_dir: Path
     cwd: Path = REPO_ROOT
     keep_runs: bool = False
+    recovery_dir: Path | None = None
     log: Callable[[str], None] = field(default=_stderr)
 
     @property
@@ -137,8 +144,9 @@ def plan_overrides(prof: dict[str, Any], recipe: dict[str, Any]) -> list[str]:
     ]
 
 
-def direct_overrides(prof: dict[str, Any], recipe: dict[str, Any]) -> list[str]:
-    return model_overrides(prof, recipe) + [NO_LOOKAHEAD, "eval.greedy=true", "eval.use_ema=true"]
+def direct_overrides(prof: dict[str, Any], recipe: dict[str, Any], *, sampled: bool = False) -> list[str]:
+    mode = ["eval.greedy=false"] if sampled else ["eval.greedy=true"]
+    return model_overrides(prof, recipe) + [NO_LOOKAHEAD, *mode, "eval.use_ema=true"]
 
 
 def game_budget(manifest: dict[str, Any], profile: str, game_id: str) -> dict[str, Any]:
@@ -213,8 +221,8 @@ def evaluate(ctx: Context, config: str, player: str, *, games: int, opponent: st
     except json.JSONDecodeError as exc:
         return {"status": "failed", "reason": f"evaluation output is not JSON: {exc}", "command": step["command"]}
     seed_scores = metric_scores(data, metric)
-    if not seed_scores:
-        return {"status": "failed", "reason": f"no game reported the metric {metric!r}", "command": step["command"]}
+    if len(seed_scores) != games:
+        return {"status": "failed", "reason": f"expected {games} distinct seeds with {metric!r}, got {len(seed_scores)}", "command": step["command"]}
     return {
         "status": "ok",
         "metric": metric,
@@ -356,7 +364,7 @@ def run_trained_arm(
     step_offset, time_offset, resume, extra = 0, 0.0, None, []
     seconds = budget["time_limit_minutes"] * 60
     if demos is not None:
-        if demos["wall_s"] >= seconds or demos["env_steps"] >= budget["env_steps"]:
+        if demos["wall_s"] >= seconds or (budget["env_steps"] and demos["env_steps"] >= budget["env_steps"]):
             return _failed_arm(track, replica, seed, "teacher collection exhausted the training budget", [demos["command"]])
         clone_dir = game["_work"] / track / f"clone{replica}"
         step = run_step(cmd_clone(ctx.alphaarena_bin, config, prof, recipe, data=demos["path"], run_dir=clone_dir, seed=seed),
@@ -366,7 +374,7 @@ def run_trained_arm(
             return _failed_arm(track, replica, seed, f"clone: {step['reason']}", commands)
         step_offset, time_offset, resume = demos["env_steps"], demos["wall_s"] + step["wall_s"], clone_dir
         extra = [f'distill.data=["{demos["path"]}"]', f"distill.seed={seed}"] + list(ctx.manifest["tracks"]["teacher"].get("distill_overrides", []))
-    ppo_target = budget["env_steps"] - step_offset
+    ppo_target = max(0, budget["env_steps"] - step_offset)
     if seconds <= time_offset:
         return _failed_arm(track, replica, seed, "teacher preparation exhausted the time budget", commands)
     argv = cmd_train(
@@ -404,6 +412,18 @@ def run_trained_arm(
     return arm
 
 
+def run_sampled_arm(ctx: Context, game: dict[str, Any], recipe: dict[str, Any], source: dict[str, Any]) -> dict[str, Any]:
+    replica, seed = source["replica"], source["train_seed"]
+    if source.get("status") != "ok":
+        return _failed_arm("sampled", replica, seed, "source training failed", [])
+    arm = {
+        "arm": f"sampled/r{replica}", "track": "sampled", "replica": replica, "train_seed": seed,
+        "commands": [], "source_arm": source["arm"], "assistance": dict(source["assistance"]),
+    }
+    return _score_checkpoint(ctx, arm, game["config"], source["_checkpoint"], game["opponents"],
+                             direct_overrides(ctx.prof, recipe, sampled=True), game["budget"]["eval_games"], game["metric"])
+
+
 def run_search_arm(ctx: Context, game: dict[str, Any], recipe: dict[str, Any], source: dict[str, Any]) -> dict[str, Any]:
     """Evaluate a zero-knowledge replica's checkpoint through the sampled-world planner."""
     prof = ctx.prof
@@ -429,10 +449,16 @@ def run_search_arm(ctx: Context, game: dict[str, Any], recipe: dict[str, Any], s
     return arm
 
 
+def teacher_labels(prof: dict[str, Any], budget: dict[str, Any], track: dict[str, Any]) -> int:
+    if budget["env_steps"] == 0:
+        return int(prof["teacher_labels"])
+    return max(1, int(budget["env_steps"] * float(track.get("teacher_fraction", 0.25))))
+
+
 def collect_demonstrations(ctx: Context, game: dict[str, Any], recipe: dict[str, Any]) -> dict[str, Any]:
     """Label teacher games once per game. Every teacher replica is charged the full cost."""
     track = ctx.manifest["tracks"]["teacher"]
-    labels = max(1, int(game["budget"]["env_steps"] * float(track.get("teacher_fraction", 0.25))))
+    labels = teacher_labels(ctx.prof, game["budget"], track)
     out = game["_work"] / "teacher" / "demonstrations.jsonl"
     report = game["_work"] / "teacher" / "collect.json"
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -489,6 +515,12 @@ def summarize_track(manifest: dict[str, Any], prof: dict[str, Any], track: str, 
     min_gap = float(norm_cfg.get("min_gap", 0.05))
     ok = [a for a in arms if a.get("status") == "ok"]
     score = stats.replica_summary([float(a["score"]) for a in ok])
+    anchor = anchors.get("reference")
+    if anchor and anchor.get("_seed_scores"):
+        for arm in ok:
+            pair = paired_from_maps(arm["_seed_scores"], anchor["_seed_scores"])
+            if pair["n"] == len(arm["_seed_scores"]):
+                arm["vs_reference"] = pair
     if track == "search" and ok:
         anchors = search_anchors(anchors, ok[0]["_seed_scores"])
     random, reference = anchors.get("random"), anchors.get("reference")
@@ -510,9 +542,17 @@ def summarize_track(manifest: dict[str, Any], prof: dict[str, Any], track: str, 
     out["by_opponent"] = {
         k: stats.replica_summary([float(a["by_opponent"][k]["score"]) for a in ok if k in a["by_opponent"]]) for k in opponents
     }
-    if track == "search":
-        out["cost"] = {"training": "shared with zero_knowledge", "seconds_per_game": stats.replica_summary([a["seconds_per_game"] for a in ok])["mean"]}
+    if ok and all("vs_reference" in a for a in ok):
+        out["vs_reference"] = stats.paired_replica_difference([a["vs_reference"] for a in ok])
+    per_game = [a["eval_wall_s"] / (len(a["by_opponent"]) * len(a["_seed_scores"])) for a in ok]
+    out["eval_seconds_per_game"] = stats.replica_summary(per_game)["mean"]
+    if track in ("sampled", "search"):
+        out["cost"] = {"training": "shared with zero_knowledge", "seconds_per_game": out["eval_seconds_per_game"]}
         return out
+    if reference and reference.get("score") is not None:
+        out["reference_crossing"] = stats.crossing_summary([
+            stats.first_crossing(a["curve"], reference["score"], confirm=int(prof.get("confirm", 1))) for a in ok
+        ])
     crossings = []
     for arm in ok:
         arm["crossing"] = stats.first_crossing(arm.get("curve", []), threshold.get("score"), confirm=int(prof.get("confirm", 1)))
@@ -600,7 +640,7 @@ def run_game(ctx: Context, game_id: str, probe: dict[str, Any], recipe_name: str
         normalized=float(thr_cfg.get("normalized", 0.5)), fallback_gain=float(thr_cfg.get("fallback_gain", 0.10)), min_gap=float(norm_cfg.get("min_gap", 0.05)),
     )
 
-    wanted = [t for t in ("zero_knowledge", "teacher", "search") if t in tracks or (t == "zero_knowledge" and "search" in tracks)]
+    wanted = [t for t in ("zero_knowledge", "sampled", "teacher", "search") if t in tracks or (t == "zero_knowledge" and {"sampled", "search"}.intersection(tracks))]
     arms: dict[str, list[dict[str, Any]]] = {}
     summaries: dict[str, Any] = {}
     replicas = range(budget["replicas"])
@@ -610,8 +650,16 @@ def run_game(ctx: Context, game_id: str, probe: dict[str, Any], recipe_name: str
             summaries[track] = {"status": "unavailable", **{k: v for k, v in avail.items() if k != "available"}}
             ctx.log(f"[{game_id}] {track}: unavailable ({', '.join(avail.get('missing_capabilities', []))})")
             continue
+        cached = {}
+        entries = {}
+        if ctx.recovery_dir and track in ("zero_knowledge", "teacher"):
+            for r in replicas:
+                path = ctx.recovery_dir / recipe_name / game_id / track / f"r{r}.json"
+                key = recovery.identity(ctx, game, recipe_name, track, seed_base + r)
+                entries[r] = (path, key)
+                cached[r] = recovery.restore(path, key)
         demos = None
-        if track == "teacher":
+        if track == "teacher" and not all(cached.get(r) for r in replicas):
             ctx.log(f"[{game_id}] teacher: collecting demonstrations")
             demos = collect_demonstrations(ctx, game, recipe)
             if not demos["ok"]:
@@ -620,14 +668,23 @@ def run_game(ctx: Context, game_id: str, probe: dict[str, Any], recipe_name: str
         track_arms = []
         for r in replicas:
             ctx.log(f"[{game_id}] {track} replica {r + 1}/{budget['replicas']}")
-            if track == "search":
-                track_arms.append(run_search_arm(ctx, game, recipe, arms["zero_knowledge"][r]))
+            if cached.get(r):
+                ctx.log(f"[{game_id}] reusing retained {track}/r{r}")
+                track_arms.append(cached[r])
+            elif track in ("sampled", "search"):
+                evaluate_source = run_sampled_arm if track == "sampled" else run_search_arm
+                track_arms.append(evaluate_source(ctx, game, recipe, arms["zero_knowledge"][r]))
             else:
-                track_arms.append(run_trained_arm(ctx, game, recipe, track, r, seed_base + r, demos=demos))
+                arm = run_trained_arm(ctx, game, recipe, track, r, seed_base + r, demos=demos)
+                if demos:
+                    arm["teacher_data"] = {k: demos[k] for k in ("teacher", "labels", "env_steps", "wall_s")}
+                if r in entries:
+                    recovery.remember(*entries[r], arm)
+                track_arms.append(arm)
         arms[track] = track_arms
         summaries[track] = summarize_track(manifest, prof, track, track_arms, anchors, game["threshold"])
-        if demos:
-            summaries[track]["teacher_data"] = {k: demos[k] for k in ("teacher", "labels", "env_steps", "wall_s")}
+        if track == "teacher":
+            summaries[track]["teacher_data"] = track_arms[0]["teacher_data"]
 
     trained = [a for t in ("zero_knowledge", "teacher") for a in arms.get(t, []) if a.get("status") == "ok"]
     game["budget_check"] = stats.budget_check(
@@ -635,7 +692,7 @@ def run_game(ctx: Context, game_id: str, probe: dict[str, Any], recipe_name: str
         max_ratio=float(manifest.get("budget", {}).get("max_ratio", 1.25)),
     )
     game["comparisons"] = {
-        f"{t}_vs_zero_knowledge": compare_tracks(arms[t], arms["zero_knowledge"]) for t in ("teacher", "search") if t in arms and "zero_knowledge" in arms
+        f"{t}_vs_zero_knowledge": compare_tracks(arms[t], arms["zero_knowledge"]) for t in ("sampled", "teacher", "search") if t in arms and "zero_knowledge" in arms
     }
     game["tracks"] = summaries
     if not ctx.keep_runs:

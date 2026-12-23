@@ -74,6 +74,51 @@ done
 
 [CLI guide](docs/cli.md) · [Configuration](docs/config.md) · [Benchmarks](docs/benchmarks.md) · [Solitaire search results](docs/cli.md#how-much-does-search-help-in-solitaire)
 
+## Measure playing strength
+
+The [playtesting guide](docs/playtesting.md) covers which games fit, how to choose a model size and what evidence supports a rule change.
+Use the [audit guide](docs/audit.md) to investigate unusually high win rates and replay individual moves.
+The [experiment results](docs/results/generalization-v1.md) include comparisons against
+Deckbuilder bots, Hextrade opponents and Stockfish.
+The [Hextrade CPU recipe](docs/results/hextrade-micro.md) includes training and
+move-by-move verification against the reference bot. [Matched budgets](docs/results/hextrade-size.md)
+separate training experience from network size. The [mixed league](docs/results/hexleague.md)
+tests whether those results hold at tables of independently trained policies.
+
+Run a [budgeted playtest](docs/solve.md) to compare training settings, export a player
+and check it against random and reference play on fresh validation games.
+
+```bash
+./alphaarena solve configs/diagnostic_recall.toml --budget 5m --out runs/recall
+cat runs/recall/solve.md
+```
+
+Start with the [learning diagnostics](docs/diagnostics.md) to test memory, delayed rewards
+and exploration. [Mist Run](docs/commitment.md) tests unpredictable play against
+an exact best response. [Sampling checkpoints](docs/mixture.md) helped there and
+hurt Hextrade. The [transfer benchmark](docs/transfer.md#timed-strength-runs) freezes
+a training recipe and compares greedy, sampled, teacher-assisted and search-assisted play
+on new games. Use the [strength ladder](docs/ladder.md) to evaluate a checkpoint against
+different opponents or the [optimizer](docs/optimizer.md#automatic-size-selection) to compare
+network sizes. The [scaling experiment](docs/scaling.md) compares sample efficiency
+and training time. Test [learning from search](docs/iteration.md) against continued
+PPO and use [matchups](docs/matchups.md) to identify weaknesses against particular opponents.
+
+The [Deckbuilder investigation](docs/results/deckbuilder-rules.md) traces two
+ways to stall a turn and tests fixes with frozen and retrained players.
+The [training study](docs/results/deckbuilder-training.md) shows how a model
+that wins 99.2% can share a recipe with one that wins zero games.
+
+The [Hextrade exploit experiment](docs/balance.md) shows how to screen ten opening choices,
+confirm the strongest on fresh boards and measure what changes when the faulty rule is removed.
+The [rule comparison tool](docs/rules.md) tests whether a change to your simulator's
+settings reduces the starting player's advantage.
+The [Skirmish case study](docs/results/skirmish-adaptation.md) shows how a rule
+can improve average balance while giving the other player a forced win.
+The [full search](docs/results/skirmish-search.md) compares opening and scoring rules
+across every layout. The [learning study](docs/results/skirmish-learning.md) uses
+perfect play to identify mistakes, improve labels and challenge the trained players.
+
 ## How it works
 
 AlphaArena adapts [*AlphaDefect: Expert-Level AI for Slay the Spire 2*](https://arxiv.org/abs/2611.31076) to other turn-based games. The [Mojo engine](docs/architecture.md) builds a transformer from your game’s description and trains it with proximal policy optimization (PPO). In multiplayer games, one model can play every seat using only the information available to that player.
