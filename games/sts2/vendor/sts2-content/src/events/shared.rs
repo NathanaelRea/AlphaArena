@@ -1436,7 +1436,11 @@ pub const HUNGRY_FOR_MUSHROOMS: EventSpec = EventSpec {
 fn infested_study(state: &mut RunState) -> EventOutcome {
     if let Some(id) = crate::cards::spec_index::roll_infested_study_card(state) {
         if let Some(card) = crate::cards::spec_index::card_pod_from_id(id, false) {
-            state.add_card_to_deck_with_hooks(card, sts2_core::relic_effects::AddSource::EventGain);
+            // The card is generated as a one-card offer, so relics that
+            // modify offered cards (Wing Charm's Swift) act on it.
+            for card in state.offer_card_slate(vec![card], false) {
+                state.add_card_to_deck_with_hooks(card, sts2_core::relic_effects::AddSource::EventGain);
+            }
         }
     }
     EventOutcome::finished("Gained a random Power card.")
@@ -1445,7 +1449,11 @@ fn infested_study(state: &mut RunState) -> EventOutcome {
 fn infested_touch_core(state: &mut RunState) -> EventOutcome {
     if let Some(id) = crate::cards::spec_index::roll_infested_touch_core_card(state) {
         if let Some(card) = crate::cards::spec_index::card_pod_from_id(id, false) {
-            state.add_card_to_deck_with_hooks(card, sts2_core::relic_effects::AddSource::EventGain);
+            // The card is generated as a one-card offer, so relics that
+            // modify offered cards (Wing Charm's Swift) act on it.
+            for card in state.offer_card_slate(vec![card], false) {
+                state.add_card_to_deck_with_hooks(card, sts2_core::relic_effects::AddSource::EventGain);
+            }
         }
     }
     EventOutcome::finished("Gained a random 0-cost card.")
