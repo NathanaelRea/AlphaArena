@@ -5087,17 +5087,12 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
     // but never wired). DaughterOfTheWind / LostWisp / FakeStrikeDummy
     // listeners (filed under bead `sts2-rs-01o`) will register
     // on this channel.
+    // The player's powers act on a played card before the relics do:
+    // Panache's damage lands before Letter Opener's.
+    hooks::dispatch_after_card_played(state, &hook_played_ctx);
     if relic_channel_live(state, PlannedChannel::AfterCardPlayed) {
         let _ = crate::relic_effects::dispatch_after_card_played(state, &played_ctx);
     }
-
-    // Bead `sts2-rs-zlx.3`: also fire the hooks-family
-    // `after_card_played` bus so player-side power listeners
-    // (RagePower / AfterimagePower / PhantomBladesPower) get their
-    // bodies applied after the read-only walk. The `relic_effects`
-    // bus above handles relic listeners; the two buses are siblings,
-    // not alternatives.
-    hooks::dispatch_after_card_played(state, &hook_played_ctx);
 
     // Bead `sts2-rs-22ttw`: apply RupturePower's deferred Strength now that
     // the card has fully resolved. See [`flush_rupture_deferred_strength`].
@@ -5191,10 +5186,12 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
         // The card's enchantment acts on every play of the card, replays included
         // (an Adroit card played twice gains its Block twice).
         crate::enchantment_hooks::dispatch_on_card_played(state, card_uid);
+        // The player's powers act on a played card before the relics do:
+        // Panache's damage lands before Letter Opener's.
+        hooks::dispatch_after_card_played(state, &hook_played_ctx);
         if relic_channel_live(state, PlannedChannel::AfterCardPlayed) {
             let _ = crate::relic_effects::dispatch_after_card_played(state, &played_ctx);
         }
-        hooks::dispatch_after_card_played(state, &hook_played_ctx);
         state.combat_log.player_card_plays_this_combat = state
             .combat_log
             .player_card_plays_this_combat
@@ -5280,10 +5277,12 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
             // Re-fire both after_card_played buses so Rage / Afterimage /
             // PhantomBlades / Storm / SerpentForm (hooks) and event-reward
             // relics (relic_effects) tick once per replay.
+            // The player's powers act on a played card before the relics do:
+            // Panache's damage lands before Letter Opener's.
+            hooks::dispatch_after_card_played(state, &hook_played_ctx);
             if relic_channel_live(state, PlannedChannel::AfterCardPlayed) {
                 let _ = crate::relic_effects::dispatch_after_card_played(state, &played_ctx);
             }
-            hooks::dispatch_after_card_played(state, &hook_played_ctx);
             flush_rupture_deferred_strength(state);
             // Bead `sts2-rs-r6l9`: count each Echo replay in the
             // per-turn play buckets (matches Python's per-iteration
