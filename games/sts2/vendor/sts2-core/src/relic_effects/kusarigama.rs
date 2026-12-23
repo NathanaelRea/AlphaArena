@@ -35,7 +35,10 @@ pub(crate) fn on_after_card_played_kusarigama(
     } else {
         return EffectResult::NotImplemented;
     };
-    if new_count % KUSARIGAMA_ATTACK_THRESHOLD == 0 {
+    // The attack that ends the fight (last non-minion enemy dead, minions
+    // still standing) does not trigger the hit, so no target is rolled.
+    if new_count % KUSARIGAMA_ATTACK_THRESHOLD == 0 && !crate::combat_loop::combat_is_ending(state)
+    {
         if let Some(target) = crate::card_effects::pick_random_alive_enemy(state) {
             let _ = crate::damage::apply_damage(
                 state,
