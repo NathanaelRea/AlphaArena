@@ -486,7 +486,11 @@ impl RunSession {
             return;
         };
         let gold = rs.gold;
-        let avail = |price: i32| sts2_core::shop::is_shop_entry_available(price) && price <= gold;
+        let relics = rs.active_relics();
+        // Compare the price the merchant actually charges (The Courier, Membership Card).
+        let avail = |price: i32| {
+            sts2_core::shop::is_shop_entry_available(price) && sts2_core::shop::merchant_price_with_modifiers(&relics, price) <= gold
+        };
         let mut out = Vec::new();
         for (i, e) in inv.cards.iter().chain(inv.colorless_cards.iter()).enumerate() {
             if e.card.is_some() && avail(e.price) {
@@ -508,7 +512,7 @@ impl RunSession {
                 }
             }
         }
-        let removal_cost = sts2_core::shop::merchant_price_with_modifiers(&rs.active_relics(), inv.removal_cost);
+        let removal_cost = sts2_core::shop::merchant_price_with_modifiers(&relics, inv.removal_cost);
         if !inv.removal_used && !self.shop_removal_failed && gold >= removal_cost {
             out.push(RunChoice::BuyRemoval);
         }
@@ -1022,19 +1026,21 @@ impl RunSession {
     /// 商品候选：["buy", 类别, 内容 ID（升级的牌加“+”）, 价格]（与 C# StateProbe 一致）。
     fn shop_entry_json(&self, c: &RunChoice, i: usize) -> Value {
         let Some(inv) = self.rm.shop_inventory() else { return json!(["buy"]) };
+        let relics = self.rm.run_state.active_relics();
+        let price = |p: i32| sts2_core::shop::merchant_price_with_modifiers(&relics, p);
         match c {
             RunChoice::BuyCard(_) => {
                 let e = inv.cards.iter().chain(inv.colorless_cards.iter()).nth(i).unwrap();
                 let card = e.card.as_ref().unwrap();
-                json!(["buy", "CARD", format!("{}{}", card.card_id.to_python_name(), if card.upgraded { "+" } else { "" }), e.price])
+                json!(["buy", "CARD", format!("{}{}", card.card_id.to_python_name(), if card.upgraded { "+" } else { "" }), price(e.price)])
             }
             RunChoice::BuyRelic(_) => {
                 let e = &inv.relics[i];
-                json!(["buy", "RELIC", e.relic_id.unwrap().to_python_name(), e.price])
+                json!(["buy", "RELIC", e.relic_id.unwrap().to_python_name(), price(e.price)])
             }
             _ => {
                 let e = &inv.potions[i];
-                json!(["buy", "POTION", e.potion_kind.unwrap().python_name(), e.price])
+                json!(["buy", "POTION", e.potion_kind.unwrap().python_name(), price(e.price)])
             }
         }
     }

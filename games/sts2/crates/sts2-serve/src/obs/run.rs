@@ -246,7 +246,8 @@ pub fn encode_into(r: &RunSession, out: &mut super::Frame) {
         if let Some(inv) = r.rm.shop_inventory() {
             for e in &inv.potions {
                 if let (Some(k), true) = (e.potion_kind, sts2_core::shop::is_shop_entry_available(e.price)) {
-                    o.potion(k, Zone::Offer, -1, e.price as f32);
+                    let price = sts2_core::shop::merchant_price_with_modifiers(&rs.active_relics(), e.price);
+                    o.potion(k, Zone::Offer, -1, price as f32);
                 }
             }
         }
@@ -742,15 +743,15 @@ impl RunEnc<'_> {
                 let (t, price) = match c {
                     RunChoice::BuyCard(_) => {
                         let e = inv.cards.iter().chain(inv.colorless_cards.iter()).nth(*i).unwrap();
-                        (e.card.map_or(-1, |card| self.card(&card, Zone::Offer)), e.price)
+                        (e.card.map_or(-1, |card| self.card(&card, Zone::Offer)), sts2_core::shop::merchant_price_with_modifiers(&rs.active_relics(), e.price))
                     }
                     RunChoice::BuyRelic(_) => {
                         let e = &inv.relics[*i];
-                        (e.relic_id.map_or(-1, |rid| self.relic(rid, Zone::Offer)), e.price)
+                        (e.relic_id.map_or(-1, |rid| self.relic(rid, Zone::Offer)), sts2_core::shop::merchant_price_with_modifiers(&rs.active_relics(), e.price))
                     }
                     RunChoice::BuyPotion(_) => {
                         let e = &inv.potions[*i];
-                        (e.potion_kind.map_or(-1, |k| self.potion(k, Zone::Offer, -1, 0.0)), e.price)
+                        (e.potion_kind.map_or(-1, |k| self.potion(k, Zone::Offer, -1, 0.0)), sts2_core::shop::merchant_price_with_modifiers(&rs.active_relics(), e.price))
                     }
                     _ => {
                         let price = sts2_core::shop::merchant_price_with_modifiers(&rs.active_relics(), inv.removal_cost);
