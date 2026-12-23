@@ -77,6 +77,8 @@ enum DeckKind {
     Duplicate,
     /// Amalgamator：从带该标签的可删基础牌里选 2 张合成（C# FromDeckForRemoval 加过滤）。
     Amalgamate(sts2_core::cards::CardTag),
+    /// Pael's Tooth: choose the cards it takes out of the deck.
+    PaelsTooth,
 }
 
 /// 牌组选牌的进度：照 C# 选牌决策逐张收集，选满或确认时再按选牌顺序交给内核。
@@ -555,7 +557,17 @@ impl RunSession {
     /// 内核有挂起的牌组改动时，开一个选牌决策（种类、选项、张数）。
     fn open_deck_select(&self) -> Option<DeckSelect> {
         let rs = &self.rm.run_state;
-        let (kind, options, count) = if let Some(tag) = rs.sls2_pending_amalgamate {
+        let stash = rs.pending_choice.as_ref().filter(|pc| pc.kind == sts2_core::ChoiceKind::PaelsToothStash);
+        let (kind, options, count) = if let Some(pc) = stash {
+            // The game lists the candidates in deck order.
+            let options = (0..rs.master_deck.len())
+                .filter(|&i| {
+                    let c = &rs.master_deck[i];
+                    !c.upgraded && sts2_content::cards::spec_index::card_is_removable_instance(c)
+                })
+                .collect();
+            (DeckKind::PaelsTooth, options, usize::from(pc.max_select))
+        } else if let Some(tag) = rs.sls2_pending_amalgamate {
             (DeckKind::Amalgamate(tag), sts2_content::events::shared::amalgamator_valid_indices(rs, tag), 2)
         } else if rs.pending_deck_removals > 0 {
             (DeckKind::Removal, rs.removal_offer_order(), rs.pending_deck_removals as usize)
@@ -580,6 +592,19 @@ impl RunSession {
 
     /// 选牌选完：按选牌顺序逐张交给内核，把“原选项”换算成内核当时的下标。
     fn apply_deck_select(&mut self, ds: DeckSelect) {
+        if matches!(ds.kind, DeckKind::PaelsTooth) {
+            let rs = &mut self.rm.run_state;
+            rs.pending_choice = None;
+            let mut taken: Vec<usize> = ds.picked.iter().map(|&p| ds.options[p]).collect();
+            for &i in &taken {
+                rs.paels_tooth_stored.push(rs.master_deck[i]);
+            }
+            taken.sort_unstable();
+            for i in taken.into_iter().rev() {
+                rs.master_deck.remove(i);
+            }
+            return;
+        }
         if let DeckKind::Amalgamate(tag) = ds.kind {
             let picks = ds.picked.iter().map(|&p| ds.options[p]).collect();
             sts2_content::events::shared::amalgamator_finish(&mut self.rm.run_state, tag, picks);
@@ -626,7 +651,7 @@ impl RunSession {
                     let card = rs.master_deck[orig];
                     rs.add_card_to_deck_with_hooks(card, sts2_core::relic_effects::AddSource::RelicGain);
                 }
-                DeckKind::Amalgamate(_) => {} // 上面已整体处理
+                DeckKind::Amalgamate(_) | DeckKind::PaelsTooth => {} // 上面已整体处理
             }
             done.push(orig);
         }
@@ -1107,7 +1132,7 @@ impl RunSession {
     pub fn obs_deck_select(&self) -> Option<ObsDeckSelect<'_>> {
         let ds = self.deck_select.as_ref()?;
         let kind = match ds.kind {
-            DeckKind::Removal | DeckKind::Amalgamate(_) => "Removal",
+            DeckKind::Removal | DeckKind::Amalgamate(_) | DeckKind::PaelsTooth => "Removal",
             DeckKind::ShopRemoval => "ShopRemoval",
             DeckKind::Upgrade => "Upgrade",
             DeckKind::Transform => "Transform",

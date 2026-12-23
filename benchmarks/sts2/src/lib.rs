@@ -212,8 +212,14 @@ impl Sts2 {
             }
             slots
         });
+        let deck_select = match &self.episode {
+            Episode::Run(r) => r.obs_deck_select().map(|d| {
+                json!({"kind": d.kind, "min": d.min, "max": d.max, "picked": d.picked, "options": d.options})
+            }),
+            Episode::Practice(_) => None,
+        };
         Ok(json!({
-            "ok": true, "belt": belt, "state": state, "choice": choice, "actions": actions,
+            "ok": true, "belt": belt, "deck_select": deck_select, "state": state, "choice": choice, "actions": actions,
             "header": view.header.as_slice(), "ti": view.frame.ti, "tf": view.frame.tf,
             "tp": view.frame.tp, "ci": view.frame.ci, "cf": view.frame.cf,
         }))
@@ -261,6 +267,14 @@ impl Sts2 {
         self.advance(action)
             .unwrap_or_else(|e| panic!("STS2 step: {e}"));
         self.check_limits();
+        // No real run needs this many decisions. End a loop as a loss.
+        if self.steps >= 4000 && !self.is_over() {
+            if let Ok(probe) = self.probe_unchecked() {
+                let text = probe.to_string();
+                eprintln!("STS2 endless game: {}", &text[..text.len().min(1500)]);
+            }
+            self.limits.stalled = true;
+        }
     }
 }
 
