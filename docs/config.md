@@ -513,7 +513,7 @@ hint fields that may be off).
 | `actor_device` | string | `"auto"` | The same for the actors' copies of the model. GPU actors pay off from about 60 tokens per frame (hextrade, Catanatron, Othello, solitaire). |
 | `gpu_optimizer` | bool | `false` | Run Adam, the moving average and gradient norm partial sums for device parameters on the GPU. The host combines norm partials and handles CPU parameters. Imitation updates use the host optimizer. |
 | `gpu_loss` | bool | `false` | Compute clipped PPO, entropy and value loss in float64 on the GPU when both device embeddings and the device critic are active. Otherwise the loss stays on the host. |
-| `batch_games` | bool | `false` | Group resets by settings, then encode and step the live environments together. Applies to single-player jobs without lookahead hints. Other jobs keep the per-game loop. |
+| `batch_games` | bool | `false` | Group resets by settings, then encode, ask for reference actions and step the live environments together. Works with mixed multiplayer seats. Lookahead and multiplayer jobs with delayed resets keep the per-game loop. |
 | `reset_overlap` | int | `0` | With grouped games, let the active games take this many turns before reading a newly reset game. Useful when the simulator can schedule resets asynchronously. |
 | `overlap` | bool | `false` | Start one rollout job ahead while PPO trains on the previous batch. Requires `max_staleness >= 1`. |
 | `device_memory_mb` | int | `2048` | GPU memory budget for the learner in MiB, plus runtime overhead. Minibatches split when needed. A single frame and the model state must fit. Device Adam needs three extra parameter buffers and space for partial sums. |
@@ -764,7 +764,7 @@ the snapshots must carry their `origin`. Then use the same `--set` options with 
 | `best_keep` | int | `3` | Background evaluator: keep the best N evaluated versions as checkpoints in `run_dir/best/`; `0` = none. |
 | `device`, `envs` | | `"cpu"`, `64` | Model device and maximum active environments for `eval`. With multiple games, `cpu` and `auto` parallelize checkpoint predictions on the CPU. `gpu` batches the evaluated checkpoint's turns on the GPU. Single-game runs, opponents and planners use the CPU. Games advance round-robin with one random stream per seed. |
 | `background_nice` | int | `19` | Background evaluator: niceness added to its process, so it runs on CPU time training leaves; `0` = the training's priority. |
-| `background_device`, `background_threads` | | `"cpu"`, `2` | The background evaluator plays one game at a time on the CPU. A GPU request prints a note. The legacy thread count has no effect. |
+| `background_device`, `background_threads` | | `"cpu"`, `2` | The background evaluator runs up to `envs` games together. `background_device` selects CPU or batched GPU inference for the checkpoint. `background_threads` limits CPU inference and GPU host work. Zero uses all logical cores. Set `envs = 1` for serial CPU play. |
 
 `./alphaarena eval CONFIG --player CKPT|RUN_DIR|random|reference [--opponent CKPT|RUN_DIR|random|reference]
 [--seat N] [--seeds held-out|test|N|FILE] [--settings k=v ...] [--csv OUT] [--json OUT|-] [--sample]
@@ -787,7 +787,10 @@ every row. Cost fields describe the evaluated player only. `parameters` counts s
 any search and action selection. `latency_ms` and `p95_ms` give the mean and nearest-rank 95th
 percentile over `latency_samples` decisions. Both are `null` when the player made no decisions.
 `latency_batch` is the largest inference batch used, or 1 for individual CPU predictions.
-Each GPU decision includes the full time of its batch. Use `elapsed_s` for total evaluation time
+Each decision gets an equal share of its round's frame-read time and the full time of its
+inference batch. A single legal move skips inference but still counts as a decision.
+Small models can share a prediction for identical public inputs in one round. Each seed
+keeps its own random draws and history. Use `elapsed_s` for total evaluation time
 and `--envs 1` to measure serial CPU latency.
 
 **Background evaluator** (E4, `eval/background.mojo`, adapted from AlphaDefect's evaluator). With

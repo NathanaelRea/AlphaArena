@@ -8,9 +8,8 @@ from .panel import panel_exploitability, panel_forgetting
 from .play import (
     Player,
     capability,
-    play_one,
+    play_many,
     parent_dir,
-    sample_settings,
     seeds_arg,
     summarize,
     write_csv,
@@ -166,17 +165,22 @@ def background_eval(
     var status_path = String(run_dir, "/eval_status.json")
     atomic_text(status_path, current_status.dump())
     var start = now()
-    var sim = Sim(cfg, 1)
+    var seeds = seeds_arg(cfg, String(ec["games"].i()))
+    if not len(seeds):
+        raise Error("background evaluator has no held-out seeds")
+    var width = min(len(seeds), max(1, ec["envs"].i(64)))
+    var sim = Sim(cfg, width)
     var base = version_name(version)
     var checkpoint = source if source else String(
         run_dir, "/checkpoints/latest.aa"
     )
     var player = Player(
-        checkpoint, sim.schema, cfg, device=ec["background_device"].s("cpu")
+        checkpoint,
+        sim.schema,
+        cfg,
+        device=ec["background_device"].s("cpu"),
+        batched=width > 1,
     )
-    var seeds = seeds_arg(cfg, String(ec["games"].i()))
-    if not len(seeds):
-        raise Error("background evaluator has no held-out seeds")
     var settings = cfg.path("settings.eval")
     var multi = sim.schema.path("players.max").i(1) > 1
     var names = List[String]()
@@ -195,19 +199,16 @@ def background_eval(
         var opponent = Optional[Player]()
         if name:
             opponent = Player(name, sim.schema, cfg)
-        var rows = List[Json]()
-        for seed in seeds:
-            rows.append(
-                play_one(
-                    sim,
-                    player,
-                    opponent,
-                    seed,
-                    sample_settings(settings, seed),
-                    -1,
-                    ec["max_steps"].i(),
-                )
-            )
+        var rows = play_many(
+            sim,
+            player,
+            opponent,
+            seeds,
+            settings,
+            -1,
+            ec["max_steps"].i(),
+            max_threads=ec["background_threads"].i(2),
+        )
         var filename = String("eval/", base)
         if name:
             var parts = name.split("/")

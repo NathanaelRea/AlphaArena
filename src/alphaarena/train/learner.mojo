@@ -6,7 +6,7 @@ from .gpu_loss import device_loss
 from max.algorithm import parallelize
 from alphaarena.data import Json, Rng, now
 from alphaarena.model import Net, FramePointer, frame_pointer
-from alphaarena.model.tape import Vec, zeros
+from alphaarena.model.tape import Vec, zeros, add_into
 from alphaarena.teacher.distill import Distiller
 from .rollout import Step, Batch, Reward, gae, log_probs
 
@@ -91,6 +91,9 @@ def parallel_minibatch(
             var g = grads[i].unsafe_ptr()
             for k in range(len(grads[i])):
                 g[unsafe_offset=k] = 0
+        var totals = Array[Float64, 5](fill=0)
+        var forward_time = Float64(0)
+        var backward_time = Float64(0)
         var j = start + w
         try:
             while j < start + size:
@@ -118,14 +121,18 @@ def parallel_minibatch(
                     failed[w] = True
                     return
                 net.propagate_into(forward^, loss.d_logits, loss.d_value, grads)
-                spent[2 * w] += mid - tick
-                spent[2 * w + 1] += now() - mid
-                sums[5 * w] += loss.policy
-                sums[5 * w + 1] += loss.value
-                sums[5 * w + 2] += loss.entropy
-                sums[5 * w + 3] += loss.kl
-                sums[5 * w + 4] += loss.clipped
+                forward_time += mid - tick
+                backward_time += now() - mid
+                totals[0] += loss.policy
+                totals[1] += loss.value
+                totals[2] += loss.entropy
+                totals[3] += loss.kl
+                totals[4] += loss.clipped
                 j += workers
+            spent[2 * w] = forward_time
+            spent[2 * w + 1] = backward_time
+            for k in range(5):
+                sums[5 * w + k] = totals[k]
         except error:
             errors[w] = String(error)
             failed[w] = True
@@ -144,8 +151,7 @@ def parallel_minibatch(
         var dst = net.grads[i].unsafe_ptr()
         for w in range(workers):
             var src = local[w][i].unsafe_ptr()
-            for k in range(n):
-                dst[unsafe_offset=k] += src[unsafe_offset=k]
+            add_into(dst, src, n)
 
     var merged = now()
     parallelize(reduce, count, min(count, len(local)))
@@ -584,7 +590,8 @@ def update_steps(
     var skipped = 0
     var complete = 0
     var device = Bool(net.gpu)
-    var local = gradient_buffers(net, learner_threads(tc, net))
+    var threads = learner_threads(tc, net)
+    var local = gradient_buffers(net, threads)
     var phases = DeviceTiming()
     var resident = (
         device
@@ -695,7 +702,7 @@ def update_steps(
             var stepping = now()
             clock[5] += stepping - summed
             var norm = net.update(
-                tc["lr"].f(), tc["max_grad_norm"].f()
+                tc["lr"].f(), tc["max_grad_norm"].f(), threads
             ) if good else Float64(-1)
             clock[4] += now() - stepping
             if norm < 0 or not isfinite(norm):

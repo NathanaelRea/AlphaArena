@@ -50,7 +50,7 @@ relative path.
 games/openspiel/run -m aa_openspiel.exploit configs/kuhn_poker.toml --player runs/kuhn --samples 1000
 games/openspiel/run -m aa_openspiel.exploit configs/kuhn_poker.toml --player uniform
 
-# The adapter's tests: 51 tests, about 17 s; the AlphaArena ones are skipped when it is not built
+# Adapter tests include AlphaArena integration checks when the CLI is built
 games/openspiel/run -m unittest discover -s games/openspiel/tests
 ```
 
@@ -192,7 +192,10 @@ play −0.38 (2000 hands).
   insurance), a fresh single deck every hand.
 - **Scores** drop the size of a win. Use `scalars.return` for chips; leagues and Elo see only who won.
 - **Simultaneous-move and mean-field games** do not fit the protocol and are refused.
-- **`reference_bot` in Leduc** solves CFR+ on its first move in each simulator process (about 2 s at 300
-  iterations); `reference_iterations` trades that against its strength.
+- **`reference_bot` in Leduc** solves CFR+ on its first move (about 2 s at 300 iterations).
+  The shipped config sets `simulator.options.cache_reference = true` to reuse that policy in
+  later processes. The cache lives in `games/openspiel/target/reference/` and is keyed by the
+  OpenSpiel version, game and parameters, adapter version and iteration count. Each game still
+  samples its own reference moves. Set `cache_reference = false` to solve in each process.
 - **Checkpoints** identify a schema by hash; the hash covers the adapter's `game_version`, not the
   OpenSpiel version, so keep `uv.lock` with a run.

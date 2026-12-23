@@ -54,6 +54,7 @@ def test_gpu_batches() raises:
     the optimizer step that follows. Odd sizes exercise the narrow kernel tiles and a small
     device budget splits the frames into several batches."""
     var schema = Json.parse(PARITY_SCHEMA)
+    var larger_batch = False
     for shape in [
         '{"d_model":64,"n_heads":4,"n_layers":2,"head_hidden":128}',
         '{"d_model":20,"n_heads":2,"n_layers":1,"head_hidden":12,"cat_dim":4,"name_dim":5}',
@@ -70,14 +71,25 @@ def test_gpu_batches() raises:
             for i in range(len(frames)):
                 pointers.append(frame_pointer(frames[i]))
             var first = 0
+            var expected = List[List[Float32]]()
             while first < len(frames):
                 var end = gpu.batch_end(pointers, first)
                 var part = List[FramePointer](pointers[first:end])
                 var full = gpu.forward_batch(part, False, 3)
+                expected.extend(full.logits[:])
+                first = end
+            first = 0
+            while first < len(frames):
+                var end = gpu.batch_end(pointers, first, policy_only=True)
+                var training = gpu.batch_end(pointers, first)
+                if end < training:
+                    raise Error("policy-only inference requires more memory")
+                larger_batch = larger_batch or end > training
+                var part = List[FramePointer](pointers[first:end])
                 var policy = gpu.forward_batch(part, False, 3, policy_only=True)
                 if len(policy.values) or len(policy.frames):
                     raise Error("policy-only batch retained value or tape data")
-                if policy.logits != full.logits:
+                if policy.logits != List[List[Float32]](expected[first:end]):
                     raise Error("policy-only batch changed the logits")
                 first = end
             var result = parity(cpu, gpu, frames, 3)
@@ -101,6 +113,8 @@ def test_gpu_batches() raises:
             var after = parity(cpu, gpu, frames, 3)
             if after.output_error > 0.00002:
                 raise Error("GPU did not follow a weight update")
+    if not larger_batch:
+        raise Error("small budget did not exercise larger policy batches")
 
 
 def main() raises:
@@ -126,6 +140,21 @@ def main() raises:
         raise Error("policy-only prediction changed the logits")
     var private_only = f.copy()
     private_only.entities[0].fields[3] = 0
+    var key = net.policy_key(f)
+    if key != net.policy_key(private_only):
+        raise Error("privileged data used for grouping policy predictions")
+    var alternate = f.copy()
+    alternate.action_slots[0] = 0
+    if key == net.policy_key(alternate):
+        raise Error("action slot missing from policy inputs")
+    alternate = f.copy()
+    alternate.entities[0].fields[0] = 0
+    if key == net.policy_key(alternate):
+        raise Error("public field missing from policy inputs")
+    alternate = f.copy()
+    alternate.action_fields[0] = 0
+    if key == net.policy_key(alternate):
+        raise Error("action field missing from policy inputs")
     var changed = net.predict(private_only)
     var original_logits = baseline[0].copy()
     var changed_logits = changed[0].copy()

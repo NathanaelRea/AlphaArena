@@ -1,5 +1,6 @@
 # Adapted from AlphaDefect (https://github.com/hmty-CHEN/AlphaDefect-Public, MIT, (c) 2026 Qiyue Chen), python/sts2rl/model.py at 51b6ccb.
 from std.sys import has_accelerator, stderr
+from std.memory import bitcast
 from std.math import sqrt, log, exp, isfinite, round
 from alphaarena.data import Json, Frame, Entities, Rng, Args, now, write_text
 from max.algorithm import parallelize
@@ -27,7 +28,7 @@ from .gpu_optimizer import GpuOptimizer, optimizer_floats
 from .gpu_embed import Embeddings, FM, put as put_field, CAT
 from .gpu_value import VALUE_SHARE, GpuValue, ValuePlan, ValueType, ValueField
 from .checkpoint import Stream, temp_checkpoint, replace_checkpoint, remove_temp
-from .tape import Tape, Vec, Parameter, zeros, transpose, add_into
+from .tape import Tape, Vec, Parameter, zeros, transpose_into, add_into
 
 
 @fieldwise_init
@@ -561,10 +562,11 @@ struct Net(Movable):
         for i in range(len(self.params)):
             var cols = self.widths[i]
             if cols > 0:
-                self.transposed[i] = transpose(
+                transpose_into(
                     self.params[i].value,
                     len(self.params[i].value) // cols,
                     cols,
+                    self.transposed[i],
                 )
         if self.gpu and not self.device_optimizer:
             self.gpu.value().dirty = True
@@ -1296,6 +1298,42 @@ struct Net(Movable):
         var v = self.critic(frame, t, stream[0], encoded[0], encoded[1], starts)
         return (logits, v)
 
+    def policy_key(self, frame: Frame) raises -> List[Int]:
+        """Exact public inputs for sharing one prediction across identical
+        small positions in a round. History and hints are already in the frame.
+        """
+        self.check_actions(frame)
+        if len(frame.entities) != len(self.entities):
+            raise Error("Frame entity layout does not match model schema")
+        var key = List[Int]()
+        for ty in range(len(self.entities)):
+            ref owner = self.entities[ty]
+            ref entity = frame.entities[ty]
+            var count = len(entity.ids)
+            if len(entity.fields) != count * owner.width:
+                raise Error("Frame entity fields do not match model schema")
+            key.append(count)
+            key.extend(entity.ids[:])
+            for field in owner.fields:
+                if not field.privileged:
+                    for i in range(count):
+                        var v = entity.fields[i * owner.width + field.column]
+                        key.append(Int(bitcast[DType.uint32](v)))
+        var actions = len(frame.action_type)
+        key.append(actions)
+        key.extend(frame.action_type[:])
+        key.extend(frame.action_id[:])
+        key.extend(frame.action_slots[:])
+        if actions:
+            for field in self.actions[0].fields:
+                if not field.privileged:
+                    for i in range(actions):
+                        var v = frame.action_fields[
+                            i * self.action_width + field.column
+                        ]
+                        key.append(Int(bitcast[DType.uint32](v)))
+        return key^
+
     def predict_policy(self, frame: Frame) raises -> Vec:
         """Evaluation only needs action logits. Skip the privileged value head.
         """
@@ -1473,7 +1511,9 @@ struct Net(Movable):
             ),
         )
 
-    def batch_end(self, frames: List[FramePointer], start: Int) raises -> Int:
+    def batch_end(
+        self, frames: List[FramePointer], start: Int, policy_only: Bool = False
+    ) raises -> Int:
         """The end of the largest run of `frames` from `start` that fits one device batch (at
         least one frame)."""
         var end = start
@@ -1498,7 +1538,7 @@ struct Net(Movable):
                 attend = self.token_groups(frame, scratch, 0)
             rows += attend
             probs += engine.score_floats(attend)
-            if end > start and not self.gpu_value.value().fits(
+            if end > start and not policy_only and not self.gpu_value.value().fits(
                 engine.capacity, end - start + 1, tokens
             ):
                 break
@@ -1509,6 +1549,7 @@ struct Net(Movable):
                 probs,
                 actions * self.slots + tokens * (len(engine.plan.links) // 2),
                 rows,
+                policy_only,
             ):
                 break
             end += 1
@@ -1652,7 +1693,7 @@ struct Net(Movable):
             layout.actions.append(actions)
             token_at += total + 1
             action_at += actions
-        engine.begin(layout)
+        engine.begin(layout, policy_only)
         var device_value = device_head.on() and not policy_only
         if device_value:
             device_head.begin(engine, frames)
@@ -2017,7 +2058,9 @@ struct Net(Movable):
             for j in range(len(self.grads[i])):
                 self.grads[i][j] = 0
 
-    def update(mut self, lr: Float64, max_grad_norm: Float64) raises -> Float64:
+    def update(
+        mut self, lr: Float64, max_grad_norm: Float64, threads: Int = 1
+    ) raises -> Float64:
         if self.device_optimizer:
             return self.update_device(lr, max_grad_norm)
         var sum: Float64 = 0
@@ -2038,7 +2081,10 @@ struct Net(Movable):
         var c2 = Float32(
             1 - exp(Float64(self.step_count) * log(Float64(0.999)))
         )
-        for i in range(len(self.params)):
+
+        # Gradient clipping above is order-sensitive. Adam and the cached
+        # transposes are independent across parameters once the scale is fixed.
+        def step(i: Int) {mut self, var scale, var lr, var c1, var c2}:
             ref p = self.params[i]
             ref grad = self.grads[i]
             for j in range(len(p.value)):
@@ -2051,7 +2097,20 @@ struct Net(Movable):
                     / (sqrt(p.second[j] / c2) + 0.00001)
                 )
                 grad[j] = 0
-        self.refresh()
+            var cols = self.widths[i]
+            if cols > 0:
+                transpose_into(
+                    p.value, len(p.value) // cols, cols, self.transposed[i]
+                )
+
+        var count = len(self.params)
+        if threads > 1:
+            parallelize(step, count, min(threads, count))
+        else:
+            for i in range(count):
+                step(i)
+        if self.gpu:
+            self.gpu.value().dirty = True
         return norm
 
     def reset_optimizer(mut self):
@@ -2227,10 +2286,11 @@ struct Net(Movable):
         for i in range(len(self.params)):
             var cols = self.widths[i]
             if cols > 0 and not owned[i]:
-                self.transposed[i] = transpose(
+                transpose_into(
                     self.params[i].value,
                     len(self.params[i].value) // cols,
                     cols,
+                    self.transposed[i],
                 )
         return norm
 

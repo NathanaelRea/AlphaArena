@@ -414,7 +414,7 @@ def test_reset_overlap() raises:
 
 
 def test_fallback() raises:
-    """Lookahead hints and multiplayer games keep one call per game."""
+    """Lookahead and delayed multiplayer resets keep one call per game."""
     var hints = override_config(
         load_config("configs/toy.toml", List[String]()),
         small(["hints.lookahead.enabled=true"]),
@@ -422,8 +422,28 @@ def test_fallback() raises:
     var hinted = compare_jobs(hints, hints, "hints", 80, False)
     assert_true(hinted.games > 0 and hinted.hints.kind() == "object")
     var market = load_config("configs/toy_mp.toml", small([]))
-    var shared = compare_jobs(market, market, "multiplayer", 120, False)
-    assert_true(shared.games > 0)
+    var delayed = override_config(market, ["train.reset_overlap=1"])
+    _ = compare_jobs(delayed, delayed, "delayed-multiplayer", 120, False)
+
+
+def test_multiplayer() raises:
+    # A mix of scripted and current seats makes the last reset depend on
+    # which earlier environments need a policy decision in that round.
+    for name in ["toy_mp", "arena", "hextrade"]:
+        var cfg = load_config(
+            String("configs/", name, ".toml"),
+            small(
+                [
+                    "history.enabled=false",
+                    "selfplay.current=0.2",
+                    "selfplay.reference=0.4",
+                    "selfplay.random=0.4",
+                    "selfplay.snapshot=0.0",
+                ]
+            ),
+        )
+        var shared = compare_jobs(cfg, cfg, name, 101, True)
+        assert_true(shared.games > 0)
 
 
 def main() raises:
@@ -435,4 +455,5 @@ def main() raises:
     test_pipe_groups()
     test_reset_overlap()
     test_fallback()
+    test_multiplayer()
     print("Grouped game checks passed")

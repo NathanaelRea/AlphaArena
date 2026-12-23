@@ -126,21 +126,13 @@ def gemm_acc[
             j += 4
     var rest = n - j
     if rest > 0 and m >= 4:
-        # The last one to three columns: copied into four-wide, zero-padded blocks of B and C.
-        var bt = List[Float32](length=4 * k, fill=0)
-        var ct = List[Float32](length=4 * m, fill=0)
-        var bp = bt.unsafe_ptr()
-        var cp = ct.unsafe_ptr()
-        for p in range(k):
-            for q in range(rest):
-                bp[unsafe_offset=4 * p + q] = b[unsafe_offset=p * ldb + j + q]
-        for i in range(m):
-            for q in range(rest):
-                cp[unsafe_offset=4 * i + q] = c[unsafe_offset=i * ldc + j + q]
-        _strip[4](cp, 4, a, a_row, a_col, bp, 4, m, 0, k)
-        for i in range(m):
-            for q in range(rest):
-                c[unsafe_offset=i * ldc + j + q] = cp[unsafe_offset=4 * i + q]
+        # Narrow policy outputs and attention tails still reuse each
+        # weight across four rows, without padding and copying B and C.
+        if rest >= 2:
+            _strip[2](c, ldc, a, a_row, a_col, b, ldb, m, j, k)
+            j += 2
+        if j < n:
+            _strip[1](c, ldc, a, a_row, a_col, b, ldb, m, j, k)
         return
     while j < n:
         for i in range(m):
@@ -187,12 +179,24 @@ def copy_into[
 def transpose(w: Vec, rows: Int, cols: Int) -> Vec:
     """The cols x rows transpose of the row-major rows x cols matrix `w`."""
     var result = zeros(rows * cols)
+    transpose_into(w, rows, cols, result)
+    return result^
+
+
+def transpose_into(w: Vec, rows: Int, cols: Int, mut result: Vec):
+    """Reuse an existing transpose buffer, touching a strip of output rows at a time.
+    """
+    if len(result) != rows * cols:
+        result = zeros(rows * cols)
     var source = w.unsafe_ptr()
     var target = result.unsafe_ptr()
-    for r in range(rows):
-        for k in range(cols):
-            target[unsafe_offset=k * rows + r] = source[unsafe_offset=r * cols + k]
-    return result^
+    for start in range(0, cols, 32):
+        var end = min(cols, start + 32)
+        for r in range(rows):
+            for k in range(start, end):
+                target[unsafe_offset=k * rows + r] = source[
+                    unsafe_offset=r * cols + k
+                ]
 
 
 def softmax_row[o: Origin[mut=True]](row: Pointer[Float32, o], n: Int, scale: Float32):

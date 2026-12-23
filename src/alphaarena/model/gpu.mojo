@@ -1470,66 +1470,43 @@ struct GpuEngine(Movable):
         )
 
     def sizes(
-        self, frames: Int, tokens: Int, actions: Int, probs: Int, rows: Int
+        self,
+        frames: Int,
+        tokens: Int,
+        actions: Int,
+        probs: Int,
+        rows: Int,
+        policy_only: Bool,
     ) -> List[Int]:
         """The length of every device buffer (F_*) for a batch of this shape."""
         var d = self.plan.d
         var hidden = self.plan.hidden
+        # During policy inference the next layer needs only the residual
+        # stream. All layers can reuse the same scratch space on this queue.
         var layers = len(self.plan.layers)
+        if policy_only:
+            layers = min(layers, 1)
         var ff = self.plan.sizes[self.plan.layers[0][9]] if layers else d
         var nd = tokens * d
         var out = List[Int](length=F_LAYER + L_COUNT * layers, fill=0)
-        for slot in [
-            F_A,
-            F_B,
-            F_C,
-            F_HATF,
-            F_ROWS,
-            F_G,
-            F_GR,
-            F_DH,
-            F_DC,
-            F_DROWS,
-        ]:
+        for slot in [F_A, F_B, F_C, F_HATF, F_ROWS]:
             out[slot] = nd
         var linked = tokens if len(self.plan.links) else 0
         out[F_FEATURES] = self.embedding.size(tokens + actions)
-        out[F_LOSS] = (
-            10 * frames if self.embedding.stride and not self.host_value else 0
-        )
         out[F_SCRATCH] = self.embedding.scratch(tokens + actions, d)
         out[F_X0] = linked * d
-        out[F_DX0] = linked * d
-        for slot in [F_INVF, F_MEAN, F_S1, F_S2]:
-            out[slot] = tokens
+        out[F_INVF] = tokens
+        out[F_MEAN] = tokens
         out[F_KT] = (tokens + 7 * frames) * d
         out[F_POOLED] = frames * d
-        out[F_DPOOLED] = frames * d
-        out[F_T1] = tokens * ff
-        out[F_T2] = tokens * ff
-        out[F_DQKV] = 3 * nd
-        out[F_DS] = probs
         out[F_TMAX] = probs // 8
-        out[F_CENTER] = tokens * self.plan.heads
-        for slot in [F_ACT, F_DACT]:
-            out[slot] = actions * d
-        for slot in [F_T, F_XG, F_DYG]:
-            out[slot] = max(actions, linked) * d
+        out[F_ACT] = actions * d
+        out[F_T] = max(actions, linked) * d
+        out[F_XG] = max(actions, linked) * d
         out[F_XCAT] = 2 * actions * d
-        out[F_DXCAT] = 2 * actions * d
-        for slot in [F_ZH, F_AH, F_DAH, F_DZH]:
-            out[slot] = actions * hidden
+        out[F_ZH] = actions * hidden
+        out[F_AH] = actions * hidden
         out[F_LOGITS] = actions
-        out[F_DLOG] = actions
-        var sums = (tokens + SUM_SEG - 1) // SUM_SEG
-        var action_sums = (actions + SUM_SEG - 1) // SUM_SEG
-        var part = sums * d
-        for size in [3 * d * d, ff * d, d * d]:
-            part = max(part, segment_floats(tokens, size))
-        for size in [hidden * 2 * d, hidden, d * d]:
-            part = max(part, segment_floats(actions, size))
-        out[F_PART] = part
-        out[F_PART2] = max(sums * max(3 * d, ff), action_sums * hidden)
         # Only the transformer keeps a full activation tape per layer.
         # Slot and link projections above still index the original rows.
         for l in range(layers):
@@ -1543,23 +1520,59 @@ struct GpuEngine(Movable):
             out[base + L_STAT] = 2 * rows * self.plan.heads
             out[base + L_Z] = rows * ff
             out[base + L_ACT] = rows * ff
+        if policy_only:
+            return out^
+
+        for slot in [F_G, F_GR, F_DH, F_DC, F_DROWS]:
+            out[slot] = nd
+        out[F_LOSS] = (
+            10 * frames if self.embedding.stride and not self.host_value else 0
+        )
+        out[F_DX0] = linked * d
+        out[F_S1] = tokens
+        out[F_S2] = tokens
+        out[F_DPOOLED] = frames * d
+        out[F_T1] = tokens * ff
+        out[F_T2] = tokens * ff
+        out[F_DQKV] = 3 * nd
+        out[F_DS] = probs
+        out[F_CENTER] = tokens * self.plan.heads
+        out[F_DACT] = actions * d
+        out[F_DYG] = max(actions, linked) * d
+        out[F_DXCAT] = 2 * actions * d
+        out[F_DAH] = actions * hidden
+        out[F_DZH] = actions * hidden
+        out[F_DLOG] = actions
+        var sums = (tokens + SUM_SEG - 1) // SUM_SEG
+        var action_sums = (actions + SUM_SEG - 1) // SUM_SEG
+        var part = sums * d
+        for size in [3 * d * d, ff * d, d * d]:
+            part = max(part, segment_floats(tokens, size))
+        for size in [hidden * 2 * d, hidden, d * d]:
+            part = max(part, segment_floats(actions, size))
+        out[F_PART] = part
+        out[F_PART2] = max(sums * max(3 * d, ff), action_sums * hidden)
         return out^
 
-    def host_sizes(self, frames: Int, tokens: Int, actions: Int) -> List[Int]:
+    def host_sizes(
+        self, frames: Int, tokens: Int, actions: Int, policy_only: Bool
+    ) -> List[Int]:
         """The length of every host buffer (H_*) for a batch of this shape."""
         var d = self.plan.d
         var out = List[Int](length=H_COUNT, fill=0)
         if not self.embedding.stride:
             out[H_X0] = tokens * d
             out[H_ACT] = actions * d
-        if self.host_value:
+        if self.host_value and not policy_only:
             out[H_ROWS] = tokens * d
             out[H_DROWS] = tokens * d
             out[H_POOLED] = frames * d
             out[H_DPOOLED] = frames * d
         out[H_LOGITS] = actions
-        out[H_DLOG] = actions
         out[H_FEATURES] = self.embedding.size(tokens + actions)
+        if policy_only:
+            return out^
+        out[H_DLOG] = actions
         out[H_LOSS] = (
             10 * frames if self.embedding.stride and not self.host_value else 0
         )
@@ -1573,14 +1586,17 @@ struct GpuEngine(Movable):
         probs: Int,
         pairs: Int,
         rows: Int,
+        policy_only: Bool,
     ) -> Bool:
         """Whether a batch of this shape, with at most `pairs` slot and link pairs, fits the
         arenas. `probs` is the sum of `score_floats` over its frames."""
         var floats = 0
-        for size in self.sizes(frames, tokens, actions, probs, rows):
+        for size in self.sizes(
+            frames, tokens, actions, probs, rows, policy_only
+        ):
             floats += aligned(size)
         var host = 0
-        for size in self.host_sizes(frames, tokens, actions):
+        for size in self.host_sizes(frames, tokens, actions, policy_only):
             host += aligned(size)
         var ints = (
             6 * aligned(tokens)
@@ -1752,7 +1768,7 @@ struct GpuEngine(Movable):
             for i in range(len(grads[p])):
                 dst[unsafe_offset=i] += src[unsafe_offset=i]
 
-    def begin(mut self, layout: GpuLayout) raises:
+    def begin(mut self, layout: GpuLayout, policy_only: Bool) raises:
         """Lay out a batch: size the buffers and upload its index arrays. The caller then fills
         H_X0 (each frame's input tokens at `token_at`) and H_ACT (action rows at `action_at`).
         """
@@ -1815,8 +1831,10 @@ struct GpuEngine(Movable):
             count += S_PARTS * aligned(pairs + 1)
         self.reserve()
         # Carve the batch's buffers out of the arenas.
-        var sizes = self.sizes(frames, tokens, actions, probs, self.trunk_rows)
-        var host_sizes = self.host_sizes(frames, tokens, actions)
+        var sizes = self.sizes(
+            frames, tokens, actions, probs, self.trunk_rows, policy_only
+        )
+        var host_sizes = self.host_sizes(frames, tokens, actions, policy_only)
         var at = 0
         for size in sizes:
             at += aligned(size)
@@ -2497,7 +2515,7 @@ struct GpuEngine(Movable):
             nxt = F_A
         for l in range(len(self.plan.layers)):
             var p = self.plan.layers[l].copy()
-            var base = F_LAYER + l * L_COUNT
+            var base = F_LAYER + (0 if policy_only else l * L_COUNT)
             var ff = self.plan.sizes[p[9]]
             self.norm(
                 base + L_H1, base + L_HAT1, base + L_INV1, cur, p[0], p[1]

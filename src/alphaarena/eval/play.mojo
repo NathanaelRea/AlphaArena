@@ -1,4 +1,5 @@
 from std.math import log
+from std.collections import Dict
 from std.sys import num_logical_cores
 from max.algorithm import parallelize
 from alphaarena.data import (
@@ -12,7 +13,7 @@ from alphaarena.data import (
     mkdir,
     exists,
 )
-from alphaarena.sim import Sim
+from alphaarena.sim import Sim, Resets
 from alphaarena.sim.outcomes import check_outcome
 from alphaarena.model import (
     Net,
@@ -21,7 +22,7 @@ from alphaarena.model import (
     checkpoint_shape,
     prediction_device,
 )
-from alphaarena.hints import add_hints, model_schema
+from alphaarena.hints import LookaheadHints, lookahead_on, model_schema
 from alphaarena.plan import Planner, is_planner
 from alphaarena.features import (
     HistoryTracker,
@@ -216,6 +217,7 @@ struct Player(Movable):
     var temperature: Float64
     var repeat_penalty: Float64
     var repeat_column: Int
+    var hints: Optional[LookaheadHints]
     var metadata: Json
     var rng: Rng
     # A search player (`rollout`, `beam`, `mcts`, optionally `:CONTINUATION`); see docs/planning.md.
@@ -249,6 +251,7 @@ struct Player(Movable):
         self.temperature = temperature
         self.repeat_penalty = cfg.path("eval.repeat_penalty").f()
         self.repeat_column = -1
+        self.hints = None
         if self.repeat_penalty != 0:
             var fields = schema["action_fields"]
             for j in range(len(fields)):
@@ -281,6 +284,8 @@ struct Player(Movable):
                 requested if batched else prediction_device(requested),
             )
             self.metadata = net.load(path, self.use_ema)
+            if lookahead_on(cfg):
+                self.hints = LookaheadHints(cfg, schema)
             if (
                 self.metadata["game"].s(schema["game"].s())
                 != schema["game"].s()
@@ -368,7 +373,9 @@ struct Player(Movable):
         if self.name == "random":
             return self.rng.rand(len(frame.action_id))
         self.inputs(sim, env, frame)
-        var logits = self.net.value().predict_policy(frame)
+        var logits = [Float32(0)] if len(
+            frame.action_id
+        ) == 1 else self.net.value().predict_policy(frame)
         return self.choose(env, frame, logits)
 
     def choose(
@@ -383,8 +390,30 @@ struct Player(Movable):
             raise Error(
                 "eval.repeat_penalty needs a public repeats action field"
             )
+        var result = self.rank(frame, logits, width, column)
+        var best = result[0]
+        # Close greedy decisions can flip when a GPU reduction rounds
+        # differently. Recheck these logits using the CPU's accumulation order.
+        if (
+            self.greedy
+            and self.forced < 0
+            and self.net.value().gpu
+            and result[1] <= 1e-6
+        ):
+            var cpu = self.net.value().predict_policy(frame)
+            best = self.rank(frame, cpu, width, column)[0]
+        if self.forced >= 0:
+            best = self.forced
+        self.history.record(env, frame, best)
+        return best
+
+    def rank(
+        mut self, frame: Frame, logits: List[Float32], width: Int, column: Int
+    ) -> Tuple[Int, Float64]:
+        var penalty = self.repeat_penalty
         var best = 0
         var highest = -1.0e300
+        var second = highest
         for i in range(len(logits)):
             var value = Float64(logits[i])
             if column >= 0 and penalty != 0.0:
@@ -397,16 +426,18 @@ struct Player(Movable):
                 )
             if value > highest:
                 best = i
+                second = highest
                 highest = value
-        if self.forced >= 0:
-            best = self.forced
-        self.history.record(env, frame, best)
-        return best
+            elif value > second:
+                second = value
+        return (best, (highest - second) / max(1.0, abs(highest)))
 
     def inputs(mut self, mut sim: Sim, env: Int, mut frame: Frame) raises:
         """Turn a raw frame of `env` into this model's input: lookahead hints, then the
-        native history of the current game (`sim.generation` marks game boundaries)."""
-        add_hints(sim, env, frame, self.cfg)
+        native history of the current game (`sim.generation` marks game boundaries).
+        """
+        if self.hints:
+            self.hints.value().add(sim, env, frame)
         if self.history.enabled():
             self.history.sync(env, sim.generation(env), 1)
             self.history.augment(env, frame)
@@ -431,15 +462,14 @@ struct EvalGame(Copyable, Movable):
 
     def __init__(
         out self,
-        mut sim: Sim,
-        env: Int,
+        schema: Json,
         player: Player,
         seed: Int,
         settings: Json,
         requested_seat: Int,
         record_actions: Bool,
     ) raises:
-        self.count = players_of(sim.schema, settings)
+        self.count = players_of(schema, settings)
         self.seat = requested_seat if requested_seat >= 0 else seed % self.count
         if self.seat < 0 or self.seat >= self.count:
             raise Error(
@@ -450,7 +480,7 @@ struct EvalGame(Copyable, Movable):
         if (
             player.cfg.path("eval.repeat_penalty").f() != 0.0
             and not history_on(player.cfg)
-            and sim.schema["game"].s() == "klondike"
+            and schema["game"].s() == "klondike"
             and settings["memory"].i() != 1
         ):
             raise Error(
@@ -466,7 +496,6 @@ struct EvalGame(Copyable, Movable):
         self.outcome = Outcome()
         self.intervention = Intervention(player.intervention, seed)
         self.record_actions = record_actions
-        sim.reset(env, seed, settings)
 
     def finished(self, max_steps: Int) -> Bool:
         return self.outcome.done or self.steps >= max_steps
@@ -490,7 +519,8 @@ struct EvalGame(Copyable, Movable):
             self.rng = player.rng.copy()
         else:
             action = self.opponent_action(sim, env, opponent.value())
-        self.apply(sim, env, action)
+        var outcome = sim.step(env, action)
+        self.accept(sim.schema, action, outcome^)
 
     def opponent_action(
         mut self, mut sim: Sim, env: Int, mut opponent: Player
@@ -500,11 +530,13 @@ struct EvalGame(Copyable, Movable):
         self.opponent_rng = opponent.rng.copy()
         return action
 
-    def apply(mut self, mut sim: Sim, env: Int, action: Int) raises:
+    def accept(
+        mut self, schema: Json, action: Int, var outcome: Outcome
+    ) raises:
         if self.record_actions:
             self.actions.push(Json(action))
-        self.outcome = sim.step(env, action)
-        if self.outcome.done and sim.schema.path("outcome.scoring").s() == "shared":
+        self.outcome = outcome^
+        if self.outcome.done and schema.path("outcome.scoring").s() == "shared":
             check_outcome(self.outcome, self.count, True)
         self.steps += 1
 
@@ -562,51 +594,33 @@ struct EvalGame(Copyable, Movable):
 
 @fieldwise_init
 struct Decision(Movable):
-    var env: Int
+    var row: Int
+    var source: Int
     var frame: Frame
     var forced: Int
     var seconds: Float64
+    var inference: Float64
     var logits: List[Float32]
     var error: String
 
 
 def predict_round(
-    mut sim: Sim,
     mut player: Player,
-    mut games: List[EvalGame],
-    indices: List[Int],
-    max_steps: Int,
+    mut turns: List[Decision],
+    queries: List[Int],
     threads: Int,
-) raises -> List[Decision]:
-    """Prepare model turns in env order. Only read-only network calls run in parallel.
-    """
-    var turns = List[Decision](capacity=len(games))
-    for env in range(len(games)):
-        ref game = games[env]
-        if indices[env] < 0 or game.finished(max_steps):
-            continue
-        var start = now()
-        var frame = sim.frame(env)
-        if game.count > 1 and frame.to_play != game.seat:
-            continue
-        if not len(frame.action_id):
-            raise Error("no legal actions")
-        var forced = -1
-        if player.intervention.kind() == "object":
-            forced = game.intervention.override(sim, env, game.steps)
-        player.inputs(sim, env, frame)
-        turns.append(Decision(env, frame^, forced, now() - start, [], String()))
-
+) raises:
+    """Only read-only network calls run in parallel."""
     ref net = player.net.value()
     if net.gpu:
         # Keep the owning frames in turns until all the sub-batches finish.
-        var frames = List[FramePointer](capacity=len(turns))
-        for i in range(len(turns)):
-            frames.append(frame_pointer(turns[i].frame))
+        var frames = List[FramePointer](capacity=len(queries))
+        for i in range(len(queries)):
+            frames.append(frame_pointer(turns[queries[i]].frame))
         var first = 0
-        while first < len(turns):
+        while first < len(queries):
             var start = now()
-            var end = net.batch_end(frames, first)
+            var end = net.batch_end(frames, first, policy_only=True)
             var part = List[FramePointer](frames[first:end])
             var batch = net.forward_batch(
                 part, False, threads, policy_only=True
@@ -614,26 +628,119 @@ def predict_round(
             var elapsed = now() - start
             player.latency_batch = max(player.latency_batch, end - first)
             for i in range(first, end):
-                turns[i].logits = batch.logits[i - first].copy()
-                turns[i].seconds += elapsed
+                turns[queries[i]].logits = batch.logits[i - first].copy()
+                turns[queries[i]].inference = elapsed
             first = end
-        return turns^
+        return
 
-    def work(i: Int) {ref net, mut turns}:
-        ref turn = turns[i]
+    def work(i: Int) {ref net, ref queries, mut turns}:
+        ref turn = turns[queries[i]]
         var start = now()
         try:
             turn.logits = net.predict_policy(turn.frame)
         except error:
             turn.error = String(error)
-        turn.seconds += now() - start
+        turn.inference = now() - start
 
-    if len(turns) > 1 and threads > 1:
-        parallelize(work, len(turns), min(len(turns), threads))
-    elif len(turns):
-        for i in range(len(turns)):
+    if len(queries) > 1 and threads > 1:
+        parallelize(work, len(queries), min(len(queries), threads))
+    elif len(queries):
+        for i in range(len(queries)):
             work(i)
-    return turns^
+
+
+def advance_round(
+    mut sim: Sim,
+    mut player: Player,
+    mut opponent: Optional[Player],
+    mut games: List[EvalGame],
+    indices: List[Int],
+    max_steps: Int,
+    threads: Int,
+) raises:
+    """Read, decide and step in environment order, with one call per simulator operation.
+    """
+    var ids = List[Int](capacity=len(games))
+    for env in range(len(games)):
+        if indices[env] >= 0 and not games[env].finished(max_steps):
+            ids.append(env)
+    if not len(ids):
+        return
+    var started = now()
+    var frames = sim.frames(ids)
+    var frame_seconds = (now() - started) / Float64(len(ids))
+    var actions = List[Int](length=len(ids), fill=0)
+    var refs = List[Int]()
+    var ref_rows = List[Int]()
+    var turns = List[Decision](capacity=len(ids))
+    var queries = List[Int](capacity=len(ids))
+    var seen = Dict[List[Int], Int]()
+    frames.reverse()
+    for row in range(len(ids)):
+        var env = ids[row]
+        ref game = games[env]
+        var frame = frames.pop()
+        if game.count > 1 and frame.to_play != game.seat:
+            ref other = opponent.value()
+            if other.name == "reference":
+                refs.append(env)
+                ref_rows.append(row)
+            elif other.name == "random":
+                if not len(frame.action_id):
+                    raise Error("no legal actions")
+                actions[row] = game.opponent_rng.rand(len(frame.action_id))
+            else:
+                actions[row] = game.opponent_action(sim, env, other)
+            continue
+        var start = now()
+        if not len(frame.action_id):
+            raise Error("no legal actions")
+        var forced = -1
+        if player.intervention.kind() == "object":
+            forced = game.intervention.override(sim, env, game.steps)
+        player.inputs(sim, env, frame)
+        var source = len(turns)
+        var logits = List[Float32]()
+        if len(frame.action_id) == 1:
+            # Still consume the usual sampling draw and update history.
+            logits.append(0)
+        else:
+            ref net = player.net.value()
+            if net.d <= 64 and net.group_type < 0 and len(ids) >= 4:
+                var key = net.policy_key(frame)
+                source = seen.get(key, len(turns))
+                if source == len(turns):
+                    seen[key^] = source
+            if source == len(turns):
+                queries.append(source)
+        var elapsed = frame_seconds + (now() - start)
+        turns.append(
+            Decision(row, source, frame^, forced, elapsed, 0, logits^, String())
+        )
+    if len(refs):
+        var chosen = sim.references(refs)
+        for i in range(len(refs)):
+            actions[ref_rows[i]] = chosen[i]
+    predict_round(player, turns, queries, threads)
+    for i in range(len(turns)):
+        ref turn = turns[i]
+        if turn.error:
+            raise Error(turn.error)
+        var env = ids[turn.row]
+        player.rng = games[env].rng.copy()
+        player.forced = turn.forced
+        var start = now()
+        ref prediction = turns[turn.source]
+        actions[turn.row] = player.choose(env, turn.frame, prediction.logits)
+        player.latency_ms.append(
+            (turn.seconds + prediction.inference + (now() - start)) * 1000
+        )
+        player.forced = -1
+        games[env].rng = player.rng.copy()
+    var outcomes = sim.step_many(ids, actions)
+    outcomes.reverse()
+    for row in range(len(ids)):
+        games[ids[row]].accept(sim.schema, actions[row], outcomes.pop())
 
 
 def play_one(
@@ -648,8 +755,9 @@ def play_one(
     record_actions: Bool = False,
 ) raises -> Json:
     var game = EvalGame(
-        sim, env, player, seed, settings, requested_seat, record_actions
+        sim.schema, player, seed, settings, requested_seat, record_actions
     )
+    sim.reset(env, seed, settings)
     while not game.finished(max_steps):
         game.advance(sim, env, player, opponent)
     return game.result(sim.schema, opponent, max_steps)
@@ -664,6 +772,7 @@ def play_many(
     seat: Int,
     max_steps: Int,
     record_actions: Bool = False,
+    max_threads: Int = 0,
 ) raises -> List[Json]:
     var selected = List[Json](capacity=len(seeds))
     for seed in seeds:
@@ -677,6 +786,7 @@ def play_many(
         List[Int](length=len(seeds), fill=seat),
         max_steps,
         record_actions,
+        max_threads,
     )
 
 
@@ -689,6 +799,7 @@ def play_schedule(
     seats: List[Int],
     max_steps: Int,
     record_actions: Bool = False,
+    max_threads: Int = 0,
 ) raises -> List[Json]:
     """Run preselected seats and settings, including schedules supplied by a recorded opponent.
     """
@@ -698,11 +809,11 @@ def play_schedule(
     var indices = List[Int]()
     var result = List[Json](length=len(seeds), fill=Json())
     var next = min(sim.n_envs, len(seeds))
+    var resets = Resets()
     for i in range(next):
         games.append(
             EvalGame(
-                sim,
-                i,
+                sim.schema,
                 player,
                 seeds[i],
                 settings[i],
@@ -710,58 +821,37 @@ def play_schedule(
                 record_actions,
             )
         )
+        resets.add(i, seeds[i], settings[i])
         indices.append(i)
     var remaining = len(seeds)
     var concurrent = player.net and len(games) > 1
-    var threads = num_logical_cores()
+    var threads = max_threads if max_threads > 0 else num_logical_cores()
     while remaining:
-        var turns = List[Decision]()
+        resets.apply(sim)
         if concurrent:
-            turns = predict_round(
-                sim, player, games, indices, max_steps, threads
+            advance_round(
+                sim, player, opponent, games, indices, max_steps, threads
             )
-        var pending = 0
         for env in range(len(games)):
             var i = indices[env]
             if i < 0:
                 continue
-            if not games[env].finished(max_steps):
-                if not concurrent:
-                    games[env].advance(sim, env, player, opponent)
-                elif pending < len(turns) and turns[pending].env == env:
-                    ref turn = turns[pending]
-                    if turn.error:
-                        raise Error(turn.error)
-                    player.rng = games[env].rng.copy()
-                    player.forced = turn.forced
-                    var start = now()
-                    var action = player.choose(env, turn.frame, turn.logits)
-                    player.latency_ms.append(
-                        (turn.seconds + (now() - start)) * 1000
-                    )
-                    player.forced = -1
-                    games[env].rng = player.rng.copy()
-                    games[env].apply(sim, env, action)
-                    pending += 1
-                else:
-                    var action = games[env].opponent_action(
-                        sim, env, opponent.value()
-                    )
-                    games[env].apply(sim, env, action)
+            if not concurrent and not games[env].finished(max_steps):
+                games[env].advance(sim, env, player, opponent)
             if games[env].finished(max_steps):
                 result[i] = games[env].result(sim.schema, opponent, max_steps)
                 remaining -= 1
                 indices[env] = -1
                 if next < len(seeds):
                     games[env] = EvalGame(
-                        sim,
-                        env,
+                        sim.schema,
                         player,
                         seeds[next],
                         settings[next],
                         seats[next],
                         record_actions,
                     )
+                    resets.add(env, seeds[next], settings[next])
                     indices[env] = next
                     next += 1
     return result^

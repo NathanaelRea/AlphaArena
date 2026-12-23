@@ -323,11 +323,6 @@ struct NativeLibrary(Movable):
         )
         _ = entities^
 
-    def observe(self, schema: Json, env: Int) raises -> Frame:
-        var buffers = FrameBuffers(schema, 1)
-        self.observe_many([Int32(env)], buffers)
-        return buffers.frame(0)
-
 
 struct BatchOutcomes(Movable):
     var done: List[UInt8]
@@ -405,17 +400,21 @@ struct FrameBuffers(Movable):
             if active < 0 or active > capacity:
                 raise Error("aa_encode_into returned invalid entity count")
             var entity = Entities()
+            var start = row * capacity
+            entity.ids = List[Int](capacity=active)
             for j in range(active):
-                entity.ids.append(Int(self.entity_ids[i][row * capacity + j]))
-            for j in range(active * width):
-                entity.fields.append(
-                    self.entity_fields[i][row * capacity * width + j]
-                )
+                entity.ids.append(Int(self.entity_ids[i][start + j]))
+            entity.fields = List[Float32](
+                self.entity_fields[i][start * width : (start + active) * width]
+            )
             frame.entities.append(entity^)
         var count = Int(self.action_count[row])
         if count < 0 or count > self.max_actions:
             raise Error("aa_encode_into returned invalid action count")
         var base = row * self.max_actions
+        frame.action_type = List[Int](capacity=count)
+        frame.action_id = List[Int](capacity=count)
+        frame.action_slots = List[Int](capacity=count * self.slot_width)
         for i in range(count):
             frame.action_type.append(Int(self.action_types[base + i]))
             frame.action_id.append(Int(self.action_ids[base + i]))
@@ -423,8 +422,9 @@ struct FrameBuffers(Movable):
             frame.action_slots.append(
                 Int(self.action_slots[base * self.slot_width + i])
             )
-        for i in range(count * self.field_width):
-            frame.action_fields.append(
-                self.action_fields[base * self.field_width + i]
-            )
+        frame.action_fields = List[Float32](
+            self.action_fields[
+                base * self.field_width : (base + count) * self.field_width
+            ]
+        )
         return frame^

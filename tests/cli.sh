@@ -66,6 +66,16 @@ for envs in 1 3; do
         --set eval.repeat_penalty=1 --json "$dir/turns-$envs.json"
 done
 jq -se '.[0].games_detail == .[1].games_detail and .[0].latency_samples == .[1].latency_samples' "$dir"/turns-*.json >/dev/null
+# Recall has forced turns followed by just a few distinct public inputs. Each
+# game must still remember its own cue and sample independently of the batch.
+recall=configs/diagnostic_recall.toml
+./alphaarena train "$recall" --run-dir "$dir/recall" "${small[@]}" --set train.total_updates=1 --set eval.background=false
+for envs in 1 16; do
+    ./alphaarena eval "$recall" --player "$dir/recall" --seeds 51 --sample --record-actions \
+        --envs "$envs" --json "$dir/recall-$envs.json"
+done
+jq -se '.[0].games_detail == .[1].games_detail and all(.[]; .errors == 0 and
+    .latency_samples == ([.games_detail[].steps] | add))' "$dir"/recall-*.json >/dev/null
 ./alphaarena compare "$toy" --a "$dir/run" --b random --seeds 6 --out "$dir/comparison"
 jq -e '.result.n == 6' "$dir/comparison/summary.json" >/dev/null
 ./alphaarena compare "$toy" --a "$dir/eval.csv" --b random --seeds 6 --envs 1 --out "$dir/recorded"

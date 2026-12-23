@@ -28,3 +28,16 @@ done
     --seeds 11 --record-actions --json "$dir/eval.json"
 jq -e '.latency_batch == 4 and .latency_samples == ([.games_detail[].steps] | add)
        and .errors == 0 and all(.games_detail[]; (.actions | length) == .steps)' "$dir/eval.json" >/dev/null
+
+# Background evaluation uses the same seeds, settings and checkpoint on both devices.
+for device in cpu gpu; do
+    envs=1
+    if [ "$device" = gpu ]; then envs=8; fi
+    ./alphaarena train configs/toy.toml --run-dir "$dir/$device" \
+        --set train.n_actors=1 --set train.envs_per_actor=4 --set train.learner_threads=2 \
+        --set train.steps_per_update=64 --set train.epochs=1 --set train.total_updates=1 \
+        --set eval.background=true --set eval.every=1 --set eval.games=24 \
+        --set eval.background_device="$device" --set eval.envs="$envs"
+    jq -e '.games == 24 and .errors == 0' "$dir/$device/eval.jsonl" >/dev/null
+done
+cmp "$dir/cpu/eval/v000001.csv" "$dir/gpu/eval/v000001.csv"
