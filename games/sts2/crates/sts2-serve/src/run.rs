@@ -610,7 +610,7 @@ impl RunSession {
             let options = (0..rs.master_deck.len())
                 .filter(|&i| {
                     let c = &rs.master_deck[i];
-                    !c.upgraded && sts2_content::cards::spec_index::card_is_removable_instance(c)
+                    c.is_upgradable() && sts2_content::cards::spec_index::card_is_removable_instance(c)
                 })
                 .collect();
             (DeckKind::PaelsTooth, options, usize::from(pc.max_select))

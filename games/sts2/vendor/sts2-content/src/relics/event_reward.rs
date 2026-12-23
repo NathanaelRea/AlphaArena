@@ -1605,13 +1605,15 @@ fn listener_paels_tooth_after_obtained(rs: &mut RunState) -> EffectResult {
         return EffectResult::NotImplemented;
     }
     // Candidate set: master-deck (idx, card_id, upgraded) tuples for
-    // non-upgraded AND removable cards.
+    // upgradable AND removable cards (a curse cannot be stashed: it
+    // could not come back upgraded).
     let mut candidates: Vec<(usize, sts2_core::cards::CardId, bool)> = rs
         .master_deck
         .iter()
         .enumerate()
         .filter_map(|(idx, c)| {
-            (!c.upgraded && is_paels_tooth_removable(c)).then_some((idx, c.card_id, c.upgraded))
+            (c.is_upgradable() && is_paels_tooth_removable(c))
+                .then_some((idx, c.card_id, c.upgraded))
         })
         .collect();
     // Sort by card_id for parity with Python's `reference_card_entry`
