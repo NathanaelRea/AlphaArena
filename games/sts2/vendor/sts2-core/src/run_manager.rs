@@ -442,6 +442,9 @@ pub struct RunManager {
     /// rewards, act-2+ upgrade rolls). Empty for choose-screen / bundle
     /// offerings, which carry no upgrade state.
     card_reward_upgraded: Vec<bool>,
+    /// How the offering on display was rolled, so Driftwood can roll it
+    /// again: [`crate::runstate::CardReward::reroll`].
+    card_reward_reroll: crate::runstate::CardRewardReroll,
     /// Per-option enchantments parallel to `card_reward_options`, taken from
     /// `RunState::card_reward_enchantments` / `PendingCardSelect::enchantments`
     /// alongside `card_reward_upgraded`. Empty when the offering carries none.
@@ -686,6 +689,7 @@ impl RunManager {
             callbacks: ContentCallbacks::default(),
             card_reward_options: Vec::new(),
             card_reward_upgraded: Vec::new(),
+            card_reward_reroll: crate::runstate::CardRewardReroll::None,
             card_reward_enchantments: Vec::new(),
             card_reward_bundles: None,
             boss_relic_options: Vec::new(),
@@ -1288,6 +1292,7 @@ impl RunManager {
             options: std::mem::take(&mut self.card_reward_options),
             upgraded: std::mem::take(&mut self.card_reward_upgraded),
             enchantments: std::mem::take(&mut self.card_reward_enchantments),
+            reroll: std::mem::take(&mut self.card_reward_reroll),
         };
         if !cur.options.is_empty() {
             self.run_state.pending_rewards.insert(0, Reward::Card(cur));
@@ -1295,8 +1300,53 @@ impl RunManager {
         self.card_reward_options = next.options;
         self.card_reward_upgraded = next.upgraded;
         self.card_reward_enchantments = next.enchantments;
+        self.card_reward_reroll = next.reroll;
         self.phase = Phase::CardReward;
         true
+    }
+
+    /// Driftwood: how the card reward on display can be rolled again
+    /// (`None` when it cannot).
+    #[must_use]
+    pub fn sls2_card_reward_reroll(&self) -> crate::runstate::CardRewardReroll {
+        if self.card_reward_options.is_empty()
+            || self.card_offer_choose_screen
+            || self.card_reward_bundles.is_some()
+            || !self.run_state.owns_active_relic(crate::RelicId::Driftwood)
+        {
+            return crate::runstate::CardRewardReroll::None;
+        }
+        self.card_reward_reroll
+    }
+
+    /// Driftwood: replace the card reward on display with a fresh roll from
+    /// the reward generator it came from. Each reward can be rolled again once.
+    pub fn sls2_reroll_card_reward(&mut self) -> bool {
+        use crate::runstate::CardRewardReroll as R;
+        let roller = match self.sls2_card_reward_reroll() {
+            R::Combat => self.callbacks.generate_card_reward_options,
+            R::NonCombat => self
+                .callbacks
+                .generate_noncombat_card_reward_options
+                .or(self.callbacks.generate_card_reward_options),
+            R::None | R::EventRarity(_) => None,
+        };
+        let Some(roller) = roller else { return false };
+        self.card_reward_options = roller(&mut self.run_state);
+        self.card_reward_upgraded = std::mem::take(&mut self.run_state.card_reward_upgraded_flags);
+        self.card_reward_enchantments =
+            std::mem::take(&mut self.run_state.card_reward_enchantments);
+        self.card_reward_reroll = R::None;
+        true
+    }
+
+    /// Driftwood: put a slate rolled by the caller in place of the card
+    /// reward on display (generators the core does not own).
+    pub fn sls2_set_rerolled_card_reward(&mut self, cards: &[crate::cards::Card]) {
+        self.card_reward_options = cards.iter().map(|c| c.card_id).collect();
+        self.card_reward_upgraded = cards.iter().map(|c| c.upgraded).collect();
+        self.card_reward_enchantments = cards.iter().map(|c| c.enchantments).collect();
+        self.card_reward_reroll = crate::runstate::CardRewardReroll::None;
     }
 
     pub fn sls2_surface_pending_select(&mut self) -> bool {
@@ -1334,6 +1384,7 @@ impl RunManager {
             options: std::mem::take(&mut self.card_reward_options),
             upgraded: std::mem::take(&mut self.card_reward_upgraded),
             enchantments: std::mem::take(&mut self.card_reward_enchantments),
+            reroll: std::mem::take(&mut self.card_reward_reroll),
         };
         self.run_state.pending_rewards.insert(0, Reward::Card(cur));
     }
@@ -1346,6 +1397,7 @@ impl RunManager {
 
     /// sls2：放弃当前亮出的卡牌奖励（嵌套奖励界面离开时用），不推进阶段。
     pub fn sls2_clear_card_offer(&mut self) {
+        self.card_reward_reroll = crate::runstate::CardRewardReroll::None;
         self.card_reward_options.clear();
         self.card_reward_upgraded.clear();
         self.card_reward_enchantments.clear();
@@ -2152,6 +2204,7 @@ impl RunManager {
         self.card_reward_upgraded = std::mem::take(&mut self.run_state.card_reward_upgraded_flags);
         self.card_reward_enchantments =
             std::mem::take(&mut self.run_state.card_reward_enchantments);
+        self.card_reward_reroll = crate::runstate::CardRewardReroll::Combat;
     }
 
     /// Surface the rolled offering as the `CardReward` phase.
@@ -2274,18 +2327,12 @@ impl RunManager {
         }
         let count = self.run_state.pael_record_sacrifice();
         if count.is_multiple_of(2) {
-            if let Some(relic) = self
-                .run_state
-                .pop_relic_from_grab_bag(crate::RelicRarity::Common)
-            {
-                self.run_state.relics.push(relic);
+            // The relic is obtained on the spot, at a rarity rolled on the
+            // Rewards stream like any other random relic reward.
+            let rarity = self.run_state.roll_reward_relic_rarity();
+            if let Some(relic) = self.run_state.pop_relic_from_grab_bag(rarity) {
+                self.run_state.obtain_relic(relic);
                 self.run_state.last_obtained_relic = Some(relic);
-                // Bead `sts2-rs-wt4w1`: fire the on-obtain channel
-                // (eager, matching the shop path) so run-side
-                // `after_obtained` listeners apply for the grab-bag
-                // grant. `last_obtained_relic` is intentionally left
-                // set — a downstream test + display read it post-pick.
-                let _ = crate::run_effects::dispatch_after_obtained(&mut self.run_state);
             }
         }
         self.card_reward_options.clear();
@@ -2365,6 +2412,7 @@ impl RunManager {
                     Vec<crate::cards::CardId>,
                     Vec<bool>,
                     Vec<crate::cards::CardEnchantments>,
+                    crate::runstate::CardRewardReroll,
                 ),
             }
             let queued = match &self.run_state.pending_rewards[i] {
@@ -2375,6 +2423,7 @@ impl RunManager {
                         reward.options.clone(),
                         reward.upgraded.clone(),
                         reward.enchantments.clone(),
+                        reward.reroll,
                     ))
                 }
                 // The reward screen shows every card reward at once, so the game
@@ -2394,6 +2443,7 @@ impl RunManager {
                             reward.options = options;
                             reward.upgraded = upgraded;
                             reward.enchantments = enchantments;
+                            reward.reroll = crate::runstate::CardRewardReroll::NonCombat;
                         }
                     }
                     i += 1;
@@ -2428,8 +2478,10 @@ impl RunManager {
                 Resolve::RemoveCard(count) => {
                     let _ = self.run_state.remove_cards_from_deck(count as usize);
                 }
-                Resolve::SurfaceCard(pre_resolved, pre_upgraded, pre_enchantments) => {
+                Resolve::SurfaceCard(pre_resolved, pre_upgraded, pre_enchantments, reroll) => {
+                    self.card_reward_reroll = reroll;
                     if pre_resolved.is_empty() {
+                        self.card_reward_reroll = crate::runstate::CardRewardReroll::NonCombat;
                         let roller = self
                             .callbacks
                             .generate_noncombat_card_reward_options

@@ -705,6 +705,14 @@ impl RunEnc<'_> {
                 key = vocab::id("ALT:SKIP");
                 (8, -1, -1)
             }
+            RunChoice::CardReroll => {
+                key = vocab::id("ALT:REROLL");
+                (8, -1, -1)
+            }
+            RunChoice::CardSacrifice => {
+                key = vocab::id("ALT:SACRIFICE");
+                (8, -1, -1)
+            }
             RunChoice::DeckSelect(i) | RunChoice::Smith(i) => {
                 let ds = r.obs_deck_select();
                 let (opt, dk) = match (&ds, c) {

@@ -242,6 +242,23 @@ pub struct CardReward {
     /// `modify_card_reward_options_late` listeners, e.g. SilverCrucible).
     pub upgraded: Vec<bool>,
     pub enchantments: Vec<crate::cards::CardEnchantments>,
+    /// How the options were rolled, so Driftwood can roll them again.
+    pub reroll: CardRewardReroll,
+}
+
+/// The generator behind a card reward, for Driftwood's reroll.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CardRewardReroll {
+    /// A fixed or special slate, or a reward that was already rolled again.
+    #[default]
+    None,
+    /// The combat-room reward generator.
+    Combat,
+    /// The out-of-combat reward generator.
+    NonCombat,
+    /// Three cards of one rarity on the event's own stream
+    /// ([`RunState::sls2_event_reward_rng`]), as Crystal Sphere offers.
+    EventRarity(crate::card_rewards::RewardRarity),
 }
 
 impl CardReward {
@@ -252,6 +269,7 @@ impl CardReward {
             options: Vec::new(),
             upgraded: Vec::new(),
             enchantments: Vec::new(),
+            reroll: CardRewardReroll::None,
         }
     }
 
@@ -262,6 +280,7 @@ impl CardReward {
             options,
             upgraded: Vec::new(),
             enchantments: Vec::new(),
+            reroll: CardRewardReroll::None,
         }
     }
 
@@ -273,6 +292,7 @@ impl CardReward {
             options: cards.iter().map(|c| c.card_id).collect(),
             upgraded: cards.iter().map(|c| c.upgraded).collect(),
             enchantments: cards.iter().map(|c| c.enchantments).collect(),
+            reroll: CardRewardReroll::None,
         }
     }
 }
@@ -846,6 +866,9 @@ pub struct RunState {
     pub sls2_extra_gold_reward_draws: u8,
     pub sls2_pending_amalgamate: Option<crate::cards::CardTag>,
     pub sls2_crystal_sphere: Option<(crate::dotnet_rng::Rng, u32)>,
+    /// The stream an event rolled its rewards on, kept while its reward
+    /// screen is open so a rerolled card reward continues it.
+    pub sls2_event_reward_rng: Option<crate::dotnet_rng::Rng>,
     pub sls2_real_mode: bool,
     pub sls2_rewards_no_skip: bool,
     pub sls2_event_layout_hps: Option<Vec<i32>>,
@@ -1405,6 +1428,7 @@ impl Default for RunState {
             sls2_extra_gold_reward_draws: 0,
             sls2_pending_amalgamate: None,
             sls2_crystal_sphere: None,
+            sls2_event_reward_rng: None,
             sls2_rewards_no_skip: false,
             sls2_event_layout_hps: None,
             sls2_real_mode: false,

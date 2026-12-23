@@ -33,6 +33,10 @@ pub enum RunChoice {
     CardPick(usize),
     /// 卡牌奖励：跳过（ALT:SKIP）。
     CardSkip,
+    /// Card reward: roll the offered cards again (Driftwood, ALT:REROLL).
+    CardReroll,
+    /// Card reward: give the reward up to Pael's Wing (ALT:SACRIFICE).
+    CardSacrifice,
     /// 牌组选牌：选第 i 个选项。
     DeckSelect(usize),
     DeckConfirm,
@@ -264,6 +268,12 @@ impl RunSession {
                     self.choices.push(RunChoice::CardPick(i));
                 }
                 self.choices.push(RunChoice::CardSkip);
+                if self.rm.sls2_card_reward_reroll() != sts2_core::runstate::CardRewardReroll::None {
+                    self.choices.push(RunChoice::CardReroll);
+                }
+                if self.rm.run_state.owns_active_relic(sts2_core::RelicId::PaelsWing) {
+                    self.choices.push(RunChoice::CardSacrifice);
+                }
             } else {
                 self.kind = "Rewards".into();
                 let open_slot = rs.potions.len() < usize::try_from(rs.max_potion_slots.max(0)).unwrap_or(0);
@@ -765,6 +775,8 @@ impl RunSession {
                 if self.crystal.as_ref().is_some_and(|(g, _)| g.is_finished()) {
                     let (game, mut rng) = self.crystal.take().unwrap();
                     cs::sls2_offer_rewards(&mut self.rm.run_state, &mut rng, game.revealed());
+                    // A rerolled card reward (Driftwood) continues the event's stream.
+                    self.rm.run_state.sls2_event_reward_rng = Some(rng);
                     self.rm.sls2_after_relic_claim();
                 }
             }
@@ -874,6 +886,21 @@ impl RunSession {
                 if let Some(rw) = self.rewards.as_mut() {
                     rw.in_cards = false;
                     rw.skipped = true;
+                }
+            }
+            RunChoice::CardReroll => {
+                if let sts2_core::runstate::CardRewardReroll::EventRarity(rarity) = self.rm.sls2_card_reward_reroll() {
+                    let cards = sts2_content::events::crystal_sphere::sls2_reroll_card_reward(&mut self.rm.run_state, rarity);
+                    self.rm.sls2_set_rerolled_card_reward(&cards);
+                } else {
+                    self.rm.sls2_reroll_card_reward();
+                }
+            }
+            RunChoice::CardSacrifice => {
+                // The reward leaves the screen; every second one grants a relic on the spot.
+                self.rm.take_action(RunAction::SacrificeCardReward);
+                if let Some(rw) = self.rewards.as_mut() {
+                    rw.in_cards = false;
                 }
             }
             RunChoice::DeckSelect(i) => {
@@ -996,6 +1023,8 @@ impl RunSession {
                         json!(["card_reward", id.to_python_name(), u8::from(up)])
                     }
                     RunChoice::CardSkip => json!(["card_alt", "ALT:SKIP"]),
+                    RunChoice::CardReroll => json!(["card_alt", "ALT:REROLL"]),
+                    RunChoice::CardSacrifice => json!(["card_alt", "ALT:SACRIFICE"]),
                     RunChoice::DeckSelect(i) => self.deck_select_json(*i),
                     RunChoice::UsePotion(i) => json!(["potion", self.rm.run_state.potions[*i].python_name(), null]),
                     RunChoice::DiscardPotion(i) => json!(["discard_potion", self.rm.run_state.potions[*i].python_name()]),
