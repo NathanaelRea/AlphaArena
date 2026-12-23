@@ -1055,6 +1055,12 @@ pub struct RunState {
 
     pub bowler_hat_applying_bonus: bool,
 
+    /// Fractional part of the gold amount currently being gained via
+    /// [`RunState::gain_gold_fractional`]; zero otherwise. The game keeps
+    /// event gold rolls unrounded until after gold multipliers (Bowler Hat)
+    /// apply, so `floor(35.97 * 1.25) = 44`, not `35 + floor(35 * 0.25) = 43`.
+    pub gold_gain_fraction: f64,
+
     /// Re-entry guard set during pickup-time reward consumption.
     /// Mirrors Python `RunState.defer_followup_rewards: bool`
     /// (`sts2-rl-agent@01c094d:sts2_env/run/run_state.py:1415`). When
@@ -1432,6 +1438,7 @@ impl Default for RunState {
             winged_boots_off_path_used: 0,
             // Bead `sts2-rs-b31s6`: BowlerHat re-entry guard, clear at run-start.
             bowler_hat_applying_bonus: false,
+            gold_gain_fraction: 0.0,
             // Bead `sts2-rs-w785o`: pickup-time reward-redemption guard,
             // matches Python `run_state.py:1415` default.
             defer_followup_rewards: false,
@@ -3480,6 +3487,15 @@ impl RunState {
     /// `gain_gold` has the same `if amount <= 0: return` guard at line
     /// 121, so the relic hooks never fire on debits. Bead `sts2-rs-xqvn`
     /// (initial surface), `sts2-rs-wag75` (gain-hook pipeline).
+    /// Gain an unrounded, positive gold amount. The player is credited
+    /// `floor(amount)`, but gold multipliers see the unrounded amount.
+    pub fn gain_gold_fractional(&mut self, amount: f64) {
+        let whole = amount.floor();
+        self.gold_gain_fraction = (amount - whole).max(0.0);
+        self.gain_gold(whole as i32);
+        self.gold_gain_fraction = 0.0;
+    }
+
     pub fn gain_gold(&mut self, delta: i32) {
         // Bead `sts2-rs-w9vpp`: saturating_add at both the negative-delta
         // short-circuit and the post-`should_gain_gold` credit. No

@@ -425,7 +425,13 @@ fn listener_bowler_hat_should_gain_gold(
     // arithmetic in i32 and avoids the f64 round-trip; for the
     // canonical 20% pin the two are identical for all positive
     // i32 amounts.
-    let bonus = amount.saturating_mul(BOWLER_HAT_MULTIPLIER_PCT) / 100;
+    let mut bonus = amount.saturating_mul(BOWLER_HAT_MULTIPLIER_PCT) / 100;
+    if rs.gold_gain_fraction > 0.0 {
+        // The game multiplies the unrounded amount and floors the total.
+        let exact = f64::from(amount) + rs.gold_gain_fraction;
+        let total = (exact * f64::from(100 + BOWLER_HAT_MULTIPLIER_PCT) / 100.0).floor();
+        bonus = total as i32 - amount;
+    }
     rs.relic_counters.insert(RelicId::BowlerHat, bonus);
     EffectResult::Resolved
 }
@@ -469,7 +475,9 @@ fn listener_bowler_hat_on_gold_gained(rs: &mut RunState, _amount: i32) -> Effect
     }
     rs.relic_counters.insert(RelicId::BowlerHat, 0);
     rs.bowler_hat_applying_bonus = true;
+    let fraction = std::mem::take(&mut rs.gold_gain_fraction);
     rs.gain_gold(bonus);
+    rs.gold_gain_fraction = fraction;
     rs.bowler_hat_applying_bonus = false;
     EffectResult::Resolved
 }

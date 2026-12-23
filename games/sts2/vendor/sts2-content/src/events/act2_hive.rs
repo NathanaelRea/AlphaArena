@@ -815,10 +815,16 @@ const JUNGLE_MAZE_SOLO_GOLD_BASE: f64 = 150.0;
 const JUNGLE_MAZE_JOIN_GOLD_BASE: f64 = 50.0;
 
 fn jungle_maze_gold(rs: &RunState) -> (i32, i32) {
+    let (solo, join) = jungle_maze_gold_exact(rs);
+    (solo as i32, join as i32)
+}
+
+/// The unrounded rolls: the game floors only after gold multipliers apply.
+fn jungle_maze_gold_exact(rs: &RunState) -> (f64, f64) {
     let mut rng = rs.rng.named("JUNGLE_MAZE_ADVENTURE");
     let solo = JUNGLE_MAZE_SOLO_GOLD_BASE + f64::from(rng.next_float_range(-15.0, 15.0) as f32);
     let join = JUNGLE_MAZE_JOIN_GOLD_BASE + f64::from(rng.next_float_range(-15.0, 15.0) as f32);
-    (solo as i32, join as i32)
+    (solo, join)
 }
 
 fn jungle_maze_generate_options(state: &RunState, _spec: &EventSpec) -> Vec<EventOptionInfo> {
@@ -848,13 +854,13 @@ fn jungle_maze_generate_options(state: &RunState, _spec: &EventSpec) -> Vec<Even
 fn jungle_maze_solo(state: &mut RunState) -> EventOutcome {
     let (solo_gold, _join) = jungle_maze_gold(state);
     let lost = state.lose_hp(JUNGLE_MAZE_SOLO_DAMAGE);
-    state.gain_gold(solo_gold);
+    state.gain_gold_fractional(jungle_maze_gold_exact(state).0);
     EventOutcome::finished(format!("Took {lost} damage, gained {solo_gold} gold."))
 }
 
 fn jungle_maze_join(state: &mut RunState) -> EventOutcome {
     let (_solo, join_gold) = jungle_maze_gold(state);
-    state.gain_gold(join_gold);
+    state.gain_gold_fractional(jungle_maze_gold_exact(state).1);
     EventOutcome::finished(format!("Gained {join_gold} gold."))
 }
 
