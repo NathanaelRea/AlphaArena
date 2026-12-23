@@ -10,7 +10,7 @@ pub(crate) fn play_enfeebling_touch(
     apply_power_to_enemy(state, t, PowerKind::EnfeeblingTouch, strength_loss);
     let after = creature_power_amount(state, t, PowerKind::EnfeeblingTouch);
     if after > before {
-        apply_power_signed_to_creature(state, t, PowerKind::Strength, -strength_loss);
+        apply_power_signed_to_creature(state, t, PowerKind::Strength, -(after - before));
     }
     EffectResult::Resolved
 }
