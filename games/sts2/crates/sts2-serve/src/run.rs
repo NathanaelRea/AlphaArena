@@ -398,6 +398,9 @@ impl RunSession {
                     for (idx, rid) in self.rm.boss_relic_options().iter().enumerate() {
                         self.choices.push(RunChoice::Event { idx, key: format!("{ancient}.pages.INITIAL.options.{}", rid.to_python_name()) });
                     }
+                    // The game also offers out-of-combat potions here, as in
+                    // any other event room.
+                    self.push_potion_actions();
                 }
             }
             Phase::Event => {
