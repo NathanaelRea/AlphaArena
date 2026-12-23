@@ -2,17 +2,10 @@
 use super::prelude::*;
 
 pub(crate) fn play_thunderclap(state: &mut CombatState, _t: Option<CreatureUid>) -> EffectResult {
-    let dmg = current_damage(state);
-    let dmg_uids: Vec<CreatureUid> = state.enemy_uids.iter().copied().collect();
-    for uid in dmg_uids {
-        if state
-            .creatures
-            .iter()
-            .any(|c| c.id == uid.0 && c.current_hp > 0)
-        {
-            let _ = deal_damage_player_to_enemy(state, uid, dmg);
-        }
-    }
+    // Damage against every enemy is computed before any of it lands, so a
+    // modifier that ends when one enemy dies mid-card (Shrink ending with the
+    // Shrinker Beetle) still applies to the enemies hit after it.
+    deal_damage_all_enemies(state, current_damage(state));
     let vuln_uids: Vec<CreatureUid> = state.enemy_uids.iter().copied().collect();
     for uid in vuln_uids {
         if state
