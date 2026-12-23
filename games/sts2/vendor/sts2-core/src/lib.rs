@@ -4627,12 +4627,49 @@ impl CombatState {
             n
         };
         let hand_len_before = self.player.hand.len();
-        let (moved, shuffles) = crate::cards::draw_signaling(
+        // The game runs the after-shuffle relic effects (Biiig Hug's Soot)
+        // right after the reshuffle, before the rest of the draw: draw what
+        // the pile still holds, reshuffle, fire the relics, then draw the rest.
+        let before_shuffle = n.min(i32::try_from(self.player.draw.len()).unwrap_or(i32::MAX));
+        let mut moved = 0;
+        let mut rest = n;
+        if before_shuffle < n {
+            let (first, _) = crate::cards::draw_signaling(
+                &mut self.player,
+                before_shuffle,
+                &self.cards,
+                &mut self.run_rng.shuffle,
+            );
+            moved = first;
+            rest = n - before_shuffle;
+            if !crate::cards::is_hand_full(&self.player)
+                && crate::cards::discard_pile_into_draw_pile_signaling(
+                    &mut self.player,
+                    &self.cards,
+                    &mut self.run_rng.shuffle,
+                )
+            {
+                let mut buf = self.player.draw.clone();
+                crate::enchantment_hooks::dispatch_modify_shuffle_order(
+                    &mut self.player,
+                    &mut buf,
+                    false,
+                    &self.cards,
+                );
+                self.player.draw = buf;
+                let ctx = crate::relic_effects::ShuffleCtx {
+                    from_reshuffle: true,
+                };
+                let _ = crate::relic_effects::dispatch_after_shuffle_bus(self, &ctx);
+            }
+        }
+        let (later, shuffles) = crate::cards::draw_signaling(
             &mut self.player,
-            n,
+            rest,
             &self.cards,
             &mut self.run_rng.shuffle,
         );
+        let moved = moved + later;
         // bead sts2-rs-o05r: per-combat cards-drawn counter. Saturate
         // at `u16::MAX` so degenerate infinite-draw scenarios can't alias
         // small numbers; the eval term that consumes this (sts2-rs-95o9)
