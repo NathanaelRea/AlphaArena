@@ -2257,6 +2257,21 @@ fn zen_weaver_remove(state: &mut RunState, count: u32) {
     }
 }
 
+/// The game locks an option the player cannot pay for (the event only
+/// needs 125 gold to appear, Arachnid Acupuncture costs 250).
+fn zen_weaver_options(state: &RunState, spec: &EventSpec) -> Vec<EventOptionInfo> {
+    let mut options = default_option_info_from_spec(state, spec);
+    for option in &mut options {
+        let cost = match option.option_id {
+            "breathing" => ZEN_WEAVER_BREATHING_COST,
+            "emotional" => ZEN_WEAVER_EMOTIONAL_COST,
+            _ => ZEN_WEAVER_ACUPUNCTURE_COST,
+        };
+        option.enabled = state.gold >= cost;
+    }
+    options
+}
+
 const ZEN_WEAVER_OPTIONS: &[EventOptionSpec] = &[
     EventOptionSpec {
         option_id: "breathing",
@@ -2303,7 +2318,7 @@ pub const ZEN_WEAVER: EventSpec = EventSpec {
     id: EventId::ZenWeaver,
     python_name: "ZenWeaver",
     is_allowed: zen_weaver_allowed,
-    generate_options: default_option_info_from_spec,
+    generate_options: zen_weaver_options,
     options: ZEN_WEAVER_OPTIONS,
 };
 
