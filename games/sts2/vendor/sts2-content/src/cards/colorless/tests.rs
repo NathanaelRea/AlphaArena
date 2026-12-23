@@ -2020,13 +2020,14 @@ fn play_secret_technique_with_no_skills_is_noop() {
 }
 
 #[test]
-fn play_wish_picks_lowest_rarity_card_from_draw() {
+fn play_wish_offers_the_draw_pile_lowest_rarity_first() {
     use sts2_core::cards::{Card, CardType, TargetType};
     use sts2_core::CardUid;
     install_pool();
     let (mut state, _euid) = fresh_state(CardId::Wish, 0, 0);
-    // Seed draw with one Rare (DemonForm) and one Common (Anger).
-    // Wish must pick Anger (lower rarity_key).
+    // Seed draw with one Rare (DemonForm) and one Common (Anger). The
+    // player chooses; the options are listed lowest rarity first, so Anger
+    // (Common) is option 0.
     let push = |state: &mut CombatState, card_id: CardId| {
         let raw = u32::try_from(state.cards.len() + 1).unwrap();
         let uid = CardUid(NonZeroU32::new(raw).unwrap());
@@ -2050,11 +2051,29 @@ fn play_wish_picks_lowest_rarity_card_from_draw() {
     let hand_before = state.player.hand.len();
     let f = lookup(CardId::Wish).expect("registered");
     f(&mut state, None);
+    let pc = state
+        .pending_choice
+        .as_ref()
+        .expect("two draw-pile cards open a selection");
+    assert_eq!((pc.min_select, pc.max_select), (1, 1));
+    let offered: Vec<CardId> = pc.options.iter().map(|o| o.card_id).collect();
+    assert_eq!(
+        offered,
+        [CardId::Anger, CardId::DemonFormCard],
+        "options are listed lowest rarity first"
+    );
+    assert_eq!(pc.options[0].card_uid, Some(common));
+    assert_eq!(
+        state.player.hand.len(),
+        hand_before,
+        "nothing moves before the pick"
+    );
+    let _ = sts2_core::resolve_choice_atomic_apply(&mut state, &[0]);
     assert_eq!(state.player.draw.len(), draw_before - 1);
     assert_eq!(state.player.hand.len(), hand_before + 1);
     assert!(
         state.player.hand.contains(&common),
-        "Wish picked the lowest-rarity card (Anger/Common)"
+        "the chosen card (Anger/Common) moved to hand"
     );
 }
 
