@@ -5301,7 +5301,7 @@ mod tests {
         use smallvec::SmallVec;
         use std::num::NonZeroU32;
         use sts2_core::card_effects::EffectResult;
-        use sts2_core::relic_effects::dispatch_before_side_turn_start;
+        use sts2_core::relic_effects::dispatch_after_side_turn_start;
         use sts2_core::{
             Creature, CreatureUid, IntentHistory, MonsterId, MonsterKind, PowerKind, Relic,
             RelicKind, Side,
@@ -5349,9 +5349,10 @@ mod tests {
             is_melted: false,
         });
 
-        // Fire the listener on the player side-turn-start.
+        // Fire the listener on the player side-turn-start. Brimstone sits on
+        // the AFTER channel: it applies after the player's turn-start choices.
         assert_eq!(
-            dispatch_before_side_turn_start(&mut state, Side::Player),
+            dispatch_after_side_turn_start(&mut state, Side::Player),
             EffectResult::Resolved
         );
 
@@ -5399,7 +5400,7 @@ mod tests {
             is_wax: false,
             is_melted: false,
         });
-        let _ = dispatch_before_side_turn_start(&mut fresh, Side::Enemy);
+        let _ = dispatch_after_side_turn_start(&mut fresh, Side::Enemy);
         assert_eq!(
             power_amount_on(
                 &fresh,
