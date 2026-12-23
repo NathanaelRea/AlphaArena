@@ -27,6 +27,10 @@ pub(crate) fn drink_touch_of_insanity(
             state.cards[idx].cost = 0;
             state.cards[idx].set_combat_var(sts2_core::cards::VarKey::StarCostFreeThisCombat, 1);
             state.cards[idx].set_combat_var(sts2_core::cards::VarKey::CostAbsolutelySet, 1);
+            state.cards[idx]
+                .set_combat_var(sts2_core::cards::VarKey::StompCostReductionThisTurn, 0);
+            state.cards[idx]
+                .set_combat_var(sts2_core::cards::VarKey::PinpointCostReductionThisTurn, 0);
         }
         _ => {
             let options: Vec<sts2_core::ChoiceOption> = candidates
