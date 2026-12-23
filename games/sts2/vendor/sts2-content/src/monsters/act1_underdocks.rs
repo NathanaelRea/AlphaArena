@@ -1748,7 +1748,9 @@ pub fn create_lagavulin_matriarch_ai() -> MonsterAi {
     );
     s.insert(
         "WAKE_UP_MOVE",
-        mv("WAKE_UP_MOVE", smallvec![Intent::Stun], "SLASH"),
+        // Must be performed once: a wake at the end of her own turn (Demise)
+        // still costs her the next turn.
+        super::dsl::stun_mv("WAKE_UP_MOVE", "SLASH"),
     );
     s.insert(
         "SLEEP_CHECK",

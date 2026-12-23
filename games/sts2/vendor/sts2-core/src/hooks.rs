@@ -11733,6 +11733,26 @@ fn dispatch_after_turn_end_body(state: &mut CombatState, ctx: &TurnSideCtx) {
     // Bead `sts2-rs-6ynt.6.1`: collect deferred effects from the
     // SetupStrike / ManglePower listener arms, then apply post-walk
     // so the listener iteration doesn't observe mutated power state.
+    // Asleep ticks before the other turn-end powers (it is the older power):
+    // Demise damage on the last sleeping turn finds her already awake, so it
+    // does not stun her.
+    if ctx.side == Side::Enemy && !state.coop.seat_pass {
+        // AsleepPower tick (LagavulinMatriarch), GH #362. Same shape as the
+        // Slumber lane above and, until now, entirely missing: a whole-workspace
+        // grep for `PowerKind::Asleep` found only the spawn table and the
+        // damage-wake leg, so nothing ever decremented it. The world ticks
+        // ASLEEP 3 → 2 → 1 → gone; the mirror sat +1 at every snapshot and
+        // still held ASLEEP 1 + PLATING 10 + 10 block on the wake turn (6
+        // records in the 2026-08-03 live Necrobinder A1 corpus, 2 more in
+        // Regent) — the search planned against an elite asleep a turn longer
+        // than it really is, with phantom Plating, and mis-timed the wake.
+        if power_kind_live(state, PowerKind::Asleep) {
+            let sleeping = creatures_with_live_power(state, PowerKind::Asleep);
+            for uid in sleeping {
+                tick_asleep_and_maybe_wake(state, uid);
+            }
+        }
+    }
     let mut effects: SmallVec<[Effect; 4]> = SmallVec::new();
     // present_kinds gate (perf-gates sweep 2026-07-04): [`after_turn_end`]'s
     // power arms only react to kinds in [`AFTER_TURN_END_ARMS`] (relics
@@ -11849,21 +11869,6 @@ fn dispatch_after_turn_end_body(state: &mut CombatState, ctx: &TurnSideCtx) {
             }
         }
 
-        // AsleepPower tick (LagavulinMatriarch), GH #362. Same shape as the
-        // Slumber lane above and, until now, entirely missing: a whole-workspace
-        // grep for `PowerKind::Asleep` found only the spawn table and the
-        // damage-wake leg, so nothing ever decremented it. The world ticks
-        // ASLEEP 3 → 2 → 1 → gone; the mirror sat +1 at every snapshot and
-        // still held ASLEEP 1 + PLATING 10 + 10 block on the wake turn (6
-        // records in the 2026-08-03 live Necrobinder A1 corpus, 2 more in
-        // Regent) — the search planned against an elite asleep a turn longer
-        // than it really is, with phantom Plating, and mis-timed the wake.
-        if power_kind_live(state, PowerKind::Asleep) {
-            let sleeping = creatures_with_live_power(state, PowerKind::Asleep);
-            for uid in sleeping {
-                tick_asleep_and_maybe_wake(state, uid);
-            }
-        }
     }
 }
 
