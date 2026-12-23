@@ -255,9 +255,17 @@ pub fn relic_trader_allowed(state: &RunState) -> bool {
         && state
             .relics
             .iter()
-            .filter(|&&id| crate::relics::tradable::relic_is_tradable(id))
+            .filter(|&&id| relic_trader_can_take(state, id))
             .count()
             >= 5
+}
+
+/// Whether the Relic Trader may ask for the owned relic `id`: it is of a
+/// tradable kind and is not a melted Toy Box wax relic (a melted relic stays
+/// in the relic list but the trader never offers to take it).
+#[must_use]
+pub fn relic_trader_can_take(state: &RunState, id: sts2_core::relics::RelicId) -> bool {
+    crate::relics::tradable::relic_is_tradable(id) && !state.melted_relics.contains(&id)
 }
 
 /// Every localized-template value for one option: the static

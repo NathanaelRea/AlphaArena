@@ -31,7 +31,7 @@ fn relic_trader_owned(state: &RunState) -> Vec<RelicId> {
         .relics
         .iter()
         .copied()
-        .filter(|&id| crate::relics::tradable::relic_is_tradable(id))
+        .filter(|&id| super::relic_trader_can_take(state, id))
         .collect();
     let mut rng = state.rng.named(RELIC_TRADER_STREAM);
     rng.stable_shuffle_by(&mut valid, &|a: RelicId, b: RelicId| {
