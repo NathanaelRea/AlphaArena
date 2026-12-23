@@ -956,6 +956,9 @@ impl RunSession {
                 if let sts2_core::runstate::CardRewardReroll::EventRarity(rarity) = self.rm.sls2_card_reward_reroll() {
                     let cards = sts2_content::events::crystal_sphere::sls2_reroll_card_reward(&mut self.rm.run_state, rarity);
                     self.rm.sls2_set_rerolled_card_reward(&cards);
+                } else if let sts2_core::runstate::CardRewardReroll::PoolRarity(pool, rarity) = self.rm.sls2_card_reward_reroll() {
+                    let cards = sts2_content::events::shared::colorful_philosophers_roll(&mut self.rm.run_state, pool, rarity);
+                    self.rm.sls2_set_rerolled_card_reward(&cards);
                 } else {
                     self.rm.sls2_reroll_card_reward();
                 }

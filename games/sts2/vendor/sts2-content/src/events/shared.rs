@@ -762,24 +762,41 @@ fn colorful_philosophers_generate_options(
     pools.into_iter().map(|i| all[i].clone()).collect()
 }
 
+/// One of the event's card rewards: three cards of `rarity` from `pool`.
+/// Driftwood rolls a reward again the same way.
+pub fn colorful_philosophers_roll(
+    state: &mut RunState,
+    pool: sts2_core::potions::CharacterId,
+    rarity: sts2_core::card_rewards::RewardRarity,
+) -> Vec<sts2_core::cards::Card> {
+    use crate::cards::CardRarity;
+    use sts2_core::card_rewards::RewardRarity as R;
+    let card_rarity = match rarity {
+        R::Common => CardRarity::Common,
+        R::Uncommon => CardRarity::Uncommon,
+        R::Rare => CardRarity::Rare,
+    };
+    let cards = crate::cards::spec_index::roll_uniform_rarity_reward_cards(
+        state,
+        pool,
+        card_rarity,
+        COLORFUL_PHILOSOPHERS_CARDS,
+        false,
+        None,
+    );
+    state.offer_card_slate(cards, true)
+}
+
 fn colorful_philosophers_offer(
     state: &mut RunState,
     pool: sts2_core::potions::CharacterId,
 ) -> EventOutcome {
-    use crate::cards::CardRarity;
-    for rarity in [CardRarity::Common, CardRarity::Uncommon, CardRarity::Rare] {
-        let cards = crate::cards::spec_index::roll_uniform_rarity_reward_cards(
-            state,
-            pool,
-            rarity,
-            COLORFUL_PHILOSOPHERS_CARDS,
-            false,
-            None,
-        );
-        let cards = state.offer_card_slate(cards, true);
-        state
-            .pending_rewards
-            .push(Reward::Card(CardReward::from_cards(&cards)));
+    use sts2_core::card_rewards::RewardRarity as R;
+    for rarity in [R::Common, R::Uncommon, R::Rare] {
+        let cards = colorful_philosophers_roll(state, pool, rarity);
+        let mut reward = CardReward::from_cards(&cards);
+        reward.reroll = sts2_core::runstate::CardRewardReroll::PoolRarity(pool, rarity);
+        state.pending_rewards.push(Reward::Card(reward));
     }
     EventOutcome::finished(format!("The philosophers offer {pool:?} cards."))
 }

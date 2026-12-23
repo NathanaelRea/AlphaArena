@@ -259,6 +259,9 @@ pub enum CardRewardReroll {
     /// Three cards of one rarity on the event's own stream
     /// ([`RunState::sls2_event_reward_rng`]), as Crystal Sphere offers.
     EventRarity(crate::card_rewards::RewardRarity),
+    /// Three cards of one rarity from one character's pool on the rewards
+    /// stream, as Colorful Philosophers offers.
+    PoolRarity(crate::potions::CharacterId, crate::card_rewards::RewardRarity),
 }
 
 impl CardReward {
