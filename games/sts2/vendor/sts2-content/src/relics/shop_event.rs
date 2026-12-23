@@ -2370,8 +2370,20 @@ fn listener_glass_eye(rs: &mut RunState) -> EffectResult {
     if rs.last_obtained_relic != Some(RelicId::GlassEye) {
         return EffectResult::NotImplemented;
     }
-    for _ in 0..GLASS_EYE_CARDS {
-        rs.pending_rewards.push(Reward::Card(CardReward::empty()));
+    // Five card rewards of fixed rarity from the player's own pool: two of
+    // commons, two of uncommons, one of rares. No upgrade is rolled.
+    use crate::cards::CardRarity::{Common, Rare, Uncommon};
+    let character = rs.character_id;
+    let version = rs.game_version;
+    for rarity in [Common, Common, Uncommon, Uncommon, Rare] {
+        let cards: Vec<sts2_core::cards::Card> =
+            crate::cards::spec_index::sample_distinct_cards_of_rarity(rs, character, rarity, 3)
+                .into_iter()
+                .filter_map(|id| crate::cards::v0111::card_pod_for(id, false, version))
+                .collect();
+        let cards = rs.offer_card_slate(cards, true);
+        rs.pending_rewards
+            .push(Reward::Card(CardReward::from_cards(&cards)));
     }
     EffectResult::Resolved
 }
@@ -6590,25 +6602,34 @@ mod tests {
         assert_eq!(n_upgraded, 0);
     }
 
-    /// Bead `sts2-rs-66l9f`: GlassEye's `after_obtained` listener
-    /// must push `GLASS_EYE_CARDS = 5` `Reward::Card` sentinels when
-    /// owned. Rarity-forcing is deferred to umbrella 01o.
+    /// GlassEye queues five pre-rolled card rewards of fixed rarity
+    /// (common, common, uncommon, uncommon, rare), none upgraded.
     #[test]
-    fn listener_glass_eye_pushes_five_card_reward_sentinels_on_obtain() {
+    fn listener_glass_eye_queues_five_fixed_rarity_card_rewards() {
+        use crate::cards::spec_index::rarity_for_card_id;
+        use crate::cards::CardRarity::{Common, Rare, Uncommon};
         use sts2_core::runstate::{Reward, RunState};
         crate::relics::dispatch::ensure_installed();
         let mut rs = RunState::new();
-        let before_len = rs.pending_rewards.len();
         rs.relics.push(RelicId::GlassEye);
         rs.last_obtained_relic = Some(RelicId::GlassEye);
         let _ = sts2_core::run_effects::dispatch_after_obtained(&mut rs);
-        assert_eq!(rs.pending_rewards.len(), before_len + GLASS_EYE_CARDS);
-        assert!(rs
+        assert_eq!(rs.pending_rewards.len(), GLASS_EYE_CARDS);
+        for (reward, rarity) in rs
             .pending_rewards
             .iter()
-            .rev()
-            .take(GLASS_EYE_CARDS)
-            .all(|r| matches!(r, Reward::Card(_))));
+            .zip([Common, Common, Uncommon, Uncommon, Rare])
+        {
+            let Reward::Card(cr) = reward else {
+                panic!("expected a card reward");
+            };
+            assert_eq!(cr.options.len(), 3);
+            assert!(cr.upgraded.iter().all(|u| !u));
+            assert!(cr
+                .options
+                .iter()
+                .all(|&id| rarity_for_card_id(id) == Some(rarity)));
+        }
     }
 
     /// Bead `sts2-rs-66l9f`: GlassEye listener is noop without ownership.
