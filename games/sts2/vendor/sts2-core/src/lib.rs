@@ -4092,6 +4092,11 @@ impl CombatState {
         // time. Empty for most species; non-empty for 5 act1/act2
         // monsters (see [`MonsterKind::on_spawn_self_buffs`]).
         self.apply_creature_spawn_buffs(uid);
+        // Philosopher's Stone also strengthens enemies that join mid-combat
+        // (summoned minions); the encounter's own enemies get it at combat start.
+        if self.phase != CombatPhase::Setup && self.relics.owns(RelicKind::PhilosophersStone) {
+            crate::card_effects::apply_power_to_creature(self, uid, PowerKind::Strength, 1);
+        }
         uid
     }
 
