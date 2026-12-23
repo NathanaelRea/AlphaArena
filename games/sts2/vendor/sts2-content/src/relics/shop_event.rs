@@ -3075,6 +3075,18 @@ fn listener_astrolabe(rs: &mut RunState) -> EffectResult {
     if rs.master_deck.is_empty() {
         return EffectResult::Resolved;
     }
+    if rs.interactive_card_transform {
+        // The game opens a "choose 3 cards to transform" selection over the
+        // deck; each pick becomes a random card, upgraded.
+        for _ in 0..ASTROLABE_CARDS {
+            rs.pending_deck_transforms
+                .push(sts2_core::PendingDeckTransform {
+                    upgrade_result: true,
+                    ..Default::default()
+                });
+        }
+        return EffectResult::Resolved;
+    }
     // Candidate set: deck indices whose cards are transformable.
     // Python skips curses/statuses; the Rust master_deck does not
     // currently hold curses, so the filter degrades to "all indices"

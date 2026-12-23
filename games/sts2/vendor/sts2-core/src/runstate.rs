@@ -561,6 +561,8 @@ pub struct PendingDeckTransform {
     pub fixed_target: Option<Card>,
     pub event_stream_roll: Option<(&'static str, u32)>,
     pub post_hp_loss: i32,
+    /// Upgrade the rolled replacement before it joins the deck (Astrolabe).
+    pub upgrade_result: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
