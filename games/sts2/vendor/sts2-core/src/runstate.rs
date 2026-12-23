@@ -3073,12 +3073,17 @@ impl RunState {
     /// modeling lands).
     /// Whether a relic pull may still return `id` at this point of the run.
     ///
-    /// From the middle of the final act on (map row 7 of act 3, the row of its
-    /// treasure room), the game drops the relics that only pay off over many
-    /// more floors (gold, shop, rest-site, card-reward, potion-reward and
-    /// "?"-room relics) from a pool the first time it pulls from it, whatever
-    /// the pull is for (treasure, elite, event, merchant). Earlier pulls,
-    /// including the earlier rows of act 3, still return them.
+    /// From the game's floor 41 on, the game drops the relics that only pay
+    /// off over many more floors (gold, shop, rest-site, card-reward,
+    /// potion-reward and "?"-room relics) from a pool the first time it pulls
+    /// from it, whatever the pull is for (treasure, elite, event, merchant).
+    /// Earlier pulls still return them.
+    ///
+    /// The cutoff counts floors climbed, not the map row. On the standard maps
+    /// floor 41 is map row 7 of act 3 (the row of its treasure room); after
+    /// Golden Compass's longer act 2 it comes two rows sooner. The game's
+    /// floor number also counts the three Ancient rooms, which
+    /// [`Self::total_floor`] does not, so floor 41 is `total_floor == 38`.
     #[must_use]
     pub fn relic_pull_allowed(&self, id: RelicId) -> bool {
         use RelicId::{
@@ -3086,7 +3091,7 @@ impl RunState {
             JuzuBracelet, LastingCandy, LuckyFysh, MealTicket, MoltenEgg, OldCoin, Planisphere,
             Shovel, ToxicEgg, WhiteBeastStatue, WhiteStar,
         };
-        let late = self.act_index > 3 || (self.act_index == 3 && self.act_floor >= 8);
+        let late = self.total_floor >= 38;
         !(late
             && matches!(
                 id,
