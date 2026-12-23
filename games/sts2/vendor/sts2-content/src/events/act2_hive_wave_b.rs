@@ -470,9 +470,15 @@ fn stone_lift(state: &mut RunState) -> EventOutcome {
 
 fn stone_push(state: &mut RunState) -> EventOutcome {
     let lost = state.lose_hp(STONE_PUSH_DAMAGE);
-    // Python enchants a deck card with Vigorous +8. Enchant deferred.
+    // The game then opens a selection over the deck's attacks.
+    state.pending_deck_enchants.push(sts2_core::PendingDeckEnchant {
+        enchantment: sts2_core::cards::EnchantmentId::Vigorous,
+        amount: 8,
+        type_restriction: Some(sts2_core::cards::CardType::Attack),
+        secondary_type: None,
+    });
     EventOutcome::finished(format!(
-        "Took {lost} damage — Vigorous +8 enchant deferred."
+        "Took {lost} damage; pick an Attack to enchant with Vigorous +8."
     ))
 }
 
