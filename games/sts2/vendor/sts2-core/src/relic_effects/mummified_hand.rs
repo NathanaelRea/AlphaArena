@@ -17,9 +17,21 @@ pub(crate) fn on_after_card_played_mummified_hand(
         return EffectResult::NotImplemented;
     }
     let hand: Vec<crate::CardUid> = state.player.hand.iter().copied().collect();
+    // A card qualifies by its printed cost: one whose printed cost is 0 is
+    // never picked while others qualify, even when Confused rolled it a
+    // positive cost (and a printed-cost card rolled to 0 costs nothing now).
+    let factory = crate::lookup_card_factory_for_version();
+    let version = state.game_version;
     let is_favorable = |uid: &crate::CardUid| {
         crate::card_by_uid(&state.cards, *uid).is_some_and(|c| {
-            (c.cost > 0 && !c.is_x_cost()) || crate::card_base_star_cost(c.card_id) > 0
+            let printed = if c.combat_var(crate::cards::VarKey::CostAbsolutelySet) != 0 {
+                factory
+                    .and_then(|f| f(c.card_id, c.upgraded, version))
+                    .map_or(c.cost, |fresh| fresh.cost)
+            } else {
+                c.cost
+            };
+            (printed > 0 && !c.is_x_cost()) || crate::card_base_star_cost(c.card_id) > 0
         })
     };
     let costs_now = |uid: &crate::CardUid| {
