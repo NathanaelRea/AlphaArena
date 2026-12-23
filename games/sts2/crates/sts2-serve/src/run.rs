@@ -840,6 +840,10 @@ impl RunSession {
                 self.obs_event_combat = self.rm.run_state.event_combat.is_some();
             }
             RunChoice::Combat(ch) => {
+                // A fight its event resumes after (Battleworn Dummy) hands out the
+                // event's reward, not a fight's: that screen closes by itself once
+                // it is empty, also when the dummy fled and there is nothing on it.
+                let event_resumes = self.rm.run_state.event_combat.as_ref().is_some_and(|r| r.resume);
                 let sel = &mut self.sel;
                 let mut timed_out = false;
                 self.rm.apply_combat_with(|c| {
@@ -850,7 +854,7 @@ impl RunSession {
                 // A Battleworn Dummy that ran out of time leaves no rewards
                 // screen: the game goes straight back to the map.
                 if self.rm.phase() != Phase::Combat && self.rm.phase() != Phase::RunOver && !timed_out {
-                    self.rewards = Some(RewardsScreen { terminal: true, ..RewardsScreen::default() });
+                    self.rewards = Some(RewardsScreen { terminal: !event_resumes, ..RewardsScreen::default() });
                 }
             }
             RunChoice::RewardPotion(i) => {
