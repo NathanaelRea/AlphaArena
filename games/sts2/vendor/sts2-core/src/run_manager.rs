@@ -2053,6 +2053,7 @@ impl RunManager {
             // calls `advance_boss_act`.
             self.pending_boss_act_advance = true;
             let card_options = self.enter_card_reward_phase();
+            self.sls2_burn_extra_gold_reward_draws();
             self.sls2_offer_modify_rewards(reward_room_type);
             self.fire_before_combat_reward_offered(reward_room_type, card_options, None);
             return ActionResult::Advanced;
