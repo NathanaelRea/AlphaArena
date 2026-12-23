@@ -1902,6 +1902,11 @@ fn listener_blessed_antler(state: &mut CombatState) -> EffectResult {
 /// turn-end (after both fire), so the swap is semantically lossless.
 /// Bead `sts2-rs-vfzgs`.
 fn listener_paels_eye_card_played(state: &mut CombatState, _ctx: &CardEventCtx) -> EffectResult {
+    // Only cards the player plays count: an auto-played card (Hellraiser,
+    // Distilled Chaos) leaves the extra turn available.
+    if state.combat_log.resolving_auto_play {
+        return EffectResult::NotImplemented;
+    }
     for relic in &mut state.relics {
         if relic.is_melted {
             continue;
