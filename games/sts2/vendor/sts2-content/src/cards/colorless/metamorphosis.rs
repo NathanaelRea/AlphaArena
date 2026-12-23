@@ -27,6 +27,13 @@ pub(crate) fn play_metamorphosis(state: &mut CombatState, _t: Option<CreatureUid
         let len = state.player.draw.len();
         let insert_at = state.run_rng.shuffle.next_int(0, len as i32) as usize;
         state.player.draw.insert(insert_at, uid);
+        // Each created card is heard like any other (Arsenal gains Strength).
+        sts2_core::card_effects::fire_card_generation_listeners(
+            state,
+            uid,
+            sts2_core::card_effects::PileKind::Draw,
+            true,
+        );
     }
     EffectResult::Resolved
 }

@@ -25,19 +25,18 @@ pub(crate) fn play_stoke(state: &mut CombatState, _t: Option<CreatureUid>) -> Ef
         }
         state.player.generated_cards_this_combat =
             state.player.generated_cards_this_combat.saturating_add(1);
-        if state.player.hand.len() < sts2_core::cards::HAND_LIMIT {
+        let pile = if state.player.hand.len() < sts2_core::cards::HAND_LIMIT {
             state.player.hand.push(uid);
+            sts2_core::card_effects::PileKind::Hand
         } else {
             state.player.discard.push(uid);
-        }
-        let _ = sts2_core::relic_effects::dispatch_after_card_entered_combat(state, uid, true);
-        let _ =
-            sts2_core::monster_power_effects::dispatch_after_card_entered_combat_on_monster_powers(
-                state, uid,
-            );
-        // Card-level `AfterCardEnteredCombat`: a generated Stomp/Pinpoint
-        // back-fills this turn's play discounts (sweep seed 5546).
-        sts2_core::card_effects::stamp_entered_combat_cost_backfill(state, uid);
+            sts2_core::card_effects::PileKind::Discard
+        };
+        // Full generation listeners: relic / monster-power / card-level
+        // `AfterCardEnteredCombat` (a generated Stomp/Pinpoint back-fills
+        // this turn's play discounts, sweep seed 5546) plus the player's
+        // card-generated powers (Arsenal gains Strength per created card).
+        sts2_core::card_effects::fire_card_generation_listeners(state, uid, pile, true);
     }
     EffectResult::Resolved
 }
