@@ -11804,6 +11804,29 @@ fn dispatch_after_turn_end_body(state: &mut CombatState, ctx: &TurnSideCtx) {
             }
         }
     }
+    // Powers act at turn end in the order they were gained, so a Dark Embrace
+    // gained before No Draw tries its Ethereal draws while No Draw still
+    // stands, and draws nothing.
+    let mut no_draw_blocked_embraces: SmallVec<[std::num::NonZeroU32; 2]> = SmallVec::new();
+    if ctx.side == Side::Player
+        && power_kind_live(state, PowerKind::DarkEmbrace)
+        && power_kind_live(state, PowerKind::NoDraw)
+    {
+        let uids = state.player_power_uids();
+        let kind_of = |uid: &PowerUid| state.powers.get_by_id(uid.0).map(|p| p.kind);
+        let no_draw = uids
+            .iter()
+            .filter(|u| kind_of(u) == Some(PowerKind::NoDraw))
+            .map(|u| u.0)
+            .max();
+        if let Some(no_draw) = no_draw {
+            no_draw_blocked_embraces.extend(
+                uids.iter()
+                    .filter(|u| kind_of(u) == Some(PowerKind::DarkEmbrace) && u.0 < no_draw)
+                    .map(|u| u.0),
+            );
+        }
+    }
     let mut effects: SmallVec<[Effect; 4]> = SmallVec::new();
     let mut late_block_snapshot = false;
     // present_kinds gate (perf-gates sweep 2026-07-04): [`after_turn_end`]'s
@@ -11886,6 +11909,9 @@ fn dispatch_after_turn_end_body(state: &mut CombatState, ctx: &TurnSideCtx) {
         for (power_id, draw_amount) in pending_de_draws {
             if let Some(power) = state.powers.iter_mut().find(|p| p.id == power_id) {
                 power.counter = 0;
+            }
+            if no_draw_blocked_embraces.contains(&power_id) {
+                continue;
             }
             let _ = state.draw_into_hand_card_effect(draw_amount);
         }
