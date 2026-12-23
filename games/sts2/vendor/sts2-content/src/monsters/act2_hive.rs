@@ -354,7 +354,7 @@ fn thieving_hopper_thievery_effect(state: &mut CombatState, owner: CreatureUid) 
         (c.card_id, c.upgraded)
     };
     let _ = sts2_core::card_effects::remove_card_from_any_pile(state, stolen);
-    state.record_swipe_steal(owner, stolen_card_id, stolen_upgraded);
+    state.record_swipe_steal_of(owner, stolen_card_id, stolen_upgraded, Some(stolen));
 
     apply_power_to_creature(state, owner, PowerKind::Swipe, 1);
 }

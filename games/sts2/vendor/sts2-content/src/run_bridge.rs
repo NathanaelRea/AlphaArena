@@ -462,18 +462,48 @@ pub fn exit_combat(rs: &mut RunState, combat: &CombatState) {
 }
 
 fn remove_swiped_cards_from_master_deck(rs: &mut RunState, combat: &CombatState) {
+    // The combat deck is built from the run deck in reverse, so deck card `j`
+    // of `n` is combat card uid `n - j`. Use that to take the stolen instance
+    // itself; among identical cards the first match would be the wrong one.
+    let n = rs.master_deck.len();
+    let mut taken: Vec<usize> = Vec::new();
     for stolen in &combat.swipe_stolen {
         if stolen.reclaimed && !rs.sls2_real_mode {
             continue;
         }
-        let exact = rs.master_deck.iter().position(|c| c.card_id == stolen.card_id && c.upgraded == stolen.upgraded);
-        let found = if rs.sls2_real_mode { exact.or_else(|| rs.master_deck.iter().position(|c| c.card_id == stolen.card_id)) } else { exact };
+        let free = |j: usize, taken: &[usize]| !taken.contains(&j);
+        let by_uid = stolen
+            .card_uid
+            .and_then(|uid| n.checked_sub(uid.get() as usize))
+            .filter(|&j| {
+                free(j, &taken)
+                    && rs.master_deck[j].card_id == stolen.card_id
+                    && rs.master_deck[j].upgraded == stolen.upgraded
+            });
+        let exact = by_uid.or_else(|| {
+            (0..n).find(|&j| {
+                free(j, &taken)
+                    && rs.master_deck[j].card_id == stolen.card_id
+                    && rs.master_deck[j].upgraded == stolen.upgraded
+            })
+        });
+        let found = if rs.sls2_real_mode {
+            exact.or_else(|| {
+                (0..n).find(|&j| free(j, &taken) && rs.master_deck[j].card_id == stolen.card_id)
+            })
+        } else {
+            exact
+        };
         if let Some(idx) = found {
-            let card = rs.master_deck.remove(idx);
+            taken.push(idx);
             if stolen.reclaimed {
-                rs.sls2_special_card_rewards.push(card);
+                rs.sls2_special_card_rewards.push(rs.master_deck[idx]);
             }
         }
+    }
+    taken.sort_unstable_by(|a, b| b.cmp(a));
+    for idx in taken {
+        rs.master_deck.remove(idx);
     }
 }
 

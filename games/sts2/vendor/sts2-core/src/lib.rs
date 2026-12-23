@@ -2449,6 +2449,9 @@ pub struct SwipeStolen {
     /// Upgrade flag of the stolen card, part of the master-deck pairing key.
     pub upgraded: bool,
     pub reclaimed: bool,
+    /// The stolen combat card, when known: it picks out which of several
+    /// identical deck cards was taken.
+    pub card_uid: Option<CardUid>,
 }
 
 /// Top-level combat state. Plain data over arena stores — no trait objects,
@@ -5247,11 +5250,22 @@ impl CombatState {
         card_id: crate::cards::CardId,
         upgraded: bool,
     ) {
+        self.record_swipe_steal_of(thief, card_id, upgraded, None);
+    }
+
+    pub fn record_swipe_steal_of(
+        &mut self,
+        thief: CreatureUid,
+        card_id: crate::cards::CardId,
+        upgraded: bool,
+        card_uid: Option<CardUid>,
+    ) {
         self.swipe_stolen.push(SwipeStolen {
             thief,
             card_id,
             upgraded,
             reclaimed: false,
+            card_uid,
         });
     }
 
