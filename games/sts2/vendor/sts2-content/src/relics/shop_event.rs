@@ -2502,6 +2502,11 @@ fn listener_scroll_boxes(rs: &mut RunState) -> EffectResult {
 /// and downstream gates like RoyalStamp's `card_type in {Attack,
 /// Skill}` filter work).
 fn push_deck_card(rs: &mut RunState, card_id: sts2_core::cards::CardId) {
+    let card = deck_card(card_id);
+    rs.add_card_to_deck_with_hooks(card, sts2_core::relic_effects::AddSource::RelicGain);
+}
+
+fn deck_card(card_id: sts2_core::cards::CardId) -> sts2_core::cards::Card {
     let mut card = sts2_core::cards::Card::pod_defaults();
     card.card_id = card_id;
     if let Some(spec) = crate::names::deck_card_spec_pool()
@@ -2514,7 +2519,7 @@ fn push_deck_card(rs: &mut RunState, card_id: sts2_core::cards::CardId) {
         card.base_block = spec.base_block;
         card.target_type = spec.target_type;
     }
-    rs.add_card_to_deck_with_hooks(card, sts2_core::relic_effects::AddSource::RelicGain);
+    card
 }
 
 /// Enchant up to `max_count` eligible cards in `rs.master_deck` with
@@ -3684,7 +3689,13 @@ fn listener_preserved_fog(rs: &mut RunState) -> EffectResult {
         return EffectResult::NotImplemented;
     }
     rs.remove_cards_from_deck(PRESERVED_FOG_CARDS);
-    push_deck_card(rs, sts2_core::cards::CardId::Folly);
+    // The curse arrives once the player has chosen the cards to remove.
+    if rs.pending_deck_removals > 0 {
+        rs.pending_post_removal_cards
+            .push(deck_card(sts2_core::cards::CardId::Folly));
+    } else {
+        push_deck_card(rs, sts2_core::cards::CardId::Folly);
+    }
     EffectResult::Resolved
 }
 
