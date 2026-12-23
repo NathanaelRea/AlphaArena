@@ -1797,7 +1797,9 @@ fn listener_delicate_frond_combat_start(state: &mut CombatState) -> EffectResult
     let Some(character) = state.player.character else {
         return EffectResult::NotImplemented;
     };
-    while state.player.potions.len() < state.player.effective_potion_slots() {
+    while state.can_procure_potion()
+        && state.player.potions.len() < state.player.effective_potion_slots()
+    {
         let Some(&kind) = crate::potions::all::create_random_potions_out_of_combat(
             &mut state.run_rng.combat_potion_generation,
             character,

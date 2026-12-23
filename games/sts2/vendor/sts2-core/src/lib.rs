@@ -4670,9 +4670,23 @@ impl CombatState {
         }
     }
 
+    /// Sozu refuses every potion gained during combat (Delicate Frond,
+    /// Petrified Toad, Alchemize, Entropic Brew), as it does outside combat.
+    pub fn can_procure_potion(&self) -> bool {
+        !self.relics.owns(crate::RelicKind::Sozu)
+    }
+
+    /// Puts a potion in the first free belt slot unless a relic refuses it.
+    pub fn procure_potion(&mut self, kind: crate::potions::PotionKind) -> bool {
+        self.can_procure_potion() && self.player.add_potion_first_free_slot(kind)
+    }
+
     pub fn procure_random_potion(&mut self) -> bool {
         use crate::potions::PotionKind;
 
+        if !self.can_procure_potion() {
+            return false;
+        }
         if self.player.potions.len() >= self.player.effective_potion_slots() {
             return false;
         }
