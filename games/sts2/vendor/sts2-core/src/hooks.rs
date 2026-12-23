@@ -10640,6 +10640,21 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
                             Some(crate::cards::CardType::Attack),
                         );
                         crate::card_effects::route_generated_into_hand(state, &uids);
+                        // The attack that triggered Calamity already counts as
+                        // played for a Stomp generated here, but the per-turn
+                        // tally the entered-combat back-fill reads is only
+                        // bumped after this hook: shave that one play now.
+                        for uid in uids {
+                            let idx = uid.0.get() as usize - 1;
+                            if let Some(c) = state.cards.get_mut(idx) {
+                                if c.card_id == crate::cards::CardId::Stomp && c.cost > 0 {
+                                    c.cost -= 1;
+                                    let var = crate::cards::VarKey::StompCostReductionThisTurn;
+                                    let banked = c.combat_var(var);
+                                    c.set_combat_var(var, banked.saturating_add(1));
+                                }
+                            }
+                        }
                     }
                 }
             PowerKind::DevourLifePower
