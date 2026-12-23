@@ -725,16 +725,23 @@ fn listener_byrdpip_transform_eggs(rs: &mut RunState) -> EffectResult {
     if rs.last_obtained_relic != Some(RelicId::Byrdpip) {
         return EffectResult::NotImplemented;
     }
+    // The game takes each egg out of the deck and adds a Byrd Swoop as a new
+    // card: it lands at the end of the deck and card-gain relics see it (an
+    // owned Molten Egg upgrades it).
     let mut transformed = false;
-    for card in &mut rs.master_deck {
-        if card.card_id == sts2_core::cards::CardId::ByrdonisEgg {
-            if let Some(swoop) = crate::cards::spec_index::card_pod_from_id(
-                sts2_core::cards::CardId::ByrdSwoop,
-                false,
-            ) {
-                *card = swoop;
-                transformed = true;
-            }
+    while let Some(idx) = rs
+        .master_deck
+        .iter()
+        .position(|c| c.card_id == sts2_core::cards::CardId::ByrdonisEgg)
+    {
+        let old = rs.master_deck.remove(idx);
+        if let Some(mut swoop) = crate::cards::spec_index::card_pod_from_id(
+            sts2_core::cards::CardId::ByrdSwoop,
+            false,
+        ) {
+            swoop.uid = old.uid;
+            rs.add_card_to_deck_with_hooks(swoop, sts2_core::relic_effects::AddSource::Other);
+            transformed = true;
         }
     }
     if transformed {

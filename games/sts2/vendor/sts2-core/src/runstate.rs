@@ -2571,7 +2571,13 @@ impl RunState {
             .iter()
             .any(|c| c.card_id == crate::cards::CardId::ByrdonisEgg)
         {
-            options.push(RestSiteOption::Hatch);
+            // The game lists Hatch right after Smith, ahead of the options
+            // relics add (Dig, Lift, Kindle).
+            let at = options
+                .iter()
+                .position(|o| matches!(o, RestSiteOption::Smith { .. }))
+                .map_or(options.len(), |i| i + 1);
+            options.insert(at, RestSiteOption::Hatch);
         }
         options
     }
