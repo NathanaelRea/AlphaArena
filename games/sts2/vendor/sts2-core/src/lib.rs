@@ -4808,6 +4808,16 @@ impl CombatState {
         } else {
             self.cards_drawn = u16::MAX;
         }
+        // Every card drawn outside the turn's hand draw counts as drawn this
+        // turn, whoever draws it (Iron Club's draw feeds Death March).
+        if !from_hand_draw {
+            if let Ok(moved_u32) = u32::try_from(moved) {
+                self.combat_log.cards_drawn_by_effect_this_turn = self
+                    .combat_log
+                    .cards_drawn_by_effect_this_turn
+                    .saturating_add(moved_u32);
+            }
+        }
         if shuffles > 0 {
             let ctx = crate::relic_effects::ShuffleCtx {
                 from_reshuffle: true,
