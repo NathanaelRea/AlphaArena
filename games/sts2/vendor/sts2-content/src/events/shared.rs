@@ -533,9 +533,14 @@ pub fn battleworn_dummy_resume(
     }
     match setting {
         BattlewornDummySetting::Setting1 => {
-            state
-                .pending_rewards
-                .push(Reward::Potion(PotionReward::empty()));
+            // One draw: any potion of the full pool with equal odds, without
+            // the rarity roll that a potion dropped by a fight goes through.
+            let reward = crate::potions::all::roll_event_potion_full_pool(
+                &mut state.rng.rewards,
+                state.character_id,
+            )
+            .map_or_else(PotionReward::empty, PotionReward::with_kind);
+            state.pending_rewards.push(Reward::Potion(reward));
         }
         BattlewornDummySetting::Setting2 => {
             let mut rng = event_rng(state, BATTLEWORN_DUMMY_STREAM);
