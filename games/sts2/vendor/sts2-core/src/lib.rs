@@ -2963,6 +2963,11 @@ impl CombatState {
         if alive.is_empty() {
             return None;
         }
+        // Once the fight is decided (only minions of a dead leader remain)
+        // the game picks no further random targets and rolls nothing.
+        if crate::combat_loop::combat_is_ending(self) {
+            return None;
+        }
         let idx = self
             .run_rng
             .combat_targets
