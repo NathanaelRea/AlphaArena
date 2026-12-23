@@ -10336,6 +10336,46 @@ pub fn grant_latched_skittish(state: &mut CombatState) {
     }
 }
 
+/// Spend the player's Vigor as soon as the attack that used it has landed,
+/// when that attack card is about to open a card selection. The game removes
+/// Vigor when the attack finishes, before the selection is shown; without
+/// this it would stay visible until `dispatch_after_card_played`.
+pub fn consume_latched_vigor(state: &mut CombatState) {
+    if !power_kind_live(state, PowerKind::Vigor) {
+        return;
+    }
+    let Some(latched) = state.player.vigor_latch_card else {
+        return;
+    };
+    if crate::card_effects::resolving_card_uid(state) != Some(latched)
+        || state.player.attack_command_suppressed_this_play
+    {
+        return;
+    }
+    let is_player_attack = crate::card_effects::resolving_card_inst(state).is_some_and(|c| {
+        c.card_type == crate::cards::CardType::Attack && !c.card_id.is_osty_attack()
+    });
+    if !is_player_attack {
+        return;
+    }
+    let vigor_pid = state.player_power_uids().into_iter().find_map(|uid| {
+        state
+            .powers
+            .get_by_id(uid.0)
+            .filter(|p| p.kind == PowerKind::Vigor)
+            .map(|_| uid.0)
+    });
+    let Some(pid) = vigor_pid else {
+        return;
+    };
+    state.powers.retain(|p| p.id != pid);
+    state.player.powers.retain(|u| u.0 != pid);
+    for c in &mut state.creatures {
+        c.powers.retain(|u| u.0 != pid);
+    }
+    state.player.vigor_latch_card = None;
+}
+
 pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
     // ── Read-only listener walk ─────────────────────────────────────────
     // Listener bodies are `() -> ()` no-ops at this pin (`noop_hook!`). Perf
