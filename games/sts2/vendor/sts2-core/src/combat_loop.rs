@@ -6005,7 +6005,32 @@ pub(crate) fn resolve_auto_played_card_with(
     state.combat_log.osty_attacks_at_card_play_start = state.combat_log.osty_attacks_this_turn;
     state.player.attack_command_suppressed_this_play = false;
 
-    if crate::card_effects::card_unplayable_inst(&state.cards[top_idx]) {
+    // Normality's three-cards-per-turn limit also stops auto-played cards
+    // (Cascade, Havoc, ...): once three cards have been played this turn with
+    // Normality in hand, the card goes to its result pile without resolving.
+    // The per-turn tally only counts finished plays, so add the plays still
+    // resolving underneath this one (the Cascade/Havoc that triggered it).
+    let plays_in_progress = state
+        .player
+        .play
+        .iter()
+        .filter(|&&u| u != top_uid)
+        .filter(|&&u| {
+            state.cards.get(u.0.get() as usize - 1).is_some_and(|c| {
+                c.combat_var(crate::cards::VarKey::PendingBatchAutoPlay) == 0
+            })
+        })
+        .count();
+    let normality_blocks = state.count_player_cards_played_this_turn(None) as usize
+        + plays_in_progress
+        >= 3
+        && state.player.hand.iter().any(|u| {
+            state
+                .cards
+                .get(u.0.get() as usize - 1)
+                .is_some_and(|c| c.card_id == cards::CardId::Normality)
+        });
+    if normality_blocks || crate::card_effects::card_unplayable_inst(&state.cards[top_idx]) {
         if state.player.play.contains(&top_uid) {
             let self_exhausts = crate::card_effects::card_exhausts_inst(&state.cards[top_idx]);
             let dest = if force_exhaust || self_exhausts {
