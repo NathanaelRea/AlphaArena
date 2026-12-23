@@ -302,7 +302,7 @@ fn campaign(seed: &str, actions: &[usize]) -> Value {
     let mut game = Sts2::run(seed, 10).unwrap();
     for &action in actions {
         assert!(action < game.n_actions());
-        game.step(action);
+        game.step_once(action);
     }
     game.probe().unwrap()
 }
@@ -346,7 +346,7 @@ fn campaign_cauldron_offers_potions_then_returns_to_shop() {
         2, 0, 3, 1, 1, 0, 4, 2, 1, 0, 0, 2, 1, 1, 2, 0, 0, 0, 3, 3, 1, 3, 0, 1, 0, 0, 2, 0, 0, 0,
         4, 8,
     ] {
-        game.step(action);
+        game.step_once(action);
     }
     let state = game.probe().unwrap();
     assert_eq!(state["state"]["decision"], "Rewards");
@@ -361,7 +361,7 @@ fn campaign_cauldron_offers_potions_then_returns_to_shop() {
             ["leave"]
         ])
     );
-    game.step(5);
+    game.step_once(5);
     let shop = game.probe().unwrap();
     assert_eq!(shop["state"]["decision"], "Shop");
     assert_eq!(shop["actions"].as_array().unwrap().len(), 11);

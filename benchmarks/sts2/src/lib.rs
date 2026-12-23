@@ -238,6 +238,24 @@ impl Sts2 {
     }
 }
 
+impl Sts2 {
+    // A decision with one legal action teaches the policy nothing. Take it here
+    // so the trainer spends inference and updates on real choices only.
+    fn skip_forced(&mut self) {
+        while !self.is_over() && Game::n_actions(self) == 1 {
+            self.step_once(0);
+        }
+    }
+
+    /// One engine decision under the training limits, including forced ones.
+    pub fn step_once(&mut self, action: usize) {
+        let action = self.limits.end_turn.take().unwrap_or(action);
+        self.advance(action)
+            .unwrap_or_else(|e| panic!("STS2 step: {e}"));
+        self.check_limits();
+    }
+}
+
 impl Game for Sts2 {
     fn schema() -> Value {
         observation::schema()
@@ -251,6 +269,7 @@ impl Game for Sts2 {
         }
         .unwrap_or_else(|e| panic!("STS2 reset: {e}"));
         game.check_limits();
+        game.skip_forced();
         game
     }
 
@@ -268,10 +287,8 @@ impl Game for Sts2 {
     }
 
     fn step(&mut self, action: usize) {
-        let action = self.limits.end_turn.take().unwrap_or(action);
-        self.advance(action)
-            .unwrap_or_else(|e| panic!("STS2 step: {e}"));
-        self.check_limits();
+        self.step_once(action);
+        self.skip_forced();
         if self.is_over()
             && let Some(trace) = self.trace.take()
             && let Some(file) = trace_file()
