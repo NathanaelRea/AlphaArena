@@ -2555,6 +2555,9 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardEventCtx) -
     if state.relics.is_empty() {
         return EffectResult::NotImplemented;
     }
+    // Skittish block earned by a hit of this card is up before relics that
+    // react to the finished play (Kusarigama, Letter Opener) deal damage.
+    crate::hooks::grant_latched_skittish(state);
     let mut any_resolved = false;
     for (_, _, f) in collect_equip_order_listeners(registry_after_card_played(), state) {
         if f(state, ctx) == EffectResult::Resolved {
