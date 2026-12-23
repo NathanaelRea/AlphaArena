@@ -7780,7 +7780,16 @@ fn dispatch_after_damage_given_body(
                     }
                 }
             }
+            // A dealer killed by its own hit (the player's Thorns answers
+            // before this) no longer cuts: the game leaves max HP alone.
+            let dealer_alive = state
+                .creatures
+                .iter()
+                .any(|c| c.id == dealer_uid.0 && c.current_hp > 0);
             for amount in pending_papercuts {
+                if !dealer_alive {
+                    break;
+                }
                 state.creature_lose_max_hp(player_uid, amount);
             }
             for amount in pending_painful_stabs {
