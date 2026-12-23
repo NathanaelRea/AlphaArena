@@ -2512,10 +2512,17 @@ pub fn restock_shop_entry(
                 PotionRarity::Uncommon => ShopPotionRarity::Uncommon,
                 _ => ShopPotionRarity::Common,
             };
+            // Same pricing as the initial potion row: the real game rolls
+            // the cost jitter (one Shops read) for a restocked potion too.
+            let price = if rs.sls2_real_mode {
+                sts2_core::shop::potion_price(shop_rarity, &mut rs.rng.shops)
+            } else {
+                potion_base_cost(shop_rarity)
+            };
             inv.potions[idx] = ShopPotionEntry {
                 potion_rarity: shop_rarity,
                 potion_kind: Some(kind),
-                price: potion_base_cost(shop_rarity),
+                price,
             };
         }
     }
