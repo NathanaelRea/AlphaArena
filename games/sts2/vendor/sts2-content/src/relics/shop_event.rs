@@ -3643,7 +3643,16 @@ fn listener_sea_glass(rs: &mut RunState) -> EffectResult {
         sts2_core::run_room_gen::AncientId::Orobas,
     );
     let idx = rng.next_int_exclusive(0, others.len() as i32) as usize;
-    let mut options = crate::cards::spec_index::roll_sea_glass_cards(rs, others[idx], SEA_GLASS_CARDS / 3);
+    let per_rarity = SEA_GLASS_CARDS / 3;
+    let rolled = crate::cards::spec_index::roll_sea_glass_cards(rs, others[idx], per_rarity);
+    // Each rarity's cards are one card reward to the relics that modify
+    // reward options: Wing Charm gives Swift to one card of each rarity.
+    let mut options = Vec::with_capacity(rolled.len());
+    for group in rolled.chunks(per_rarity) {
+        let mut group = group.to_vec();
+        let _ = sts2_core::run_effects::dispatch_modify_card_reward_options_late(rs, &mut group);
+        options.append(&mut group);
+    }
     super::rare::upgrade_offer_for_eggs(rs, &mut options);
     let pick = options.len();
     rs.pending_card_grants
