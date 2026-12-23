@@ -1508,12 +1508,6 @@ pub fn spawn_card_into_pile_with_origin(
     // v0.111.0 values for a card minted on a v0.107.1-only path (GH #793).
     card.normalize_for_version(state.game_version);
     state.cards.push(card);
-    // A card the player's own card creates counts as generated this combat
-    // (Supermassive), whichever pile it lands in; enemy-added statuses do not.
-    if added_by_player {
-        state.player.generated_cards_this_combat =
-            state.player.generated_cards_this_combat.saturating_add(1);
-    }
     let pile = if pile == PileKind::Hand && state.player.hand.len() >= crate::cards::HAND_LIMIT {
         PileKind::Discard
     } else {
@@ -1548,12 +1542,6 @@ pub fn spawn_card_into_draw_pile_random(
     // v0.111.0 values for a card minted on a v0.107.1-only path (GH #793).
     card.normalize_for_version(state.game_version);
     state.cards.push(card);
-    // A card the player's own card creates counts as generated this combat
-    // (Supermassive), whichever pile it lands in; enemy-added statuses do not.
-    if added_by_player {
-        state.player.generated_cards_this_combat =
-            state.player.generated_cards_this_combat.saturating_add(1);
-    }
     // Bead `sts2-rs-09x5n` (F2 `HiddenInfoMode::BeliefDraw`): under a
     // deferred-draw-order pile there is no physical position for a random
     // index to land in — fold the new uid into the canonical (uid-sorted)
