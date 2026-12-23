@@ -44,6 +44,19 @@ use crate::cards::{CardKeywords, CardRarity, CardSpec};
 /// some criteria (`cost`, `base_block`) read instance state.
 #[must_use]
 pub fn can_enchant_card(spec: &CardSpec, card: &Card, enchantment: EnchantmentId) -> bool {
+    can_enchant_card_in(spec, card, enchantment, sts2_core::GameVersion::default())
+}
+
+/// [`can_enchant_card`] in game build `version`. Nimble needs a block
+/// variable, which some cards have without a flat block value (see
+/// [`Card::eligible_for_nimble`]).
+#[must_use]
+pub fn can_enchant_card_in(
+    spec: &CardSpec,
+    card: &Card,
+    enchantment: EnchantmentId,
+    version: sts2_core::GameVersion,
+) -> bool {
     // Unplayable / status / curse / quest can never be enchanted.
     if matches!(card.card_type, CardType::Status | CardType::Curse) {
         return false;
@@ -71,7 +84,7 @@ pub fn can_enchant_card(spec: &CardSpec, card: &Card, enchantment: EnchantmentId
         EnchantmentId::Spiral | EnchantmentId::TezcatarasEmber => {
             spec.rarity == CardRarity::Basic
         }
-        EnchantmentId::Nimble => card.base_block > 0,
+        EnchantmentId::Nimble => card.eligible_for_nimble(version),
         EnchantmentId::Goopy => crate::cards::status::helpers::tags_for_card_id(card.card_id)
             .contains(sts2_core::cards::CardTag::Defend),
         EnchantmentId::SoulsPower => spec.keywords.contains(CardKeywords::EXHAUST),

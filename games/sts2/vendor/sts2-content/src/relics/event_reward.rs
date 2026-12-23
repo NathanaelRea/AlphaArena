@@ -1328,20 +1328,25 @@ fn listener_fresnel_lens_card_reward(rs: &mut RunState, cards: &mut Vec<Card>) -
         return EffectResult::NotImplemented;
     }
     for card in cards {
-        if nimble_can_enchant(card) {
+        if nimble_can_enchant(card, rs.game_version) {
             card.add_enchantment(EnchantmentId::Nimble, FRESNEL_LENS_NIMBLE);
         }
     }
     EffectResult::Resolved
 }
 
-fn nimble_can_enchant(card: &Card) -> bool {
+fn nimble_can_enchant(card: &Card, version: sts2_core::GameVersion) -> bool {
     card.enchantments.is_empty()
         && crate::names::deck_card_spec_pool()
             .iter()
             .find(|s| s.id == card.card_id)
             .is_some_and(|spec| {
-                crate::enchantments::can_enchant_card(spec, card, EnchantmentId::Nimble)
+                crate::enchantments::can_enchant_card_in(
+                    spec,
+                    card,
+                    EnchantmentId::Nimble,
+                    version,
+                )
             })
 }
 
@@ -1349,7 +1354,7 @@ fn listener_fresnel_lens_deck_add(rs: &mut RunState, card: &mut Card) -> EffectR
     if !run_owns(rs, RelicId::FresnelLens) {
         return EffectResult::NotImplemented;
     }
-    if !nimble_can_enchant(card) {
+    if !nimble_can_enchant(card, rs.game_version) {
         return EffectResult::NotImplemented;
     }
     card.add_enchantment(EnchantmentId::Nimble, FRESNEL_LENS_NIMBLE);
@@ -1364,7 +1369,7 @@ fn listener_fresnel_lens_merchant(
     if !run_owns(rs, RelicId::FresnelLens) {
         return EffectResult::NotImplemented;
     }
-    if !nimble_can_enchant(card) {
+    if !nimble_can_enchant(card, rs.game_version) {
         return EffectResult::NotImplemented;
     }
     card.add_enchantment(EnchantmentId::Nimble, FRESNEL_LENS_NIMBLE);
