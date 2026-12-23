@@ -370,8 +370,9 @@ pub fn compute_modified_damage(
     } else {
         0
     };
-    let raw_damage_with_relic_additive = raw_damage.saturating_add(relic_additive);
-    hooks::modify_damage(state, raw_damage_with_relic_additive, &ctx)
+    // The relic bonus is added after the played card's enchantment multiplier:
+    // an Instinct Strike with Strike Dummy deals 6 x 2 + 3.
+    hooks::modify_damage_with_additive(state, raw_damage, relic_additive, &ctx)
 }
 
 pub fn compute_modified_damage_flashing(
@@ -883,8 +884,7 @@ pub fn compute_modified_damage_frac(
     } else {
         0
     };
-    let base_num = base_num.saturating_add(i64::from(relic_additive).saturating_mul(base_den));
-    hooks::modify_damage_frac(state, base_num, base_den, &ctx)
+    hooks::modify_damage_frac_with_additive(state, base_num, base_den, relic_additive, &ctx)
 }
 
 /// Fractional-base twin of [`apply_damage_full`]: composes

@@ -8210,7 +8210,21 @@ impl DamageParts {
 
 #[must_use]
 pub fn modify_damage(state: &CombatState, base_damage: i32, ctx: &DamageCtx) -> i32 {
-    let parts = modify_damage_parts(state, ctx);
+    modify_damage_with_additive(state, base_damage, 0, ctx)
+}
+
+/// [`modify_damage`] with an extra flat bonus (Strike Dummy, Miniature
+/// Cannon, ...) that joins Strength in the additive stage: the played card's
+/// enchantment multiplier (Instinct, Favored, Corrupted) does not scale it.
+#[must_use]
+pub fn modify_damage_with_additive(
+    state: &CombatState,
+    base_damage: i32,
+    extra_additive: i32,
+    ctx: &DamageCtx,
+) -> i32 {
+    let mut parts = modify_damage_parts(state, ctx);
+    parts.additive = parts.additive.saturating_add(extra_additive);
     let cap = parts.cap;
 
     // Step 1-3: 附魔（加、乘）→ 加值（Strength, Vigor, ...）→ 倍率，最后取整一次（div_euclid = math.floor）。
@@ -8519,10 +8533,24 @@ pub fn modify_damage_frac(
     base_den: i64,
     ctx: &DamageCtx,
 ) -> i32 {
+    modify_damage_frac_with_additive(state, base_num, base_den, 0, ctx)
+}
+
+/// [`modify_damage_frac`] with an extra flat bonus in the additive stage; see
+/// [`modify_damage_with_additive`].
+#[must_use]
+pub fn modify_damage_frac_with_additive(
+    state: &CombatState,
+    base_num: i64,
+    base_den: i64,
+    extra_additive: i32,
+    ctx: &DamageCtx,
+) -> i32 {
     // Same fold as [`modify_damage`], the played card's enchantments
     // (Vigorous, Sharp, ...) included, over a rational base:
     // ((base + enchant add) x enchant mul + additive) x mul, floored once.
-    let parts = modify_damage_parts(state, ctx);
+    let mut parts = modify_damage_parts(state, ctx);
+    parts.additive = parts.additive.saturating_add(extra_additive);
     let den = i128::from(base_den.max(1));
     let em_n = i128::from(parts.enchant_mul.num);
     let em_d = i128::from(parts.enchant_mul.den);
