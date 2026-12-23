@@ -5186,6 +5186,9 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
             }
         }
         } // sls2：!resumed_here
+        // The card's enchantment acts on every play of the card, replays included
+        // (an Adroit card played twice gains its Block twice).
+        crate::enchantment_hooks::dispatch_on_card_played(state, card_uid);
         if relic_channel_live(state, PlannedChannel::AfterCardPlayed) {
             let _ = crate::relic_effects::dispatch_after_card_played(state, &played_ctx);
         }
@@ -5269,6 +5272,9 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
                 }
             }
             } // sls2：!echo_resumed
+            // The card's enchantment acts on every play of the card, replays included
+            // (an Adroit card played twice gains its Block twice).
+            crate::enchantment_hooks::dispatch_on_card_played(state, card_uid);
             // Re-fire both after_card_played buses so Rage / Afterimage /
             // PhantomBlades / Storm / SerpentForm (hooks) and event-reward
             // relics (relic_effects) tick once per replay.
