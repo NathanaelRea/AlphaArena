@@ -167,7 +167,12 @@ pub fn amalgamator_allowed(state: &RunState) -> bool {
     use sts2_core::cards::CardTag;
     let rank = sts2_core::lookup_card_rarity_rank();
     let version = state.game_version;
-    let is_basic = |c: &sts2_core::cards::Card| rank.is_none_or(|f| f(c.card_id, version) == 1);
+    // Only cards the event could actually take count: an Eternal Strike
+    // (e.g. one carrying Tezcatara's Ember) cannot be combined.
+    let removable = sts2_core::lookup_card_removable();
+    let is_basic = |c: &sts2_core::cards::Card| {
+        rank.is_none_or(|f| f(c.card_id, version) == 1) && removable.is_none_or(|f| f(c))
+    };
     let strikes = state
         .master_deck
         .iter()
