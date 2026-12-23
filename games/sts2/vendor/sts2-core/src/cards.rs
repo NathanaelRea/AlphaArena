@@ -803,6 +803,7 @@ impl Card {
             || matches!(
                 self.card_id,
                 CardId::DemonicShield
+                    | CardId::Entrench
                     | CardId::Fisticuffs
                     | CardId::MadScience
                     | CardId::Mimic
