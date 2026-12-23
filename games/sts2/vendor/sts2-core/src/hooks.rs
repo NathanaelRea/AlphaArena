@@ -12550,34 +12550,43 @@ pub fn dispatch_after_power_applied(state: &mut CombatState, ctx: &PowerAppliedC
     );
     if target_is_enemy && is_debuff && !is_temporary {
         if let Some(target_uid) = ctx.target.to_creature_uid(state) {
-            let sof_amounts: SmallVec<[i32; 2]> = state
-                .player_power_uids()
-                .into_iter()
-                .filter_map(|puid| state.powers.get_by_id(puid.0))
-                .filter(|p| p.kind == PowerKind::SleightOfFlesh && p.amount > 0)
-                .map(|p| p.amount)
-                .collect();
-            for amount in sof_amounts {
-                // Re-check the target is still alive between per-instance hits
-                // (a prior hit could have killed it).
-                let alive = state
-                    .creatures
-                    .iter()
-                    .any(|c| c.id == target_uid.0 && c.current_hp > 0);
-                if !alive {
-                    break;
-                }
-                crate::event_log::flash_player_power(state, PowerKind::SleightOfFlesh);
-                crate::damage::apply_damage(
-                    state,
-                    CreatureRef::Player,
-                    target_uid,
-                    amount,
-                    ValueProps::UNPOWERED,
-                    None,
-                );
-            }
+            sleight_of_flesh_on_enemy_debuffed(state, target_uid);
         }
+    }
+}
+
+/// Sleight of Flesh: the player's power damages an enemy each time the
+/// player debuffs it. Called from the after-power-applied dispatch for
+/// debuff power kinds, and directly by effects that lower an enemy's
+/// Strength without a wrapper power (Shared Fate, Malaise), which the game
+/// also counts as a debuff but which do not go through that dispatch.
+pub fn sleight_of_flesh_on_enemy_debuffed(state: &mut CombatState, target_uid: CreatureUid) {
+    let sof_amounts: SmallVec<[i32; 2]> = state
+        .player_power_uids()
+        .into_iter()
+        .filter_map(|puid| state.powers.get_by_id(puid.0))
+        .filter(|p| p.kind == PowerKind::SleightOfFlesh && p.amount > 0)
+        .map(|p| p.amount)
+        .collect();
+    for amount in sof_amounts {
+        // Re-check the target is still alive between per-instance hits
+        // (a prior hit could have killed it).
+        let alive = state
+            .creatures
+            .iter()
+            .any(|c| c.id == target_uid.0 && c.current_hp > 0);
+        if !alive {
+            break;
+        }
+        crate::event_log::flash_player_power(state, PowerKind::SleightOfFlesh);
+        crate::damage::apply_damage(
+            state,
+            CreatureRef::Player,
+            target_uid,
+            amount,
+            ValueProps::UNPOWERED,
+            None,
+        );
     }
 }
 

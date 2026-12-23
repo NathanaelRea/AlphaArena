@@ -105,6 +105,32 @@ pub(crate) fn creature_power_amount(
         .map(|p| p.amount)
         .fold(0_i32, i32::saturating_add)
 }
+/// Lower an enemy's Strength directly (no wrapper power). The game treats
+/// this as a debuff applied by the player, so Sleight of Flesh answers it,
+/// unless Artifact blocked the loss or the target is gone.
+pub(crate) fn lose_enemy_strength_as_debuff(state: &mut CombatState, target_uid: CreatureUid, loss: i32) {
+    let strength = |st: &CombatState| {
+        st.creatures
+            .iter()
+            .find(|c| c.id == target_uid.0 && c.current_hp > 0)
+            .map(|c| {
+                c.powers
+                    .iter()
+                    .filter_map(|id| st.powers.get_by_id(id.0))
+                    .filter(|p| p.kind == PowerKind::Strength)
+                    .map(|p| p.amount)
+                    .sum::<i32>()
+            })
+    };
+    let Some(before) = strength(state) else {
+        return;
+    };
+    apply_power_signed_to_creature(state, target_uid, PowerKind::Strength, -loss);
+    if strength(state).is_some_and(|after| after != before) {
+        sts2_core::hooks::sleight_of_flesh_on_enemy_debuffed(state, target_uid);
+    }
+}
+
 
 /// Apply a **signed** `amount` of `kind` to `target_uid`, creating a fresh
 /// (possibly negative) instance when none exists. Mirrors the sibling pools'
