@@ -1511,6 +1511,11 @@ pub fn spawn_card_into_pile_with_origin(
     let mut card = card;
     card.uid = uid;
     card.set_combat_var(crate::cards::VarKey::GeneratedInCombat, 1);
+    // A copy of a card Dampen downgraded is a new card: Dampen's removal
+    // does not upgrade it.
+    card
+        .combat_vars
+        .zero(crate::cards::VarKey::DampenDowngradedMarker);
     // v0.111.0 values for a card minted on a v0.107.1-only path (GH #793).
     card.normalize_for_version(state.game_version);
     state.cards.push(card);
@@ -1545,6 +1550,11 @@ pub fn spawn_card_into_draw_pile_random(
     let mut card = card;
     card.uid = uid;
     card.set_combat_var(crate::cards::VarKey::GeneratedInCombat, 1);
+    // A copy of a card Dampen downgraded is a new card: Dampen's removal
+    // does not upgrade it.
+    card
+        .combat_vars
+        .zero(crate::cards::VarKey::DampenDowngradedMarker);
     // v0.111.0 values for a card minted on a v0.107.1-only path (GH #793).
     card.normalize_for_version(state.game_version);
     state.cards.push(card);
@@ -1880,6 +1890,11 @@ pub fn spawn_card_into_draw_pile_random_position(
     let mut card = card;
     card.uid = uid;
     card.set_combat_var(crate::cards::VarKey::GeneratedInCombat, 1);
+    // A copy of a card Dampen downgraded is a new card: Dampen's removal
+    // does not upgrade it.
+    card
+        .combat_vars
+        .zero(crate::cards::VarKey::DampenDowngradedMarker);
     if crate::combat_loop::combat_is_ending(state) {
         state.cards.push(card);
         return uid;
@@ -1910,6 +1925,11 @@ pub fn spawn_card_into_draw_pile_bottom(
     let mut card = card;
     card.uid = uid;
     card.set_combat_var(crate::cards::VarKey::GeneratedInCombat, 1);
+    // A copy of a card Dampen downgraded is a new card: Dampen's removal
+    // does not upgrade it.
+    card
+        .combat_vars
+        .zero(crate::cards::VarKey::DampenDowngradedMarker);
     // v0.111.0 values for a card minted on a v0.107.1-only path (GH #793).
     card.normalize_for_version(state.game_version);
     state.cards.push(card);
@@ -1954,6 +1974,11 @@ pub fn spawn_card_into_hand_with_origin(
     let mut card = card;
     card.uid = uid;
     card.set_combat_var(crate::cards::VarKey::GeneratedInCombat, 1);
+    // A copy of a card Dampen downgraded is a new card: Dampen's removal
+    // does not upgrade it.
+    card
+        .combat_vars
+        .zero(crate::cards::VarKey::DampenDowngradedMarker);
     // v0.111.0 values for a card minted on a v0.107.1-only path (GH #793).
     card.normalize_for_version(state.game_version);
     state.cards.push(card);
@@ -2293,6 +2318,11 @@ pub fn transform_card_in_place(
     let new_uid = CardUid::new(raw).expect("non-zero uid");
     new_card.uid = new_uid;
     new_card.set_combat_var(crate::cards::VarKey::GeneratedInCombat, 1);
+    // A copy of a card Dampen downgraded is a new card: Dampen's removal
+    // does not upgrade it.
+    new_card
+        .combat_vars
+        .zero(crate::cards::VarKey::DampenDowngradedMarker);
     // v0.111.0 values for a card minted on a v0.107.1-only path (GH #793).
     new_card.normalize_for_version(state.game_version);
     state.cards.push(new_card);
