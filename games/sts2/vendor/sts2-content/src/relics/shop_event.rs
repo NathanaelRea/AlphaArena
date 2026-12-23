@@ -3500,9 +3500,26 @@ fn listener_sea_glass(rs: &mut RunState) -> EffectResult {
     if rs.last_obtained_relic != Some(RelicId::SeaGlass) {
         return EffectResult::NotImplemented;
     }
-    for _ in 0..SEA_GLASS_CARDS {
-        rs.pending_rewards.push(Reward::Card(CardReward::empty()));
-    }
+    // The other character was picked by the first draw of Orobas's own
+    // option stream, when the offer was generated.
+    let others: Vec<sts2_core::CharacterId> = SEA_GLASS_CHARACTERS
+        .iter()
+        .copied()
+        .filter(|c| *c != rs.character_id)
+        .collect();
+    let mut rng = sts2_core::boss_ancient_offers::event_rng_for(
+        &rs.rng,
+        sts2_core::run_room_gen::AncientId::Orobas,
+    );
+    let idx = rng.next_int_exclusive(0, others.len() as i32) as usize;
+    let options = crate::cards::spec_index::roll_sea_glass_cards(rs, others[idx], SEA_GLASS_CARDS / 3);
+    let pick = options.len();
+    rs.pending_card_grants
+        .push(sts2_core::runstate::PendingCardGrant {
+            options,
+            pick,
+            optional: true,
+        });
     EffectResult::Resolved
 }
 
@@ -4283,6 +4300,13 @@ pub const PAELS_HORN_CARDS: usize = 2;
 pub const LEAD_PAPERWEIGHT_CARDS: usize = 2;
 
 pub const SEA_GLASS_CARDS: usize = 15;
+const SEA_GLASS_CHARACTERS: [sts2_core::CharacterId; 5] = [
+    sts2_core::CharacterId::Ironclad,
+    sts2_core::CharacterId::Silent,
+    sts2_core::CharacterId::Regent,
+    sts2_core::CharacterId::Necrobinder,
+    sts2_core::CharacterId::Defect,
+];
 
 pub const YUMMY_COOKIE_CARDS: usize = 4;
 
@@ -6879,25 +6903,26 @@ mod tests {
         );
     }
 
-    /// Bead `sts2-rs-qw9oe`: SeaGlass's `after_obtained` listener
-    /// must push `SEA_GLASS_CARDS = 15` `Reward::Card` sentinels when
-    /// owned. Character pool + rarity filters deferred to 01o.
+    /// SeaGlass offers 15 distinct cards of one other character, any
+    /// number of which may be taken.
     #[test]
-    fn listener_sea_glass_pushes_fifteen_card_reward_sentinels_on_obtain() {
-        use sts2_core::runstate::{Reward, RunState};
+    fn listener_sea_glass_offers_fifteen_cards_of_another_character() {
+        use sts2_core::runstate::RunState;
         crate::relics::dispatch::ensure_installed();
         let mut rs = RunState::new();
-        let before_len = rs.pending_rewards.len();
         rs.relics.push(RelicId::SeaGlass);
         rs.last_obtained_relic = Some(RelicId::SeaGlass);
         let _ = sts2_core::run_effects::dispatch_after_obtained(&mut rs);
-        assert_eq!(rs.pending_rewards.len(), before_len + SEA_GLASS_CARDS);
-        assert!(rs
-            .pending_rewards
-            .iter()
-            .rev()
-            .take(SEA_GLASS_CARDS)
-            .all(|r| matches!(r, Reward::Card(_))));
+        assert!(rs.pending_rewards.is_empty());
+        let grant = &rs.pending_card_grants[0];
+        assert_eq!(grant.options.len(), SEA_GLASS_CARDS);
+        assert_eq!(grant.pick, SEA_GLASS_CARDS);
+        assert!(grant.optional);
+        let owner = crate::cards::spec_index::character_for_card_id(grant.options[0].card_id);
+        assert!(owner.is_some() && owner != Some(rs.character_id));
+        assert!(grant.options.iter().all(
+            |c| crate::cards::spec_index::character_for_card_id(c.card_id) == owner
+        ));
     }
 
     /// Bead `sts2-rs-qw9oe`: SeaGlass listener is noop without

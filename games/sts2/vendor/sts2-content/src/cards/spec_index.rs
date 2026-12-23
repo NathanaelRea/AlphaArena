@@ -1038,6 +1038,24 @@ pub fn roll_gorge_common_cards(rs: &mut RunState, count: usize) -> Vec<sts2_core
     out
 }
 
+/// Sea Glass: `per_rarity` distinct commons, then uncommons, then rares
+/// from another character's pool, drawn on the rewards stream. None is
+/// upgraded and no upgrade roll is consumed.
+pub fn roll_sea_glass_cards(
+    rs: &mut RunState,
+    character: CharacterId,
+    per_rarity: usize,
+) -> Vec<sts2_core::cards::Card> {
+    let version = rs.game_version;
+    let mut out = Vec::with_capacity(per_rarity * 3);
+    for rarity in [CardRarity::Common, CardRarity::Uncommon, CardRarity::Rare] {
+        for id in sample_distinct_cards_of_rarity(rs, character, rarity, per_rarity) {
+            out.extend(super::v0111::card_pod_for(id, false, version));
+        }
+    }
+    out
+}
+
 pub fn roll_uniform_rarity_reward_cards(
     rs: &mut RunState,
     pool: CharacterId,

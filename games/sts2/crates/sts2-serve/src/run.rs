@@ -603,7 +603,12 @@ impl RunSession {
         };
         let max = count.min(options.len());
         // “至多 N 张”的附魔（Kifuda 等）可以少选或不选就确认
-        let min = if kind == DeckKind::Enchant && rs.pending_deck_enchants_optional { 0 } else { max };
+        let optional = match kind {
+            DeckKind::Enchant => rs.pending_deck_enchants_optional,
+            DeckKind::Grant => rs.pending_card_grants.first().is_some_and(|g| g.optional),
+            _ => false,
+        };
+        let min = if optional { 0 } else { max };
         Some(DeckSelect { kind, cancelable: false, options, min, max, picked: Vec::new() })
     }
 
@@ -675,6 +680,10 @@ impl RunSession {
         if ds.kind == DeckKind::Enchant {
             // 没选满就确认：剩下的名额作废
             self.rm.skip_optional_deck_enchants();
+        }
+        if ds.kind == DeckKind::Grant && ds.picked.len() < ds.max {
+            // “至多 N 张”的拿牌：没拿完就确认，剩下的作废
+            self.rm.skip_optional_card_grant();
         }
     }
 

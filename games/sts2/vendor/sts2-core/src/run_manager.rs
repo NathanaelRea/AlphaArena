@@ -3114,6 +3114,19 @@ impl RunManager {
         self.settle_after_deck_pick();
     }
 
+    /// Confirm a "choose up to N" card grant early: the cards not taken
+    /// are given up. No-op unless the queued grant is optional.
+    pub fn skip_optional_card_grant(&mut self) {
+        if self
+            .run_state
+            .pending_card_grants
+            .first()
+            .is_some_and(|g| g.optional)
+        {
+            self.run_state.pending_card_grants.remove(0);
+        }
+    }
+
     fn do_smith_card_at(&mut self, idx: usize) -> ActionResult {
         {
             let Some(pc) = self.run_state.pending_choice.as_ref() else {
@@ -6498,6 +6511,7 @@ mod tests {
                     mk(103, crate::cards::CardId::Bash),
                 ],
                 pick: 2,
+                optional: false,
             });
         // Preempts the phase: one GrantDeckCard per current option.
         assert_eq!(

@@ -329,6 +329,9 @@ impl PendingCardSelect {
 pub struct PendingCardGrant {
     pub options: Vec<Card>,
     pub pick: usize,
+    /// "Choose up to `pick`": the selection may be confirmed with fewer
+    /// cards (or none) taken.
+    pub optional: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
