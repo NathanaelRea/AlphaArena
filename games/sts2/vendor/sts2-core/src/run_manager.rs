@@ -2117,20 +2117,7 @@ impl RunManager {
     }
 
     fn sls2_offer_modify_rewards(&mut self, reward_room_type: crate::runstate::RoomType) {
-        // The Hunt: one more card reward of the room's own kind per fatal blow.
-        for _ in 0..std::mem::take(&mut self.run_state.sls2_extra_card_rewards) {
-            let Some(roll) = self.callbacks.generate_card_reward_options else { break };
-            let options = roll(&mut self.run_state);
-            let reward = crate::runstate::CardReward {
-                options,
-                upgraded: std::mem::take(&mut self.run_state.card_reward_upgraded_flags),
-                enchantments: std::mem::take(&mut self.run_state.card_reward_enchantments),
-                reroll: crate::runstate::CardRewardReroll::Combat,
-            };
-            if !reward.options.is_empty() {
-                self.run_state.pending_rewards.push(crate::runstate::Reward::Card(reward));
-            }
-        }
+        self.sls2_offer_the_hunt_card_rewards();
         // 金币已在 apply_combat_gold_and_potion 里结算；Black Star 的遗物在上面的精英分支里抽。
         for reward in std::mem::take(&mut self.run_state.sls2_modify_rewards) {
             match reward {
@@ -2149,6 +2136,32 @@ impl RunManager {
                     }
                 }
                 other => self.run_state.pending_rewards.push(other),
+            }
+        }
+    }
+
+    /// An extra gold reward (Heist, Royalties) draws once from the Rewards
+    /// stream when the fight's rewards are populated; the count must not
+    /// carry over into a later fight.
+    fn sls2_burn_extra_gold_reward_draws(&mut self) {
+        for _ in 0..std::mem::take(&mut self.run_state.sls2_extra_gold_reward_draws) {
+            let _ = self.run_state.rng.rewards.next_int_exclusive(0, 1);
+        }
+    }
+
+    /// The Hunt: one more card reward per fatal blow.
+    fn sls2_offer_the_hunt_card_rewards(&mut self) {
+        for _ in 0..std::mem::take(&mut self.run_state.sls2_extra_card_rewards) {
+            let Some(roll) = self.callbacks.generate_card_reward_options else { break };
+            let options = roll(&mut self.run_state);
+            let reward = crate::runstate::CardReward {
+                options,
+                upgraded: std::mem::take(&mut self.run_state.card_reward_upgraded_flags),
+                enchantments: std::mem::take(&mut self.run_state.card_reward_enchantments),
+                reroll: crate::runstate::CardRewardReroll::Combat,
+            };
+            if !reward.options.is_empty() {
+                self.run_state.pending_rewards.push(crate::runstate::Reward::Card(reward));
             }
         }
     }
@@ -3582,6 +3595,12 @@ impl RunManager {
             return result;
         }
         self.grant_event_combat_outcome(&req, clean_victory);
+        // A fight that resumes its event (Battleworn Dummy) has no room
+        // rewards, but rewards the fight itself earned still apply: The Hunt's
+        // card reward follows the event's own reward, and an extra gold
+        // reward (Royalties) draws from the Rewards stream.
+        self.sls2_burn_extra_gold_reward_draws();
+        self.sls2_offer_the_hunt_card_rewards();
         self.run_state.exit_event_room();
         self.route_after_event_rewards()
     }
