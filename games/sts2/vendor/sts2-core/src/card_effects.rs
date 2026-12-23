@@ -888,6 +888,9 @@ fn pipe_power_amount_through_modify_chain(
 }
 
 fn resolving_card(state: &CombatState) -> Option<CardUid> {
+    if state.combat_log.relic_power_application {
+        return None;
+    }
     resolving_card_uid(state)
 }
 

@@ -6669,7 +6669,11 @@ fn after_block_broken_hand_drill_v0111(state: &mut CombatState, ctx: &AfterBlock
     if !by_owner || Some(ctx.broken) == player {
         return;
     }
+    // The Vulnerable comes from the relic, not from the card whose hit broke
+    // the block: Unsettling Lamp neither doubles it nor is spent by it.
+    let prev = std::mem::replace(&mut state.combat_log.relic_power_application, true);
     crate::card_effects::apply_power_to_creature(state, ctx.broken, PowerKind::Vulnerable, 2);
+    state.combat_log.relic_power_application = prev;
 }
 
 // ── Creature lifecycle ────────────────────────────────────────────────
