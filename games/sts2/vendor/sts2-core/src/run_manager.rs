@@ -3110,6 +3110,8 @@ impl RunManager {
         let requires_block =
             front.is_some_and(|e| e.enchantment == crate::cards::EnchantmentId::Nimble);
         let spiral = front.is_some_and(|e| e.enchantment == crate::cards::EnchantmentId::Spiral);
+        let requires_exhaust =
+            front.is_some_and(|e| e.enchantment == crate::cards::EnchantmentId::SoulsPower);
         let rarity = crate::lookup_card_rarity_rank();
         let version = self.run_state.game_version;
         self.run_state
@@ -3122,6 +3124,7 @@ impl RunManager {
                     && c.enchantments.is_empty()
                     && (c.cost >= 0 || (allow_x_cost && c.is_x_cost()))
                     && (!requires_block || c.eligible_for_nimble(version))
+                    && (!requires_exhaust || crate::card_effects::card_exhausts(c.card_id))
                     && (!spiral
                         || (rarity.is_some_and(|f| f(c.card_id, version) == 1)
                             && (c.tags.contains(crate::cards::CardTag::Strike)

@@ -1298,7 +1298,19 @@ fn grave_confront(state: &mut RunState) -> EventOutcome {
     {
         state.add_card_to_deck_with_hooks(card, sts2_core::relic_effects::AddSource::EventGain);
     }
-    EventOutcome::finished("Added Decay to the deck (Soul's Power enchant deferred).")
+    // The player then picks one Exhaust card to enchant with Soul's Power.
+    let has_target = state.master_deck.iter().any(|c| {
+        c.enchantments.is_empty() && sts2_core::card_effects::card_exhausts(c.card_id)
+    });
+    if has_target {
+        state.pending_deck_enchants.push(sts2_core::PendingDeckEnchant {
+            enchantment: sts2_core::cards::EnchantmentId::SoulsPower,
+            amount: 1,
+            type_restriction: None,
+            secondary_type: None,
+        });
+    }
+    EventOutcome::finished("Added Decay to the deck; enchant a card with Soul's Power.")
 }
 
 fn grave_accept(state: &mut RunState) -> EventOutcome {
