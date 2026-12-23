@@ -801,6 +801,16 @@ pub(crate) fn finish_player_turn_setup(state: &mut CombatState) -> StepResult {
     // `apply_black_hole_on_stars_event`. No grant is duplicated here.
 
 
+    // The turn-start hand draw can itself end the combat (Hellraiser
+    // auto-plays every drawn Strike). The game ends the combat right there:
+    // turn-start powers such as Inferno's self-damage no longer fire.
+    if state.is_over || !state.enemy_uids.is_empty() {
+        match check_combat_end(state) {
+            StepResult::Advanced => {}
+            end => return end,
+        }
+    }
+
     let pre_autoplay_power_uids: smallvec::SmallVec<[crate::PowerUid; 8]> =
         state.player_power_uids();
 
