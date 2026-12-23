@@ -777,6 +777,25 @@ impl RunSession {
                 self.rm.sls2_stash_card_offer();
                 let rs = &mut self.rm.run_state;
                 let picked = rs.relic_rewards.remove(j);
+                // The eggs also upgrade the matching cards of the card rewards
+                // already rolled on this screen, not only later rewards.
+                let egg_type = match picked.relic_id {
+                    sts2_core::RelicId::MoltenEgg => Some(sts2_core::cards::CardType::Attack),
+                    sts2_core::RelicId::ToxicEgg => Some(sts2_core::cards::CardType::Skill),
+                    sts2_core::RelicId::FrozenEgg => Some(sts2_core::cards::CardType::Power),
+                    _ => None,
+                };
+                if let Some(card_type) = egg_type {
+                    let version = rs.game_version;
+                    for reward in &mut rs.pending_rewards {
+                        let sts2_core::runstate::Reward::Card(reward) = reward else { continue };
+                        reward.upgraded.resize(reward.options.len(), false);
+                        for (id, up) in reward.options.iter().zip(&mut reward.upgraded) {
+                            let card = sts2_content::cards::v0111::card_pod_for(*id, *up, version);
+                            *up |= card.is_some_and(|c| c.card_type == card_type && c.is_upgradable());
+                        }
+                    }
+                }
                 let outer = OuterRewards {
                     screen: self.rewards.clone().unwrap_or_default(),
                     no_skip: std::mem::replace(&mut rs.sls2_rewards_no_skip, false),
