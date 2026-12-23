@@ -2843,6 +2843,22 @@ impl CombatState {
             {
                 crate::relic_effects::helpers::red_skull_check_hp(self);
             }
+            // Current HP pushed down by the shrinking maximum (Paper Cuts at
+            // full health) is an HP loss for Self-Forming Clay.
+            if is_player
+                && clamped_current_hp < before_current_hp
+                && crate::relic_effects::helpers::player_owns_relic(
+                    self,
+                    crate::RelicKind::SelfFormingClay,
+                )
+            {
+                crate::card_effects::apply_power_to_creature(
+                    self,
+                    owner,
+                    PowerKind::SelfFormingClay,
+                    3,
+                );
+            }
         }
         delta
     }
