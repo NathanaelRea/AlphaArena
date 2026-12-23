@@ -2198,6 +2198,19 @@ impl RunManager {
                         }
                     }
                 }
+                // The reward screen is about to open and nothing drains the
+                // queue before it: roll the fight's own potion now so it is
+                // listed (after the room's potion drop, if there was one).
+                Reward::Potion(pr) if self.run_state.sls2_stage_rewards => {
+                    let kind = pr.potion_kind.or_else(|| {
+                        self.callbacks
+                            .roll_potion_reward_kind
+                            .and_then(|f| f(&mut self.run_state))
+                    });
+                    if let Some(kind) = kind {
+                        self.run_state.sls2_staged_potions.push(kind);
+                    }
+                }
                 other => self.run_state.pending_rewards.push(other.clone()),
             }
         }
