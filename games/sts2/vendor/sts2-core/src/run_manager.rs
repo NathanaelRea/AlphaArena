@@ -2697,6 +2697,12 @@ impl RunManager {
     pub fn sls2_ancient_enter_room(&mut self) {
         if self.sls2_ancient_stage == 1 {
             let _ = self.run_state.apply_ancient_event_heal();
+            // The Ancient is a room like any other: room-entered relics
+            // (Maw Bank's gold) trigger on walking into it.
+            let _ = crate::run_effects::dispatch_after_room_entered(
+                &mut self.run_state,
+                crate::runstate::RoomType::Event,
+            );
             // 生成选项（Dusty Tome 的 SetupForPlayer 读一次 Rewards）
             if let Some(setup) = self.callbacks.setup_boss_relic_ancient {
                 setup(&mut self.run_state, &self.boss_relic_options);
