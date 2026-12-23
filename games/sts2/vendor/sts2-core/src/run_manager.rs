@@ -2089,10 +2089,16 @@ impl RunManager {
                                 card.enchantments = *ench;
                             }
                         }
-                        self.run_state.add_card_to_deck_with_hooks(
-                            card,
-                            crate::relic_effects::AddSource::Reward,
-                        );
+                        if self.run_state.sls2_stage_rewards {
+                            // A fixed card is its own entry on the reward
+                            // screen, claimed (or left behind) by the player.
+                            self.run_state.sls2_special_card_rewards.push(card);
+                        } else {
+                            self.run_state.add_card_to_deck_with_hooks(
+                                card,
+                                crate::relic_effects::AddSource::Reward,
+                            );
+                        }
                     }
                 }
                 other => self.run_state.pending_rewards.push(other.clone()),
