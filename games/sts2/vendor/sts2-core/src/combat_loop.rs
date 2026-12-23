@@ -6248,10 +6248,13 @@ pub(crate) fn resolve_auto_played_card_with(
         .collect();
 
     if relic_channel_live(state, PlannedChannel::BeforeCardPlayed) {
+        // The cost the play was made at, read before a Free Attack /
+        // Free Skill charge was used up on it: a card played for free does
+        // not trigger Intimidating Helmet.
         let auto_energy_value = if state.cards[top_idx].is_x_cost() {
             i32::from(state.player.energy)
         } else {
-            crate::hooks::effective_card_cost(state, top_uid).max(0)
+            state.cards[top_idx].energy_spent.max(0)
         };
         let before_played_ctx = crate::relic_effects::CardEventCtx {
             card_id: state.cards[top_idx].card_id,
