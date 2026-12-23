@@ -407,6 +407,26 @@ pub fn exit_combat(rs: &mut RunState, combat: &CombatState) {
 
     rs.rng = combat.run_rng.clone();
 
+    if combat.player_won {
+        // Improvement (Mad Science rider): each stack upgrades one random
+        // upgradable card of the deck for good when the fight is won.
+        let stacks = combat.player_power_amount(sts2_core::PowerKind::Improvement);
+        let version = rs.game_version;
+        for _ in 0..stacks.max(0) {
+            let candidates: Vec<usize> = (0..rs.master_deck.len())
+                .filter(|&i| rs.master_deck[i].is_upgradable())
+                .collect();
+            if candidates.is_empty() {
+                break;
+            }
+            let pick = rs
+                .rng
+                .combat_card_selection
+                .next_int_exclusive(0, candidates.len() as i32) as usize;
+            let _ = rs.master_deck[candidates[pick]].upgrade_for(version);
+        }
+    }
+
     if combat.player_won
         && rs.owns_active_relic(sts2_core::RelicId::FishingRod)
         && !combat.is_elite
