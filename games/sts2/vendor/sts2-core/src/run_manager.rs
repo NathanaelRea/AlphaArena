@@ -3912,6 +3912,7 @@ impl RunManager {
             | O::Lifted
             | O::Cooked
             | O::Dug
+            | O::Cloned
             | O::Disabled
             | O::Unsupported => {
                 self.phase = Phase::MapChoice;

@@ -381,6 +381,10 @@ pub fn install_pool() {
         RelicId::PaelsGrowth,
         listener_paels_growth as AfterObtainedRunFn,
     );
+    register_modify_rest_site_options(
+        RelicId::PaelsGrowth,
+        listener_paels_growth_rest_site_options as ModifyRestSiteOptionsRunFn,
+    );
     // Bead `sts2-rs-70anj.4` (Wave 4 body-fill, batch 7):
     // Ectoplasm — should_gain_gold returns False, vetoing every
     // positive gold gain. The +1 max_energy leg is already wired
@@ -3376,6 +3380,25 @@ fn listener_paels_growth(rs: &mut RunState) -> EffectResult {
         return EffectResult::Resolved;
     }
     let _ = enchant_eligible_deck_cards(rs, sts2_core::cards::EnchantmentId::Clone, 4, 1);
+    EffectResult::Resolved
+}
+
+/// Pael's Growth adds the Clone option at rest sites.
+fn listener_paels_growth_rest_site_options(
+    rs: &RunState,
+    options: &mut Vec<RestSiteOption>,
+) -> EffectResult {
+    if !rs.sls2_real_mode || !rs.owns_active_relic(RelicId::PaelsGrowth) {
+        return EffectResult::NotImplemented;
+    }
+    let has_clone_card = rs
+        .master_deck
+        .iter()
+        .any(|c| c.has_enchantment(sts2_core::cards::EnchantmentId::Clone));
+    if !has_clone_card || options.iter().any(|opt| opt.option_id() == "CLONE") {
+        return EffectResult::NotImplemented;
+    }
+    options.push(RestSiteOption::Clone);
     EffectResult::Resolved
 }
 

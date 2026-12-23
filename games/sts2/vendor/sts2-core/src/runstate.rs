@@ -725,6 +725,8 @@ pub enum RestSiteActionOutcome {
     /// move the v0.107.1 baseline).
     Cooked,
     Dug,
+    /// `Clone` selected: every Clone-enchanted deck card was duplicated.
+    Cloned,
     /// The chosen option's [`RestSiteOption::enabled`] is `false`,
     /// or a pre-existing pending-choice blocked the request. No
     /// state mutation occurred.
@@ -2645,6 +2647,18 @@ impl RunState {
                     self.obtain_relic(id);
                 }
                 RestSiteActionOutcome::Dug
+            }
+            RestSiteOption::Clone if self.sls2_real_mode => {
+                // Each Clone-enchanted card gains a copy at the end of the
+                // deck; the copy keeps the enchantment. No random numbers.
+                let copies: Vec<Card> = self
+                    .master_deck
+                    .iter()
+                    .filter(|c| c.has_enchantment(crate::cards::EnchantmentId::Clone))
+                    .cloned()
+                    .collect();
+                self.master_deck.extend(copies);
+                RestSiteActionOutcome::Cloned
             }
             RestSiteOption::Dig
             | RestSiteOption::Cook { .. }
