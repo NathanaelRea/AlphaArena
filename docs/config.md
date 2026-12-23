@@ -460,7 +460,7 @@ The model is built from the schema (M1, M2). These keys set its size and overrid
 | `fields` | table | `{}` | Per-field overrides, below. |
 | `privileged_critic` | bool | `true` | Give the value head the schema's privileged fields. `false` drops them, for an ablation of the private critic. The policy never sees them either way. |
 | `bf16` | bool | `false` | Use RDNA 4 matrix instructions for eligible GPU projections and their gradients. Requires a gfx1200 or gfx1201 build and matching GPU. |
-| `gpu_embeddings` | bool | `false` | Build public entity and action embeddings and their gradients on the GPU. Needs full-width names, no privileged reference fields and `cat_dim = 16` if public categorical fields exist. Otherwise the CPU builds the embeddings. |
+| `gpu_embeddings` | bool | `false` | Build public entity and action embeddings and their gradients on the GPU. Needs full-width names and no privileged reference fields. Otherwise the CPU builds the embeddings. |
 | `gpu_value` | bool | `false` | Compute the pooled value head and its gradients on the GPU. Privileged categorical or reference fields keep this head on the CPU. |
 | `token_group` | string | `""` | Optional public float field named `entity.field` for grouping tokens before the transformer. See below. |
 | `pool_value` | bool | `false` | For numeric privileged fields, pool inputs before the CPU critic's linear projections. The device head already pools them. |
@@ -518,7 +518,7 @@ hint fields that may be off).
 |---|---|---|---|
 | `device` | string | `"auto"` | Learner device. `auto` and `cpu` use CPU. `gpu`, `cuda` and `rocm` use the default GPU. Append `:N` to select a device index. A GPU pays off from about 20 tokens per frame; see [the measurements](results/gpu-training.md). |
 | `actor_device` | string | `"auto"` | The same for the actors' copies of the model. GPU actors pay off from about 60 tokens per frame (hextrade, Catanatron, Othello, solitaire). |
-| `gpu_optimizer` | bool | `false` | Run Adam, the moving average and gradient norm partial sums for device parameters on the GPU. The host combines norm partials and handles CPU parameters. Imitation updates use the host optimizer. |
+| `gpu_optimizer` | bool | `false` | Run Adam, the moving average and gradient norm partial sums for device parameters on the GPU. The host combines norm partials and handles CPU parameters. Works with PPO, hybrid imitation and `clone`. |
 | `gpu_loss` | bool | `false` | Compute clipped PPO, entropy and value loss in float64 on the GPU when both device embeddings and the device critic are active. Otherwise the loss stays on the host. |
 | `batch_games` | bool | `false` | Group resets by settings, then encode, ask for reference actions and step the live environments together. Works with mixed multiplayer seats. Lookahead and multiplayer jobs with delayed resets keep the per-game loop. |
 | `reset_overlap` | int | `0` | With grouped games, let the active games take this many turns before reading a newly reset game. Useful when the simulator can schedule resets asynchronously. |
