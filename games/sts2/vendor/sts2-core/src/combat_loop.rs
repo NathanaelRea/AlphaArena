@@ -6030,7 +6030,13 @@ pub(crate) fn resolve_auto_played_card_with(
                 .get(u.0.get() as usize - 1)
                 .is_some_and(|c| c.card_id == cards::CardId::Normality)
         });
-    if normality_blocks || crate::card_effects::card_unplayable_inst(&state.cards[top_idx]) {
+    // Once the fight is won, the remaining auto-plays of a batch (Distilled
+    // Chaos, Cascade) no longer resolve (e.g. Breakthrough's HP loss).
+    let fight_over = combat_is_ending(state);
+    if fight_over
+        || normality_blocks
+        || crate::card_effects::card_unplayable_inst(&state.cards[top_idx])
+    {
         if state.player.play.contains(&top_uid) {
             let self_exhausts = crate::card_effects::card_exhausts_inst(&state.cards[top_idx]);
             let dest = if force_exhaust || self_exhausts {
