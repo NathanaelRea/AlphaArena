@@ -318,7 +318,13 @@ impl RunSession {
                 if !(no_skip && self.choices.iter().any(|c| matches!(c, RunChoice::RewardRelic(_) | RunChoice::RewardPotion(_) | RunChoice::RewardSpecialCard(_) | RunChoice::RewardCards(_)))) {
                     self.choices.push(RunChoice::RewardLeave);
                 }
-                self.push_potion_actions();
+                // The rewards a potion-trading event hands out are still part
+                // of that event, which offers no potion use.
+                let from_trade = !rw.terminal
+                    && ["THE_FUTURE_OF_POTIONS.", "STONE_OF_ALL_TIME.", "RANWID_THE_ELDER."].iter().any(|e| self.last_event_key.starts_with(e));
+                if !from_trade {
+                    self.push_potion_actions();
+                }
                 // 栏满、界面上还有没领的药水时，可以先丢一瓶腾位置
                 if discard {
                     for i in 0..n_potions {
@@ -437,18 +443,7 @@ impl RunSession {
                         self.choices.push(RunChoice::Event { idx, key: o.loc_key.to_string() });
                     }
                 }
-                // The Future of Potions, The Stone of All Time and Ranwid the
-                // Elder take potions from the belt, and the game offers no
-                // potion use while their options are open.
-                let trades_potions = matches!(
-                    self.rm.run_state.current_event,
-                    Some(
-                        sts2_core::events::EventId::TheFutureOfPotions
-                            | sts2_core::events::EventId::StoneOfAllTime
-                            | sts2_core::events::EventId::RanwidTheElder
-                    )
-                );
-                if !is_neow && !trades_potions {
+                if !is_neow && !self.event_trades_potions() {
                     self.push_potion_actions();
                 }
             }
@@ -525,6 +520,14 @@ impl RunSession {
                 self.kind = format!("Unsupported:{p:?}");
             }
         }
+    }
+
+    /// The Future of Potions, The Stone of All Time and Ranwid the Elder take
+    /// potions from the belt, and the game offers no potion use while they
+    /// are open.
+    fn event_trades_potions(&self) -> bool {
+        use sts2_core::events::EventId as E;
+        matches!(self.rm.run_state.current_event, Some(E::TheFutureOfPotions | E::StoneOfAllTime | E::RanwidTheElder))
     }
 
     /// 战斗外可用的药水（C# RunSession.AddPotionActions：用途为“随时”、可以对自己用的）。
