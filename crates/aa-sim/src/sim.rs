@@ -14,6 +14,9 @@
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
 
 use serde_json::Value;
 
@@ -193,24 +196,146 @@ impl<T> SyncPtr<T> {
     }
 }
 
-/// Runs `f(lo, hi)` over `0..n` in contiguous chunks, on up to `threads` threads (small calls stay on
-/// the calling thread).
-fn chunked(n: usize, threads: usize, f: impl Fn(usize, usize) + Sync) {
-    if threads <= 1 || n <= 64 {
-        f(0, n);
-        return;
-    }
-    let c = n.div_ceil(threads).max(32);
-    std::thread::scope(|s| {
-        let f = &f;
-        let mut lo = 0;
-        while lo + c < n {
-            let hi = lo + c;
-            s.spawn(move || f(lo, hi));
-            lo = hi;
+/// Lightweight persistent worker pool created only when `threads > 1 && n_envs > 1`.
+/// Eliminates per-call OS thread creation overhead on multi-env step/reference loops.
+type ChunkFn = unsafe fn(*const (), usize, usize);
+
+struct Job {
+    func: ChunkFn,
+    data: *const (),
+    n: usize,
+    active: usize,
+}
+// SAFETY: `Job` is only executed while the caller is blocked inside `Pool::run` waiting for
+// `remaining` to reach 0, and `data` points to an `impl Fn(usize, usize) + Sync`.
+unsafe impl Send for Job {}
+unsafe impl Sync for Job {}
+
+struct PoolState {
+    generation: u64,
+    job: Option<Job>,
+    shutdown: bool,
+}
+
+struct PoolShared {
+    state: Mutex<PoolState>,
+    wake: Condvar,
+    remaining: AtomicUsize,
+    done_lock: Mutex<()>,
+    done: Condvar,
+}
+
+struct Pool {
+    threads: usize,
+    shared: Arc<PoolShared>,
+    workers: Vec<JoinHandle<()>>,
+}
+
+impl Pool {
+    fn new(threads: usize) -> Self {
+        let shared = Arc::new(PoolShared {
+            state: Mutex::new(PoolState {
+                generation: 0,
+                job: None,
+                shutdown: false,
+            }),
+            wake: Condvar::new(),
+            remaining: AtomicUsize::new(0),
+            done_lock: Mutex::new(()),
+            done: Condvar::new(),
+        });
+        let mut workers = Vec::with_capacity(threads - 1);
+        for tid in 1..threads {
+            let s = Arc::clone(&shared);
+            workers.push(std::thread::spawn(move || {
+                let mut seen = 0u64;
+                loop {
+                    let (func, data, n, active) = {
+                        let mut st = s.state.lock().unwrap();
+                        loop {
+                            if st.shutdown {
+                                return;
+                            }
+                            if st.generation != seen {
+                                seen = st.generation;
+                                if let Some(job) = st.job.as_ref()
+                                    && tid < job.active
+                                {
+                                    break (job.func, job.data, job.n, job.active);
+                                }
+                                continue;
+                            }
+                            st = s.wake.wait(st).unwrap();
+                        }
+                    };
+                    let base = n / active;
+                    let rem = n % active;
+                    let lo = tid * base + tid.min(rem);
+                    let hi = lo + base + usize::from(tid < rem);
+                    // SAFETY: caller stays blocked until `remaining == 0`.
+                    let _ = catch_unwind(AssertUnwindSafe(|| unsafe { func(data, lo, hi) }));
+                    if s.remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
+                        let _g = s.done_lock.lock().unwrap();
+                        s.done.notify_one();
+                    }
+                }
+            }));
         }
-        f(lo, n);
-    });
+        Self { threads, shared, workers }
+    }
+
+    fn run<F: Fn(usize, usize) + Sync>(&self, n: usize, f: F) {
+        if n <= 1 {
+            f(0, n);
+            return;
+        }
+        unsafe fn invoke<F: Fn(usize, usize) + Sync>(ptr: *const (), lo: usize, hi: usize) {
+            unsafe { (&*(ptr as *const F))(lo, hi) };
+        }
+        let active = self.threads.min(n);
+        self.shared.remaining.store(active - 1, Ordering::Release);
+        {
+            let mut st = self.shared.state.lock().unwrap();
+            st.job = Some(Job {
+                func: invoke::<F>,
+                data: (&f as *const F).cast(),
+                n,
+                active,
+            });
+            st.generation += 1;
+            self.shared.wake.notify_all();
+        }
+        let base = n / active;
+        let rem = n % active;
+        let hi0 = base + usize::from(0 < rem);
+        let res = catch_unwind(AssertUnwindSafe(|| f(0, hi0)));
+        if self.shared.remaining.load(Ordering::Acquire) > 0 {
+            let mut g = self.shared.done_lock.lock().unwrap();
+            while self.shared.remaining.load(Ordering::Acquire) > 0 {
+                g = self.shared.done.wait(g).unwrap();
+            }
+        }
+        {
+            let mut st = self.shared.state.lock().unwrap();
+            st.job = None;
+        }
+        if let Err(payload) = res {
+            std::panic::resume_unwind(payload);
+        }
+    }
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        {
+            let mut st = self.shared.state.lock().unwrap();
+            st.shutdown = true;
+            self.shared.wake.notify_all();
+        }
+        for w in self.workers.drain(..) {
+            let _ = w.join();
+        }
+    }
 }
 
 /// Many games of type `G` side by side (protocol section 5).
@@ -219,11 +344,18 @@ pub struct Sim<G: Game> {
     envs: Vec<Env<G>>,
     snapshots: HashMap<u64, Snapshot<G>>,
     next_handle: u64,
-    threads: usize,
+    pool: Option<Pool>,
     validate: bool,
 }
 
 impl<G: Game> Sim<G> {
+    fn chunked(&self, n: usize, f: impl Fn(usize, usize) + Sync) {
+        match &self.pool {
+            Some(pool) if n > 1 => pool.run(n, f),
+            _ => f(0, n),
+        }
+    }
+
     /// `options` (JSON object): `{"threads": N}` runs batched calls on N threads (default 1);
     /// `{"validate": true}` checks every frame against all the rules of protocol section 3.2.
     pub fn new(n_envs: i64, options: &str) -> CallResult<Sim<G>> {
@@ -256,7 +388,10 @@ impl<G: Game> Sim<G> {
                 frame: Frame::new(spec),
             })
             .collect();
-        Ok(Sim { spec, envs, snapshots: HashMap::new(), next_handle: 1, threads, validate })
+        let avail = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let workers = threads.min(avail).min(n_envs as usize);
+        let pool = (workers > 1).then(|| Pool::new(workers));
+        Ok(Sim { spec, envs, snapshots: HashMap::new(), next_handle: 1, pool, validate })
     }
 
     pub fn spec(&self) -> &'static Spec {
@@ -330,7 +465,7 @@ impl<G: Game> Sim<G> {
         Self::check_len("seeds", seeds.len(), env_ids.len())?;
         let settings = self.spec.parse_settings(settings)?;
         let (envs, validate) = (SyncPtr::new(&mut self.envs), self.validate);
-        chunked(env_ids.len(), self.threads, |lo, hi| {
+        self.chunked(env_ids.len(), |lo, hi| {
             for i in lo..hi {
                 // SAFETY: ids are in range and unique, and each index is handled by one thread.
                 let env = unsafe { envs.at(env_ids[i] as usize) };
@@ -376,7 +511,7 @@ impl<G: Game> Sim<G> {
         let envs = SyncPtr::new(&mut self.envs);
         let (d, st, sc, sl) = (SyncPtr::new(done), SyncPtr::new(status), SyncPtr::new(scores), SyncPtr::new(scalars));
         let validate = self.validate;
-        chunked(n, self.threads, |lo, hi| {
+        self.chunked(n, |lo, hi| {
             for i in lo..hi {
                 // SAFETY: ids are in range and unique; row i of every output belongs to this thread.
                 unsafe {
@@ -398,7 +533,14 @@ impl<G: Game> Sim<G> {
     pub unsafe fn encode_into(&self, env_ids: &[i32], buffers: &RawBuffers) -> CallResult<()> {
         self.check_ids(env_ids)?;
         Self::check_len("buffers.entities", buffers.entities.len(), self.spec.entity_types.len())?;
-        chunked(env_ids.len(), self.threads, |lo, hi| {
+        if env_ids.len() <= 64 {
+            for (i, &e) in env_ids.iter().enumerate() {
+                // SAFETY: the caller's guarantee; each row is written by one thread.
+                unsafe { self.envs[e as usize].frame.write_row(buffers, i) };
+            }
+            return Ok(());
+        }
+        self.chunked(env_ids.len(), |lo, hi| {
             for i in lo..hi {
                 // SAFETY: the caller's guarantee; each row is written by one thread.
                 unsafe { self.envs[env_ids[i] as usize].frame.write_row(buffers, i) };
@@ -496,7 +638,7 @@ impl<G: Game> Sim<G> {
         Self::check_unique(env_ids)?;
         Self::check_len("out", out.len(), env_ids.len())?;
         let (envs, o) = (SyncPtr::new(&mut self.envs), SyncPtr::new(out));
-        chunked(env_ids.len(), self.threads, |lo, hi| {
+        self.chunked(env_ids.len(), |lo, hi| {
             for i in lo..hi {
                 // SAFETY: ids are in range and unique; out[i] belongs to this thread.
                 let (env, o) = unsafe { (envs.at(env_ids[i] as usize), o.at(i)) };
@@ -552,7 +694,7 @@ impl<G: Game> Sim<G> {
         Self::check_len("sampled", sampled.len(), env_ids.len())?;
         let (envs, out, validate) = (SyncPtr::new(&mut self.envs), SyncPtr::new(sampled), self.validate);
         let spec = self.spec;
-        chunked(env_ids.len(), self.threads, |lo, hi| {
+        self.chunked(env_ids.len(), |lo, hi| {
             for i in lo..hi {
                 // SAFETY: ids are in range and unique; sampled[i] belongs to this thread.
                 let (env, out) = unsafe { (envs.at(env_ids[i] as usize), out.at(i)) };
@@ -648,5 +790,37 @@ impl<G: Game> Sim<G> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pool_handles_shrinking_and_varying_batches() {
+        let pool = Pool::new(8);
+        let mut out = vec![0usize; 32];
+        for round in 0..2000 {
+            let n = match round % 7 {
+                0 => 1,
+                1 => 2,
+                2 => 3,
+                3 => 5,
+                4 => 8,
+                5 => 16,
+                _ => 32,
+            };
+            out[..n].fill(0);
+            let ptr = SyncPtr(out.as_mut_ptr());
+            pool.run(n, |lo, hi| {
+                for i in lo..hi {
+                    unsafe { *ptr.at(i) = i + round + 1 };
+                }
+            });
+            for (i, &v) in out[..n].iter().enumerate() {
+                assert_eq!(v, i + round + 1);
+            }
+        }
     }
 }
