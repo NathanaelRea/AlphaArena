@@ -216,6 +216,20 @@ def compare(cs, rust, spec, limit, controlled, first, rng, totals, running=False
         if h[0] != 28 or h[15]:
             raise RuntimeError(f"unexpected host format or decision {h}")
         reference = json.loads(host(cs, op="state"))
+        if (
+            recorded is not None
+            and result["state"]["decision"] == "GameOver"
+            and result["header"][5]
+        ):
+            # After the last boss the game still walks through a reward screen
+            # and the closing event, one forced step each, before it reports the
+            # victory. The engine ends the run at the kill.
+            for _ in range(6):
+                if h[4] or h[3] != 1:
+                    break
+                data = host(cs, op="step", action=0)
+                h = HEADER.unpack_from(data)
+                reference = json.loads(host(cs, op="state"))
         a, b = canonical_pair(reference, result, running)
         if reference.get("in_combat") and "player" in b:
             # The upstream comparison ignores empty slots and automatic potions.
@@ -233,6 +247,8 @@ def compare(cs, rust, spec, limit, controlled, first, rng, totals, running=False
         for i in (1, *range(3, 14), 15, 16, 17, *range(23, 29)):
             if running and h[4] and not h[5] and i in (24, 25):
                 continue  # the host clears the boss in progress after a defeat
+            if recorded is not None and h[4] and h[5] and i in (8, 13):
+                continue  # the host zeroes HP and counts the closing steps
             expected = h[i] - (prior_wins if i == 12 else 0)
             if expected != result["header"][i]:
                 return step, (f"header[{i}]", expected, result["header"][i])
