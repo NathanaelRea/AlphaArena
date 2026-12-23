@@ -2206,8 +2206,11 @@ fn listener_dingy_rug(rs: &mut RunState, opts: &mut CardRewardGenerationOptions)
 
     // The run's game build decides each card's rarity (GH #793).
     let version = rs.game_version;
+    // Multiplayer-only cards are never offered in a single-player run, with
+    // or without the rug.
+    let multiplayer_only = crate::cards::spec_index::is_multiplayer_only;
     for spec in crate::cards::spec_index::specs_in(specs_for_character(rs.character_id), version) {
-        if seen.insert(spec.id) {
+        if !multiplayer_only(spec.id) && seen.insert(spec.id) {
             combined.push(spec.id);
             character_rarities.insert(spec.rarity);
         }
@@ -2218,7 +2221,7 @@ fn listener_dingy_rug(rs: &mut RunState, opts: &mut CardRewardGenerationOptions)
         if rarity_gated && !character_rarities.contains(&spec.rarity) {
             continue;
         }
-        if seen.insert(spec.id) {
+        if !multiplayer_only(spec.id) && seen.insert(spec.id) {
             combined.push(spec.id);
         }
     }
