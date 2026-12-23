@@ -1112,6 +1112,9 @@ impl RunSession {
                 self.finish_card_reward_phase();
                 // 跳过卡牌奖励时内核可能接着亮出队列里的药水（暂存），离开即放弃
                 self.rm.run_state.sls2_staged_potions.clear();
+                // Relics left on a screen opened outside the card reward phase
+                // (Crystal Sphere) are given up as well.
+                self.rm.run_state.relic_rewards.clear();
             }
         }
         self.refresh();

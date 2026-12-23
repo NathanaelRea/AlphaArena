@@ -453,6 +453,8 @@ fn offer_rewards(state: &mut RunState, rng: &mut Rng, revealed: &[CrystalSphereI
             SphereReward::Potion(Some(kind)) => {
                 let _ = state.claim_potion_reward(kind);
             }
+            // The relic is a reward on the screen like the others, not taken for the player.
+            SphereReward::Relic(Some(id)) if state.sls2_stage_rewards => state.offer_relic_rewards(id, 1),
             SphereReward::Relic(Some(id)) => state.obtain_relic(id),
             // An empty slate would read as an unrolled sentinel to the drain;
             // the owner's pool always has cards of each rarity.
