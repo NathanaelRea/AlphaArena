@@ -41,6 +41,16 @@ uv run hextrade-balance --games 4000 --players 4 --rows ref_vs_ref
 
 Read the `per seat` column from left to right. Over 4,000 games, the four seats scored **25.4%, 25.1%, 25.0% and 24.6%**. Repeat with `--players 3` to see how the opening advantage changes with fewer players.
 
+## Test an idle economy
+
+[Idle Factory](games/idle_factory/README.md) lets an agent save for a purchase in one decision,
+unlock research and choose when to reset for a permanent multiplier. Compare strategies over a
+fixed simulated deadline with `uv run alphaarena eval configs/idle_factory.toml --player reference`.
+
+[Universal Paperclips](games/paperclips/README.md) measures how quickly policies reach 100% space
+exploration. Run `uv run python benchmarks/paperclips.py --player reference --games 8` after building
+the simulator. See the [model and human time comparison](benchmarks/summaries/paperclips.md).
+
 ## Connect your game
 
 If your game can already run without a UI, keep its rules in place. Write an [adapter](docs/simulator-onboarding.md) that starts a game from a seed, shows the current player’s view and legal moves, applies a chosen move and reports the final scores.

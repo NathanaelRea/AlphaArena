@@ -1,0 +1,115 @@
+# Versioned benchmark case: idle_factory
+schema_version = 1
+case_id = "idle_factory"
+case_version = "1.0.0"
+status = "active"
+enabled = true
+held_out_transfer = false
+
+[simulator]
+game = "idle_factory"
+game_version = "1.0"
+config = "configs/idle_factory.toml"
+kind = "capi"
+library = "target/release/libaa_idle_factory.so"
+
+[rules]
+summary = "Event-driven production, research and prestige with a seeded shift change."
+draw_mode = "none"
+hidden_information = "None. The clock and shift boundary are visible."
+termination = "At 900 seconds, win with at least 40 million lifetime credits."
+
+[settings.train]
+seconds = 900
+quota = 40000000
+
+[settings.eval]
+seconds = 900
+quota = 40000000
+
+[seeds]
+train_start = 100000
+validation_start = 0
+validation_count = 512
+test_start = 90000
+test_count = 2048
+
+[seating]
+players_min = 1
+players_max = 1
+eval_players = 1
+rotation = "none"
+fair_share = 1.0
+
+[opponents]
+list = []
+primary = ""
+
+[baselines.random]
+player = "random"
+expected_score_approx = 0.00
+notes = "0 wins on 512 validation seeds."
+
+[baselines.reference]
+player = "reference"
+expected_score_approx = 0.51953
+notes = "266 wins on 512 validation seeds."
+
+[policies.greedy]
+enabled = true
+cli_flags = []
+set_overrides = ["eval.greedy=true", "eval.use_ema=true"]
+
+[policies.sampled]
+enabled = true
+cli_flags = ["--sample", "--temperature", "1.0"]
+set_overrides = ["eval.use_ema=true"]
+
+[policies.planning]
+enabled = true
+method = "rollout_planner"
+planner = "rollout"
+required_capabilities = ["sample_hidden", "snapshot_restore"]
+forbid_exact_snapshot_lookahead = true
+set_overrides = ["hints.lookahead.enabled=false", "eval.greedy=true", "eval.use_ema=true"]
+notes = "Fair sampled-world online rollout planner (`--player rollout:CHECKPOINT`); requires `sample_hidden` capability and never uses exact-snapshot lookahead."
+
+[budgets.quick]
+eval_games = 24
+max_steps = 600
+envs = 8
+train_updates = 1
+steps_per_update = 32
+minibatch = 16
+epochs = 1
+n_actors = 1
+envs_per_actor = 4
+wall_budget_hours = 0.05
+model_overrides = ["model.d_model=32", "model.n_layers=1", "model.n_heads=2", "model.cat_dim=8", "model.head_hidden=64"]
+planning_games = 6
+planning_worlds = 4
+planning_sim_steps = 24
+planning_depth = 2
+
+[budgets.full]
+eval_games = 500
+max_steps = 600
+envs = 64
+train_updates = 100
+steps_per_update = 16384
+minibatch = 4096
+epochs = 2
+n_actors = 3
+envs_per_actor = 64
+wall_budget_hours = 1.0
+model_overrides = []
+planning_games = 100
+planning_worlds = 16
+planning_sim_steps = 256
+planning_depth = 8
+
+[metrics]
+primary = "win_rate"
+secondary = ["score", "ci95", "score_ci95", "mean_steps", "errors"]
+outcome_scalars = ["gross", "decisions", "prestiges", "robots_at", "prestige_at", "progress"]
+regression_tolerance = 0.04

@@ -273,7 +273,7 @@ def render_benchmark_markdown(summary: dict[str, Any]) -> str:
             return "—"
         if entry.get("status") != "ok":
             return f"`{entry.get('status')}`"
-        val = entry.get(metric)
+        val = entry.get(metric, entry.get("scalars", {}).get(metric))
         if val is None:
             val = entry.get("score")
         if val is None:

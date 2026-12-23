@@ -3,7 +3,7 @@
 # explicit policy separation (greedy vs sampled vs fair planning), and per-game regression reporting.
 
 schema_version = 1
-suite_version = "1.0.0"
+suite_version = "1.1.0"
 cli = "./alphaarena"
 
 cases = [
@@ -12,6 +12,8 @@ cases = [
   "cases/solitaire_draw1.toml",
   "cases/solitaire_draw3.toml",
   "cases/deckbuilder.toml",
+  "cases/idle_factory.toml",
+  "cases/paperclips.toml",
   "cases/hextrade.toml",
   "cases/sts2.toml",
 ]

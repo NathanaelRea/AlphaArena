@@ -1,0 +1,75 @@
+# Headless benchmark rules and simplifications in games/paperclips/README.md.
+[simulator]
+kind = "capi"
+library = "target/release/libaa_paperclips.so"
+
+[settings.train]
+deadline = 21600
+finish = "exploration"
+combat = "aggregate"
+repeat_hz = 30
+
+[settings.eval]
+deadline = 21600
+finish = "exploration"
+combat = "aggregate"
+repeat_hz = 30
+
+[seeds]
+train_start = 100000
+eval_start = 0
+eval_count = 128
+test_start = 91000
+test_count = 256
+
+[reward]
+win = 0.0
+loss = 0.0
+
+# 1 - capped elapsed / deadline. Unfinished games earn zero.
+[[reward.shaping]]
+scalar = "speed"
+weight = 1.0
+
+[[reward.shaping]]
+field = "production.progress"
+kind = "delta"
+weight = 0.5
+
+# Move the clock cost onto the decisions that consumed it. The terminal
+# reversal cancels all previous charges, preserving the speed objective.
+[[reward.shaping]]
+field = "production.seconds"
+kind = "delta"
+weight = -0.000046296296296296294 # -1 / 21600
+
+[model]
+d_model = 128
+n_layers = 3
+n_heads = 8
+ff_mult = 2
+cat_dim = 8
+head_hidden = 64
+
+[train]
+device = "cpu"
+actor_device = "cpu"
+n_actors = 2
+envs_per_actor = 2
+lr = 0.0003
+gamma = 1.0
+gae_lambda = 0.98
+steps_per_update = 8192
+max_game_steps = 48000
+epochs = 2
+minibatch = 512
+total_updates = 128
+checkpoint_every = 16
+time_limit_minutes = 180.0
+
+[eval]
+games = 128
+envs = 16
+every = 0
+device = "cpu"
+max_steps = 48000

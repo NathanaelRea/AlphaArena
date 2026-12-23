@@ -430,13 +430,15 @@ def prepare(
     var episode_steps = 0
     for t in range(len(batch.trajectories)):
         ref traj = batch.trajectories[t]
-        reward.apply(traj, gamma)
+        var discounts = reward.discounts(traj, gamma)
+        reward.apply(traj, gamma, discounts)
         gae(
             traj.steps,
             gamma,
             tc["gae_lambda"].f(),
             segment,
             traj.bootstrap if traj.truncated else 0,
+            discounts,
         )
         if traj.truncated:
             bootstrapped += 1

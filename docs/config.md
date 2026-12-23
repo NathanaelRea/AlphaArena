@@ -325,6 +325,13 @@ Russell, 1999). Note that F(s_T) = 0 also takes back the potential at the end of
 objective. Advantages then use GAE(`train.gae_lambda`) with `train.gamma` (per decision of the seat) and
 the behaviour policy's value estimates; the value after the last step is 0.
 
+**Elapsed time.** With `train.duration_field`, PPO uses `gamma ** duration` in the value bootstrap,
+advantage trace and potential difference. The terminal outcome and scalar rewards are paid at the
+end of the final action and receive its discount too. The trace parameter `gae_lambda` remains per
+decision. Use a finite nonnegative duration in raw simulator units, before feature scaling. Instant
+actions have discount 1. Only enable this for known durations. A predicted wait that might be cut
+short by a random event is unsuitable. This setting does not change evaluation scores.
+
 **Cut games.** With `train.truncation = "bootstrap"`, a game cut at `train.max_game_steps` keeps its
 decisions. It has no outcome, so the terminal and `scalar` terms are 0, field terms assume the
 potential did not change after the last decision (F(s_T) = F(s_{T-1})), and GAE starts from a bootstrap
@@ -521,7 +528,8 @@ hint fields that may be off).
 | `n_actors` | int | `4` | Local actors collecting games for each version. |
 | `envs_per_actor` | int | `64` | Envs of each actor's simulator instance; an actor plays at most this many games at once. |
 | `lr` | float | `3e-4` | Learning rate (Adam). |
-| `gamma` | float | `0.997` | Discount, per decision of the seat. |
+| `gamma` | float | `0.997` | Discount per decision of the seat, or per time unit with `duration_field`. |
+| `duration_field` | string | `""` | Optional float action field giving the exact elapsed time of a single-player transition. See [Idle Factory](../games/idle_factory/README.md). |
 | `gae_lambda` | float | `0.95` | GAE lambda. |
 | `clip` | float | `0.2` | PPO ratio clip, in [0, 1). |
 | `entropy_coef` | float | `0.01` | Initial entropy bonus weight. |

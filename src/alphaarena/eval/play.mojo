@@ -21,6 +21,7 @@ from alphaarena.features import (
     history_on,
 )
 from .intervention import Intervention
+from .forest import Forest
 from .statistics import Samples, wilson
 
 
@@ -201,6 +202,7 @@ struct Player(Movable):
     var intervention: Json
     var forced: Int
     var net: Optional[Net]
+    var forest: Optional[Forest]
     var cfg: Json
     var greedy: Bool
     var use_ema: Bool
@@ -231,6 +233,7 @@ struct Player(Movable):
         self.forced = -1
         self.name = name
         self.net = None
+        self.forest = None
         self.cfg = cfg.copy()
         self.greedy = not sample and cfg.path("eval.greedy").b(True)
         self.use_ema = not raw and cfg.path("eval.use_ema").b(True)
@@ -246,6 +249,11 @@ struct Player(Movable):
             raise Error("simulator has no reference bot")
         if is_planner(name):
             self.planner = Planner(name, schema, cfg, device)
+        elif name.startswith("forest:"):
+            if not self.greedy and temperature != 1.0:
+                raise Error("forest sampling uses unscaled vote fractions")
+            self.checkpoint = String(name.split(":", 1)[1])
+            self.forest = Forest(self.checkpoint, schema)
         elif name != "random" and name != "reference":
             var path = String(name)
             if exists(String(name, "/checkpoints/latest.aa")):
@@ -343,6 +351,19 @@ struct Player(Movable):
             raise Error("no legal actions")
         if self.name == "random":
             return self.rng.rand(len(frame.action_id))
+        if self.forest:
+            if self.forced >= 0:
+                return self.forced
+            var votes = self.forest.value().policy(frame)
+            var winner = 0
+            var remaining = Float64(1) if self.greedy else self.rng.uniform()
+            for k in range(len(votes)):
+                if votes[k] > votes[winner]:
+                    winner = k
+                remaining -= votes[k]
+                if not self.greedy and remaining < 0:
+                    return k
+            return winner
         self.inputs(sim, env, frame)
         var prediction = self.net.value().predict(frame)
         ref logits = prediction[0]

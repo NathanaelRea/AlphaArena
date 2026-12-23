@@ -145,6 +145,29 @@ def frame_with_hp(player_hp: Float32, enemy_hp: List[Float32]) -> Frame:
     return f^
 
 
+def test_elapsed() raises:
+    var reward = Reward(
+        Json.parse('{"action_fields":[{"name":"seconds","kind":"float"}]}'),
+        Json.parse('{"train":{"duration_field":"seconds"},"reward":{"win":1}}'),
+    )
+    var traj = Trajectory(0, 1, 42, Json())
+    traj.score = 1
+    traj.steps = [item(), item(), item()]
+    traj.steps[0].action = 1
+    traj.steps[0].frame.action_id = [0, 0]
+    traj.steps[1].frame.action_id = [0]
+    traj.steps[2].frame.action_id = [0]
+    traj.steps[0].frame.action_fields = [Float32(5), 99, 2, 99]
+    traj.steps[1].frame.action_fields = [Float32(0)]
+    traj.steps[2].frame.action_fields = [Float32(1)]
+    var discounts = reward.discounts(traj, 0.5)
+    reward.apply(traj, 0.5, discounts)
+    gae(traj.steps, 0.5, 1, 0, 0, discounts)
+    close(traj.steps[0].target, 0.125, "three elapsed units")
+    close(traj.steps[1].target, 0.5, "instant action")
+    close(traj.steps[2].target, 0.5, "terminal delay")
+
+
 def test_reward() raises:
     var schema = Json.parse(
         '{"entity_types":[{"name":"player","fields":[{"name":"hp","kind":"float"}]},{"name":"enemy","fields":[{"name":"hp","kind":"float"}]}],"outcome":{"scalars":[{"name":"turns"}]}}'
@@ -348,6 +371,7 @@ def main() raises:
     test_objective()
     test_distribution()
     test_gae()
+    test_elapsed()
     test_reward()
     test_staleness()
     test_entropy_schedule()

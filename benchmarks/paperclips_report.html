@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Universal Paperclips · Race results</title>
+<style>
+:root { color-scheme: light dark; }
+body { margin:0; color:var(--foreground,CanvasText); font:14px/1.45 var(--font-sans,system-ui); font-variant-numeric:tabular-nums }
+main { max-width:850px; margin:auto; --line:var(--border,GrayText); --human:var(--chart-3,#c58329); --policy:var(--chart-1,#298279) }
+header,nav,.line,.legend { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
+header { justify-content:space-between; margin-bottom:14px }
+select,button { font:inherit; cursor:pointer; border:1px solid var(--line); padding:5px 10px; color:inherit; background:transparent; border-radius:var(--radius,6px) }
+button[aria-pressed=true] { background:var(--foreground,CanvasText);color:var(--background,Canvas) }
+small,.hint,.legend { font-size:12px; color:var(--muted-foreground,GrayText) }
+.row { display:grid; grid-template-columns: minmax(105px,1.2fr) minmax(70px,3fr) 87px 82px; align-items:center; gap:12px; padding:7px 0 }
+.row span { overflow-wrap:anywhere }
+.row span:nth-last-child(-n+2) { text-align:right }
+.track { background:var(--secondary,ButtonFace); border-radius:3px; overflow:hidden; height:12px; display:flex }
+.bar { background:var(--policy);height:100% }
+.goal .bar { background:var(--chart-4,#9066cc) }
+.human .bar { background:var(--human) }
+.human .track { height:6px }
+.rule { border-top:1px solid var(--line);margin:6px 0 }
+.legend { gap:14px; min-height:21px; margin-top:8px }
+i {display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px}
+p { margin:8px 0 0 }
+a {color:inherit}
+@media(max-width:520px){ .row {grid-template-columns:1fr 78px 70px;gap:5px 10px;font-size:13px} .track { grid-column:1/-1; grid-row:2; height:8px } .row.hint span:nth-child(2){display:none} .row.hint {padding:0} }
+</style>
+<main>
+<header><select hidden aria-label="Evaluation"></select><strong id="seeds"></strong><nav aria-label="View"></nav></header>
+<div class="row hint"><span>Policy</span><span id="measure"></span><span>Time</span><span>Finishes</span></div>
+<section aria-live="polite"></section>
+<div class="legend"></div>
+<p class="hint" id="note"></p>
+<p class="hint" id="source"></p>
+</main>
+<script type="application/json" id="panel">__PANEL__</script>
+<script>
+const first=JSON.parse(document.getElementById('panel').textContent);
+const panels=[first,...first.additional];
+const $=s=>document.querySelector(s);
+const add=(parent,tag,txt,cls='')=>{
+  const e=document.createElement(tag); e.className=cls; e.textContent=txt; parent.append(e); return e;
+};
+const clock=s=>s==null?'DNF':Math.floor(Math.round(s)/3600)+new Date(Math.round(s)*1000).toISOString().slice(13,19);
+const modes=['Fastest','Mean incl. DNFs','Best splits'];
+const colors=['var(--policy)','var(--chart-2,#5077b5)','var(--chart-5,#8658bc)'];
+const select=$('select');
+const label=p=>p.settings.combat+' combat · '+p.games+' '+p.split+' seeds'+(p.settings.repeat_hz?' · '+p.settings.repeat_hz+' Hz':'');
+if(panels.length>1){
+  select.hidden=false;
+  panels.forEach((p,i)=>add(select,'option',label(p)).value=i);
+  select.onchange=()=>draw(activeMode);
+}
+let activeMode=0;
+function draw(mode) {
+  activeMode=mode;
+  const panel=panels[Number(select.value)], board=panel.speedrun_com;
+  $('#seeds').textContent=select.hidden?label(panel)+' · '+panel.settings.finish:'';
+  $('#source').replaceChildren();
+  const mean=mode===1, split=mode===2;
+  const rows=panel.ranking.map(r=>({...r,t:mean?r.mean_capped_s:r.best?.elapsed}));
+  const people=board?[board.podium[0],board.best_igt].filter((p,i)=>p?.igt_s&&(!i||p.url!==board.podium[0].url)):[];
+  const max=Math.max(1,panel.goal_s||0,...rows.map(r=>r.t||0),...people.map(p=>p.igt_s));
+  const section=$('section'); section.replaceChildren();
+  const legend=$('.legend'); legend.replaceChildren();
+  $('#measure').textContent=mean?'Deadline charged for timeouts':split?'Time in each phase':'Shortest completed run';
+  document.querySelectorAll('button').forEach((b,i)=>b.setAttribute('aria-pressed',String(i===mode)));
+  function row(name,t,finishes,human=false,parts=null) {
+    const line=add(section,'div','',human?'row human':'row');
+    add(line,'span',name);
+    const bars=add(line,'div','','track');
+    (parts||[t]).forEach((value,i)=>{
+      const bar=add(bars,'div','','bar');
+      bar.style.width=(100*(value||0)/max)+'%';
+      if(parts){bar.style.background=colors[i];bar.title=['Business','Earth','Space'][i]+' '+clock(value)}
+    });
+    add(line,'span',clock(t));add(line,'span',finishes);
+  }
+  if(panel.goal_s){
+    row('Goal',panel.goal_s,'—');
+    section.lastChild.classList.add('goal');
+  }
+  for (const p of people) row(p.runner,p.igt_s,'IGT',true);
+  if(people.length) add(section,'div','','rule');
+  rows.sort((a,b)=>((a.t??Infinity)-(b.t??Infinity))||b.finishes-a.finishes);
+  for(const r of rows) {
+    const b=r.best;
+    row(r.name,r.t,r.finishes+'/'+panel.games,false,split&&b?[b.earth_at,b.space_at-b.earth_at,b.elapsed-b.space_at]:null);
+  }
+  function key(label,color) {const k=add(legend,'span','');add(k,'i','').style.background=color;k.append(label)}
+  if(people.length)key('Human in-game time','var(--human)');
+  if(split)['Business','Earth','Space'].forEach((s,i)=>key(s,colors[i]));else key('Simulated time','var(--policy)');
+  $('#note').textContent=mean?'Lower is better. Each unfinished game counts as '+clock(panel.settings.deadline)+'.':'Fastest successful run per policy. DNF means no finishes. Times rounded to the nearest second.';
+if(board){
+  const link=add($('#source'),'a','Speedrun.com · '+board.category+' · '+board.as_of_utc);
+  link.href='https://www.speedrun.com/upc';
+  $('#source').append(' ranks real time. Shown here are the leader’s IGT and the lowest listed IGT. Automated simulations are ineligible.');
+}
+}
+modes.forEach((m,i)=>add($('nav'),'button',m).onclick=()=>draw(i));draw(0);
+</script>
+</html>
