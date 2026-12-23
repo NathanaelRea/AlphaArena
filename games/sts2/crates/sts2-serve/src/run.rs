@@ -828,6 +828,20 @@ impl RunSession {
                 self.obs_event_combat = false;
                 self.rest_used.clear();
                 self.rm.take_action(RunAction::Move { col });
+                // A fight won by its own opening effects, before any decision,
+                // still ends on a fight's reward screen (closed with "leave").
+                use sts2_core::runstate::RoomType;
+                let fight_room = matches!(
+                    self.rm.run_state.current_room.map(|r| r.room_type),
+                    Some(RoomType::Monster | RoomType::Elite | RoomType::Boss)
+                );
+                if fight_room
+                    && self.rm.phase() != Phase::Combat
+                    && self.rm.phase() != Phase::RunOver
+                    && self.rm.combat.as_ref().is_some_and(|c| c.is_over && c.player_won)
+                {
+                    self.rewards = Some(RewardsScreen { terminal: true, ..RewardsScreen::default() });
+                }
             }
             RunChoice::Event { idx, key } if self.rm.phase() == Phase::BossRelic => {
                 self.last_event_key = key;

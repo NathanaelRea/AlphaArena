@@ -125,11 +125,26 @@ impl Sts2 {
     }
 
     fn combat(&self) -> Option<&CombatState> {
+        self.any_combat().filter(|s| !s.is_over)
+    }
+
+    fn in_combat_room(&self) -> bool {
+        use sts2_core::runstate::RoomType;
+        match &self.episode {
+            Episode::Run(r) => matches!(
+                r.rm.run_state.current_room.map(|room| room.room_type),
+                Some(RoomType::Monster | RoomType::Elite | RoomType::Boss)
+            ),
+            Episode::Practice(_) => true,
+        }
+    }
+
+    /// The latest combat, finished or not (it stays in place until the next one starts).
+    fn any_combat(&self) -> Option<&CombatState> {
         match &self.episode {
             Episode::Run(r) => r.rm.combat.as_ref(),
             Episode::Practice(c) => Some(c.obs_state()),
         }
-        .filter(|s| !s.is_over)
     }
 
     fn floor(&self) -> i32 {
@@ -230,6 +245,7 @@ impl Sts2 {
             return Err(format!("invalid action {action} at step {}", self.steps));
         }
         let was_fighting = self.combat().is_some();
+        let had_combat = self.any_combat().is_some();
         let floor = self.floor();
         match &mut self.episode {
             Episode::Run(r) => {
@@ -247,6 +263,12 @@ impl Sts2 {
                 self.wins += 1;
             }
             self.limits = rules::Limits::default();
+        } else if !was_fighting
+            && (!had_combat || (self.floor() != floor && self.in_combat_room()))
+            && self.any_combat().is_some_and(|c| c.is_over && c.player_won)
+        {
+            // A fight entered and won inside this one step (its opening effects killed everything).
+            self.wins += 1;
         }
         Ok(())
     }
