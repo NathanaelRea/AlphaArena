@@ -77,7 +77,11 @@ fn reflections_shatter(state: &mut RunState) -> EventOutcome {
         let source = &state.master_deck[i];
         let seed = u64::from(source.uid.0.get())
             ^ (i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        clones.push(source.clone_with_seed(seed));
+        // A duplicate is a new card: Bing Bong copies it even when its
+        // source was itself a Bing Bong copy.
+        let mut clone = source.clone_with_seed(seed);
+        clone.tags = clone.tags.without(sts2_core::cards::CardTag::BingBongCopy);
+        clones.push(clone);
     }
     for clone in clones {
         state.add_card_to_deck_with_hooks(clone, sts2_core::relic_effects::AddSource::EventGain);
@@ -2662,6 +2666,23 @@ mod tests {
         assert_eq!(rs.master_deck.last().unwrap().card_id, CardId::BadLuck);
         // Clones carry distinct instance UIDs from their sources.
         assert_ne!(rs.master_deck[0].uid, rs.master_deck[5].uid);
+    }
+
+    /// With Bing Bong, every shattered duplicate is copied again, including
+    /// the duplicate of an earlier Bing Bong copy.
+    #[test]
+    fn reflections_shatter_duplicates_are_copied_by_bing_bong() {
+        use sts2_core::relic_effects::AddSource;
+        crate::relics::dispatch::ensure_installed();
+        let mut rs = fresh_state();
+        rs.master_deck.clear();
+        rs.relics.push(RelicId::BingBong);
+        let card = crate::cards::spec_index::card_pod_from_id(CardId::Bash, false).unwrap();
+        rs.add_card_to_deck_with_hooks(card, AddSource::Reward);
+        assert_eq!(rs.master_deck.len(), 2);
+        let _ = (REFLECTIONS.options[1].handler)(&mut rs);
+        let bash = rs.master_deck.iter().filter(|c| c.card_id == CardId::Bash).count();
+        assert_eq!(bash, 6, "2 + two duplicates + a Bing Bong copy of each");
     }
 
     #[test]

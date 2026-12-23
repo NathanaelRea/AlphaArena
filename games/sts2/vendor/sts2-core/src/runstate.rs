@@ -3772,7 +3772,9 @@ impl RunState {
         }
         let len = self.master_deck.len() as i32;
         let idx = self.rng.rewards.next_int_exclusive(0, len) as usize;
-        let clone = self.master_deck[idx];
+        let mut clone = self.master_deck[idx];
+        // A duplicate is a new card, so Bing Bong copies it.
+        clone.tags = clone.tags.without(crate::cards::CardTag::BingBongCopy);
         self.add_card_to_deck_with_hooks(clone, crate::relic_effects::AddSource::RelicGain);
         true
     }

@@ -380,6 +380,13 @@ impl CardTags {
         Self(self.0 | tag.bit())
     }
 
+    /// Remove `tag` from the set, returning the new value.
+    #[inline]
+    #[must_use]
+    pub const fn without(self, tag: CardTag) -> Self {
+        Self(self.0 & !tag.bit())
+    }
+
     /// `true` if the set is empty (matches Python `len(tags) == 0`).
     #[inline]
     #[must_use]
