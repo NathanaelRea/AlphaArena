@@ -3703,7 +3703,10 @@ fn listener_archaic_tooth(rs: &mut RunState) -> EffectResult {
         new.uid = old.uid;
         new.enchantments = old.enchantments;
         rs.master_deck.remove(idx);
-        rs.master_deck.push(new);
+        // The replacement goes in through the normal "card added to the deck"
+        // path, as every other transform does: the game fires the card-gain
+        // relics for it (Lucky Fysh's gold, Book of Five Rings' heal counter).
+        rs.add_card_to_deck_with_hooks(new, sts2_core::relic_effects::AddSource::Other);
     }
     EffectResult::Resolved
 }
