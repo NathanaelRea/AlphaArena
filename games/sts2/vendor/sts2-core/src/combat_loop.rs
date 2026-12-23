@@ -2213,10 +2213,11 @@ fn end_player_turn_phase_two_flush_tail(state: &mut CombatState) -> StepResult {
     // extra damage etc.) follow when their cards land.
     clear_per_turn_card_vars(state);
     // Costs changed "this turn" end with the player's turn: a retained
-    // Stomp, or a retained card cheapened by Enlightenment, already shows
-    // its full cost during the enemy turn.
+    // Stomp, or a retained card cheapened by Enlightenment or rolled by
+    // Snecko Oil, already shows its base cost during the enemy turn.
     state.restore_stomp_costs_for_turn_start();
     state.restore_pinpoint_costs_for_turn_start();
+    state.restore_snecko_costs_for_turn_start();
     state.restore_wire_transient_costs_for_turn_start();
 
     if state.is_over || !state.enemy_uids.is_empty() {
