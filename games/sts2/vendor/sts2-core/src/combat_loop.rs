@@ -6602,6 +6602,9 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
                 auto_card_is_ethereal,
             );
             crate::hooks::juggling_before_card_played_v0111(state, top_uid, top_card_type);
+            // Each replay is a play of its own to a Free* power, as it is
+            // for a card played from the hand.
+            let _ = consume_free_card_power(state, top_card_type);
             if top_card_type == cards::CardType::Attack {
                 state.discount_stomp_on_attack_played();
             }
