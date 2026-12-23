@@ -152,6 +152,7 @@ def eval_command(command: String, args: Args, cfg: Json) raises -> Int:
         args.has("--no-ema"),
         Float64(args.get("--temperature", "1")),
         args.get("--device"),
+        batched=sim.n_envs > 1,
     )
     if args.has("--intervene"):
         var plan = Json.parse(read_text(args.get("--intervene")))

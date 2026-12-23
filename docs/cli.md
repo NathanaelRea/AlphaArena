@@ -116,9 +116,16 @@ about 3 times faster for games with many tokens per frame (hextrade, Catanatron)
 for mid-sized board games, and slower for small games; the [measurements](results/gpu-training.md)
 list every game and say when to set `train.actor_device=gpu` as well.
 You can select a device index with `gpu:0`. Each GPU process reserves a fixed amount of device
-memory, set by `train.device_memory_mb` and `train.actor_device_memory_mb`. Evaluation, planners,
-teachers and cloning predict one frame at a time and always run on the CPU; asking them for a GPU
-(`eval.device`, `--device`) prints a note and uses the CPU.
+memory, set by `train.device_memory_mb` and `train.actor_device_memory_mb`.
+
+With multiple active games, `eval` runs checkpoint predictions in parallel on the CPU by default.
+Use `--device gpu` (or `eval.device = "gpu"`) to batch the evaluated player's turns on the GPU.
+For example, to evaluate a Solitaire run on 256 seeds, run
+`./alphaarena eval configs/solitaire.toml --player runs/solitaire --seeds 256 --envs 128 --device gpu`.
+See the [evaluation and training timings](results/mojo-speed.md) for the effect of batching.
+Small models can be faster on the CPU.
+CPU and GPU rounding can change close decisions. Single-game evaluation, opponents, planners,
+background evaluation, teachers and cloning still use the CPU.
 
 - The native `.aa` checkpoint format stores weights, optimizer state, moving averages and training
   metadata. Old PyTorch `.pt` files cannot be loaded. Keep a multiplayer run's `pool/` alongside its

@@ -2,8 +2,10 @@ from std.math import isfinite
 from std.sys import argv
 from alphaarena.data import Frame, Entities, Json
 from alphaarena.model import (
+    FramePointer,
     Net,
     checkpoint_shape,
+    frame_pointer,
     parity,
     parity_frames,
     PARITY_SCHEMA,
@@ -64,6 +66,20 @@ def test_gpu_batches() raises:
             if budget:
                 gpu.gpu.value().capacity = budget
             var frames = parity_frames([2, 33, 1, 13, 7, 2, 21, 5, 14, 40, 3])
+            var pointers = List[FramePointer]()
+            for i in range(len(frames)):
+                pointers.append(frame_pointer(frames[i]))
+            var first = 0
+            while first < len(frames):
+                var end = gpu.batch_end(pointers, first)
+                var part = List[FramePointer](pointers[first:end])
+                var full = gpu.forward_batch(part, False, 3)
+                var policy = gpu.forward_batch(part, False, 3, policy_only=True)
+                if len(policy.values) or len(policy.frames):
+                    raise Error("policy-only batch retained value or tape data")
+                if policy.logits != full.logits:
+                    raise Error("policy-only batch changed the logits")
+                first = end
             var result = parity(cpu, gpu, frames, 3)
             if result.output_error > 0.00002 or result.gradient_error > 0.00002:
                 raise Error(
@@ -106,6 +122,8 @@ def main() raises:
     f.action_fields = [Float32(3), 1]
 
     var baseline = net.predict(f)
+    if net.predict_policy(f) != baseline[0]:
+        raise Error("policy-only prediction changed the logits")
     var private_only = f.copy()
     private_only.entities[0].fields[3] = 0
     var changed = net.predict(private_only)

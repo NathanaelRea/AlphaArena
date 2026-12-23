@@ -22,3 +22,9 @@ for threads in 1 2; do
     ' "$dir/$threads/metrics.jsonl"
     jq -e '.totals | .errors == 0 and .skipped == 0' "$dir/$threads/summary.json"
 done
+
+# Check that eval actually uses device batches and returns one decision per turn.
+./alphaarena eval configs/toy.toml --player "$dir/2" --device gpu --envs 4 \
+    --seeds 11 --record-actions --json "$dir/eval.json"
+jq -e '.latency_batch == 4 and .latency_samples == ([.games_detail[].steps] | add)
+       and .errors == 0 and all(.games_detail[]; (.actions | length) == .steps)' "$dir/eval.json" >/dev/null

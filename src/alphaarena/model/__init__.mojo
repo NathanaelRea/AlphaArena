@@ -224,12 +224,13 @@ struct Staged(Movable):
     var values: List[Float32]
     var value_scale: Float32
 
-    def __init__(out self, count: Int):
+    def __init__(out self, count: Int, policy_only: Bool = False):
+        var full = 0 if policy_only else count
         self.frames = List[StagedFrame](
-            length=count, fill=StagedFrame(Tape(False), [], 0, 0, -1, 0, 0)
+            length=full, fill=StagedFrame(Tape(False), [], 0, 0, -1, 0, 0)
         )
         self.logits = List[List[Float32]](length=count, fill=List[Float32]())
-        self.values = List[Float32](length=count, fill=0)
+        self.values = List[Float32](length=full, fill=0)
         self.value_scale = 1
 
 
@@ -730,17 +731,16 @@ struct Net(Movable):
             if f.privileged != priv or f.kind == "ref":
                 continue
             var v = raw[start + f.column]
-            var y: Int
             if f.kind == "cat":
                 if len(f.rows) == 0:
                     continue
                 var id = min(max(0, Int(round(v))), len(f.rows) - 1)
-                y = t.weight(self.params, f.rows[id])
+                var y = t.weight(self.params, f.rows[id])
+                x = t.plus(x, self.affine(t, y, f.projection))
             else:
-                var scalar = Vec()
-                scalar.append(f.normalized(v))
-                y = t.push(scalar^)
-            x = t.plus(x, self.affine(t, y, f.projection))
+                # A numeric projection is a single column with no bias.
+                var y = t.weight(self.params, f.projection.w, f.normalized(v))
+                x = t.plus(x, y)
         return x
 
     def drop(self, mut t: Tape, x: Int, mut rng: Rng) -> Int:
@@ -1275,7 +1275,9 @@ struct Net(Movable):
         )
         return v
 
-    def run(self, frame: Frame, mut t: Tape) raises -> Tuple[Int, Int]:
+    def run(
+        self, frame: Frame, mut t: Tape, policy_only: Bool = False
+    ) raises -> Tuple[Int, Int]:
         var starts = List[Int]()
         var stream = self.entity_rows(frame, t, starts)
         var encoded = self.grouped_trunk(
@@ -1289,8 +1291,17 @@ struct Net(Movable):
             var actions = self.action_rows(frame, t)
             actions = self.apply_slots(frame, t, encoded[0], actions, starts)
             logits = self.policy_logits(t, actions, encoded[1])
+        if policy_only:
+            return (logits, -1)
         var v = self.critic(frame, t, stream[0], encoded[0], encoded[1], starts)
         return (logits, v)
+
+    def predict_policy(self, frame: Frame) raises -> Vec:
+        """Evaluation only needs action logits. Skip the privileged value head.
+        """
+        var tape = Tape(False)
+        var logits = self.run(frame, tape, policy_only=True)[0]
+        return tape.nodes[logits].value.copy()
 
     def forward(
         mut self, frame: Frame, record: Bool, training: Bool = False
@@ -1496,7 +1507,7 @@ struct Net(Movable):
                 tokens,
                 actions,
                 probs,
-                actions * self.slots + tokens * len(engine.plan.links),
+                actions * self.slots + tokens * (len(engine.plan.links) // 2),
                 rows,
             ):
                 break
@@ -1509,6 +1520,7 @@ struct Net(Movable):
         record: Bool,
         threads: Int,
         device_loss: Bool = False,
+        policy_only: Bool = False,
     ) raises -> Staged:
         """The forward pass of many frames at once on the network's GPU: every frame's logits and
         value. The frames must fit one device batch (`batch_end`). With `record`, the result can
@@ -1516,16 +1528,25 @@ struct Net(Movable):
 
         Host embedding and value work uses up to `threads` threads. With
         `device_loss`, leave both outputs on the GPU and return an empty staging
-        record. Only the device PPO kernel can consume this form.
+        record. Only the device PPO kernel can consume this form. For evaluation
+        `policy_only` returns just logits and skips the value head and its transfers.
         """
         if not self.gpu:
             raise Error("forward_batch needs a network on a GPU")
+        if policy_only and (record or device_loss):
+            raise Error("policy-only batches are for inference")
         comptime if has_accelerator():
             var engine = self.gpu.take()
             var device_head = self.gpu_value.take()
             try:
                 var staged = self.stage(
-                    engine, device_head, frames, record, threads, device_loss
+                    engine,
+                    device_head,
+                    frames,
+                    record,
+                    threads,
+                    device_loss,
+                    policy_only,
                 )
                 self.gpu = engine^
                 self.gpu_value = device_head^
@@ -1545,6 +1566,7 @@ struct Net(Movable):
         record: Bool,
         threads: Int,
         device_loss: Bool,
+        policy_only: Bool,
     ) raises -> Staged:
         if device_loss and (
             not record or not device_head.on() or not engine.embedding.stride
@@ -1561,7 +1583,9 @@ struct Net(Movable):
                 engine.stage_weight(p, self.params[p].value, self.transposed[p])
             engine.commit_weights()
         # The batch's shape: token and action rows per frame, and the rows each slot connects.
-        var layout = GpuLayout(len(engine.plan.slots) + len(engine.plan.links))
+        var layout = GpuLayout(
+            len(engine.plan.slots) + len(engine.plan.links) // 2
+        )
         var token_at = 0
         var trunk_at = 0
         var action_at = 0
@@ -1616,9 +1640,8 @@ struct Net(Movable):
                         var target = token_at + starts[field.target] + id
                         layout.targets[slot].append(source)
                         layout.sources[slot].append(target)
-                        layout.targets[slot + 1].append(target)
-                        layout.sources[slot + 1].append(source)
-                    slot += 2
+                    # The reverse projection reads this same list with the sides swapped.
+                    slot += 1
             if self.group_type >= 0:
                 var groups = self.token_groups(frame, layout.mapping, trunk_at)
                 layout.rows.append(groups)
@@ -1630,12 +1653,12 @@ struct Net(Movable):
             token_at += total + 1
             action_at += actions
         engine.begin(layout)
-        var device_value = device_head.on()
+        var device_value = device_head.on() and not policy_only
         if device_value:
             device_head.begin(engine, frames)
         engine.seconds[0] += now() - tick
         tick = now()
-        var staged = Staged(0 if device_loss else count)
+        var staged = Staged(0 if device_loss else count, policy_only)
         ref stats = self.params[self.value_norm].value
         staged.value_scale = stats[1]
         var shift = stats[0]
@@ -1656,6 +1679,8 @@ struct Net(Movable):
             var x0,
             var act,
             var record,
+            var policy_only,
+            var device_value,
             var d,
         }:
             try:
@@ -1671,7 +1696,7 @@ struct Net(Movable):
                     tape.nodes[stream[1]].value.unsafe_ptr(),
                     size,
                 )
-                if device_head.on():
+                if device_value:
                     device_head.fill(frame, engine.token_at[i])
                 var actions = -1
                 if len(frame.action_type) > 0:
@@ -1681,9 +1706,10 @@ struct Net(Movable):
                         tape.nodes[actions].value.unsafe_ptr(),
                         len(tape.nodes[actions].value),
                     )
-                staged.frames[i] = StagedFrame(
-                    tape^, starts^, stream[0], stream[1], actions, 0, 0
-                )
+                if not policy_only:
+                    staged.frames[i] = StagedFrame(
+                        tape^, starts^, stream[0], stream[1], actions, 0, 0
+                    )
             except error:
                 errors[i] = String(error)
 
@@ -1701,7 +1727,7 @@ struct Net(Movable):
                 )
                 if device_value:
                     device_head.fill(frame, engine.token_at[i])
-                if not device_loss:
+                if not device_loss and not policy_only:
                     staged.frames[i] = StagedFrame(
                         Tape(record), starts^, -1, -1, -1, 0, 0
                     )
@@ -1716,7 +1742,7 @@ struct Net(Movable):
                 raise Error(error)
         engine.seconds[1] += now() - tick
         tick = now()
-        engine.forward(device_loss)
+        engine.forward(device_loss, policy_only)
         if device_value:
             # The value head on the device, from the final tokens and pooled rows there.
             device_head.forward(engine, device_loss)
@@ -1741,10 +1767,21 @@ struct Net(Movable):
             var logits,
             var outputs,
             var device_value,
+            var policy_only,
             var d,
             var shift,
             var scale,
         }:
+            var actions = engine.action_at[i + 1] - engine.action_at[i]
+            var out = zeros(actions)
+            host_copy(
+                out.unsafe_ptr(),
+                logits.unsafe_offset(engine.action_at[i]),
+                actions,
+            )
+            staged.logits[i] = out^
+            if policy_only:
+                return
             ref frame = frames[i][]
             var output: Float32
             if device_value:
@@ -1772,14 +1809,6 @@ struct Net(Movable):
                 staged.frames[i].leaf = leaf
                 staged.frames[i].value = value
                 output = staged.frames[i].tape.nodes[value].value[0]
-            var actions = engine.action_at[i + 1] - engine.action_at[i]
-            var out = zeros(actions)
-            host_copy(
-                out.unsafe_ptr(),
-                logits.unsafe_offset(engine.action_at[i]),
-                actions,
-            )
-            staged.logits[i] = out^
             staged.values[i] = shift + scale * output
 
         if threads > 1 and count > 1:
@@ -1807,7 +1836,12 @@ struct Net(Movable):
         if not self.gpu:
             raise Error("backward_batch needs a network on a GPU")
         var count = len(staged.frames)
-        if len(d_logits) != count or len(d_values) != count or len(grads) == 0:
+        if (
+            len(staged.logits) != count
+            or len(d_logits) != count
+            or len(d_values) != count
+            or len(grads) == 0
+        ):
             raise Error("Gradient count does not match the batch")
         for i in range(count):
             if len(d_logits[i]) != len(staged.logits[i]):
@@ -1890,6 +1924,8 @@ struct Net(Movable):
                         t.nodes[leaf + 1].grad.unsafe_ptr(),
                         d,
                     )
+                    if engine.embedding.stride:
+                        t = Tape(False)
                 host_copy(
                     dlog.unsafe_offset(engine.action_at[i]),
                     d_logits[i].unsafe_ptr(),
@@ -1945,6 +1981,9 @@ struct Net(Movable):
                         len(t.nodes[actions].grad),
                     )
                 t.backward_range(self.params, grads[w], leaf - 1, 0)
+                # Free the per-frame allocations on the workers, not serially
+                # on the thread that owns the batch.
+                t = Tape(False)
                 i += workers
 
         if workers > 1:
@@ -2407,7 +2446,7 @@ def check_device(requested: String) raises:
 
 def prediction_device(requested: String) raises -> String:
     """The device for a network that only predicts one frame at a time (evaluation, planners,
-    teachers, cloning): always the CPU, since only batched training runs on a GPU. Asking for a
+    teachers, cloning): always the CPU, since only batches run on a GPU. Asking for a
     GPU says so on stderr instead of opening a device that would go unused."""
     if device_index(requested) >= 0:
         print(

@@ -1,4 +1,6 @@
 from std.math import log
+from std.sys import num_logical_cores
+from max.algorithm import parallelize
 from alphaarena.data import (
     Frame,
     Outcome,
@@ -12,7 +14,13 @@ from alphaarena.data import (
 )
 from alphaarena.sim import Sim
 from alphaarena.sim.outcomes import check_outcome
-from alphaarena.model import Net, checkpoint_shape, prediction_device
+from alphaarena.model import (
+    Net,
+    FramePointer,
+    frame_pointer,
+    checkpoint_shape,
+    prediction_device,
+)
 from alphaarena.hints import add_hints, model_schema
 from alphaarena.plan import Planner, is_planner
 from alphaarena.features import (
@@ -206,16 +214,18 @@ struct Player(Movable):
     var use_ema: Bool
     var checkpoint: String
     var temperature: Float64
+    var repeat_penalty: Float64
+    var repeat_column: Int
     var metadata: Json
     var rng: Rng
     # A search player (`rollout`, `beam`, `mcts`, optionally `:CONTINUATION`); see docs/planning.md.
     var planner: Optional[Planner]
     var latency_ms: List[Float64]
+    var latency_batch: Int
     # Native public history per environment (history.enabled).
     var history: HistoryTracker
     # Train/eval assistance differences against the checkpoint's training config.
     var mismatches: Json
-    """Wall milliseconds of each timed act call at batch size 1."""
 
     def __init__(
         out self,
@@ -226,6 +236,7 @@ struct Player(Movable):
         raw: Bool = False,
         temperature: Float64 = 1.0,
         device: String = "",
+        batched: Bool = False,
     ) raises:
         self.intervention = Json()
         self.forced = -1
@@ -236,9 +247,20 @@ struct Player(Movable):
         self.use_ema = not raw and cfg.path("eval.use_ema").b(True)
         self.checkpoint = ""
         self.temperature = temperature
+        self.repeat_penalty = cfg.path("eval.repeat_penalty").f()
+        self.repeat_column = -1
+        if self.repeat_penalty != 0:
+            var fields = schema["action_fields"]
+            for j in range(len(fields)):
+                if (
+                    fields[j]["name"].s() == "repeats"
+                    and not fields[j]["privileged"].b()
+                ):
+                    self.repeat_column = j
         self.metadata = Json.obj()
         self.rng = Rng(0)
         self.latency_ms = List[Float64]()
+        self.latency_batch = 1
         self.history = HistoryTracker(cfg, schema)
         self.mismatches = Json.array()
         self.planner = None
@@ -250,12 +272,13 @@ struct Player(Movable):
             var path = String(name)
             if exists(String(name, "/checkpoints/latest.aa")):
                 path = String(name, "/checkpoints/latest.aa")
+            var requested = device if device else cfg.path("eval.device").s(
+                "auto"
+            )
             var net = Net(
                 model_schema(schema, cfg),
                 checkpoint_shape(path, cfg),
-                prediction_device(
-                    device if device else cfg.path("eval.device").s("auto")
-                ),
+                requested if batched else prediction_device(requested),
             )
             self.metadata = net.load(path, self.use_ema)
             if (
@@ -310,11 +333,12 @@ struct Player(Movable):
         return action
 
     def latency(self) -> Json:
-        """Batch-1 act latency: mean and nearest-rank p95, null without samples.
+        """Decision latency and largest inference batch. A GPU decision pays the
+        full latency of its batch, without dividing by the number of games.
         """
         var out = Json.obj()
         var count = len(self.latency_ms)
-        out.set("latency_batch", Json(1))
+        out.set("latency_batch", Json(self.latency_batch))
         out.set("latency_samples", Json(count))
         if not count:
             out.set("latency_ms", Json())
@@ -344,18 +368,15 @@ struct Player(Movable):
         if self.name == "random":
             return self.rng.rand(len(frame.action_id))
         self.inputs(sim, env, frame)
-        var prediction = self.net.value().predict(frame)
-        ref logits = prediction[0]
-        var penalty = self.cfg.path("eval.repeat_penalty").f()
+        var logits = self.net.value().predict_policy(frame)
+        return self.choose(env, frame, logits)
+
+    def choose(
+        mut self, env: Int, frame: Frame, logits: List[Float32]
+    ) raises -> Int:
+        var penalty = self.repeat_penalty
         var width = len(frame.action_fields) // len(frame.action_id)
-        var column = -1
-        var fields = sim.schema["action_fields"]
-        for j in range(len(fields)):
-            if (
-                fields[j]["name"].s() == "repeats"
-                and not fields[j]["privileged"].b()
-            ):
-                column = j
+        var column = self.repeat_column
         if self.history.enabled() and self.history.spec.repeats:
             column = width - 1  # aa_repeats, the native history's count
         if penalty != 0.0 and column < 0:
@@ -468,9 +489,18 @@ struct EvalGame(Copyable, Movable):
                 player.forced = -1
             self.rng = player.rng.copy()
         else:
-            opponent.value().rng = self.opponent_rng.copy()
-            action = opponent.value().act(sim, env)
-            self.opponent_rng = opponent.value().rng.copy()
+            action = self.opponent_action(sim, env, opponent.value())
+        self.apply(sim, env, action)
+
+    def opponent_action(
+        mut self, mut sim: Sim, env: Int, mut opponent: Player
+    ) raises -> Int:
+        opponent.rng = self.opponent_rng.copy()
+        var action = opponent.act(sim, env)
+        self.opponent_rng = opponent.rng.copy()
+        return action
+
+    def apply(mut self, mut sim: Sim, env: Int, action: Int) raises:
         if self.record_actions:
             self.actions.push(Json(action))
         self.outcome = sim.step(env, action)
@@ -528,6 +558,82 @@ struct EvalGame(Copyable, Movable):
         if self.record_actions:
             row.set("actions", self.actions)
         return row^
+
+
+@fieldwise_init
+struct Decision(Movable):
+    var env: Int
+    var frame: Frame
+    var forced: Int
+    var seconds: Float64
+    var logits: List[Float32]
+    var error: String
+
+
+def predict_round(
+    mut sim: Sim,
+    mut player: Player,
+    mut games: List[EvalGame],
+    indices: List[Int],
+    max_steps: Int,
+    threads: Int,
+) raises -> List[Decision]:
+    """Prepare model turns in env order. Only read-only network calls run in parallel.
+    """
+    var turns = List[Decision](capacity=len(games))
+    for env in range(len(games)):
+        ref game = games[env]
+        if indices[env] < 0 or game.finished(max_steps):
+            continue
+        var start = now()
+        var frame = sim.frame(env)
+        if game.count > 1 and frame.to_play != game.seat:
+            continue
+        if not len(frame.action_id):
+            raise Error("no legal actions")
+        var forced = -1
+        if player.intervention.kind() == "object":
+            forced = game.intervention.override(sim, env, game.steps)
+        player.inputs(sim, env, frame)
+        turns.append(Decision(env, frame^, forced, now() - start, [], String()))
+
+    ref net = player.net.value()
+    if net.gpu:
+        # Keep the owning frames in turns until all the sub-batches finish.
+        var frames = List[FramePointer](capacity=len(turns))
+        for i in range(len(turns)):
+            frames.append(frame_pointer(turns[i].frame))
+        var first = 0
+        while first < len(turns):
+            var start = now()
+            var end = net.batch_end(frames, first)
+            var part = List[FramePointer](frames[first:end])
+            var batch = net.forward_batch(
+                part, False, threads, policy_only=True
+            )
+            var elapsed = now() - start
+            player.latency_batch = max(player.latency_batch, end - first)
+            for i in range(first, end):
+                turns[i].logits = batch.logits[i - first].copy()
+                turns[i].seconds += elapsed
+            first = end
+        return turns^
+
+    def work(i: Int) {ref net, mut turns}:
+        ref turn = turns[i]
+        var start = now()
+        try:
+            turn.logits = net.predict_policy(turn.frame)
+        except error:
+            turn.error = String(error)
+        turn.seconds += now() - start
+
+    if len(turns) > 1 and threads > 1:
+        parallelize(work, len(turns), min(len(turns), threads))
+    elif len(turns):
+        for i in range(len(turns)):
+            work(i)
+    return turns^
 
 
 def play_one(
@@ -606,13 +712,42 @@ def play_schedule(
         )
         indices.append(i)
     var remaining = len(seeds)
+    var concurrent = player.net and len(games) > 1
+    var threads = num_logical_cores()
     while remaining:
+        var turns = List[Decision]()
+        if concurrent:
+            turns = predict_round(
+                sim, player, games, indices, max_steps, threads
+            )
+        var pending = 0
         for env in range(len(games)):
             var i = indices[env]
             if i < 0:
                 continue
             if not games[env].finished(max_steps):
-                games[env].advance(sim, env, player, opponent)
+                if not concurrent:
+                    games[env].advance(sim, env, player, opponent)
+                elif pending < len(turns) and turns[pending].env == env:
+                    ref turn = turns[pending]
+                    if turn.error:
+                        raise Error(turn.error)
+                    player.rng = games[env].rng.copy()
+                    player.forced = turn.forced
+                    var start = now()
+                    var action = player.choose(env, turn.frame, turn.logits)
+                    player.latency_ms.append(
+                        (turn.seconds + (now() - start)) * 1000
+                    )
+                    player.forced = -1
+                    games[env].rng = player.rng.copy()
+                    games[env].apply(sim, env, action)
+                    pending += 1
+                else:
+                    var action = games[env].opponent_action(
+                        sim, env, opponent.value()
+                    )
+                    games[env].apply(sim, env, action)
             if games[env].finished(max_steps):
                 result[i] = games[env].result(sim.schema, opponent, max_steps)
                 remaining -= 1

@@ -57,6 +57,15 @@ assist=("${small[@]}" --set train.total_updates=2 --set eval.background=false --
 jq -se 'all(.[]; .bootstrapped > 0 and .bootstrapped_trajectories > 0)' "$dir/assist/metrics.jsonl" >/dev/null
 ./alphaarena eval "$toy" --player "$dir/assist" --seeds 4 --set history.enabled=true --set eval.repeat_penalty=1 --json "$dir/assist.json"
 jq -e '.games == 4 and (.assistance_mismatches | length) == 1' "$dir/assist.json" >/dev/null
+# Model inference can run concurrently. Forced actions, sampling and history
+# must still follow each seed when an environment starts another game.
+echo '{"mode":"branch","branches":{"1":{"step":0,"action":0}}}' >"$dir/branch.json"
+for envs in 1 3; do
+    ./alphaarena eval "$toy" --player "$dir/assist" --seeds 11 --sample --record-actions \
+        --intervene "$dir/branch.json" --envs "$envs" --set history.enabled=true \
+        --set eval.repeat_penalty=1 --json "$dir/turns-$envs.json"
+done
+jq -se '.[0].games_detail == .[1].games_detail and .[0].latency_samples == .[1].latency_samples' "$dir"/turns-*.json >/dev/null
 ./alphaarena compare "$toy" --a "$dir/run" --b random --seeds 6 --out "$dir/comparison"
 jq -e '.result.n == 6' "$dir/comparison/summary.json" >/dev/null
 ./alphaarena compare "$toy" --a "$dir/eval.csv" --b random --seeds 6 --envs 1 --out "$dir/recorded"
@@ -75,6 +84,11 @@ jq -e 'type == "object"' "$dir/hints.jsonl" >/dev/null
 
 seats=("${small[@]}" --set train.n_actors=1 --set eval.background=false --set selfplay.snapshot_every=1 --set selfplay.pool_size=2 --set hints.lookahead.enabled=true)
 ./alphaarena train "$mp" --run-dir "$dir/mp" "${seats[@]}" --set train.total_updates=2
+for envs in 1 4; do
+    ./alphaarena eval "$mp" --player "$dir/mp" --opponent random --sample --record-actions \
+        --seeds 13 --envs "$envs" --set hints.lookahead.enabled=true --json "$dir/multi-$envs.json"
+done
+jq -se '.[0].games_detail == .[1].games_detail and .[0].latency_samples == .[1].latency_samples' "$dir"/multi-*.json >/dev/null
 ./alphaarena train "$mp" --resume "$dir/mp" --run-dir "$dir/branch" "${seats[@]}" --set train.total_updates=3
 jq -e '.pool == [2,3] and .errors == 0 and .hints.decisions > 0' "$dir/branch/metrics.jsonl" >/dev/null
 cmp "$dir/mp/pool/v000002.aa" "$dir/branch/pool/v000002.aa"

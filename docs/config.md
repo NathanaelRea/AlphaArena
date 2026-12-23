@@ -762,9 +762,9 @@ the snapshots must carry their `origin`. Then use the same `--set` options with 
 | `max_steps` | int | `10000` | Steps per game before it is cut off (and counted as an error), to stop runaway games. |
 | `opponents` | list of strings | `["reference", "random"]` | Multiplayer: the fixed opponents (S3) the background evaluator plays against, each in turn; the first one ranks (best checkpoints). `reference`, `random`, a checkpoint or a run directory; `reference` is left out when the simulator has no reference bot. This panel is held out: it is never filled from the pool, and a checkpoint in `[selfplay] frozen_paths` is rejected here. |
 | `best_keep` | int | `3` | Background evaluator: keep the best N evaluated versions as checkpoints in `run_dir/best/`; `0` = none. |
-| `device`, `envs` | | `"cpu"`, `64` | Model device and maximum active environments for `eval`. Evaluation always runs on the CPU; a GPU `device` prints a note and is ignored. Games advance round-robin with one random stream per seed. |
+| `device`, `envs` | | `"cpu"`, `64` | Model device and maximum active environments for `eval`. With multiple games, `cpu` and `auto` parallelize checkpoint predictions on the CPU. `gpu` batches the evaluated checkpoint's turns on the GPU. Single-game runs, opponents and planners use the CPU. Games advance round-robin with one random stream per seed. |
 | `background_nice` | int | `19` | Background evaluator: niceness added to its process, so it runs on CPU time training leaves; `0` = the training's priority. |
-| `background_device`, `background_threads` | | `"cpu"`, `2` | The background evaluator uses `background_device`. The legacy thread count has no effect. |
+| `background_device`, `background_threads` | | `"cpu"`, `2` | The background evaluator plays one game at a time on the CPU. A GPU request prints a note. The legacy thread count has no effect. |
 
 `./alphaarena eval CONFIG --player CKPT|RUN_DIR|random|reference [--opponent CKPT|RUN_DIR|random|reference]
 [--seat N] [--seeds held-out|test|N|FILE] [--settings k=v ...] [--csv OUT] [--json OUT|-] [--sample]
@@ -782,10 +782,13 @@ the evaluated seat's score, `score_s` every seat's, and the outcome scalars are 
 JSON summary (`--json -` prints it) gives games, wins, the win rate with its Wilson 95% interval (`ci95`),
 the mean score with `score_ci95` and the `fair_share`, errors, mean steps and outcome scalars,
 `by_settings` when settings vary, `by_seat` in multiplayer games, and the players; `games_detail` has
-every row. Cost fields describe the evaluated player only: `parameters` (scalar weights, `null` for
-`random` and `reference`), and the wall time of each `act` call (frame, hints, inference and any search)
-at `latency_batch` 1 as `latency_ms` (mean) and `p95_ms` (nearest-rank 95th percentile) over
-`latency_samples` decisions; both are `null`, not zero, when the player made no decisions.
+every row. Cost fields describe the evaluated player only. `parameters` counts scalar weights
+(`null` for `random` and `reference`). Decision time includes frame preparation, hints, inference,
+any search and action selection. `latency_ms` and `p95_ms` give the mean and nearest-rank 95th
+percentile over `latency_samples` decisions. Both are `null` when the player made no decisions.
+`latency_batch` is the largest inference batch used, or 1 for individual CPU predictions.
+Each GPU decision includes the full time of its batch. Use `elapsed_s` for total evaluation time
+and `--envs 1` to measure serial CPU latency.
 
 **Background evaluator** (E4, `eval/background.mojo`, adapted from AlphaDefect's evaluator). With
 `background = true` training evaluates its versions in a separate child process at `background_nice`

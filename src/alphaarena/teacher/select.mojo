@@ -74,7 +74,7 @@ def player_policy(
             return q^
         return List[Float64](length=n, fill=1.0 / Float64(n))
     var frame = view.input(sim, env)
-    var logits = player.net.value().predict(frame)[0].copy()
+    var logits = player.net.value().predict_policy(frame)
     var peak = Float64(logits[0])
     for x in logits:
         peak = max(peak, Float64(x))

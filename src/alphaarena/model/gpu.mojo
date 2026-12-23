@@ -321,8 +321,8 @@ def k_normgrad_seg[
 # rounded up to a multiple of 8) at tprob[token] + (head * n + row) * np. The kernels' time
 # goes to sweeping these matrices, so they sweep them as few times as they can: the scores are
 # stored raw, with each row's largest score and the reciprocal of its sum of exponentials
-# (`stat`, two floats per token and head), and each kernel that needs the probabilities
-# computes them as it reads: p = exp(scale * (score - largest)) * reciprocal.
+# (`stat`, two floats per token and head). Backward turns scores into probabilities
+# in place while computing dS, so the product for dV can reuse them.
 #
 # Keys and values are first packed head by head with the token index last ("transposed"), so
 # that eight neighbouring tokens load as one vector: at tkt[token] + (head * width + p) * np +
@@ -542,7 +542,7 @@ def k_attn_dscores[
     TP: Int
 ](
     ds: FM,
-    s: FP,
+    s: FM,
     stat: FP,
     center: FP,
     a: FP,
@@ -605,6 +605,8 @@ def k_attn_dscores[
             var prob = (
                 exp(scale * (s.unsafe_load[width=8](at_row) - st[0])) * st[1]
             )
+            # This thread owns the entire tile. dV is the only remaining reader.
+            s.unsafe_store(at_row, prob)
             ds.unsafe_store(
                 at_row, prob * (acc[r] - center[unsafe_offset=which]) * scale
             )
@@ -694,14 +696,10 @@ def k_attn_cols[
     groups: Int32,
     dst_offset: Int32,
     src_stride: Int32,
-    stat: FP,
-    scale: Float32,
-    soft: Int32,
 ):
     """dst[j, dst_offset + head, p] = sum over i of m[i, j] * src[i, head, p]: the transpose
     of the scores-shaped matrix m times per-token vectors (`src_stride` floats per token),
-    into qkv layout. With `soft`, m holds raw scores and their probabilities are used. A
-    thread computes four columns j by TP columns p."""
+    into qkv layout. A thread computes four columns j by TP columns p."""
     comptime V = SIMD[DType.float32, TP]
     var index = gid()
     var width = d // heads
@@ -725,9 +723,6 @@ def k_attn_cols[
     for i in range(n):
         var v = src.unsafe_load[width=TP](at + i * src_stride)
         var c = m.unsafe_load[width=4](column + i * np)
-        if soft != 0:
-            var st = stat.unsafe_load[width=2](2 * ((first + i) * heads + h))
-            c = exp(scale * (c - st[0])) * st[1]
         t0 += c[0] * v
         t1 += c[1] * v
         t2 += c[2] * v
@@ -883,6 +878,14 @@ def k_gather(dst: FM, x: FP, rows: IP, width: Int32, count: Int32):
     dst[unsafe_offset=index] = x[
         unsafe_offset=rows[unsafe_offset=j] * width + index % width
     ]
+
+
+def k_scatter_unique(dst: FM, t: FP, target: IP, width: Int32, count: Int32):
+    """Each slot or reference field has at most one entry per owning row."""
+    var index = gid()
+    if index < count * width:
+        var row = target[unsafe_offset=index // width]
+        dst[unsafe_offset=row * width + index % width] += t[unsafe_offset=index]
 
 
 def k_scatter(
@@ -1233,17 +1236,15 @@ comptime I_GROW = 10
 comptime I_MAPPING = 11
 comptime I_MEMBERS = 12
 comptime I_BEGIN = 13
-# The index arrays of one set of pairs: each pair's target and source row, then the pairs
-# grouped by source and by target (a permutation, the groups' bounds and each group's row).
+# One set per slot or public reference field. In the forward direction the
+# receiving row (target) owns the field and is unique. Only sources may repeat.
+# The reverse projection uses the same indices with source and target swapped.
 comptime S_TARGET = 0
 comptime S_SOURCE = 1
 comptime S_BY_SOURCE = 2
 comptime S_SOURCE_PTR = 3
 comptime S_SOURCE_ROW = 4
-comptime S_BY_TARGET = 5
-comptime S_TARGET_PTR = 6
-comptime S_TARGET_ROW = 7
-comptime S_PARTS = 8
+comptime S_PARTS = 5
 
 
 def aligned(n: Int) -> Int:
@@ -1353,8 +1354,7 @@ struct GpuEngine(Movable):
     """Per set of pairs (slots, then links): where its index arrays start in `ints`."""
     var set_pairs: List[Int]
     var set_sources: List[Int]
-    """Distinct source rows, and distinct target rows, of each set."""
-    var set_targets: List[Int]
+    """Number of distinct source rows in each set."""
     var final: Int
     """The buffer slot holding the trunk's output before the last normalization."""
     var seconds: List[Float64]
@@ -1416,7 +1416,6 @@ struct GpuEngine(Movable):
         self.set_at = []
         self.set_pairs = []
         self.set_sources = []
-        self.set_targets = []
         self.final = F_A
         self.seconds = List[Float64](length=7, fill=0)
         self.bf16 = False
@@ -1589,7 +1588,7 @@ struct GpuEngine(Movable):
             + 5 * aligned(frames)
             + aligned(actions)
             + S_PARTS * pairs
-            + S_PARTS * 16 * (len(self.plan.slots) + len(self.plan.links))
+            + S_PARTS * 16 * (len(self.plan.slots) + len(self.plan.links) // 2)
         )
         return (
             floats <= self.capacity
@@ -1809,7 +1808,6 @@ struct GpuEngine(Movable):
         self.set_at = []
         self.set_pairs = []
         self.set_sources = []
-        self.set_targets = []
         for s in range(len(layout.sources)):
             var pairs = len(layout.sources[s])
             self.set_at.append(count)
@@ -1922,39 +1920,32 @@ struct GpuEngine(Movable):
             for j in range(pairs):
                 ip[unsafe_offset=target + j] = Int32(layout.targets[s][j])
                 ip[unsafe_offset=source + j] = Int32(layout.sources[s][j])
-            # Group the pairs by source row and by target row, keeping their order.
-            for side in range(2):
-                var rows = (
-                    layout.sources[s].copy() if side
-                    == 0 else layout.targets[s].copy()
-                )
-                var perm = self.set_section(s, S_BY_SOURCE + 3 * side)
-                var ptr = self.set_section(s, S_SOURCE_PTR + 3 * side)
-                var row = self.set_section(s, S_SOURCE_ROW + 3 * side)
-                var unique = 0
-                var bounds = List[Int]()
-                bounds.append(0)
-                for j in range(pairs):
-                    if group_of[rows[j]] < 0:
-                        ip[unsafe_offset=row + unique] = Int32(rows[j])
-                        group_of[rows[j]] = unique
-                        unique += 1
-                        bounds.append(0)
-                    bounds[group_of[rows[j]] + 1] += 1
-                for u in range(unique):
-                    bounds[u + 1] += bounds[u]
-                for u in range(unique + 1):
-                    ip[unsafe_offset=ptr + u] = Int32(bounds[u])
-                for j in range(pairs):
-                    var g = group_of[rows[j]]
-                    ip[unsafe_offset=perm + bounds[g]] = Int32(j)
-                    bounds[g] += 1
-                for j in range(pairs):
-                    group_of[rows[j]] = -1
-                if side == 0:
-                    self.set_sources.append(unique)
-                else:
-                    self.set_targets.append(unique)
+            # Stable grouping lets backward (and the reverse projection) add
+            # contributions in pair order, without atomics.
+            ref rows = layout.sources[s]
+            var perm = self.set_section(s, S_BY_SOURCE)
+            var ptr = self.set_section(s, S_SOURCE_PTR)
+            var row = self.set_section(s, S_SOURCE_ROW)
+            var bounds = List[Int](capacity=pairs + 1)
+            bounds.append(0)
+            for r in rows:
+                if group_of[r] < 0:
+                    group_of[r] = len(bounds) - 1
+                    ip[unsafe_offset=row + group_of[r]] = Int32(r)
+                    bounds.append(0)
+                bounds[group_of[r] + 1] += 1
+            var unique = len(bounds) - 1
+            self.set_sources.append(unique)
+            for u in range(unique):
+                bounds[u + 1] += bounds[u]
+            for u in range(unique + 1):
+                ip[unsafe_offset=ptr + u] = Int32(bounds[u])
+            for j in range(pairs):
+                var g = group_of[rows[j]]
+                ip[unsafe_offset=perm + bounds[g]] = Int32(j)
+                bounds[g] += 1
+            for r in rows:
+                group_of[r] = -1
         if count > 0:
             self.ctx.enqueue_copy(
                 self.ints[0].create_sub_buffer[DType.int32](0, count),
@@ -2218,11 +2209,8 @@ struct GpuEngine(Movable):
         src: Int,
         dst_offset: Int,
         src_stride: Int,
-        stat: Int = -1,
-        scale: Float32 = 1,
     ) raises:
-        """dst[j] = sum over i of m[i, j] * src[i] (`k_attn_cols`). With `stat`, m holds raw
-        scores and their probabilities are used."""
+        """dst[j] = sum over i of m[i, j] * src[i] (`k_attn_cols`)."""
         var width = self.plan.d // self.plan.heads
         var tp = tile(width)
         comptime for TP in [1, 4, 8]:
@@ -2240,48 +2228,66 @@ struct GpuEngine(Movable):
                     Int32(self.groups),
                     Int32(dst_offset),
                     Int32(src_stride),
-                    self.fbuf[max(stat, 0)],
-                    scale,
-                    Int32(1 if stat >= 0 else 0),
                     grid_dim=grid(
                         self.groups * self.plan.heads * (width // TP)
                     ),
                     block_dim=BLOCK,
                 )
 
-    def set_weight(self, s: Int) -> Int:
+    def set_weight(self, s: Int, reverse: Bool) -> Int:
         var slots = len(self.plan.slots)
-        return self.plan.slots[s] if s < slots else self.plan.links[s - slots]
+        return (
+            self.plan.slots[s] if s
+            < slots else self.plan.links[2 * (s - slots) + Int(reverse)]
+        )
 
     def scatter(self, dst: Int, s: Int, by_target: Bool) raises:
         """dst[row] += the rows of F_T (one per pair of set `s`) that share the source row, or
         the target row."""
-        var side = 3 if by_target else 0
-        var unique = self.set_targets[s] if by_target else self.set_sources[s]
+        var unique = self.set_sources[s]
+        var pairs = self.set_pairs[s]
+        if by_target or unique == pairs:
+            self.ctx.enqueue_function[k_scatter_unique](
+                self.fbuf[dst],
+                self.fbuf[F_T],
+                self.set_index(s, S_TARGET if by_target else S_SOURCE, pairs),
+                Int32(self.plan.d),
+                Int32(pairs),
+                grid_dim=grid(pairs * self.plan.d),
+                block_dim=BLOCK,
+            )
+            return
         self.ctx.enqueue_function[k_scatter](
             self.fbuf[dst],
             self.fbuf[F_T],
-            self.set_index(s, S_SOURCE_PTR + side, unique + 1),
-            self.set_index(s, S_BY_SOURCE + side, self.set_pairs[s]),
-            self.set_index(s, S_SOURCE_ROW + side, unique),
+            self.set_index(s, S_SOURCE_PTR, unique + 1),
+            self.set_index(s, S_BY_SOURCE, self.set_pairs[s]),
+            self.set_index(s, S_SOURCE_ROW, unique),
             Int32(self.plan.d),
             Int32(unique),
             grid_dim=grid(unique * self.plan.d),
             block_dim=BLOCK,
         )
 
-    def pairs_forward(self, s: Int, src: Int, dst: Int) raises:
+    def pairs_forward(
+        self, s: Int, src: Int, dst: Int, reverse: Bool = False
+    ) raises:
         """dst[target] += src[source] W^T for every pair of set `s`."""
         var pairs = self.set_pairs[s]
         var d = self.plan.d
         if pairs == 0:
             return
-        self.gather(F_XG, src, self.set_index(s, S_SOURCE, pairs), pairs)
+        self.gather(
+            F_XG,
+            src,
+            self.set_index(s, S_TARGET if reverse else S_SOURCE, pairs),
+            pairs,
+        )
         linear(
             self.ctx,
             self.fbuf[F_T],
             self.fbuf[F_XG],
-            self.transposed(self.set_weight(s)),
+            self.transposed(self.set_weight(s, reverse)),
             self.fbuf[F_T],
             self.fbuf[F_T],
             d,
@@ -2290,18 +2296,30 @@ struct GpuEngine(Movable):
             1,
             self.bf16,
         )
-        self.scatter(dst, s, True)
+        self.scatter(dst, s, not reverse)
 
-    def pairs_backward(self, s: Int, d_dst: Int, d_src: Int, src: Int) raises:
+    def pairs_backward(
+        self, s: Int, d_dst: Int, d_src: Int, src: Int, reverse: Bool = False
+    ) raises:
         """The backward pass of `pairs_forward`: the weight's gradient, and d_src[source] +=
         d_dst[target] W."""
         var pairs = self.set_pairs[s]
         var d = self.plan.d
         if pairs == 0:
             return
-        var w = self.set_weight(s)
-        self.gather(F_DYG, d_dst, self.set_index(s, S_TARGET, pairs), pairs)
-        self.gather(F_XG, src, self.set_index(s, S_SOURCE, pairs), pairs)
+        var w = self.set_weight(s, reverse)
+        self.gather(
+            F_DYG,
+            d_dst,
+            self.set_index(s, S_SOURCE if reverse else S_TARGET, pairs),
+            pairs,
+        )
+        self.gather(
+            F_XG,
+            src,
+            self.set_index(s, S_TARGET if reverse else S_SOURCE, pairs),
+            pairs,
+        )
         linear(
             self.ctx,
             self.fbuf[F_T],
@@ -2315,7 +2333,7 @@ struct GpuEngine(Movable):
             1,
             self.bf16,
         )
-        self.scatter(d_src, s, False)
+        self.scatter(d_src, s, reverse)
         weight_grad(
             self.ctx,
             self.grad(w),
@@ -2424,7 +2442,9 @@ struct GpuEngine(Movable):
             block_dim=BLOCK,
         )
 
-    def forward(mut self, device_loss: Bool = False) raises:
+    def forward(
+        mut self, device_loss: Bool = False, policy_only: Bool = False
+    ) raises:
         """Run the trunk and the policy head on the batch in H_X0 and H_ACT. Afterwards H_ROWS
         holds every final token, H_POOLED each frame's pooled row and H_LOGITS every action's
         logit."""
@@ -2455,18 +2475,17 @@ struct GpuEngine(Movable):
         self.mark(0)
         var slots = len(self.plan.slots)
         if len(self.plan.links):
-            if self.embedding.stride:
-                self.ctx.enqueue_function[k_copy](
-                    self.fbuf[F_X0],
-                    self.fbuf[F_A],
-                    Int32(n * d),
-                    grid_dim=grid(n * d),
-                    block_dim=BLOCK,
-                )
-            else:
-                self.upload(H_X0, F_X0, n * d)
+            # Every projection reads the original embeddings while F_A accumulates
+            # messages. F_A is already on device even for host-built embeddings.
+            self.ctx.enqueue_function[k_copy](
+                self.fbuf[F_X0],
+                self.fbuf[F_A],
+                Int32(n * d),
+                grid_dim=grid(n * d),
+                block_dim=BLOCK,
+            )
             for k in range(len(self.plan.links)):
-                self.pairs_forward(slots + k, F_X0, F_A)
+                self.pairs_forward(slots + k // 2, F_X0, F_A, k % 2 == 1)
             self.mark(14)
         var cur = F_A
         var res = F_B
@@ -2639,7 +2658,9 @@ struct GpuEngine(Movable):
             if not device_loss:
                 self.download(F_LOGITS, H_LOGITS, actions)
         self.mark(5)
-        if self.host_value:
+        if policy_only:
+            self.ctx.synchronize()
+        elif self.host_value:
             self.download(F_ROWS, H_ROWS, self.tokens * d)
             self.download(F_POOLED, H_POOLED, frames * d)
             self.ctx.synchronize()
@@ -2780,9 +2801,7 @@ struct GpuEngine(Movable):
             )
             self.score_rows(F_DQKV, F_DS, base + L_QKV, 3 * d, d)
             self.score_columns(F_DQKV, F_DS, base + L_QKV, d, 3 * d)
-            self.score_columns(
-                F_DQKV, base + L_PROBS, F_DC, 2 * d, d, base + L_STAT, scale
-            )
+            self.score_columns(F_DQKV, base + L_PROBS, F_DC, 2 * d, d)
             self.mark(12)
             self.dense_backward(
                 F_DH, F_DQKV, base + L_H1, p[2], p[3], 3 * d, d, n
@@ -2807,7 +2826,9 @@ struct GpuEngine(Movable):
                 block_dim=BLOCK,
             )
             for k in range(len(self.plan.links)):
-                self.pairs_backward(slots + k, input_grad, F_DX0, F_X0)
+                self.pairs_backward(
+                    slots + k // 2, input_grad, F_DX0, F_X0, k % 2 == 1
+                )
             self.mark(15)
         var dx = F_DX0 if len(self.plan.links) else input_grad
         if self.embedding.stride:
