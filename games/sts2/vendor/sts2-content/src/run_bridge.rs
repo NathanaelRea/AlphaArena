@@ -524,11 +524,10 @@ fn remove_swiped_cards_from_master_deck(rs: &mut RunState, combat: &CombatState)
         let by_uid = stolen
             .card_uid
             .and_then(|uid| n.checked_sub(uid.get() as usize))
-            .filter(|&j| {
-                free(j, &taken)
-                    && rs.master_deck[j].card_id == stolen.card_id
-                    && rs.master_deck[j].upgraded == stolen.upgraded
-            });
+            // The uid names the instance; its combat copy may have been
+            // upgraded for the fight only (Razor Tooth, Armaments), so the
+            // upgrade state is not compared here.
+            .filter(|&j| free(j, &taken) && rs.master_deck[j].card_id == stolen.card_id);
         let exact = by_uid.or_else(|| {
             (0..n).find(|&j| {
                 free(j, &taken)
