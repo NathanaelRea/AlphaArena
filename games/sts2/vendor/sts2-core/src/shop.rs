@@ -294,7 +294,7 @@ pub fn generate_fake_merchant_inventory(run_state: &mut crate::runstate::RunStat
         inv.relics.push(ShopRelicEntry {
             relic_rarity: ShopRelicRarity::Shop,
             relic_id: Some(relic_id),
-            price: (f64::from(FAKE_MERCHANT_RELIC_BASE_COST) * factor).round_ties_even() as i32,
+            price: jittered_price(f64::from(FAKE_MERCHANT_RELIC_BASE_COST), factor),
         });
     }
     inv
@@ -466,7 +466,8 @@ pub fn roll_potion_rarity(rng: &mut crate::dotnet_rng::Rng) -> ShopPotionRarity 
 /// A base price times its rolled variance factor, rounded half to even.
 /// The game multiplies in single precision, so a product a hair under a
 /// half (167.4999982) lands on the half and rounds to the even neighbour.
-fn jittered_price(base: f64, factor: f64) -> i32 {
+#[must_use]
+pub fn jittered_price(base: f64, factor: f64) -> i32 {
     (base as f32 * factor as f32).round_ties_even() as i32
 }
 

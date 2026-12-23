@@ -2412,7 +2412,8 @@ fn merchant_roll_relic_slot(
         Some((id, bucket_rarity)) => (Some(id), bucket_rarity),
         None => (None, slot_rarity),
     };
-    let price = (f64::from(merchant_relic_cost(cost_rarity)) * jitter).round_ties_even() as i32;
+    let price =
+        sts2_core::shop::jittered_price(f64::from(merchant_relic_cost(cost_rarity)), jitter);
     ShopRelicEntry {
         relic_rarity: relic_rarity_to_shop(slot_rarity),
         relic_id,
