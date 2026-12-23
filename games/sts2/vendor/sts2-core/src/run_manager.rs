@@ -445,6 +445,9 @@ pub struct RunManager {
     /// How the offering on display was rolled, so Driftwood can roll it
     /// again: [`crate::runstate::CardReward::reroll`].
     card_reward_reroll: crate::runstate::CardRewardReroll,
+    /// Lord's Parasol took the shop's card removal for free and the player
+    /// has yet to pick the card.
+    sls2_free_shop_removal: bool,
     /// Per-option enchantments parallel to `card_reward_options`, taken from
     /// `RunState::card_reward_enchantments` / `PendingCardSelect::enchantments`
     /// alongside `card_reward_upgraded`. Empty when the offering carries none.
@@ -690,6 +693,7 @@ impl RunManager {
             card_reward_options: Vec::new(),
             card_reward_upgraded: Vec::new(),
             card_reward_reroll: crate::runstate::CardRewardReroll::None,
+            sls2_free_shop_removal: false,
             card_reward_enchantments: Vec::new(),
             card_reward_bundles: None,
             boss_relic_options: Vec::new(),
@@ -1624,6 +1628,7 @@ impl RunManager {
                     .generate_shop_inventory
                     .map(|f| f(&mut self.run_state));
                 self.phase = Phase::Shop;
+                self.sls2_lords_parasol();
                 ActionResult::Advanced
             }
             crate::runstate::RoomType::RestSite => {
@@ -2837,6 +2842,52 @@ impl RunManager {
             return;
         };
         restock(&mut self.run_state, inv, slot);
+    }
+
+    /// Lord's Parasol: on entering a shop the player takes everything in it
+    /// for free: the cards, the relics, as many potions as the belt holds,
+    /// and the card removal (a selection that cannot be declined).
+    fn sls2_lords_parasol(&mut self) {
+        if !self.run_state.sls2_real_mode
+            || !self.run_state.owns_active_relic(crate::RelicId::LordsParasol)
+        {
+            return;
+        }
+        let Some(inv) = self.shop_inventory.as_mut() else { return };
+        let free = |price: &mut i32| {
+            if crate::shop::is_shop_entry_available(*price) {
+                *price = 0;
+            }
+        };
+        inv.cards.iter_mut().for_each(|e| free(&mut e.price));
+        inv.colorless_cards.iter_mut().for_each(|e| free(&mut e.price));
+        inv.relics.iter_mut().for_each(|e| free(&mut e.price));
+        for idx in 0..inv.cards.len() + inv.colorless_cards.len() {
+            let _ = crate::shop::buy_card(&mut self.run_state, inv, idx);
+        }
+        for idx in 0..inv.relics.len() {
+            let _ = crate::shop::buy_relic(&mut self.run_state, inv, idx);
+        }
+        for idx in 0..inv.potions.len() {
+            // A potion the belt has no room for stays on the shelf at its price.
+            let price = inv.potions[idx].price;
+            free(&mut inv.potions[idx].price);
+            let _ = crate::shop::buy_potion(&mut self.run_state, inv, idx);
+            if crate::shop::is_shop_entry_available(inv.potions[idx].price) {
+                inv.potions[idx].price = price;
+            }
+        }
+        if !inv.removal_used && !self.run_state.removal_offer_order().is_empty() {
+            inv.removal_cost = 0;
+            self.sls2_free_shop_removal = true;
+        }
+        self.drain_pending_rewards();
+    }
+
+    /// Whether Lord's Parasol's free card removal is waiting for its card;
+    /// reading it clears it.
+    pub fn sls2_take_free_shop_removal(&mut self) -> bool {
+        std::mem::take(&mut self.sls2_free_shop_removal)
     }
 
     fn do_shop_buy_card(&mut self, idx: usize) -> ActionResult {

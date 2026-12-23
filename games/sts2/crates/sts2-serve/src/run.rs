@@ -204,6 +204,11 @@ impl RunSession {
         if self.deck_select.is_none() {
             self.deck_select = self.open_deck_select();
         }
+        if self.deck_select.is_none() && phase == Phase::Shop && self.rm.sls2_take_free_shop_removal() {
+            // Lord's Parasol: the free card removal cannot be declined.
+            let options = self.rm.run_state.removal_offer_order();
+            self.deck_select = Some(DeckSelect { kind: DeckKind::ShopRemoval, cancelable: false, options, min: 1, max: 1, picked: Vec::new() });
+        }
         if let Some(ds) = &self.deck_select {
             self.kind = "CardSelect".into();
             for i in 0..ds.options.len() {
