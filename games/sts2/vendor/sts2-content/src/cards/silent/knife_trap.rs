@@ -48,10 +48,11 @@ pub(crate) fn play_knife_trap(
         }
         if upgraded {
             let idx = uid.0.get() as usize - 1;
+            let version = state.game_version;
             if let Some(card) = state.cards.get_mut(idx) {
                 if !card.upgraded {
                     card.upgraded = true;
-                    crate::cards::spec_index::apply_spec_upgrade(card);
+                    crate::cards::spec_index::apply_spec_upgrade_for(card, version);
                 }
             }
         }

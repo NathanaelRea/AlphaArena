@@ -20,7 +20,8 @@ pub(crate) fn play_stoke(state: &mut CombatState, _t: Option<CreatureUid>) -> Ef
         if upgrade_all {
             let idx = uid.0.get() as usize - 1;
             state.cards[idx].upgraded = true;
-            crate::cards::spec_index::apply_spec_upgrade(&mut state.cards[idx]);
+            let version = state.game_version;
+            crate::cards::spec_index::apply_spec_upgrade_for(&mut state.cards[idx], version);
         }
         state.player.generated_cards_this_combat =
             state.player.generated_cards_this_combat.saturating_add(1);

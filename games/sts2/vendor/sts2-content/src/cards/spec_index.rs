@@ -1646,6 +1646,14 @@ pub fn apply_spec_upgrade(card: &mut sts2_core::cards::Card) {
     }
 }
 
+/// [`apply_spec_upgrade`] with the upgraded values of game build `version`
+/// (v0.111 changed some upgraded numbers, e.g. Colossus+ 8 -> 7 Block).
+pub fn apply_spec_upgrade_for(card: &mut sts2_core::cards::Card, version: sts2_core::GameVersion) {
+    if let Some(delta) = super::v0111::upgrade_delta_for(card.card_id, version) {
+        apply_upgrade_delta(card, delta);
+    }
+}
+
 /// Write one [`super::types::CardUpgradeDelta`]'s absolute upgraded values
 /// onto `card` — the body of [`apply_spec_upgrade`], shared with the
 /// game-build-aware [`super::v0111::card_pod_for`] (GH #793).

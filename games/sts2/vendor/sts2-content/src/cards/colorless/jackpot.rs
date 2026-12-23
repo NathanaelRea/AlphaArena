@@ -62,7 +62,7 @@ pub(crate) fn play_jackpot(state: &mut CombatState, target: Option<CreatureUid>)
         let mut card = card_from_spec(&spec);
         if upgraded {
             card.upgraded = true;
-            crate::cards::spec_index::apply_spec_upgrade(&mut card);
+            crate::cards::spec_index::apply_spec_upgrade_for(&mut card, state.game_version);
         }
         let _ = spawn_card_into_hand(state, card);
     }
