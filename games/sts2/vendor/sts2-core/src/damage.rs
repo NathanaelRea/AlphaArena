@@ -478,6 +478,18 @@ fn apply_damage_with_final_impl(
     props: ValueProps,
     bypass_hp_loss_cap: bool,
 ) -> DamageOutcome {
+    // A hit aimed at a creature that is already dead does nothing: the later
+    // hits of a multi-hit attack whose earlier hit killed the target do not
+    // set off its Thorns or any other on-damage reaction.
+    if state.creatures[creature_index_for(state, target)].current_hp <= 0 {
+        return DamageOutcome {
+            hp_loss: 0,
+            blocked: 0,
+            overkill: 0,
+            total_damage: 0,
+            was_target_killed: false,
+        };
+    }
     let target_ref = CreatureRef::Enemy(target);
     let ctx = DamageCtx {
         dealer,
