@@ -428,7 +428,10 @@ impl RunSession {
                         self.choices.push(RunChoice::Event { idx, key: o.loc_key.to_string() });
                     }
                 }
-                if !is_neow {
+                // The Future of Potions trades the potions on the belt, and the
+                // game offers no potion use while its options are open.
+                let trades_potions = self.rm.run_state.current_event == Some(sts2_core::events::EventId::TheFutureOfPotions);
+                if !is_neow && !trades_potions {
                     self.push_potion_actions();
                 }
             }
