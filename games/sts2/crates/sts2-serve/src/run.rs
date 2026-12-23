@@ -841,9 +841,15 @@ impl RunSession {
             }
             RunChoice::Combat(ch) => {
                 let sel = &mut self.sel;
-                self.rm.apply_combat_with(|c| sel.apply(c, &ch));
+                let mut timed_out = false;
+                self.rm.apply_combat_with(|c| {
+                    sel.apply(c, &ch);
+                    timed_out = c.event_combat_timed_out;
+                });
                 // 打赢了：打开奖励界面（金币已由内核自动领）
-                if self.rm.phase() != Phase::Combat && self.rm.phase() != Phase::RunOver {
+                // A Battleworn Dummy that ran out of time leaves no rewards
+                // screen: the game goes straight back to the map.
+                if self.rm.phase() != Phase::Combat && self.rm.phase() != Phase::RunOver && !timed_out {
                     self.rewards = Some(RewardsScreen { terminal: true, ..RewardsScreen::default() });
                 }
             }
