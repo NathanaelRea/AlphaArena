@@ -2000,6 +2000,17 @@ impl RunManager {
             self.combat = Some(combat_ref);
         }
         if !player_won {
+            // A Feed whose killing hit ran the player to 0 HP on the last
+            // enemy's Thorns raises the HP again with its max HP. The game
+            // keeps the run going from there but treats the fight as not
+            // won: no rewards, no after-combat relics, straight to the map.
+            let ordinary_room = self.run_state.event_combat.is_none()
+                && self.run_state.current_room.map(|r| r.room_type)
+                    != Some(crate::runstate::RoomType::Boss);
+            if self.run_state.current_hp > 0 && ordinary_room {
+                self.phase = Phase::MapChoice;
+                return ActionResult::Advanced;
+            }
             // Player died.
             self.run_state.is_over = true;
             self.run_state.player_won = false;

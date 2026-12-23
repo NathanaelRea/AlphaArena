@@ -903,7 +903,10 @@ impl RunSession {
                 // 打赢了：打开奖励界面（金币已由内核自动领）
                 // A Battleworn Dummy that ran out of time leaves no rewards
                 // screen: the game goes straight back to the map.
-                if self.rm.phase() != Phase::Combat && self.rm.phase() != Phase::RunOver && !timed_out {
+                // Nor does a fight that ended on the player's death and was
+                // survived anyway (Feed's max HP after lethal Thorns).
+                let survived_loss = self.rm.combat.as_ref().is_some_and(|c| c.is_over && !c.player_won);
+                if self.rm.phase() != Phase::Combat && self.rm.phase() != Phase::RunOver && !timed_out && !survived_loss {
                     self.rewards = Some(RewardsScreen { terminal: !event_resumes, ..RewardsScreen::default() });
                 }
             }

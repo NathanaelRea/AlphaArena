@@ -256,7 +256,10 @@ impl Sts2 {
             trace.actions.push(action as u16);
         }
         if was_fighting && (self.combat().is_none() || self.floor() != floor) {
-            if !self.is_over() || self.won() {
+            // A fight that ended on the player's death and was survived anyway
+            // (Feed's max HP after lethal Thorns) is not a win in the game.
+            let survived_loss = self.any_combat().is_some_and(|c| c.is_over && !c.player_won);
+            if (!self.is_over() || self.won()) && !survived_loss {
                 self.wins += 1;
             }
             self.limits = rules::Limits::default();
