@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 618" font-family="sans-serif" font-size="12" fill="#253145">
+<rect width="100%" height="100%" fill="#fff"/>
+<text x="12" y="21" font-weight="bold">greedy · Player score (blue) and baseline (dashed)</text>
+<text x="34" y="168" text-anchor="end">0</text>
+<path d="M42 164h350" stroke="#d4dce6"/>
+<text x="34" y="105.0" text-anchor="end">0.5</text>
+<path d="M42 101.0h350" stroke="#d4dce6"/>
+<text x="34" y="42" text-anchor="end">1</text>
+<path d="M42 38h350" stroke="#d4dce6"/>
+<text x="42" y="184">0</text>
+<text x="217" y="184" text-anchor="middle">Training seconds</text>
+<text x="392" y="184" text-anchor="end">301</text>
+<path d="M42 101.0h350" stroke="#566883" stroke-dasharray="5 4" stroke-width="2"/>
+<circle cx="58.004421298566875" cy="148.25" r="3" fill="#066fc2"><title>v10 · 0.125</title></circle>
+<circle cx="166.0853396400062" cy="55.71875" r="3" fill="#066fc2"><title>v70 · 0.859</title></circle>
+<circle cx="282.20640657968977" cy="60.1484375" r="3" fill="#066fc2"><title>v130 · 0.824</title></circle>
+<circle cx="392.0" cy="43.90625" r="3" fill="#066fc2"><title>v186 · 0.953</title></circle>
+<polyline points="58.00,148.25 166.09,55.72 282.21,60.15 392.00,43.91" fill="none" stroke="#066fc2" stroke-width="2"/>
+<text x="452" y="168" text-anchor="end">0</text>
+<path d="M460 164h350" stroke="#d4dce6"/>
+<text x="452" y="105.0" text-anchor="end">0.5</text>
+<path d="M460 101.0h350" stroke="#d4dce6"/>
+<text x="452" y="42" text-anchor="end">1</text>
+<path d="M460 38h350" stroke="#d4dce6"/>
+<text x="460" y="184">0</text>
+<text x="635" y="184" text-anchor="middle">Environment steps</text>
+<text x="810" y="184" text-anchor="end">583,011</text>
+<path d="M460 101.0h350" stroke="#566883" stroke-dasharray="5 4" stroke-width="2"/>
+<circle cx="479.11035983883664" cy="148.25" r="3" fill="#066fc2"><title>v10 · 0.125</title></circle>
+<circle cx="591.230114011571" cy="55.71875" r="3" fill="#066fc2"><title>v70 · 0.859</title></circle>
+<circle cx="705.437221596162" cy="60.1484375" r="3" fill="#066fc2"><title>v130 · 0.824</title></circle>
+<circle cx="810.0" cy="43.90625" r="3" fill="#066fc2"><title>v186 · 0.953</title></circle>
+<polyline points="479.11,148.25 591.23,55.72 705.44,60.15 810.00,43.91" fill="none" stroke="#066fc2" stroke-width="2"/>
+<text x="12" y="227" font-weight="bold">reply · Player score (blue) and baseline (dashed)</text>
+<text x="34" y="374" text-anchor="end">0</text>
+<path d="M42 370h350" stroke="#d4dce6"/>
+<text x="34" y="311.0" text-anchor="end">0.5</text>
+<path d="M42 307.0h350" stroke="#d4dce6"/>
+<text x="34" y="248" text-anchor="end">1</text>
+<path d="M42 244h350" stroke="#d4dce6"/>
+<text x="42" y="390">0</text>
+<text x="217" y="390" text-anchor="middle">Training seconds</text>
+<text x="392" y="390" text-anchor="end">301</text>
+<path d="M42 307.0h350" stroke="#566883" stroke-dasharray="5 4" stroke-width="2"/>
+<circle cx="58.004421298566875" cy="362.125" r="3" fill="#066fc2"><title>v10 · 0.062</title></circle>
+<circle cx="166.0853396400062" cy="307.4921875" r="3" fill="#066fc2"><title>v70 · 0.496</title></circle>
+<circle cx="282.20640657968977" cy="307.0" r="3" fill="#066fc2"><title>v130 · 0.500</title></circle>
+<circle cx="392.0" cy="303.0625" r="3" fill="#066fc2"><title>v186 · 0.531</title></circle>
+<polyline points="58.00,362.12 166.09,307.49 282.21,307.00 392.00,303.06" fill="none" stroke="#066fc2" stroke-width="2"/>
+<text x="452" y="374" text-anchor="end">0</text>
+<path d="M460 370h350" stroke="#d4dce6"/>
+<text x="452" y="311.0" text-anchor="end">0.5</text>
+<path d="M460 307.0h350" stroke="#d4dce6"/>
+<text x="452" y="248" text-anchor="end">1</text>
+<path d="M460 244h350" stroke="#d4dce6"/>
+<text x="460" y="390">0</text>
+<text x="635" y="390" text-anchor="middle">Environment steps</text>
+<text x="810" y="390" text-anchor="end">583,011</text>
+<path d="M460 307.0h350" stroke="#566883" stroke-dasharray="5 4" stroke-width="2"/>
+<circle cx="479.11035983883664" cy="362.125" r="3" fill="#066fc2"><title>v10 · 0.062</title></circle>
+<circle cx="591.230114011571" cy="307.4921875" r="3" fill="#066fc2"><title>v70 · 0.496</title></circle>
+<circle cx="705.437221596162" cy="307.0" r="3" fill="#066fc2"><title>v130 · 0.500</title></circle>
+<circle cx="810.0" cy="303.0625" r="3" fill="#066fc2"><title>v186 · 0.531</title></circle>
+<polyline points="479.11,362.12 591.23,307.49 705.44,307.00 810.00,303.06" fill="none" stroke="#066fc2" stroke-width="2"/>
+<text x="12" y="433" font-weight="bold">tactical · Player score (blue) and baseline (dashed)</text>
+<text x="34" y="580" text-anchor="end">0</text>
+<path d="M42 576h350" stroke="#d4dce6"/>
+<text x="34" y="517.0" text-anchor="end">0.5</text>
+<path d="M42 513.0h350" stroke="#d4dce6"/>
+<text x="34" y="454" text-anchor="end">1</text>
+<path d="M42 450h350" stroke="#d4dce6"/>
+<text x="42" y="596">0</text>
+<text x="217" y="596" text-anchor="middle">Training seconds</text>
+<text x="392" y="596" text-anchor="end">301</text>
+<path d="M42 513.0h350" stroke="#566883" stroke-dasharray="5 4" stroke-width="2"/>
+<circle cx="58.004421298566875" cy="570.09375" r="3" fill="#066fc2"><title>v10 · 0.047</title></circle>
+<circle cx="166.0853396400062" cy="564.1875" r="3" fill="#066fc2"><title>v70 · 0.094</title></circle>
+<circle cx="282.20640657968977" cy="566.15625" r="3" fill="#066fc2"><title>v130 · 0.078</title></circle>
+<circle cx="392.0" cy="568.125" r="3" fill="#066fc2"><title>v186 · 0.062</title></circle>
+<polyline points="58.00,570.09 166.09,564.19 282.21,566.16 392.00,568.12" fill="none" stroke="#066fc2" stroke-width="2"/>
+<text x="452" y="580" text-anchor="end">0</text>
+<path d="M460 576h350" stroke="#d4dce6"/>
+<text x="452" y="517.0" text-anchor="end">0.5</text>
+<path d="M460 513.0h350" stroke="#d4dce6"/>
+<text x="452" y="454" text-anchor="end">1</text>
+<path d="M460 450h350" stroke="#d4dce6"/>
+<text x="460" y="596">0</text>
+<text x="635" y="596" text-anchor="middle">Environment steps</text>
+<text x="810" y="596" text-anchor="end">583,011</text>
+<path d="M460 513.0h350" stroke="#566883" stroke-dasharray="5 4" stroke-width="2"/>
+<circle cx="479.11035983883664" cy="570.09375" r="3" fill="#066fc2"><title>v10 · 0.047</title></circle>
+<circle cx="591.230114011571" cy="564.1875" r="3" fill="#066fc2"><title>v70 · 0.094</title></circle>
+<circle cx="705.437221596162" cy="566.15625" r="3" fill="#066fc2"><title>v130 · 0.078</title></circle>
+<circle cx="810.0" cy="568.125" r="3" fill="#066fc2"><title>v186 · 0.062</title></circle>
+<polyline points="479.11,570.09 591.23,564.19 705.44,566.16 810.00,568.12" fill="none" stroke="#066fc2" stroke-width="2"/>
+</svg>

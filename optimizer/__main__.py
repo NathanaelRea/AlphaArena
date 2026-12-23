@@ -12,11 +12,24 @@ from .recipes import SIZES, STRATEGIES
 from .store import index, query
 
 
-def arguments(argv):
-    p = argparse.ArgumentParser(prog="alphaarena optimize")
+def duration(value):
+    units = {"s": 1, "m": 60, "h": 3600}
+    if not value or value[-1] not in units:
+        raise argparse.ArgumentTypeError("supply a budget such as 300s, 5m or 1h")
+    return float(value[:-1]) * units[value[-1]] / 3600
+
+
+def arguments(argv, *, solve=False):
+    p = argparse.ArgumentParser(prog="alphaarena solve" if solve else "alphaarena optimize")
     p.add_argument("config", type=Path)
-    p.add_argument("--out", type=Path, default=Path("runs/optimize"))
-    p.add_argument("--budget-hours", type=float, required=True)
+    p.add_argument("--out", type=Path, default=Path("runs/solve" if solve else "runs/optimize"))
+    if solve:
+        p.add_argument("--mistakes", type=int, metavar="N",
+                       help="inspect the first N audit games for likely mistakes in direct play")
+        p.add_argument("--budget", dest="budget_hours", type=duration, required=True,
+                       help="total job time including final audit, e.g. 5m or 1h")
+    else:
+        p.add_argument("--budget-hours", type=float, required=True)
     p.add_argument(
         "--objective",
         choices=["win-rate", "training-efficiency", "strongest", "single-pass"],
@@ -25,7 +38,7 @@ def arguments(argv):
     p.add_argument("--inference-budget-ms", type=float)
     p.add_argument("--memory-mb", type=int)
     p.add_argument("--strategies", "--allowed-strategies", default=",".join(STRATEGIES))
-    p.add_argument("--sizes", default="tiny", help="comma-separated tiny,small,medium,large,xl")
+    p.add_argument("--sizes", default="tiny", help="auto or comma-separated " + ",".join(SIZES))
     p.add_argument("--replicas", type=int, default=3, help="fresh confirmation training seeds")
     p.add_argument("--games", type=int, default=32, help="validation deals per split")
     p.add_argument("--minimum", type=float, default=0.01)
@@ -46,7 +59,12 @@ def arguments(argv):
     p.add_argument("--set", action="append", default=[])
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--resume", action="store_true")
+    if solve:
+        p.set_defaults(solve=True, sizes=None, objective="single-pass",
+                       strategies="size,sampling,ppo,exploration,memory,teacher,selfplay")
     args = p.parse_args(argv)
+    if solve and args.sizes is None:
+        args.sizes = "auto" if "size" in args.strategies.split(",") and not args.checkpoint else "tiny"
     for edit in args.set:
         if edit.partition("=")[0].strip() in (
             "seeds",
@@ -60,9 +78,14 @@ def arguments(argv):
         values = list(dict.fromkeys(getattr(args, field).split(",")))
         if field == "strategies" and values == ["none"]:
             values = []
-        if set(values) - set(choices):
+        if field == "sizes" and values == ["auto"]:
+            if "size" not in args.strategies or args.checkpoint:
+                p.error("--sizes auto requires the size strategy and scratch training")
+        elif set(values) - set(choices):
             p.error(f"unknown {field}, choose from {', '.join(choices)}")
         setattr(args, field, values)
+    if solve and args.mistakes and args.mistakes > args.games:
+        p.error("--mistakes cannot exceed the audit panel size (--games)")
     if args.replicas < 2 or args.games < 2 or not 0 < args.reserve < 1 or args.minimum < 0:
         p.error("need >=2 replicas and games, 0 < reserve < 1 and minimum >= 0")
     for name, val in vars(args).items():
@@ -91,7 +114,8 @@ def main():
         for row in query(index(a.root, a.rebuild), a.game, a.schema, a.max_seconds, a.assistance):
             print(json.dumps(row))
         return
-    a = arguments(sys.argv[1:])
+    solve = sys.argv[1:2] == ["solve"]
+    a = arguments(sys.argv[2:] if solve else sys.argv[1:], solve=solve)
     from .scheduler import optimize
 
     a.out = a.out.resolve()
@@ -99,7 +123,12 @@ def main():
     with (a.out / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         signal.signal(signal.SIGTERM, signal.default_int_handler)
-        result = optimize(a)
+        if solve:
+            from .solve import solve_game
+
+            result = solve_game(a)
+        else:
+            result = optimize(a)
         print(json.dumps(result, indent=2))
 
 
@@ -109,4 +138,5 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         sys.exit(130)
     except (OSError, RuntimeError, ValueError) as error:
-        sys.exit(f"optimize: {error}")
+        verb = "solve" if sys.argv[1:2] == ["solve"] else "optimize"
+        sys.exit(f"{verb}: {error}")

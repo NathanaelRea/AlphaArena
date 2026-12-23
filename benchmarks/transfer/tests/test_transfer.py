@@ -23,7 +23,7 @@ from transfer.contract import ContractError  # noqa: E402
 
 DEVELOPMENT = ["tic_tac_toe", "connect_four", "kuhn_poker", "solitaire", "hextrade"]
 HELD_OUT = ["checkers", "othello", "leduc_poker", "deckbuilder", "catanatron"]
-ADDITIONAL = ["chess", "blackjack"]
+ADDITIONAL = ["chess", "diagnostic_recall", "diagnostic_delay", "diagnostic_chain", "pushbox", "skirmish", "blackjack"]
 
 
 def anchor(score: float, lo: float, hi: float) -> dict:
@@ -94,7 +94,7 @@ class TestManifest(unittest.TestCase):
         self.assertEqual(contract.games_in(self.manifest, ["held_out"]), HELD_OUT)
         self.assertEqual(contract.games_in(self.manifest, ["additional"]), ADDITIONAL)
         self.assertEqual(contract.game_config(self.manifest, "othello"), "configs/othello.toml")
-        self.assertEqual(set(self.manifest["tracks"]), {"zero_knowledge", "teacher", "search"})
+        self.assertEqual(set(self.manifest["tracks"]), {"zero_knowledge", "sampled", "teacher", "search"})
 
     def test_recipe_cannot_carry_assistance_or_budget_overrides(self) -> None:
         for override in ("distill.weight=1", "hints.lookahead.enabled=true", "train.total_env_steps=9", "seeds.eval_start=5", "plan.worlds=64", "reward.win=2"):
@@ -488,6 +488,17 @@ class TestCompare(unittest.TestCase):
 
 
 class TestAvailability(unittest.TestCase):
+    def test_flag_wins_by_opponent_not_scalar_score(self):
+        cell = track_cell(1.0)
+        cell["arms"] = [{"arm": "teacher/r0", "by_opponent": {
+            "random": {"win_rate": 0.99, "games": 100},
+            "reference": {"win_rate": 0.1, "games": 100},
+        }}]
+        summary = {"games": {"toy": game_record("additional", teacher=cell)}}
+        notices = [w for w in report.collect_warnings(summary) if "wins over" in w]
+        self.assertEqual(len(notices), 1)
+        self.assertIn("teacher/r0 against random", notices[0])
+
     def test_catanatron_reference_disclosure(self):
         summary = {"budget": {"replicas": 3}, "games": {"catanatron": {"status": "ok", "budget_check": {"matched": True}}}}
         self.assertTrue(any("full game state" in w for w in report.collect_warnings(summary)))
@@ -701,7 +712,7 @@ class TestSmoke(unittest.TestCase):
             for game in summary["games"].values():
                 self.assertEqual(game["status"], "ok")
                 self.assertTrue(game["budget_check"]["matched"], game["budget_check"])
-                self.assertEqual(set(game["tracks"]), {"zero_knowledge", "teacher", "search"})
+                self.assertEqual(set(game["tracks"]), {"zero_knowledge", "sampled", "teacher", "search"})
                 for name, cell in game["tracks"].items():
                     self.assertEqual(cell["status"], "ok", (name, cell.get("reason")))
                     self.assertEqual(cell["reliability"]["replicas_ok"], 2)
@@ -713,7 +724,7 @@ class TestSmoke(unittest.TestCase):
                 self.assertTrue(all(a["curve"][-1]["env_steps"] == a["charged_env_steps"] for a in zero["arms"] + teacher["arms"]))
                 self.assertTrue(all(a["assistance"]["teacher"] and a["teacher_env_steps"] > 0 for a in teacher["arms"]))
                 self.assertTrue(all(a["charged_env_steps"] >= game["budget"]["env_steps"] for a in zero["arms"] + teacher["arms"]))
-                self.assertEqual(set(game["comparisons"]), {"teacher_vs_zero_knowledge", "search_vs_zero_knowledge"})
+                self.assertEqual(set(game["comparisons"]), {"sampled_vs_zero_knowledge", "teacher_vs_zero_knowledge", "search_vs_zero_knowledge"})
             self.assertEqual(summary["generalization"]["zero_knowledge"]["held_out"]["status"], "ok")
             self.assertIn("absent", (out / "transfer.md").read_text(encoding="utf-8"))
             self.assertFalse((out / "work" / "ppo_default").exists() and any((out / "work" / "ppo_default").iterdir()))

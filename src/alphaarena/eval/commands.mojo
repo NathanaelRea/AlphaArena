@@ -170,8 +170,25 @@ def eval_command(command: String, args: Args, cfg: Json) raises -> Int:
     elif opponent_name or seat > 0:
         raise Error("opponent and seat require a multiplayer game")
     var start = now()
-    var rows = play_many(sim, player, opponent, seeds, settings, seat, steps)
+    var rows = play_many(
+        sim, player, opponent, seeds, settings, seat, steps, args.has("--record-actions")
+    )
     var summary = summarize(rows)
+    summary.set("max_steps", Json(steps))
+    var near_perfect = len(rows) > 0 and summary["wins"].i() * 100 >= len(rows) * 99
+    summary.set("near_perfect", Json(near_perfect))
+    # A forced first-seat win can disappear in the seat-averaged result.
+    var flagged_seats = Json.obj()
+    if summary.has("by_seat"):
+        var seats = summary["by_seat"]
+        for key in seats.keys():
+            var totals = seats[key]
+            if totals["wins"].i() * 100 >= totals["games"].i() * 99:
+                var counts = Json.obj()
+                counts.set("wins", totals["wins"])
+                counts.set("games", totals["games"])
+                flagged_seats.set(key, counts)
+        summary.set("near_perfect_seats", flagged_seats)
     summary.set("config", Json(config_path))
     summary.set("game", sim.schema["game"])
     summary.set("schema_hash", Json(schema_hash(sim.schema)))
@@ -222,4 +239,25 @@ def eval_command(command: String, args: Args, cfg: Json) raises -> Int:
                 summary["score"].dump(),
             )
         )
+        if summary["errors"].i() > 0:
+            print(
+                String(
+                    "Review: ", summary["errors"].i(), "/", len(rows),
+                    " games ended with errors or cutoffs. They count as non-wins.",
+                )
+            )
+        if near_perfect:
+            print(
+                "Review: at least 99% wins. Check difficulty, opponents and fresh"
+                " seeds. Use --record-actions and --json for replay (docs/audit.md)."
+            )
+        elif len(flagged_seats.keys()):
+            for key in flagged_seats.keys():
+                var counts = flagged_seats[key]
+                print(
+                    String(
+                        "Review: ", key, " won ", counts["wins"].i(), "/",
+                        counts["games"].i(), " games. Check seat advantage on fresh openings.",
+                    )
+                )
     return 0

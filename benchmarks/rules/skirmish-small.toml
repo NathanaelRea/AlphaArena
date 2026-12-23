@@ -1,0 +1,64 @@
+# Two-player Relay Skirmish. See docs/skirmish.md.
+[simulator]
+kind = "capi"
+library = "target/release/libaa_skirmish.so"
+
+[settings.train]
+bot = "greedy"
+opening = "standard"
+scoring = "standard"
+
+[settings.eval]
+bot = "tactical"
+opening = "standard"
+scoring = "standard"
+
+[seeds]
+train_start = 100000
+eval_start = 68000
+eval_count = 16384
+test_start = 90000
+test_count = 2048
+
+[reward]
+win = 1.0
+loss = 0.0
+
+[model]
+d_model = 32
+n_layers = 1
+n_heads = 2
+ff_mult = 2
+cat_dim = 8
+head_hidden = 64
+
+[train]
+device = "cpu"
+actor_device = "cpu"
+learner_threads = 2
+actor_threads = 1
+n_actors = 2
+envs_per_actor = 32
+lr = 1e-3
+gamma = 1.0
+steps_per_update = 2048
+epochs = 4
+minibatch = 512
+total_updates = 200
+checkpoint_every = 50
+time_limit_minutes = 5.0
+
+[selfplay]
+current = 0.6
+snapshot = 0.3
+reference = 0.1
+snapshot_every = 5
+pool_size = 6
+
+[eval]
+games = 512
+envs = 32
+every = 10
+device = "cpu"
+max_steps = 80
+opponents = ["reference", "random"]

@@ -12,7 +12,7 @@ commands as the other harnesses. Python 3.11+, standard library only.
 |---|---|---|
 | development | `tic_tac_toe`, `connect_four`, `kuhn_poker`, `solitaire`, `hextrade` | The recipe is selected here. |
 | held-out | `checkers`, `othello`, `leduc_poker`, `deckbuilder`, `catanatron` | Never seen before the freeze. |
-| additional | `chess`, `blackjack` | Run with the frozen recipe, reported separately. |
+| additional | `chess`, `blackjack`, [recall, delay and chain](diagnostics.md), [Pushbox](pushbox.md), [Relay Skirmish](skirmish.md) | Run with the frozen recipe, reported separately. |
 
 Each game is `configs/<id>.toml`. Everything about the experiment is in
 `benchmarks/transfer/manifest.toml`.
@@ -61,6 +61,44 @@ Exit codes: `0` success, `1` a regression or a missing required game when asked 
 `2` a protocol error (no frozen recipe, a manifest edited after the freeze, reports that cannot be
 compared).
 
+## Timed strength runs
+
+Choose `5m`, `1h`, `8h` or `24h` to give **each training replica** that duration.
+All four use three independent training seeds, the configured network, 480 validation games
+and 120 games per search evaluation. The following focused comparison costs about 45 minutes
+of training plus evaluation. One development recipe on one game takes 15 minutes, then
+two games with new seeds take another 30. Sampled play reuses the same checkpoint.
+
+```bash
+python3 benchmarks/transfer/cli.py run --profile 5m --recover --require-all \
+  --games tic_tac_toe,diagnostic_recall --recipes ppo_default \
+  --tracks zero_knowledge,sampled --out-dir runs/transfer/first-timed
+```
+
+With all games installed, both recipes and both trained tracks, the full 1h profile
+allocates 132 hours of training before evaluation. Use `plan` to inspect the commands.
+The trainer stops at update boundaries. Timed profiles use `env_steps = 0` and a fixed
+`teacher_labels` count. Demonstration collection and cloning consume the teacher's
+time budget. A timed match requires positive work, a time-limit stop and a recorded
+training duration within 0.1 seconds below to 5% above target. Step counts can differ.
+The JSON records process wall time separately. Timed runs keep the final checkpoint
+and omit periodic archives to limit disk usage.
+
+Repeat the command with `--recover` after an interruption. From the first launch this
+stores completed, error-free training replicas in `completed/` and retains checkpoints
+in `work/`. The development and transfer stages have separate records. A frozen run
+goes directly to transfer. Interrupted replicas restart from scratch. Baselines, sampling
+and planning run again. Recovery checks the frozen contract, revision, simulator schema,
+harness, launcher, local native binaries and checkpoint. Use a new directory when changing
+external programs or dependencies, which are outside these checks. Run one writer per directory.
+
+Read **Performance against the reference** in `transfer.md`. A positive difference
+means higher mean performance on the same validation seeds. Its interval covers variation
+across training replicas conditional on these seeds. The JSON also retains per-replica
+paired comparisons. Time to reference measures the first confirmed crossing of the reference
+mean, separately from the easier normalized threshold. Crossings use background evaluations
+and can be noisy. Both shared-checkpoint tracks report inference costs separately.
+
 ## Protocol
 
 ### 1. Development (`dev`)
@@ -100,7 +138,7 @@ Safeguards:
 
 ### 3. Transfer (`transfer`)
 
-The frozen recipe runs on all three splits and all three tracks, with training seeds starting at
+The frozen recipe runs on all three splits and all four tracks, with training seeds starting at
 `seeds.transfer_base`. The development games are trained again with these fresh seeds, so the
 development numbers next to the held-out ones are not the ones the recipe was selected on.
 
@@ -109,10 +147,11 @@ development numbers next to the held-out ones are not the ones the recipe was se
 | Track | What the agent gets | Needs |
 |---|---|---|
 | `zero_knowledge` | PPO from scratch with the simulator's unassisted policy inputs. | — |
+| `sampled` | The same zero-knowledge checkpoint with temperature-one sampling instead of greedy play. | — |
 | `teacher` | Reference-bot demonstrations, behaviour cloning, then PPO with an imitation term (`teacher-collect`, `clone`, `train --resume`). | `reference_bot` |
 | `search` | The zero-knowledge checkpoint of the same replica, played through the sampled-world planner (`--player rollout:CHECKPOINT`). | `sample_hidden`, `snapshot_restore` |
 
-Every trained arm gets the same budget: `env_steps` environment steps (`train.total_env_steps`) and
+For step-based profiles, every trained arm gets `env_steps` environment steps (`train.total_env_steps`) and
 `time_limit_minutes` of wall time, each multiplied by the game's `budget_scale`, at the same model
 size. In the teacher track the steps of the teacher-labelled games (`teacher_fraction` of the
 budget) are charged first and PPO gets the remainder, and the time spent collecting and cloning is
@@ -126,7 +165,7 @@ blackjack encode the terminal `return` scalar at unit weight through the native 
 interface, so the config records a shaping term for those games. The protocol relies on adapter
 authors correctly marking derived hints and private fields.
 
-Training stops after the first complete update that reaches the step target, so arms overshoot by
+In step-based profiles training stops after the first complete update that reaches the step target, so arms overshoot by
 up to one update. `budget_check` in each game's record lists what every arm was charged and marks
 the game `matched: false` when an arm fell short, was stopped by the time limit, overshot by more
 than two of its own mean updates, or when the largest charge exceeds the smallest by more than
@@ -282,6 +321,10 @@ held-out games only with a recipe that is already fixed. The results in
 
 ## Profiles
 
+The [strength pilot](results/strength-pilot.md) shows how to reproduce the 15-game integration
+run and use the `controls` profile for the three diagnostics. The [timed profiles](#timed-strength-runs)
+measure what fits within a training duration. The following profiles stop at an environment step target.
+
 | | `integration` | `quick` | `full` |
 |---|---|---|---|
 | Replicas | 1 | 2 | 5 |
@@ -299,7 +342,7 @@ claims about playing strength or generalization. The full profile has not been r
 
 - The teacher track labels one set of teacher games per game and shares it between replicas, which
   differ in their training and imitation seeds. Every replica is charged the full labelling cost.
-- The matched budget is environment steps and a wall-time ceiling. CPU time, memory and GPU time
+- The matched budget is training time or environment steps with a wall-time ceiling. CPU time, memory and GPU time
   are not matched or measured.
 - The learning curve comes from the background evaluator, which skips a version when the previous
   evaluation is still running and does not evaluate versions still pending when training ends. On

@@ -203,6 +203,30 @@ mod tests {
     }
 
     #[test]
+    fn memory_proofs_and_search_keys_ignore_unseen_cards() {
+        use crate::plan::{heuristic, observation_key, proven_lost, redeal, state_key};
+        let mut rng = Rng::new(44);
+        for draw in 1..=3 {
+            let mut g = Solitaire::start(19, draw).with_memory(true).with_dead_position_detection(true);
+            for step in 0..60 {
+                if g.is_over() {
+                    break;
+                }
+                let twin = shuffle_hidden(&g, &mut rng);
+                assert_eq!(public(&frame(&g)), public(&frame(&twin)));
+                assert_eq!(observation_key(&g), observation_key(&twin));
+                assert_eq!(heuristic(&g), heuristic(&twin));
+                assert_eq!(proven_lost(&g), proven_lost(&twin));
+                let a = crate::bot::choose(&g);
+                assert_eq!(a, crate::bot::choose(&twin));
+                let sample = |deal| state_key(&redeal(deal, Some(&mut Rng::new(step))));
+                assert_eq!(sample(&g), sample(&twin));
+                g.apply(a);
+            }
+        }
+    }
+
+    #[test]
     fn unseen_cards_never_leak() {
         let mut r = Rng::new(11);
         let mut checked = 0;

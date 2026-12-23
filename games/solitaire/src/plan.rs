@@ -134,6 +134,21 @@ mod tests {
     }
 
     #[test]
+    fn stale_stack_storage_cannot_split_equivalent_search_nodes() {
+        let mut g = Solitaire::start(12, 3).with_memory(true);
+        while g.passes == 0 {
+            g.apply(0);
+        }
+        assert!(g.waste.is_empty());
+        let mut compact = g.clone();
+        compact.waste = Stack::default();
+        assert_eq!(g.waste, compact.waste);
+        assert_eq!(observation_key(&g), observation_key(&compact));
+        assert_eq!(state_key(&g), state_key(&compact));
+        assert_eq!(state_key(&alternative(&g, 5)), state_key(&alternative(&compact, 5)));
+    }
+
+    #[test]
     fn sampled_face_down_cards_are_uniform_over_unseen_cards() {
         let g = Solitaire::start(8, 1);
         let unseen = (N_CARDS - N_TABLEAU) as u32;

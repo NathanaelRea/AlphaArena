@@ -11,7 +11,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "aa-commitment"
+version = "0.1.0"
+dependencies = [
+ "aa-sim",
+ "serde_json",
+]
+
+[[package]]
 name = "aa-deckbuilder"
+version = "0.1.0"
+dependencies = [
+ "aa-sim",
+ "serde_json",
+]
+
+[[package]]
+name = "aa-diagnostics"
 version = "0.1.0"
 dependencies = [
  "aa-sim",
@@ -37,9 +53,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "aa-pushbox"
+version = "0.1.0"
+dependencies = [
+ "aa-sim",
+ "serde_json",
+]
+
+[[package]]
 name = "aa-sim"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "aa-skirmish"
+version = "0.1.0"
+dependencies = [
+ "aa-sim",
  "serde_json",
 ]
 

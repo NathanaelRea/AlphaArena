@@ -13,6 +13,8 @@ pub const N_FLOORS: usize = 9;
 pub const ENERGY_PER_TURN: i32 = 3;
 pub const CARDS_PER_TURN: usize = 5;
 pub const MAX_HAND: usize = 10;
+#[cfg(feature = "turn-cap")]
+pub const MAX_PLAYS: u8 = 16;
 /// Cards in a combat (all piles). Junk cards that would go past this are not added.
 pub const MAX_COMBAT_CARDS: usize = 40;
 /// A combat that reaches this turn is lost.
@@ -258,11 +260,15 @@ pub struct Deckbuilder {
     pub select: Select,
     pub floor: u8,
     pub plan: [Node; N_FLOORS],
+    // Keep the encounters that were actually seen, including the chosen branch at path forks.
+    seen: [Option<Enc>; N_FLOORS],
     pub boss: u8,
     pub player: Creature,
     pub energy: i32,
     /// Attack cards played this turn (sharpen).
     pub attacks_played: u8,
+    #[cfg(feature = "turn-cap")]
+    pub cards_played: u8,
     /// Player debuffs applied during the enemy turn skip the next end-of-round decrement.
     fresh: u8,
     enemy_turn: bool,
@@ -300,10 +306,13 @@ impl Deckbuilder {
             select: Select::None,
             floor: 0,
             plan: [Node::Rest; N_FLOORS],
+            seen: [None; N_FLOORS],
             boss: 0,
             player: Creature::default(),
             energy: 0,
             attacks_played: 0,
+            #[cfg(feature = "turn-cap")]
+            cards_played: 0,
             fresh: 0,
             enemy_turn: false,
             deck: Vec::new(),
@@ -432,6 +441,7 @@ impl Deckbuilder {
     // ---- combat setup ------------------------------------------------------------------------
 
     fn start_combat(&mut self, enc: Enc) {
+        self.seen[self.floor as usize] = Some(enc);
         self.fight = Some(enc);
         self.draw = self.deck.clone();
         self.rng_combat.shuffle(&mut self.draw);
@@ -518,6 +528,10 @@ impl Deckbuilder {
         p.block = std::mem::take(&mut p.powers[pw::BRACED]);
         self.energy = ENERGY_PER_TURN + p.powers[pw::OVERDRIVE] + std::mem::take(&mut p.powers[pw::STOCKPILE]);
         self.attacks_played = 0;
+        #[cfg(feature = "turn-cap")]
+        {
+            self.cards_played = 0;
+        }
         let fester = p.powers[pw::FESTER];
         for i in 0..self.enemies.len() {
             if fester > 0 && self.enemies[i].c.poison > 0 {
@@ -683,6 +697,10 @@ impl Deckbuilder {
     }
 
     fn play_card(&mut self, h: usize, target: i8) {
+        #[cfg(feature = "turn-cap")]
+        {
+            self.cards_played += 1;
+        }
         let c = self.hand.remove(h);
         let d = c.def();
         let u = c.u();
@@ -1186,12 +1204,24 @@ impl Deckbuilder {
         self.hand.len() + self.limbo.is_some() as usize + self.draw.len()
     }
 
+    pub fn can_play_cards(&self) -> bool {
+        #[cfg(feature = "turn-cap")]
+        if self.cards_played >= MAX_PLAYS {
+            return false;
+        }
+        self.phase == Phase::Combat
+    }
+
     pub fn refresh_actions(&mut self) {
         let mut acts = std::mem::take(&mut self.actions);
         acts.clear();
         match self.phase {
             Phase::Combat => {
                 acts.push(Action::new(Act::EndTurn, at::END_TURN, 0, [-1, -1]));
+                if !self.can_play_cards() {
+                    self.actions = acts;
+                    return;
+                }
                 for h in 0..self.hand.len() {
                     let c = self.hand[h];
                     let cost = c.cost();
@@ -1360,8 +1390,43 @@ impl Deckbuilder {
 // ---- planning capabilities (docs/protocol.md section 5.4) --------------------------------------
 
 impl Deckbuilder {
+    /// Every encounter pool is shuffled without replacement at reset. Rebuild its unknown slots
+    /// from the entire pool minus observed encounters. Unchosen branches are unknown too.
+    fn resample_encounters(&mut self, rng: &mut Rng) {
+        let pool = |size: usize, make: fn(u8) -> Enc, rng: &mut Rng| {
+            let mut choices: Vec<_> =
+                (0..size as u8).map(make).filter(|enc| !self.seen.contains(&Some(*enc))).collect();
+            rng.shuffle(&mut choices);
+            choices
+        };
+        let mut easy = pool(EASY.len(), Enc::Easy, rng);
+        let mut hard = pool(HARD.len(), Enc::Hard, rng);
+        let mut elites = pool(ELITES.len(), Enc::Elite, rng);
+        for (node, seen) in self.plan.iter_mut().zip(self.seen) {
+            let mut fill = |slot: &mut Enc| {
+                if Some(*slot) == seen {
+                    return;
+                }
+                *slot = match slot {
+                    Enc::Easy(_) => easy.pop().unwrap(),
+                    Enc::Hard(_) => hard.pop().unwrap(),
+                    Enc::Elite(_) => elites.pop().unwrap(),
+                    Enc::Boss(_) => return, // The boss is public from the first frame.
+                };
+            };
+            match node {
+                Node::Fight(enc) => fill(enc),
+                Node::Path { normal, elite } => {
+                    fill(normal);
+                    fill(elite);
+                }
+                Node::Rest => {}
+            }
+        }
+    }
+
     /// The same run with everything the player cannot see drawn again from `rng`: the order of the
-    /// draw pile, each enemy's already-rolled move after its shown intent, and all future chance.
+    /// draw pile, unseen gnat bite damage, each enemy's move after its shown intent, and future chance.
     /// Without `rng` it gives the canonical world that `observation_key` hashes. The result depends on
     /// public state and `rng` only (the draw pile is sorted before it is shuffled).
     pub fn redeal(&self, rng: Option<&mut Rng>) -> Deckbuilder {
@@ -1374,8 +1439,14 @@ impl Deckbuilder {
             rng.shuffle(&mut w.draw);
         }
         for e in w.enemies.iter_mut() {
+            // The base damage is rolled at spawn but first revealed by Bite. Buzz cannot
+            // repeat, so only a gnat still showing its opening Buzz has never shown Bite.
+            if e.kind == GNAT && e.intent == Move::Buzz && e.prev.is_none() {
+                e.param = rng.range(5, 7);
+            }
             e.next = next_move(e, e.prev, e.intent, rng);
         }
+        w.resample_encounters(rng);
         w.rng_combat = Rng::new(rng.next_u64());
         w.rng_cards = Rng::new(rng.next_u64());
         w
@@ -1471,6 +1542,199 @@ mod tests {
             g.apply(r.below(n) as usize);
         }
         g
+    }
+
+    #[test]
+    fn opening_buzz_hides_bite_damage_until_the_first_attack() {
+        let mut g = Deckbuilder::start(60736, 0);
+        let twin = Deckbuilder::start(61700, 0);
+        assert_eq!(g.enemies[1].intent, Move::Buzz);
+        assert_ne!(g.enemies[1].param, twin.enemies[1].param);
+        assert_eq!(crate::describe::describe(&g), crate::describe::describe(&twin));
+        assert_ne!(g.state_key(), twin.state_key());
+        assert_eq!(g.observation_key(), twin.observation_key());
+        let mut seen = [false; 3];
+        for seed in 0..64 {
+            let a = g.redeal(Some(&mut Rng::new(seed)));
+            let b = twin.redeal(Some(&mut Rng::new(seed)));
+            assert_eq!(a.state_key(), b.state_key());
+            assert_eq!(a.observation_key(), g.observation_key());
+            assert_eq!(a.enemies[0].param, g.enemies[0].param);
+            seen[(a.enemies[1].param - 5) as usize] = true;
+        }
+        assert!(seen.iter().all(|v| *v));
+        g.apply(0);
+        assert_eq!(g.enemies[1].intent, Move::Bite);
+        let damage = g.enemies[1].param;
+        for seed in 0..16 {
+            assert_eq!(g.redeal(Some(&mut Rng::new(seed))).enemies[1].param, damage);
+        }
+        // Even a later Buzz must retain the damage known from previous turns.
+        g.enemies[1].intent = Move::Buzz;
+        g.enemies[1].prev = Some(Move::Bite);
+        assert_eq!(g.redeal(None).enemies[1].param, damage);
+    }
+
+    #[test]
+    fn unseen_encounters_change_neither_observation_keys_nor_seeded_samples() {
+        let g = Deckbuilder::start(12000, 0);
+        let mut twin = g.clone();
+        twin.plan.swap(2, 5);
+        twin.plan.swap(3, 6);
+        assert_ne!(g.state_key(), twin.state_key());
+        assert_eq!(g.observation_key(), twin.observation_key());
+        assert_eq!(crate::describe::describe(&g), crate::describe::describe(&twin));
+        let mut changed = false;
+        for seed in 0..32 {
+            let world = g.redeal(Some(&mut Rng::new(seed)));
+            let other = twin.redeal(Some(&mut Rng::new(seed)));
+            assert_eq!(world.state_key(), other.state_key());
+            assert_eq!(world.observation_key(), g.observation_key());
+            assert_eq!(world.plan[0], g.plan[0]);
+            assert_eq!(world.plan[8], g.plan[8]);
+            changed |= world.plan[2] != g.plan[2];
+        }
+        assert!(changed);
+    }
+
+    #[test]
+    fn sampled_encounters_respect_seen_branches_and_no_replacement() {
+        for chose_elite in [false, true] {
+            let mut g = Deckbuilder::start(12001, 0);
+            let Node::Path { normal, elite } = g.plan[3] else { unreachable!() };
+            let seen = if chose_elite { elite } else { normal };
+            g.floor = 3;
+            g.seen[1] = match g.plan[1] {
+                Node::Fight(e) => Some(e),
+                _ => unreachable!(),
+            };
+            g.seen[2] = match g.plan[2] {
+                Node::Fight(e) => Some(e),
+                _ => unreachable!(),
+            };
+            g.start_combat(seen);
+            g.refresh_actions();
+            let mut changed = false;
+            for seed in 0..32 {
+                let world = g.redeal(Some(&mut Rng::new(seed)));
+                assert_eq!(world.plan[..3], g.plan[..3]);
+                let Node::Path { normal, elite } = world.plan[3] else { unreachable!() };
+                assert_eq!(if chose_elite { elite } else { normal }, seen);
+                changed |= world.plan[3] != g.plan[3];
+                let mut encounters = Vec::new();
+                for node in world.plan {
+                    match node {
+                        Node::Rest => {}
+                        Node::Fight(e) => encounters.push(e),
+                        Node::Path { normal, elite } => encounters.extend([normal, elite]),
+                    }
+                }
+                for (i, e) in encounters.iter().enumerate() {
+                    assert!(!encounters[..i].contains(e));
+                }
+            }
+            assert!(changed);
+        }
+    }
+
+    // A mechanics diagnostic, not a win. Two free redraws can recycle one another.
+    #[cfg(not(any(feature = "exhaust-sidestep", feature = "turn-cap")))]
+    #[test]
+    fn sidesteps_can_cycle_without_advancing_the_turn() {
+        let mut g = Deckbuilder::start(12177, 5);
+        g.hand = vec![Card::new(SIDESTEP)];
+        g.draw.clear();
+        g.discard = vec![Card::new(SIDESTEP)];
+        g.refresh_actions();
+        let initial = (g.energy, g.turn, g.player.hp);
+        for _ in 0..64 {
+            let a = g.actions.iter().position(|a| matches!(a.act, Act::Play { .. })).unwrap();
+            g.apply(a);
+            assert_eq!((g.energy, g.turn, g.player.hp), initial);
+            assert!(!g.is_done());
+        }
+        assert_eq!(g.player.block, 64 * 3);
+    }
+
+    #[cfg(feature = "exhaust-sidestep")]
+    #[test]
+    fn sidesteps_cannot_redraw_one_another() {
+        let mut g = Deckbuilder::start(12177, 5);
+        g.hand = vec![Card::new(SIDESTEP)];
+        g.draw.clear();
+        g.discard = vec![Card { id: SIDESTEP, up: true }];
+        g.refresh_actions();
+        let initial = (g.energy, g.turn, g.player.hp);
+        for _ in 0..2 {
+            let a = g.actions.iter().position(|a| matches!(a.act, Act::Play { .. })).unwrap();
+            g.apply(a);
+        }
+        assert_eq!((g.energy, g.turn, g.player.hp), initial);
+        assert_eq!(g.player.block, 8);
+        assert_eq!(g.exhaust.len(), 2);
+        assert_eq!(g.actions.len(), 1);
+        assert_eq!(g.actions[0].act, Act::EndTurn);
+    }
+
+    #[cfg(all(feature = "turn-cap", not(any(feature = "exhaust-recall", feature = "exhaust-sidestep"))))]
+    #[test]
+    fn last_play_allows_its_selection_then_only_end_turn() {
+        for id in [SIDESTEP, RECALL] {
+            let mut g = Deckbuilder::start(85393, 0);
+            let card = Card { id, up: true };
+            g.hand = vec![card];
+            g.discard = vec![card];
+            g.draw.clear();
+            g.refresh_actions();
+            for _ in 0..MAX_PLAYS {
+                assert!(g.can_play_cards());
+                g.apply(1);
+                if id == RECALL {
+                    assert_eq!(g.select, Select::Recall);
+                    g.apply(0);
+                }
+            }
+            assert_eq!(g.turn, 1);
+            assert!(!g.can_play_cards());
+            assert_eq!(g.actions.len(), 1);
+            assert_eq!(g.actions[0].act, Act::EndTurn);
+            assert_eq!(crate::bot::choose(&g), 0);
+            g.apply(0);
+            assert_eq!(g.turn, 2);
+            assert_eq!(g.cards_played, 0);
+            assert!(g.can_play_cards());
+        }
+    }
+
+    #[cfg(any(feature = "exhaust-recall", not(feature = "turn-cap")))]
+    #[test]
+    fn upgraded_recalls_can_retrieve_each_other_unless_exhausted() {
+        let mut g = Deckbuilder::start(85393, 0);
+        let recall = Card { id: RECALL, up: true };
+        g.hand = vec![recall];
+        g.discard = vec![recall];
+        g.draw.clear();
+        g.refresh_actions();
+        let initial = (g.turn, g.energy, g.player.hp);
+        for _ in 0..64 {
+            assert_eq!(g.hand, [recall]);
+            assert_eq!(g.discard, [recall]);
+            assert_eq!(g.actions[1].act, Act::Play { hand: 0, target: -1 });
+            g.apply(1);
+            assert_eq!(g.select, Select::Recall);
+            g.apply(0);
+            assert_eq!((g.turn, g.energy, g.player.hp), initial);
+            if cfg!(feature = "exhaust-recall") {
+                assert_eq!(g.exhaust, [recall]);
+                assert!(g.discard.is_empty());
+                g.apply(1);
+                assert_eq!(g.exhaust, [recall, recall]);
+                assert!(g.hand.is_empty());
+                assert_eq!(g.actions.len(), 1);
+                assert_eq!(g.actions[0].act, Act::EndTurn);
+                break;
+            }
+        }
     }
 
     #[test]

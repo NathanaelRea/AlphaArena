@@ -13,7 +13,7 @@ from lib import REPO_ROOT, git_revision, load_toml, utc_now_iso
 TRANSFER_DIR = Path(__file__).resolve().parent
 DEFAULT_MANIFEST = TRANSFER_DIR / "manifest.toml"
 SPLITS = ("development", "held_out", "additional")
-TRACKS = ("zero_knowledge", "teacher", "search")
+TRACKS = ("zero_knowledge", "sampled", "teacher", "search")
 LOCK_FORMAT = "alphaarena-transfer-lock"
 
 # Overrides a recipe may not carry: they would turn the zero-knowledge track into an assisted one,
@@ -92,7 +92,10 @@ def validate_manifest(manifest: dict[str, Any]) -> list[str]:
     if len(clip) != 2 or clip[0] >= clip[1]:
         errors.append("normalization.clip must be [low, high]")
     for name, profile in manifest.get("profiles", {}).items():
-        for key in ("replicas", "env_steps", "eval_games", "curve_every", "curve_games", "timeout_s"):
+        steps = int(profile.get("env_steps", -1))
+        if steps < 0 or (steps == 0 and int(profile.get("teacher_labels", 0)) <= 0):
+            errors.append(f"profiles.{name}: specify positive env_steps or zero with positive teacher_labels for timed runs")
+        for key in ("replicas", "eval_games", "curve_every", "curve_games", "timeout_s"):
             if int(profile.get(key, 0)) <= 0:
                 errors.append(f"profiles.{name}.{key} must be positive")
         if float(profile.get("time_limit_minutes", 0)) <= 0:

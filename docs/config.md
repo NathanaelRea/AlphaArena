@@ -974,3 +974,32 @@ config is ever edited. Output (default `runs/trials/<NAME>`): `trial.json`, `pro
 (run directories), `compare/`, `entry.md` (the readable entry), `patch.toml`. Running the same command
 again resumes it (a different trial in the same directory is refused). Details:
 `src/alphaarena/loop/trial.mojo`.
+
+## Diagnosing a slow GPU update
+
+In each training run, inspect `metrics.jsonl` under `ppo_timing`. For GPU learners
+`backward_thread_s` includes CPU loss construction and both host parts of backpropagation.
+The following counters cover one PPO update, excluding the separate imitation pass.
+
+| Field | Measurement |
+|---|---|
+| `device_batches` | Completed batches sent through backpropagation, including any splits of a minibatch |
+| `loss_s` | PPO loss and derivative construction on the host |
+| `head_backward_s` | Host value head gradients and preparation of device inputs |
+| `device_backward_s` | Total device backward calls including host dispatch and synchronization |
+| `max_device_backward_s` | Longest such call in this update |
+| `embed_backward_s` | Host embedding gradients |
+
+Compare the longest call with the total before attributing a slowdown to every batch.
+These measurements reuse existing phase boundaries. They cannot distinguish queue waits
+from kernel execution. The CPU portions honor `train.learner_threads=1` on a GPU learner.
+Older builds used at least two workers in that case, which can change rounding and
+training trajectories. Run `bash tests/device_timing.sh` on a GPU to verify both paths.
+
+To summarize completed updates across runs, use
+`python3 -m benchmarks.speed.stalls runs/hour/hextrade runs/audit/hex-cpu`.
+It reports median and maximum durations for available phases, the version of
+each maximum, and the fraction of update time spent on the slowest update.
+Coverage counts distinguish missing counters in older runs from zero time.
+CPU worker-seconds are excluded from forward and backward wall-time comparisons.
+Use `--first N` to compare the same number of completed updates from each run.

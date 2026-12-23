@@ -158,6 +158,13 @@ def budget_check(arms: list[dict[str, Any]], *, target_env_steps: int, time_limi
         reason = ""
         if charged is None:
             reason = "no training cost recorded"
+        elif target_env_steps == 0:
+            # Timed runs stop at an update boundary. Count teacher preparation too.
+            elapsed = arm.get("train_s") or 0
+            if not updates or not charged or arm.get("stop_reason") != "time_limit":
+                reason = "did not train to the time limit"
+            elif not time_limit_s - 0.1 <= elapsed <= time_limit_s * 1.05:
+                reason = f"spent {elapsed}s against a {time_limit_s}s training budget"
         elif arm.get("stop_reason") == "time_limit":
             reason = "stopped by the time limit before the step budget"
         elif (arm.get("wall_s") or 0) > time_limit_s:
@@ -175,7 +182,7 @@ def budget_check(arms: list[dict[str, Any]], *, target_env_steps: int, time_limi
         reason = "no trained arm"
     elif not matched:
         reason = "; ".join(f"{r['arm']}: {r['reason']}" for r in rows if not r["ok"])
-    elif ratio is not None and ratio > max_ratio:
+    elif target_env_steps and ratio is not None and ratio > max_ratio:
         reason = f"arms differ by a factor of {ratio:.2f} in charged steps (limit {max_ratio})"
     return {
         "matched": not reason,

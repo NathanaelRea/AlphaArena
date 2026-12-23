@@ -6,12 +6,22 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from optimizer.recipes import split_seeds
+from optimizer.recipes import combine, neighboring_sizes, split_seeds
 from optimizer.scheduler import promote
 from optimizer.store import digest, identity, index, query, read, write
 
 
 class Contracts(unittest.TestCase):
+    def test_size_neighbors(self):
+        for width, depth, expected in (
+            (32, 1, ["compact", "light"]),
+            (64, 2, ["compact", "tiny"]),
+            (128, 3, ["base", "small"]),
+            (128, 4, ["standard", "small"]),
+            (768, 12, ["large", "medium"]),
+        ):
+            self.assertEqual(neighboring_sizes({"d_model": width, "n_layers": depth}), expected)
+
     def test_validation_isolation(self):
         seeds = {
             "eval_file": None,
@@ -87,6 +97,34 @@ class Optimize(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads(result.stdout)
         self.assertNotEqual(result.returncode, 0)
+
+    def test_memory_screen_compares_both_directions(self):
+        self.optimize(
+            "--strategies", "memory", "--updates", "2", "--minimum", "2",
+            game="diagnostic_recall",
+        )
+        report = read(self.root / "decision.json")
+        self.assertFalse(report["failures"])
+        finalists = {r["name"]: r["overrides"] for r in report["selection"]["finalists"]}
+        self.assertEqual(finalists["history"], {"history.enabled": False})
+        self.assertEqual(finalists["long-history"], {"history.length": 16})
+        self.assertIsNone(combine(report["selection"]["finalists"]))
+
+    def test_auto_size_screen_and_retention(self):
+        result = self.optimize(
+            "--strategies", "size", "--sizes", "auto", "--updates", "2", "--minimum", "2"
+        )
+        self.assertEqual(result["winner"], "control")
+        report = read(self.root / "decision.json")
+        self.assertFalse(report["failures"])
+        screen = report["selection"]["size_screen"]
+        self.assertEqual(set(screen), {"control", "compact", "tiny"})
+        self.assertLess(screen["compact"]["parameters"], screen["control"]["parameters"])
+        self.assertLess(screen["control"]["parameters"], screen["tiny"]["parameters"])
+        self.assertEqual(len(report["options"]), 3)
+        self.assertEqual(read(self.root / "patch.json"), {})
+        self.optimize("--strategies", "ppo", "--sizes", "auto", ok=False)
+        self.optimize("--sizes", "auto,tiny", ok=False)
 
     def test_end_to_end_and_resume(self):
         before = digest("configs/toy.toml")
@@ -292,7 +330,10 @@ class AdaptiveScreening(unittest.TestCase):
                 replicas=2,
                 minimum=0.01,
             )
-            run = SimpleNamespace(args=args, failures={}, reserve=4, branch=play, save=Mock())
+            run = SimpleNamespace(
+                args=args, failures={}, reserve=4, branch=play, save=Mock(),
+                schema={"game": "toy"}, exp={"deals": {"confirmation": [4, 5, 6, 7]}},
+            )
             with (
                 patch("optimizer.scheduler.diagnostics", return_value={}),
                 patch(

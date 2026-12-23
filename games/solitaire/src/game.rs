@@ -141,10 +141,17 @@ pub fn bit(c: u8) -> u64 {
 }
 
 /// A pile of up to `STACK_CAP` cards; the top is the last. A plain array, so a clone is a copy.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct Stack {
     n: u8,
     c: [u8; STACK_CAP],
+}
+
+// Search keys hash the Debug representation. Match PartialEq and ignore popped cards.
+impl std::fmt::Debug for Stack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.as_slice().fmt(f)
+    }
 }
 
 /// Equal when they hold the same cards (slots past the length are stale).

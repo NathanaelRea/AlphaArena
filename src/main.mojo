@@ -17,6 +17,7 @@ from alphaarena.train.run import resolve_checkpoint
 
 comptime USAGE = """usage: alphaarena COMMAND [arguments]
 
+solve CONFIG        Select and audit a player via the ./alphaarena launcher
 optimize CONFIG     Run budgeted experiments via the ./alphaarena launcher
 schema CONFIG       Validate and summarize a simulator schema
 check CONFIG        Verify legal frames, outcomes, determinism and snapshots
@@ -60,7 +61,7 @@ def options(command: String) -> String:
     if command == "eval":
         return (
             "--player CKPT|RUN_DIR|random|reference|rollout|beam|mcts[:CONTINUATION] --opponent PLAYER --seat N --seeds SPLIT"
-            " --settings KEY=VALUE --sample --temperature T --no-ema --device"
+            " --settings KEY=VALUE --record-actions --sample --temperature T --no-ema --device"
             " DEVICE --envs N --max-steps N --csv FILE --json FILE --quiet"
         )
     if command == "compare":
@@ -112,6 +113,7 @@ def parse_args(words: List[String], allowed: String) raises -> Args:
             or key == "--once"
             or key == "--quiet"
             or key == "--sample"
+            or key == "--record-actions"
             or key == "--no-ema"
             or key == "--quick"
             or key == "--hints"

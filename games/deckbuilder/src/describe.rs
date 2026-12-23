@@ -54,6 +54,8 @@ pub fn describe(g: &Deckbuilder) -> String {
     let p = &g.player;
     let _ = write!(s, "Player: HP {}/{}", p.hp, p.max_hp);
     if g.in_combat() {
+        #[cfg(feature = "turn-cap")]
+        let _ = write!(s, " | cards played {}/{}", g.cards_played, MAX_PLAYS);
         let _ = write!(s, " | block {} | energy {}/{} | turn {}", p.block, g.energy, ENERGY_PER_TURN, g.turn);
     }
     let _ = writeln!(s, "{}", statuses(p));

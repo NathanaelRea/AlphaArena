@@ -118,7 +118,24 @@ def tasks():
         run(*unittest, "optimizer.test_budget")
         run(*unittest, "discover", "-s", "benchmarks/league_history/tests", "-t", ".")
         run(*unittest, "discover", "-s", "benchmarks/transfer/tests")
+        run(
+            *unittest,
+            "benchmarks.audit.test_audit",
+            "benchmarks.speed.test_stalls",
+            "benchmarks.ladder.test_ladder",
+            "benchmarks.ladder.test_curve",
+            "benchmarks.ladder.test_replicas",
+            "benchmarks.matchups.test_matchups",
+            "benchmarks.rules.test_rules",
+            "benchmarks.rules.test_oracle",
+            "benchmarks.hexleague.test_hexleague",
+            "benchmarks.mixture.test_mixture",
+            "games.commitment.test_audit",
+            "benchmarks.iteration.test_iteration",
+            "benchmarks.scaling.test_scaling",
+        )
         run("cargo", "test", "--locked", "--workspace")
+        run("cargo", "test", "--locked", "--manifest-path", "benchmarks/balance/Cargo.toml")
         for name, binary in zip(names, binaries):
             if name in TESTS:
                 run(binary)
@@ -127,6 +144,7 @@ def tasks():
     elif task == "test-gpu":
         run("./alphaarena", "check-gpu", "--quick")
         run("target/tests/model", "--gpu")
+        run("bash", "tests/device_timing.sh")
     elif task == "test-learning":
         run("bash", "tests/learning.sh")
     elif task == "test-oracles":

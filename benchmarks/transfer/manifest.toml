@@ -5,7 +5,7 @@
 # recipe, game entries and configs, tracks, seeds, budgets and scoring rules.
 
 schema_version = 1
-manifest_version = "1.1.0"
+manifest_version = "1.2.0"
 cli = "./alphaarena"
 
 # Training seeds for the replicas. Selection (dev) and transfer use different seeds so the
@@ -69,6 +69,21 @@ split = "additional"
 optional = true
 hint = "uv run aa build; the reference bot needs Stockfish: games/chess/tools/fetch-stockfish.sh (docs/chess.md)"
 
+[games.diagnostic_recall]
+split = "additional"
+
+[games.diagnostic_delay]
+split = "additional"
+
+[games.diagnostic_chain]
+split = "additional"
+
+[games.pushbox]
+split = "additional"
+
+[games.skirmish]
+split = "additional"
+
 [games.blackjack]
 split = "additional"
 metric = "return"
@@ -98,6 +113,9 @@ max_game_regression = 0.05     # a candidate that loses more than this on any de
 # ---------------------------------------------------------------------------------------------
 [tracks.zero_knowledge]
 description = "PPO from scratch using the declared objective, public inputs and self-play without external opponents."
+
+[tracks.sampled]
+description = "Sample moves at temperature one from the same zero-knowledge EMA checkpoint on the same seeds."
 
 [tracks.teacher]
 description = "Reference-bot demonstrations, behaviour cloning, then PPO with an imitation term. Teacher steps are charged to the env-step budget."
@@ -193,3 +211,87 @@ plan_worlds = 16
 plan_sim_steps = 256
 plan_depth = 8
 timeout_s = 14400
+
+[profiles.5m]
+description = "Timed training per replica. Evaluation is separate."
+replicas = 3
+env_steps = 0
+train_overrides = ["train.checkpoint_every=0"]
+teacher_labels = 4096
+time_limit_minutes = 5.0
+eval_games = 480
+curve_every = 10
+curve_games = 120
+confirm = 2
+clone_epochs = 4
+plan_games = 120
+plan_worlds = 8
+plan_sim_steps = 128
+plan_depth = 4
+timeout_s = 3900
+
+[profiles.1h]
+description = "Timed training per replica. Evaluation is separate."
+replicas = 3
+env_steps = 0
+train_overrides = ["train.checkpoint_every=0"]
+teacher_labels = 32768
+time_limit_minutes = 60.0
+eval_games = 480
+curve_every = 50
+curve_games = 120
+confirm = 2
+clone_epochs = 4
+plan_games = 120
+plan_worlds = 8
+plan_sim_steps = 128
+plan_depth = 4
+timeout_s = 7200
+
+[profiles.8h]
+description = "Timed training per replica. Evaluation is separate."
+replicas = 3
+env_steps = 0
+train_overrides = ["train.checkpoint_every=0"]
+teacher_labels = 65536
+time_limit_minutes = 480.0
+eval_games = 480
+curve_every = 50
+curve_games = 120
+confirm = 2
+clone_epochs = 4
+plan_games = 120
+plan_worlds = 8
+plan_sim_steps = 128
+plan_depth = 4
+timeout_s = 32400
+
+[profiles.24h]
+description = "Timed training per replica. Evaluation is separate."
+replicas = 3
+env_steps = 0
+train_overrides = ["train.checkpoint_every=0"]
+teacher_labels = 131072
+time_limit_minutes = 1440.0
+eval_games = 480
+curve_every = 50
+curve_games = 120
+confirm = 2
+clone_epochs = 4
+plan_games = 120
+plan_worlds = 8
+plan_sim_steps = 128
+plan_depth = 4
+timeout_s = 90000
+
+[profiles.controls]
+description = "Diagnostic games at their configured network size and about 50 updates."
+replicas = 3
+env_steps = 102400
+time_limit_minutes = 2
+eval_games = 480
+curve_every = 10
+curve_games = 120
+plan_games = 12
+timeout_s = 180
+train_overrides = ["train.checkpoint_every=0", "train.learner_threads=2", "train.actor_threads=1"]

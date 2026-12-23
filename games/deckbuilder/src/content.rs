@@ -173,7 +173,18 @@ pub static CARDS: [CardDef; N_CARDS] = [
     CardDef {
         block: [3, 5],
         magic: [1, 1],
-        ..card("sidestep", Skill, Common, [0, 0], "Gain 3 (5) block. Draw 1 card.")
+        exhaust: [cfg!(feature = "exhaust-sidestep"); 2],
+        ..card(
+            "sidestep",
+            Skill,
+            Common,
+            [0, 0],
+            if cfg!(feature = "exhaust-sidestep") {
+                "Gain 3 (5) block. Draw 1 card. Exhaust."
+            } else {
+                "Gain 3 (5) block. Draw 1 card."
+            },
+        )
     },
     CardDef { magic: [2, 3], ..card("rummage", Skill, Common, [1, 1], "Draw 2 (3) cards, then discard a card.") },
     CardDef {
@@ -245,7 +256,20 @@ pub static CARDS: [CardDef; N_CARDS] = [
             "Exhaust a card in your hand. Gain 4 (5) block, plus 3 (4) for each energy it costs.",
         )
     },
-    card("recall", Skill, Uncommon, [1, 0], "Put a card from your discard pile into your hand."),
+    CardDef {
+        exhaust: [false, cfg!(feature = "exhaust-recall")],
+        ..card(
+            "recall",
+            Skill,
+            Uncommon,
+            [1, 0],
+            if cfg!(feature = "exhaust-recall") {
+                "Put a card from your discard pile into your hand. Upgraded: costs 0 and exhausts."
+            } else {
+                "Put a card from your discard pile into your hand."
+            },
+        )
+    },
     CardDef {
         damage: [9, 12],
         hits: [1, 1],

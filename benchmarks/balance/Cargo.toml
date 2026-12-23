@@ -1,0 +1,20 @@
+[package]
+name = "aa-provisions"
+version = "0.1.0"
+edition = "2024"
+publish = false
+default-run = "aa-provisions"
+
+[workspace]
+
+[[bin]]
+name = "aa-provisions"
+path = "provisions.rs"
+
+[[bin]]
+name = "aa-bandit"
+path = "bandit.rs"
+
+[dependencies]
+aa-hextrade = { path = "../../games/hextrade" }
+serde_json = "1"

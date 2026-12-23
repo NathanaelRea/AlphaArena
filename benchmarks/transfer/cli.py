@@ -68,12 +68,14 @@ def _probe(manifest: dict[str, Any], alphaarena_bin: str, games: list[str]) -> t
 
 def _context(args: argparse.Namespace, manifest: dict[str, Any], alphaarena_bin: str, out_dir: Path, stage: str) -> engine.Context:
     work = (out_dir / "work").resolve()
-    if args.keep_runs:
+    recover = getattr(args, "recover", False)
+    if args.keep_runs or recover:
         # Development and transfer can train the same recipe on the same game
-        # with different seeds. Never reuse their checkpoints, even on a rerun.
+        # with different seeds. Keep new writes separate from retained checkpoints.
         work.mkdir(parents=True, exist_ok=True)
         work = Path(tempfile.mkdtemp(prefix=stage + "-", dir=work))
-    return engine.Context(alphaarena_bin=alphaarena_bin, manifest=manifest, profile=args.profile, work_dir=work, keep_runs=args.keep_runs)
+    return engine.Context(alphaarena_bin=alphaarena_bin, manifest=manifest, profile=args.profile, work_dir=work, keep_runs=args.keep_runs or recover,
+                          recovery_dir=out_dir.resolve() / "completed" / stage if recover else None)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -219,7 +221,8 @@ def cmd_plan(args: argparse.Namespace) -> int:
     manifest, alphaarena_bin = _setup(args)
     prof = manifest["profiles"][args.profile]
     recipes = list(manifest["recipes"])
-    print(f"# profile {args.profile}: {prof['replicas']} replicas, {prof['env_steps']} env steps per arm, {prof['eval_games']} evaluation games")
+    target = f"{prof['env_steps']} env steps" if prof["env_steps"] else f"{prof['time_limit_minutes']} minutes"
+    print(f"# profile {args.profile}: {prof['replicas']} replicas, {target} per arm, {prof['eval_games']} evaluation games")
     print(f"# 1. dev: recipes {recipes} on {contract.games_in(manifest, ['development'])}, track {manifest['selection']['track']}")
     print("# 2. freeze: keep the baseline recipe unless a candidate clears [selection]")
     print(f"# 3. transfer: the frozen recipe, tracks {list(manifest['tracks'])}, on every split")
@@ -231,7 +234,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
         budget = engine.game_budget(manifest, args.profile, gid)
         seed = int(manifest["seeds"]["transfer_base"])
         teacher = manifest["tracks"].get("teacher", {})
-        labels = int(budget["env_steps"] * float(teacher.get("teacher_fraction", 0.25)))
+        labels = engine.teacher_labels(prof, budget, teacher)
         print(f"\n## {gid} ({manifest['games'][gid]['split']})")
         steps = [
             engine.cmd_eval(alphaarena_bin, cfg, "random", games=budget["eval_games"], opponent=None, overrides=[engine.NO_LOOKAHEAD]),
@@ -239,12 +242,15 @@ def cmd_plan(args: argparse.Namespace) -> int:
             engine.cmd_train(alphaarena_bin, cfg, "RUN/zero_knowledge/r0", prof, recipe, seed=seed, env_steps=budget["env_steps"], time_limit_minutes=budget["time_limit_minutes"], curve_opponent=None),
             engine.cmd_eval(alphaarena_bin, cfg, "RUN/zero_knowledge/r0", games=budget["eval_games"], opponent=None, overrides=engine.direct_overrides(prof, recipe)),
         ]
+        if "sampled" in manifest["tracks"]:
+            steps.append(engine.cmd_eval(alphaarena_bin, cfg, "RUN/zero_knowledge/r0", games=budget["eval_games"], opponent=None,
+                                         overrides=engine.direct_overrides(prof, recipe, sampled=True)))
         if "teacher" in manifest["tracks"]:
             steps += [
                 engine.cmd_teacher_collect(alphaarena_bin, cfg, prof, recipe, teacher=teacher.get("teacher", "reference"), labels=labels, out="RUN/teacher/demonstrations.jsonl", report="RUN/teacher/collect.json"),
                 engine.cmd_clone(alphaarena_bin, cfg, prof, recipe, data="RUN/teacher/demonstrations.jsonl", run_dir="RUN/teacher/clone0", seed=seed),
                 engine.cmd_train(
-                    alphaarena_bin, cfg, "RUN/teacher/r0", prof, recipe, seed=seed, env_steps=budget["env_steps"] - labels,
+                    alphaarena_bin, cfg, "RUN/teacher/r0", prof, recipe, seed=seed, env_steps=max(0, budget["env_steps"] - labels),
                     time_limit_minutes=budget["time_limit_minutes"], curve_opponent=None, resume="RUN/teacher/clone0",
                     extra=['distill.data=["RUN/teacher/demonstrations.jsonl"]', f"distill.seed={seed}"] + list(teacher.get("distill_overrides", [])),
                 ),
@@ -282,6 +288,12 @@ def cmd_run(args: argparse.Namespace) -> int:
     manifest, alphaarena_bin = _setup(args)
     out_dir = Path(args.out_dir or f"runs/transfer/{args.profile}")
     lock_path = Path(args.lock or out_dir / "recipe.lock.json")
+    if args.recover and lock_path.exists():
+        if args.force_refreeze:
+            raise ContractError("use a new directory for a new selection with --recover")
+        # Once frozen, never repeat selection, even after an interruption.
+        summary, _ = do_transfer(args, manifest, alphaarena_bin, out_dir, lock_path)
+        return 1 if args.require_all and _missing_required(summary) else 0
     _previous_lock(lock_path, args.force_refreeze)  # fail before training, not after
     dev_path = do_dev(args, manifest, alphaarena_bin, out_dir)
     do_freeze(args, manifest, dev_path, lock_path)
@@ -318,6 +330,7 @@ def build_parser() -> argparse.ArgumentParser:
     runner.add_argument("--profile", default="quick")
     runner.add_argument("--out-dir", help="default runs/transfer/PROFILE")
     runner.add_argument("--lock", help="frozen recipe file (default OUT_DIR/recipe.lock.json)")
+    runner.add_argument("--recover", action="store_true", help="retain and reuse completed training replicas in this output directory")
     runner.add_argument("--keep-runs", action="store_true", help="keep run directories and checkpoints under OUT_DIR/work")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -342,7 +355,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     transfer_args = argparse.ArgumentParser(add_help=False)
     transfer_args.add_argument("--splits", help="comma-separated: development,held_out,additional (default all)")
-    transfer_args.add_argument("--tracks", help="comma-separated: zero_knowledge,teacher,search (default all)")
+    transfer_args.add_argument("--tracks", help="comma-separated: zero_knowledge,sampled,teacher,search (default all)")
     transfer_args.add_argument("--out-json", help="default OUT_DIR/transfer.json")
     transfer_args.add_argument("--out-md", help="default OUT_DIR/transfer.md")
     transfer_args.add_argument("--require-all", action="store_true", help="exit 1 when a non-optional game is unavailable or fails")

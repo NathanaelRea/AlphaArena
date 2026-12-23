@@ -22,7 +22,9 @@ def learner_threads(tc: Json, net: Net) -> Int:
 
 def gradient_buffers(net: Net, threads: Int) -> List[List[Vec]]:
     var buffers = List[List[Vec]]()
-    if threads < 2:
+    # A serial CPU pass writes directly to net.grads. Device batches still
+    # need one buffer for host gradients when the caller requests one thread.
+    if threads < 2 and not net.gpu:
         return buffers^
     for _ in range(threads):
         var g = List[Vec]()
@@ -147,6 +149,24 @@ def parallel_minibatch(
     return True
 
 
+struct DeviceTiming:
+    """Host and device portions of the PPO backward pass, per update."""
+    var batches: Int
+    var loss: Float64
+    var head: Float64
+    var device: Float64
+    var embed: Float64
+    var slowest: Float64
+
+    def __init__(out self):
+        self.batches = 0
+        self.loss = 0
+        self.head = 0
+        self.device = 0
+        self.embed = 0
+        self.slowest = 0
+
+
 def device_minibatch(
     mut net: Net,
     batch: Batch,
@@ -160,6 +180,7 @@ def device_minibatch(
     mut local: List[List[Vec]],
     mut acc: Array[Float64, 5],
     mut clock: Array[Float64, 6],
+    mut phases: DeviceTiming,
 ) raises -> Bool:
     """The PPO gradient of one minibatch with the network on a GPU, summed into `net.grads`.
 
@@ -217,8 +238,20 @@ def device_minibatch(
             acc[4] += loss.clipped
             d_logits.append(loss.d_logits.copy())
             d_values.append(loss.d_value)
+        phases.loss += now() - mid
+        # Net.unstage records cumulative times. Sample around this call to
+        # exclude imitation and keep the existing synchronization boundaries.
+        var head = net.gpu.value().seconds[4]
+        var device = net.gpu.value().seconds[5]
+        var embed = net.gpu.value().seconds[6]
         net.backward_batch(staged, d_logits, d_values, local)
         clock[1] += now() - mid
+        var elapsed = net.gpu.value().seconds[5] - device
+        phases.batches += 1
+        phases.head += net.gpu.value().seconds[4] - head
+        phases.device += elapsed
+        phases.embed += net.gpu.value().seconds[6] - embed
+        phases.slowest = max(phases.slowest, elapsed)
         first = end
     for w in range(len(local)):
         for i in range(len(net.grads)):
@@ -481,9 +514,8 @@ def update_timed(
     var skipped = 0
     var complete = 0
     var device = Bool(net.gpu)
-    var local = gradient_buffers(
-        net, max(2, learner_threads(tc, net)) if device else learner_threads(tc, net)
-    )
+    var local = gradient_buffers(net, learner_threads(tc, net))
+    var phases = DeviceTiming()
     for epoch in range(epochs):
         if not len(indices):
             break
@@ -514,6 +546,7 @@ def update_timed(
                     local,
                     acc,
                     clock,
+                    phases,
                 )
             elif len(local) > 1:
                 good = parallel_minibatch(
@@ -610,6 +643,13 @@ def update_timed(
     )
     timing.set("threads", Json(max(1, len(local))))
     timing.set("device", Json(device))
+    if device:
+        timing.set("device_batches", Json(phases.batches))
+        timing.set("loss_s", Json(phases.loss))
+        timing.set("head_backward_s", Json(phases.head))
+        timing.set("device_backward_s", Json(phases.device))
+        timing.set("embed_backward_s", Json(phases.embed))
+        timing.set("max_device_backward_s", Json(phases.slowest))
     timing.set("prepare", Json(prepared - began))
     timing.set("gradient", Json(clock[3]))
     timing.set("merge", Json(clock[2]))

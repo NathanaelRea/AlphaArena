@@ -15,3 +15,9 @@ path = "src/bin/deckbuilder-server.rs"
 [dependencies]
 aa-sim = { path = "../../crates/aa-sim" }
 serde_json = "1"
+
+# Counterfactual ruleset for benchmarks/scaling/deckvariant.sh. Build into a separate target directory.
+[features]
+exhaust-sidestep = []
+exhaust-recall = []
+turn-cap = []

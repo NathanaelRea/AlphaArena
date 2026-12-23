@@ -129,6 +129,14 @@ def collect_warnings(summary: dict[str, Any]) -> list[str]:
             if cell.get("status") == "failed":
                 warnings.append(f"{gid}/{track}: failed ({cell.get('reason')}).")
             elif cell.get("status") == "ok":
+                for arm in cell.get("arms", []):
+                    for opponent, panel in arm.get("by_opponent", {}).items():
+                        rate = panel.get("win_rate")
+                        if rate is not None and rate >= 0.99:
+                            warnings.append(
+                                f"{gid}/{arm['arm']} against {opponent}: {rate:.2%} wins over {panel['games']} games. "
+                                "Check opponent strength, raw results and fresh seeds before drawing conclusions."
+                            )
                 if cell.get("identical_seed_scores"):
                     warnings.append(f"{gid}/{track}: all completed replicas had identical scores on every evaluation seed.")
                 norm = cell["normalized"]
@@ -223,15 +231,16 @@ def render_markdown(summary: dict[str, Any]) -> str:
     lock = summary["lock"]
     budget = summary["budget"]
     games = summary["games"]
+    target = f"{budget['env_steps']:,} env steps with a {budget['time_limit_minutes']} min limit" if budget["env_steps"] else f"{budget['time_limit_minutes']} min of training"
     out = [
         f"# Cross-game transfer: `{summary['profile']}` profile",
         "",
-        f"Generated {summary['generated_at']} at `{summary['git_revision']}`. "
+        (f"Generated {summary['generated_at']} at `{summary['git_revision']}`. "
         f"Recipe `{lock['recipe_name']}` (overrides: {', '.join(f'`{o}`' for o in lock['recipe'].get('overrides', [])) or 'none'}), "
         f"frozen {lock['frozen_at']} on {len(lock.get('development_games_run') or [])} development games, "
         f"contract `{str(lock['contract_sha256'])[:12]}`. "
-        f"Each arm targets {budget['env_steps']:,} env steps with a {budget['time_limit_minutes']} min limit, "
-        f"{budget['replicas']} replica{'s' if budget['replicas'] != 1 else ''} and {budget['eval_games']} evaluation games.",
+        f"Each trained arm targets {target}, "
+        f"{budget['replicas']} replica{'s' if budget['replicas'] != 1 else ''} and {budget['eval_games']} evaluation games."),
         "",
     ]
     if summary["warnings"]:
@@ -243,8 +252,8 @@ def render_markdown(summary: dict[str, Any]) -> str:
         [[g, u["split"], "yes" if u["optional"] else "no", u["reason"] or "", u["detail"] or "", u["hint"] or ""] for g, u in sorted(summary["unavailable"].items())],
     )
 
-    out += ["## Strength per game", "", "Mean against the primary opponent with a 95% t interval across training seeds. "
-            "Normalized scores set random play to 0 and the reference bot to 1.", ""]
+    out += ["## Strength per game", "", ("Mean against the primary opponent with a 95% t interval across training seeds. "
+            "Normalized scores set random play to 0 and the reference bot to 1."), ""]
     for metric in sorted({g.get("metric", "score") for g in games.values()} - {"score"}):
         names = ", ".join(sorted(gid for gid, game in games.items() if game.get("metric") == metric))
         out += [f"{names} use the outcome scalar `{metric}` for raw scores and differences.", ""]
@@ -278,6 +287,21 @@ def render_markdown(summary: dict[str, Any]) -> str:
                     ]
                 )
     out += _table(["Game", "Split", "Track", "Score", "95% CI", "Std", "Random", "Reference", "Normalized", "Note"], rows)
+
+    out += ["## Performance against the reference", "",
+            ("Differences use matched validation seeds. Intervals describe variation across training replicas on those seeds. "
+            "Time to reference uses the first confirmed crossing of the reference mean. Evaluation time includes process startup and opponents."), ""]
+    rows = []
+    for gid, game in sorted(games.items()):
+        for track, cell in game.get("tracks", {}).items():
+            comparison = cell.get("vs_reference")
+            if not comparison:
+                continue
+            reached = cell.get("reference_crossing", {})
+            count = f"{reached['reached']}/{reached['replicas']}" if reached else "—"
+            rows.append([gid, track, _f(comparison["diff"]), _ci(comparison["ci95"]), count,
+                         _f(reached.get("median_time_s"), 1), _f(cell.get("eval_seconds_per_game"), 4)])
+    out += _table(["Game", "Track", "Difference", "95% CI", "Reached", "Median train s", "Eval s/game"], rows)
 
     out += ["## Steps and time to threshold", "", "Median over replicas; a replica that never reaches the threshold counts as later than any that does.", ""]
     rows = []

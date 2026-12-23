@@ -137,9 +137,15 @@ account for block, the rune shield, pinned and exposed. `max_actions` is 64. Sin
 is always 0, `scores[:, 0]` is 1 for a win and 0 for a loss, and the outcome scalars `scalars[:, 0, :]`
 are floor, fights_won, elites_won, hp_left, decisions. Capabilities: the five base ones, and for
 planning ([docs/planning.md](../../docs/planning.md)) `sample_hidden` (the draw pile is shuffled again,
-the enemies' hidden next intents are rolled again and future chance is reseeded; the hand, the discard
-pile and everything shown stay), `state_key`, `observation_key` and `heuristic_value`. It has no
+unseen encounters and hidden next intents are resampled, and future chance is reseeded).
+A gnat opening with Buzz has yet to show its Bite strength. The sampler rerolls that
+strength until the first Bite is visible. The hand, discard pile and everything
+already shown stay fixed. Other capabilities include `state_key`, `observation_key` and `heuristic_value`. It has no
 `terminal_proof`.
+
+For tests of infinite card loops, see the [rule comparison](../../docs/results/deckbuilder-rules.md).
+Its optional builds use separate Cargo target directories. Building this game
+with all features enables experimental card and turn rules.
 
 ## Bindings
 
