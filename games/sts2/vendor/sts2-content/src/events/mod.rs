@@ -244,7 +244,7 @@ pub fn ranwid_the_elder_allowed(state: &RunState) -> bool {
         && state
             .relics
             .iter()
-            .any(|&id| crate::relics::tradable::relic_is_tradable(id))
+            .any(|&id| relic_trader_can_take(state, id))
         && state.gold >= 100
         && !state.potions.is_empty()
 }
@@ -260,7 +260,7 @@ pub fn relic_trader_allowed(state: &RunState) -> bool {
             >= 5
 }
 
-/// Whether the Relic Trader may ask for the owned relic `id`: it is of a
+/// Whether a trade event (Relic Trader, Ranwid the Elder) may ask for the owned relic `id`: it is of a
 /// tradable kind and is not a melted Toy Box wax relic (a melted relic stays
 /// in the relic list but the trader never offers to take it).
 #[must_use]

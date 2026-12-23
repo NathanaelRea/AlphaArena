@@ -1153,7 +1153,7 @@ fn ranwid_asks_for(state: &RunState) -> (Option<usize>, Option<RelicId>) {
         .relics
         .iter()
         .copied()
-        .filter(|&id| crate::relics::tradable::relic_is_tradable(id))
+        .filter(|&id| super::relic_trader_can_take(state, id))
         .collect();
     let relic = (!tradable.is_empty()).then(|| {
         let len = i32::try_from(tradable.len()).unwrap_or(1);
