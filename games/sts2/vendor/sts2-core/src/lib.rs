@@ -2114,6 +2114,9 @@ pub struct PendingDrawResume {
     /// draw completes, the remaining turn-setup steps
     /// (`combat_loop::finish_player_turn_setup`) must run.
     pub resume_turn_setup: bool,
+    /// The suspended draw belongs to Pillage: once it completes, keep
+    /// drawing while the last card drawn is an Attack.
+    pub until_non_attack: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -4843,6 +4846,7 @@ impl CombatState {
                             remaining,
                             from_hand_draw,
                             resume_turn_setup: false,
+                            until_non_attack: false,
                         });
                         return moved;
                     }
@@ -4901,6 +4905,7 @@ impl CombatState {
                     remaining,
                     from_hand_draw,
                     resume_turn_setup: false,
+                    until_non_attack: false,
                 });
                 return moved;
             }
@@ -4908,12 +4913,74 @@ impl CombatState {
         moved
     }
 
+    /// Pillage: draw cards one at a time until a non-Attack is drawn. If a
+    /// draw is suspended by a choice, the pending resume is marked so the
+    /// loop continues once the choice resolves.
+    pub fn draw_until_non_attack(&mut self) {
+        let enemy_hp_block_total = |s: &CombatState| -> i64 {
+            s.enemy_uids
+                .iter()
+                .filter_map(|u| s.creatures.iter().find(|c| c.id == u.0))
+                .map(|c| i64::from(c.current_hp) + i64::from(c.block))
+                .sum()
+        };
+        // One full recycle of the player's cards bounds a no-progress window: if
+        // that many draws deal nothing, the pool can only be cycling fruitlessly.
+        let stuck_limit = self.cards.len() + 16;
+        let mut prev_enemy_total = enemy_hp_block_total(self);
+        let mut stuck = 0usize;
+        loop {
+            let _ = crate::cards::draw_via_state(self, 1);
+            if let Some(pdr) = self.pending_draw_resume.as_mut() {
+                pdr.until_non_attack = true;
+                break;
+            }
+            let Some(drawn_uid) = self.last_drawn_card else {
+                break; // nothing drawn (both piles empty / NoDraw / hand full)
+            };
+            let drawn_idx = drawn_uid.0.get() as usize - 1;
+            if self.cards[drawn_idx].card_type != crate::cards::CardType::Attack {
+                break;
+            }
+            if self.player.hand.len() >= crate::cards::HAND_LIMIT {
+                break;
+            }
+            let now_enemy_total = enemy_hp_block_total(self);
+            if now_enemy_total < prev_enemy_total {
+                prev_enemy_total = now_enemy_total; // progress → keep going (may be a winning loop)
+                stuck = 0;
+            } else {
+                stuck += 1;
+                if stuck >= stuck_limit {
+                    break; // no-progress soft-lock (recycled all-Attack pool dealing nothing)
+                }
+            }
+        }
+    }
+
     pub(crate) fn resume_suspended_draw(&mut self, pdr: PendingDrawResume) -> Option<StepResult> {
+        if pdr.remaining > 0 {
+            self.last_drawn_card = None;
+        }
         let _ = self.draw_suspending(pdr.remaining, pdr.from_hand_draw);
         if let Some(again) = self.pending_draw_resume.as_mut() {
             again.outer_hand_draw += pdr.outer_hand_draw;
             again.resume_turn_setup |= pdr.resume_turn_setup;
+            again.until_non_attack |= pdr.until_non_attack;
             return Some(StepResult::PendingChoice);
+        }
+        if pdr.until_non_attack {
+            // Pillage's draw was interrupted by a choice (Stratagem's pick
+            // on the reshuffle): it goes on drawing after the choice.
+            let last_was_attack = self.last_drawn_card.is_some_and(|uid| {
+                self.cards[uid.0.get() as usize - 1].card_type == crate::cards::CardType::Attack
+            });
+            if last_was_attack && self.player.hand.len() < crate::cards::HAND_LIMIT {
+                self.draw_until_non_attack();
+                if self.pending_draw_resume.is_some() {
+                    return Some(StepResult::PendingChoice);
+                }
+            }
         }
         if pdr.outer_hand_draw > 0 {
             let _ = self.draw_suspending(pdr.outer_hand_draw, true);
