@@ -445,7 +445,19 @@ fn offer_rewards(state: &mut RunState, rng: &mut Rng, revealed: &[CrystalSphereI
             }
         }
     }
-    rewards.sort_by_key(|(reward, _)| reward.rewards_set_index());
+    // The game's sort is not stable for exactly three rewards: it compares
+    // and swaps the pairs (0,1), (0,2), (1,2), so [cards A, cards B, gold]
+    // comes out as gold, cards B, cards A. Other counts keep reveal order
+    // among equals (at most 14 rewards, an insertion sort in the game).
+    if rewards.len() == 3 {
+        for (i, j) in [(0, 1), (0, 2), (1, 2)] {
+            if rewards[i].0.rewards_set_index() > rewards[j].0.rewards_set_index() {
+                rewards.swap(i, j);
+            }
+        }
+    } else {
+        rewards.sort_by_key(|(reward, _)| reward.rewards_set_index());
+    }
     for (reward, card_rarity) in rewards {
         match reward {
             SphereReward::Gold(amount) => state.gain_gold(amount),
