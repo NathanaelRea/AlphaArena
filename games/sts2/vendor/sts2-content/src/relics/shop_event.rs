@@ -4088,7 +4088,12 @@ fn listener_pandoras_box(rs: &mut RunState) -> EffectResult {
         .master_deck
         .iter()
         .enumerate()
-        .filter(|(_, card)| card.card_id == strike_id || card.card_id == defend_id)
+        // An Eternal basic (a Strike carrying Tezcatara's Ember) cannot be
+        // transformed: the box leaves it in the deck and rolls nothing for it.
+        .filter(|(_, card)| {
+            (card.card_id == strike_id || card.card_id == defend_id)
+                && crate::cards::spec_index::card_is_removable_instance(card)
+        })
         .map(|(idx, _)| idx)
         .collect();
     if indices.is_empty() {
