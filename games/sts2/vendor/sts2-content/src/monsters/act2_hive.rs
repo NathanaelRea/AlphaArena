@@ -16,7 +16,7 @@ use sts2_core::powers::PowerKind;
 use sts2_core::{CombatState, CreatureKind, CreatureUid, MonsterKind};
 
 use super::apply_power_to_player_via_legacy_surface;
-use super::dsl::{always_true, br, cb, mv, mv_eff, proto_ai, proto_ais, ProtoAis};
+use super::dsl::{always_true, br, cb, mv, mv_eff, proto_ai, proto_ais, stun_mv, ProtoAis};
 
 
 fn tunneler_burrow_effect(state: &mut CombatState, owner: CreatureUid) {
@@ -683,10 +683,9 @@ pub fn create_tunneler_ai() -> MonsterAi {
             "BELOW_MOVE_1",
         ),
     );
-    s.insert(
-        "DIZZY_MOVE",
-        mv("DIZZY_MOVE", smallvec![Intent::Stun], "BITE_MOVE"),
-    );
+    // The stun is always served for a full turn: when the shell breaks
+    // during the Tunneler's own attack (Thorns), it is stunned next turn.
+    s.insert("DIZZY_MOVE", stun_mv("DIZZY_MOVE", "BITE_MOVE"));
     MonsterAi::new(s, "BITE_MOVE")
 }
 
