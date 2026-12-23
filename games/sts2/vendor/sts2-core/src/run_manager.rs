@@ -2859,7 +2859,8 @@ impl RunManager {
 
     /// Lord's Parasol: on entering a shop the player takes everything in it
     /// for free: the cards, the relics, as many potions as the belt holds,
-    /// and the card removal (a selection that cannot be declined).
+    /// and the card removal (a selection that cannot be declined). The cards
+    /// and relics are taken here; see `sls2_take_free_shop_removal`.
     fn sls2_lords_parasol(&mut self) {
         if !self.run_state.sls2_real_mode
             || !self.run_state.owns_active_relic(crate::RelicId::LordsParasol)
@@ -2881,26 +2882,37 @@ impl RunManager {
         for idx in 0..inv.relics.len() {
             let _ = crate::shop::buy_relic(&mut self.run_state, inv, idx);
         }
+        // The potions and the card removal follow once any card selection a
+        // taken relic opened (Gnarled Hammer, ...) has been answered.
+        self.sls2_free_shop_removal = true;
+        self.drain_pending_rewards();
+    }
+
+    /// Finishes Lord's Parasol once no relic's card selection is open: takes
+    /// the potions, then reports whether the free card removal is waiting
+    /// for its card. Does nothing (and reports false) when called again.
+    pub fn sls2_take_free_shop_removal(&mut self) -> bool {
+        if !std::mem::take(&mut self.sls2_free_shop_removal) {
+            return false;
+        }
+        let Some(inv) = self.shop_inventory.as_mut() else { return false };
         for idx in 0..inv.potions.len() {
             // A potion the belt has no room for stays on the shelf at its price.
             let price = inv.potions[idx].price;
-            free(&mut inv.potions[idx].price);
+            if crate::shop::is_shop_entry_available(price) {
+                inv.potions[idx].price = 0;
+            }
             let _ = crate::shop::buy_potion(&mut self.run_state, inv, idx);
             if crate::shop::is_shop_entry_available(inv.potions[idx].price) {
                 inv.potions[idx].price = price;
             }
         }
-        if !inv.removal_used && !self.run_state.removal_offer_order().is_empty() {
+        let removal = !inv.removal_used && !self.run_state.removal_offer_order().is_empty();
+        if removal {
             inv.removal_cost = 0;
-            self.sls2_free_shop_removal = true;
         }
         self.drain_pending_rewards();
-    }
-
-    /// Whether Lord's Parasol's free card removal is waiting for its card;
-    /// reading it clears it.
-    pub fn sls2_take_free_shop_removal(&mut self) -> bool {
-        std::mem::take(&mut self.sls2_free_shop_removal)
+        removal
     }
 
     fn do_shop_buy_card(&mut self, idx: usize) -> ActionResult {
