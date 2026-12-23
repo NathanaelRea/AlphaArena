@@ -1036,7 +1036,13 @@ impl Card {
     #[inline]
     #[must_use]
     pub const fn is_x_cost(&self) -> bool {
-        self.cost == -1 && !matches!(self.card_type, CardType::Curse | CardType::Status)
+        // The unplayable quest cards are Skills with the same -1 sentinel.
+        self.cost == -1
+            && !matches!(self.card_type, CardType::Curse | CardType::Status)
+            && !matches!(
+                self.card_id,
+                CardId::ByrdonisEgg | CardId::LanternKey | CardId::SpoilsMap | CardId::Dowsing
+            )
     }
 }
 
