@@ -2335,9 +2335,13 @@ pub fn dispatch_before_combat_start(state: &mut CombatState) -> EffectResult {
     }
     let listeners = listeners_before_combat_start();
     let mut any_resolved = false;
-    for (_id, f) in listeners {
-        if f(state) == EffectResult::Resolved {
-            any_resolved = true;
+    // Delicate Frond fills the belt before any other relic acts, whenever it
+    // was picked up: Petrified Toad's rock only gets a slot the Frond left.
+    for first in [true, false] {
+        for &(id, f) in listeners.iter() {
+            if (id == RelicId::DelicateFrond) == first && f(state) == EffectResult::Resolved {
+                any_resolved = true;
+            }
         }
     }
     if any_resolved {
