@@ -272,6 +272,20 @@ fn upgrade_card_of_type(card: &mut Card, ct: CardType, rs: &RunState) -> bool {
     card.card_type == ct && card.is_upgradable() && card.upgrade_for(rs.game_version)
 }
 
+/// The eggs upgrade the cards of their type in an offer the player picks
+/// from outside a card reward (Sea Glass), as the game shows them.
+pub(crate) fn upgrade_offer_for_eggs(rs: &RunState, cards: &mut [Card]) {
+    for (egg, ct) in [
+        (RelicId::MoltenEgg, CardType::Attack),
+        (RelicId::ToxicEgg, CardType::Skill),
+        (RelicId::FrozenEgg, CardType::Power),
+    ] {
+        if run_owns_rare(rs, egg) {
+            upgrade_cards_of_type(cards, ct, rs);
+        }
+    }
+}
+
 fn run_owns_rare(rs: &RunState, id: RelicId) -> bool {
     rs.relics.contains(&id)
 }

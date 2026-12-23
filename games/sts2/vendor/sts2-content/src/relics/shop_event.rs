@@ -3633,7 +3633,8 @@ fn listener_sea_glass(rs: &mut RunState) -> EffectResult {
         sts2_core::run_room_gen::AncientId::Orobas,
     );
     let idx = rng.next_int_exclusive(0, others.len() as i32) as usize;
-    let options = crate::cards::spec_index::roll_sea_glass_cards(rs, others[idx], SEA_GLASS_CARDS / 3);
+    let mut options = crate::cards::spec_index::roll_sea_glass_cards(rs, others[idx], SEA_GLASS_CARDS / 3);
+    super::rare::upgrade_offer_for_eggs(rs, &mut options);
     let pick = options.len();
     rs.pending_card_grants
         .push(sts2_core::runstate::PendingCardGrant {
