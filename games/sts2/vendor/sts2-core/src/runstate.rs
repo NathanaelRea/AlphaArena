@@ -1876,6 +1876,11 @@ impl RunState {
     }
 
     pub fn claim_potion_reward(&mut self, kind: crate::potions::PotionKind) -> bool {
+        // Sozu: the reward can still be taken off the screen, but the potion
+        // is lost instead of entering the belt.
+        if !crate::run_effects::dispatch_should_procure_potion(self) {
+            return false;
+        }
         if self.add_potion_to_belt(kind) {
             return true;
         }
