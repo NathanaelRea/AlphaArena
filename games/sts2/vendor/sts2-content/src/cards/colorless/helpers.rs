@@ -1282,7 +1282,19 @@ pub fn is_visual_pool_colorless(id: CardId) -> bool {
     {
         return true;
     }
-    if id == CardId::Abundance {
+    // The cards ancients hand out that belong to no character.
+    if matches!(
+        id,
+        CardId::Abundance
+            | CardId::Apotheosis
+            | CardId::Apparition
+            | CardId::BrightestFlame
+            | CardId::Maul
+            | CardId::NeowsFury
+            | CardId::Relax
+            | CardId::Whistle
+            | CardId::Wish
+    ) {
         return true;
     }
     matches!(
