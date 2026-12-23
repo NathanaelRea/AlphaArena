@@ -174,6 +174,11 @@ fn exhaust_fold_base_damage(state: &CombatState, uid: sts2_core::CardUid) -> i32
         }
         CardId::GangUp => 5,
         CardId::Rampage => card.base_damage + card.combat_var(VarKey::RampageDamage),
+        // Supermassive hands over its grown damage: base plus the bonus for
+        // every card created this combat.
+        CardId::Supermassive => {
+            crate::cards::regent::supermassive::preview_supermassive(state, card, None)
+        }
         _ => card.base_damage,
     }
 }
