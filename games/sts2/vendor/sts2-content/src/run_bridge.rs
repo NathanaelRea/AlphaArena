@@ -391,6 +391,12 @@ pub fn exit_combat(rs: &mut RunState, combat: &CombatState) {
         }
     }
 
+    if combat.player_won {
+        // The Hunt: each fatal blow adds a card reward to this fight's rewards.
+        let hunts = combat.player_power_amount(sts2_core::PowerKind::TheHunt).clamp(0, 255);
+        rs.sls2_extra_card_rewards = hunts as u8;
+    }
+
     if combat.player_won && combat.heist_recovered_gold > 0 {
         rs.gain_gold(combat.heist_recovered_gold);
         rs.sls2_extra_gold_reward_draws = rs.sls2_extra_gold_reward_draws.saturating_add(1);

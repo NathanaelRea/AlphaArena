@@ -2093,6 +2093,20 @@ impl RunManager {
     }
 
     fn sls2_offer_modify_rewards(&mut self, reward_room_type: crate::runstate::RoomType) {
+        // The Hunt: one more card reward of the room's own kind per fatal blow.
+        for _ in 0..std::mem::take(&mut self.run_state.sls2_extra_card_rewards) {
+            let Some(roll) = self.callbacks.generate_card_reward_options else { break };
+            let options = roll(&mut self.run_state);
+            let reward = crate::runstate::CardReward {
+                options,
+                upgraded: std::mem::take(&mut self.run_state.card_reward_upgraded_flags),
+                enchantments: std::mem::take(&mut self.run_state.card_reward_enchantments),
+                reroll: crate::runstate::CardRewardReroll::Combat,
+            };
+            if !reward.options.is_empty() {
+                self.run_state.pending_rewards.push(crate::runstate::Reward::Card(reward));
+            }
+        }
         // 金币已在 apply_combat_gold_and_potion 里结算；Black Star 的遗物在上面的精英分支里抽。
         for reward in std::mem::take(&mut self.run_state.sls2_modify_rewards) {
             match reward {

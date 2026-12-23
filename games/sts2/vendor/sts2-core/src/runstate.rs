@@ -866,6 +866,9 @@ pub struct RunState {
     pub sls2_extra_gold_reward_draws: u8,
     pub sls2_pending_amalgamate: Option<crate::cards::CardTag>,
     pub sls2_crystal_sphere: Option<(crate::dotnet_rng::Rng, u32)>,
+    /// Extra card rewards the fight just won adds to its reward screen
+    /// (The Hunt's fatal blows), rolled after the room's own rewards.
+    pub sls2_extra_card_rewards: u8,
     /// Claws: how many deck cards the player may still pick to turn into
     /// Maul (an "up to N" selection, resolved by the decision layer).
     pub sls2_pending_claws: u8,
@@ -1431,6 +1434,7 @@ impl Default for RunState {
             sls2_extra_gold_reward_draws: 0,
             sls2_pending_amalgamate: None,
             sls2_crystal_sphere: None,
+            sls2_extra_card_rewards: 0,
             sls2_pending_claws: 0,
             sls2_event_reward_rng: None,
             sls2_rewards_no_skip: false,
