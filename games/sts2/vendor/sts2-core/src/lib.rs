@@ -2871,6 +2871,34 @@ impl CombatState {
                     3,
                 );
             }
+            // The same HP loss (Brightest Flame at full health) feeds Rupture
+            // on the player's own turn and spends Centennial Puzzle's draw.
+            if is_player && clamped_current_hp < before_current_hp && clamped_current_hp > 0 {
+                if self.side == Side::Player {
+                    let rupture = self.player_power_amount(PowerKind::Rupture);
+                    if rupture > 0 {
+                        if self.player.play.is_empty() {
+                            crate::card_effects::apply_power_to_creature(
+                                self,
+                                owner,
+                                PowerKind::Strength,
+                                rupture,
+                            );
+                        } else {
+                            self.accumulate_rupture_deferred_strength(rupture);
+                        }
+                    }
+                }
+                let ctx = crate::hooks::DamageCtx {
+                    target: crate::hooks::CreatureRef::Player,
+                    ..crate::hooks::DamageCtx::default()
+                };
+                let _ = crate::relic_effects::centennial_puzzle::on_after_damage_received_centennial_puzzle(
+                    self,
+                    &ctx,
+                    before_current_hp - clamped_current_hp,
+                );
+            }
         }
         delta
     }
