@@ -12,7 +12,7 @@ use sts2_core::{
 };
 
 use super::{
-    always_allowed, amalgamator_allowed, any_enchantable_deck_card, byrdonis_nest_allowed,
+    always_allowed, amalgamator_allowed, byrdonis_nest_allowed,
     default_option_info_from_spec, punch_off_allowed, EventOptionSpec, EventSpec,
 };
 
@@ -1314,6 +1314,16 @@ pub const DROWNING_BEACON: EventSpec = EventSpec {
 
 // ── GraveOfTheForgotten ──────────────────────────────────────────────
 
+/// A card Soul's Power can go on: an Exhaust card with no enchantment yet.
+fn grave_can_enchant(c: &sts2_core::cards::Card) -> bool {
+    c.enchantments.is_empty() && sts2_core::card_effects::card_exhausts_inst(c)
+}
+
+/// The event only appears when Confront has a card to enchant.
+fn grave_allowed(state: &RunState) -> bool {
+    state.master_deck.iter().any(grave_can_enchant)
+}
+
 fn grave_confront(state: &mut RunState) -> EventOutcome {
     if let Some(card) =
         crate::cards::spec_index::card_pod_from_id(sts2_core::cards::CardId::Decay, false)
@@ -1321,9 +1331,7 @@ fn grave_confront(state: &mut RunState) -> EventOutcome {
         state.add_card_to_deck_with_hooks(card, sts2_core::relic_effects::AddSource::EventGain);
     }
     // The player then picks one Exhaust card to enchant with Soul's Power.
-    let eligible = |c: &sts2_core::cards::Card| {
-        c.enchantments.is_empty() && sts2_core::card_effects::card_exhausts_inst(c)
-    };
+    let eligible = grave_can_enchant;
     let targets = state.master_deck.iter().filter(|c| eligible(c)).count();
     if targets == 1 {
         // A single candidate is enchanted directly, with no selection screen.
@@ -1377,7 +1385,7 @@ const GRAVE_OPTIONS: &[EventOptionSpec] = &[
 pub const GRAVE_OF_THE_FORGOTTEN: EventSpec = EventSpec {
     id: EventId::GraveOfTheForgotten,
     python_name: "GraveOfTheForgotten",
-    is_allowed: any_enchantable_deck_card,
+    is_allowed: grave_allowed,
     generate_options: default_option_info_from_spec,
     options: GRAVE_OPTIONS,
 };
