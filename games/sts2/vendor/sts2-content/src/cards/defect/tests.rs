@@ -310,6 +310,27 @@ fn sunder_grants_energy_only_on_the_killing_blow_not_a_corpse() {
 }
 
 #[test]
+fn ball_lightning_killing_last_primary_skips_minion_target_roll() {
+    install_pool();
+    let (mut state, primary) = fresh_state(CardId::BallLightning, 7, 0);
+    let mut minion = state.creatures[0].clone();
+    minion.id = NonZeroU32::new(2).unwrap();
+    let uid = CreatureUid(minion.id);
+    state.creatures.push(minion);
+    state.enemy_uids.push(uid);
+    apply_power_to_enemy(&mut state, uid, PowerKind::Minion, 1);
+    state.creatures[0].current_hp = 7;
+    for _ in 0..3 {
+        orbs::channel_orb(&mut state, Orb::lightning());
+    }
+
+    let before = state.run_rng.combat_targets.counter();
+    let _ = play_ball_lightning(&mut state, Some(primary));
+    assert_eq!(state.creatures[0].current_hp, 0);
+    assert_eq!(state.run_rng.combat_targets.counter(), before);
+}
+
+#[test]
 fn play_uproar_deals_two_hits_single_target() {
     install_pool();
     let (mut state, euid) = fresh_state(CardId::Uproar, 6, 0);

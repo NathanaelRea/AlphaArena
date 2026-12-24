@@ -701,6 +701,11 @@ pub fn passive_tick(state: &mut CombatState) {
 // ---------------------------------------------------------------------------
 
 fn random_alive_enemy(state: &mut CombatState) -> Option<CreatureUid> {
+    // Minions can still have HP until combat cleanup. Lightning stops
+    // rolling targets as soon as the last primary enemy dies.
+    if crate::combat_loop::combat_is_ending(state) {
+        return None;
+    }
     let alive: Vec<CreatureUid> = state
         .enemy_uids
         .iter()
