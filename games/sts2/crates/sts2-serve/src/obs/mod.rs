@@ -1,4 +1,4 @@
-//! 观测帧编码：与 C# 引擎 `engine/Sts2Headless/Engine/Observation.cs` 逐字节相同（格式版本 10，布局见 观测格式.md）。
+//! Player-visible policy frame, format 11.
 //!
 //! - `vocab`：词表（`engine/catalog/vocab.txt`，编译时嵌入）与 Rust 枚举 → 游戏“类别.条目”键的映射；
 //! - `tables`：从游戏导出的静态表（`tables.json`，由 C# 的 `obs-tables` 命令生成）：卡牌各升级形态的 DynamicVars 与关键字、
@@ -27,7 +27,7 @@ pub fn combats_won() -> i32 {
     COMBATS_WON.load(Ordering::Relaxed)
 }
 
-pub const FORMAT_VERSION: i32 = 10;
+pub const FORMAT_VERSION: i32 = 11;
 pub const TOK_INTS: usize = 5;
 pub const TOK_FEATS: usize = 20;
 pub const TOK_PRIV: usize = 2;
@@ -96,7 +96,7 @@ pub enum Tok {
     Orb = 7,
     MapNode = 8,
     Option = 9,
-    Move = 10,
+    // 10 was the enemy move forecast.
     SphereCell = 11,
     SelectPrompt = 12,
     SelectedCard = 13,

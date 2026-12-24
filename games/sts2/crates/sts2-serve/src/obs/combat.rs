@@ -8,7 +8,7 @@ use ahash::AHashMap as HashMap;
 
 use sts2_core::cards::{Card, CardId, CardType};
 use sts2_core::hooks::{CreatureRef, DamageCtx, ValueProps};
-use sts2_core::monster_ai::{MonsterState, MoveRepeatType, StateId, WeightedBranch};
+use sts2_core::monster_ai::MonsterState;
 use sts2_core::monsters::Intent;
 use sts2_core::orbs::{focus_bonus, focus_scaled};
 use sts2_core::{Action, CardUid, ChoiceKind, CombatPhase, CombatState, Creature, CreatureUid, Orb, DARK_ORB_BASE_EVOKE};
@@ -25,9 +25,6 @@ pub struct RunInfo {
     pub act_id: i32,
     pub total_floor: i32,
     pub ascension: i32,
-    /// 问号房此刻遇到普通战、宝箱、商店的几率，药水掉落几率
-    pub unknown_odds: [f32; 3],
-    pub potion_odds: f32,
     /// 战斗模式：打 Boss 时为这场遭遇的词表 ID（头部第 16 项），否则 0
     pub boss_encounter: i32,
     /// 房间类型（C# `RoomType` 的整数值）
@@ -62,14 +59,11 @@ impl RunInfo {
             2 => "ACT.HIVE",
             _ => "ACT.GLORY",
         };
-        let odds = |t: RoomType| rs.unknown_map_point_odds.current.get(&t).copied().unwrap_or(0.0).max(0.0) as f32;
         Self {
             act_index: i32::from(rs.act_index) - 1,
             act_id: vocab::id(act_name),
             total_floor: 1,
             ascension: i32::from(rs.ascension_level),
-            unknown_odds: [odds(RoomType::Monster), odds(RoomType::Treasure), odds(RoomType::Shop)],
-            potion_odds: rs.potion_reward_odds.current_value as f32,
             boss_encounter: if room == RoomType::Boss { vocab::id(&format!("ENCOUNTER.{enc_id}")) } else { 0 },
             room_type: room_type_id(room),
             room,
@@ -104,12 +98,8 @@ pub(super) struct Enc<'a> {
     creatures: SmallMap<CreatureUid, i32>,
     potions: SmallMap<u8, i32>,
     player_uid: Option<CreatureUid>,
-    /// 回合结束预演：生物 → 特征 16–19
-    end_turn: SmallMap<CreatureUid, [f32; 4]>,
     /// 手牌里现在能打出的牌
     playable: Vec<CardUid>,
-    /// 正在输出被打晕的怪物的当前招式（游戏的 STUNNED）时为怪物条目名
-    stun_entry: Option<&'static str>,
     /// 预览用的状态副本（把“正在结算的牌”设为被预览的牌），用到时才复制
     scratch: std::cell::RefCell<Option<CombatState>>,
 }
@@ -158,10 +148,6 @@ pub fn encode_into(st: &CombatState, actions: &[Choice], picked: &[u8], info: &R
     f[13] = if in_combat { 1.0 } else { 0.0 };
     f[14] = info.room_type as f32;
     f[15] = picked.len() as f32;
-    f[16] = info.unknown_odds[0];
-    f[17] = info.unknown_odds[1];
-    f[18] = info.unknown_odds[2];
-    f[19] = info.potion_odds;
     let ch = st.player.character.map_or(vocab::PAD, vocab::character);
     e.fr.emit(Tok::Global, ch, Zone::None, -1, info.act_id);
     let mut gold_after = None;
@@ -169,7 +155,6 @@ pub fn encode_into(st: &CombatState, actions: &[Choice], picked: &[u8], info: &R
 
     if in_combat {
         e.playable = playable_cards(st);
-        e.end_turn = end_turn_preview(&e);
         let mut slot = 0;
         if let Some(pu) = e.player_uid {
             e.add_creature(pu, slot);
@@ -384,7 +369,6 @@ fn playable_cards(st: &CombatState) -> Vec<CardUid> {
 }
 
 /// 卡牌对目标（None 为不指定目标）的界面预览：(单次伤害, 格挡, 段数)；没有对应数值为 −1。
-/// 同 C# `CardModel.UpdateDynamicVarPreview`：修正后的值是 decimal，不取整（虚弱下的打击预览为 4.5）。
 /// `st` 的“正在结算的牌”须已设为这张牌（附魔、One For All 等按出牌来源判断的修正要读它），见 [`Enc::preview`]。
 fn preview(st: &CombatState, c: &Card, target: Option<CreatureUid>, with_block: bool) -> (f32, f32, f32) {
     let Some(fm) = form(c) else { return (-1.0, -1.0, 1.0) };
@@ -414,7 +398,7 @@ fn preview(st: &CombatState, c: &Card, target: Option<CreatureUid>, with_block: 
             _ => {}
         }
     }
-    (dmg, block, hits)
+    (dmg.floor(), block.floor(), hits)
 }
 
 /// 牌面的伤害数值（DynamicVars 的 Damage）：内核记在牌上的基础伤害；状态牌、诅咒（如 Infection）内核不记，取游戏表里的；
@@ -429,7 +413,6 @@ fn base_damage(c: &Card, table: f32) -> f32 {
     }
 }
 
-/// 玩家卡牌伤害经过全部修正（力量、虚弱、易伤、遗物等），不取整；没有目标时目标方的修正都不算（C# 传 null 目标）。
 fn card_damage(st: &CombatState, c: &Card, base: i32, target: Option<CreatureUid>) -> f32 {
     let relic_add = target.or_else(|| st.enemy_uids.iter().copied().find(|&u| alive(st, u))).map_or(0, |t| {
         sts2_core::relic_effects::dispatch_modify_damage_additive(
@@ -451,47 +434,12 @@ fn card_damage(st: &CombatState, c: &Card, base: i32, target: Option<CreatureUid
     v.min(f64::from(parts.cap)).max(0.0) as f32
 }
 
-/// 卡牌格挡经过全部修正（敏捷、脆弱等），不取整。内核只给取整后的结果，这里用两个大基数探出加项与乘数
-/// （乘数为 1 时直接得到加项），再按 C# 的 decimal 算法给出不取整的值。
 fn card_block(st: &CombatState, base: i32) -> f32 {
-    const B1: i32 = 1_000_000;
     // No Block（C# NoBlockPower.ModifyBlockMultiplicative 为 0）内核在获得格挡时才处理
     if st.player_power_amount(sts2_core::PowerKind::NoBlock) > 0 {
         return 0.0;
     }
-    let f1 = sts2_core::card_effects::modify_player_block_move(st, B1);
-    let f2 = sts2_core::card_effects::modify_player_block_move(st, 2 * B1);
-    if f2 - f1 == B1 {
-        return (base + (f1 - B1)).max(0) as f32;
-    }
-    let m = f64::from(f2 - f1) / f64::from(B1);
-    let (num, den) = rational(m, 4096);
-    // 加项：取整会吃掉零头，用连续几个基数的取整结果把加项唯一确定下来
-    let probes: Vec<(i32, i32)> = (0..(den as i32).clamp(1, 16)).map(|j| (B1 + j, sts2_core::card_effects::modify_player_block_move(st, B1 + j))).collect();
-    let fits = |a: i32| probes.iter().all(|&(b, f)| ((f64::from(b + a) * num / den).floor() as i32) == f);
-    let guess = (f64::from(f1) * den / num - f64::from(B1)).round() as i32;
-    let add = (0..=64).flat_map(|d| [guess + d, guess - d]).find(|&a| fits(a)).unwrap_or(guess);
-    ((f64::from(base + add)) * num / den).max(0.0) as f32
-}
-
-/// 小分母有理数逼近（连分数），分母不超过 `max_den`。
-fn rational(x: f64, max_den: i64) -> (f64, f64) {
-    let (mut h0, mut h1, mut k0, mut k1) = (0i64, 1i64, 1i64, 0i64);
-    let mut v = x;
-    for _ in 0..32 {
-        let a = v.floor() as i64;
-        let (h2, k2) = (a * h1 + h0, a * k1 + k0);
-        if k2 > max_den {
-            break;
-        }
-        (h0, h1, k0, k1) = (h1, h2, k1, k2);
-        let frac = v - a as f64;
-        if frac.abs() < 1e-9 || ((h1 as f64 / k1 as f64) - x).abs() < 1e-7 {
-            break;
-        }
-        v = 1.0 / frac;
-    }
-    (h1 as f64, k1.max(1) as f64)
+    sts2_core::card_effects::modify_player_block_move(st, base).max(0) as f32
 }
 
 /// 卡牌的费用（不能打出的牌 −1，X 费 0）：手牌按当前规则，其他牌堆只计卡牌自身。
@@ -523,10 +471,8 @@ fn passive_triggers(st: &CombatState, i: usize) -> f32 {
     }
 }
 
-/// 回合结束预演（C# `EndTurnPreview`）：敌人 16–19、玩家 16–17，见 观测格式.md 生物记录。只算充能球。
-fn end_turn_preview(e: &Enc<'_>) -> SmallMap<CreatureUid, [f32; 4]> {
-    let st = e.st;
-    let mut res = SmallMap::new();
+/// Only for the repeated-position episode guard. Never emitted to the policy.
+pub fn covered_at_end_turn(st: &CombatState) -> bool {
     let foes: Vec<CreatureUid> = st.enemy_uids.iter().copied().filter(|&u| alive(st, u)).collect();
     let hittable: Vec<CreatureUid> = foes.clone();
     let mut passive: SmallMap<CreatureUid, f32> = foes.iter().map(|&u| (u, 0.0)).collect();
@@ -552,39 +498,17 @@ fn end_turn_preview(e: &Enc<'_>) -> SmallMap<CreatureUid, [f32; 4]> {
             _ => {}
         }
     }
-    let energy = i32::from(st.player.energy).max(0) as usize;
-    let playable: Vec<&Card> = e.playable.iter().map(|&u| card(st, u)).filter(|c| !c.is_x_cost()).collect();
     let mut incoming = 0.0f32;
     for &f in &foes {
-        let mut dp = vec![0.0f32; energy + 1];
-        for c in &playable {
-            let (pd, _, hits) = e.preview_damage(c, Some(f));
-            if pd <= 0.0 {
-                continue;
-            }
-            let cost = sts2_core::hooks::effective_card_cost(st, c.uid).max(0) as usize;
-            if cost > energy {
-                continue;
-            }
-            let dmg = pd * hits;
-            for en in (cost..=energy).rev() {
-                dp[en] = dp[en].max(dp[en - cost] + dmg);
-            }
-        }
         let cr = creature(st, f).unwrap();
         let left = (cr.current_hp as f32 + cr.block as f32 - passive[&f]).max(0.0);
-        let most = dp[energy];
-        res.insert(f, [passive[&f], left, most, if left <= most { 1.0 } else { 0.0 }]);
         if left > 0.0 {
             if let Some((single, hits)) = attack_of(st, cr) {
                 incoming += (single * hits) as f32;
             }
         }
     }
-    if let Some(pu) = e.player_uid {
-        res.insert(pu, [frost, (incoming - st.player.block as f32 - frost).max(0.0), 0.0, 0.0]);
-    }
-    res
+    incoming - st.player.block as f32 - frost <= 0.0
 }
 
 /// 内核与游戏施加顺序相反的成对能力（同一次效果里先后建出）：Shackling Potion / Dark Shackles 游戏先减力量再加恢复用的能力，
@@ -706,15 +630,6 @@ fn monster_entry(c: &Creature) -> Option<&'static str> {
     vocab::model_key("MONSTER", k.python_name()).map(|s| &s["MONSTER.".len()..])
 }
 
-/// Rust 招式状态 ID → 游戏的招式状态 ID（同名、加 _MOVE，或规范化后相同）。
-/// 游戏用 `CreatureCmd.Stun` 临时造的“STUNNED”招式（不在怪物自己的状态机里）对应的内核状态：
-/// 内核把晕眩写成怪物状态机里的一个招式（各怪物名字不同）。
-/// 只用于怪物的当前招式（招式预告第 0 步）。
-fn is_generic_stun(entry: &str, rust_id: &str) -> bool {
-    matches!(rust_id, "STUNNED" | "STUNNED_MOVE" | "WAKE_UP_MOVE")
-        || matches!((entry, rust_id), ("TERROR_EEL", "STUN_MOVE") | ("CEREMONIAL_BEAST", "STUN") | ("TUNNELER", "DIZZY_MOVE") | ("BOWLBUG_ROCK", "DIZZY"))
-}
-
 fn game_move(entry: &'static str, rust_id: &'static str) -> Option<&'static str> {
     thread_local! {
         static CACHE: std::cell::RefCell<HashMap<(usize, usize, usize), Option<&'static str>>> = std::cell::RefCell::new(HashMap::new());
@@ -764,9 +679,7 @@ impl<'a> Enc<'a> {
             creatures: SmallMap::new(),
             potions: SmallMap::new(),
             player_uid: st.player.creature_uid,
-            end_turn: SmallMap::new(),
             playable: Vec::new(),
-            stun_entry: None,
             scratch: std::cell::RefCell::new(None),
         }
     }
@@ -776,7 +689,6 @@ impl<'a> Enc<'a> {
         self.preview_with(c, target, true)
     }
 
-    /// 只要伤害与段数（回合结束预演、出牌候选）：不算格挡（格挡的预览要多次探测内核）。
     fn preview_damage(&self, c: &Card, target: Option<CreatureUid>) -> (f32, f32, f32) {
         self.preview_with(c, target, false)
     }
@@ -838,9 +750,6 @@ impl<'a> Enc<'a> {
                 f[9 + intent_flag(t)] = 1.0;
             }
         }
-        if let Some(et) = self.end_turn.get(&u) {
-            f[16..20].copy_from_slice(et);
-        }
         let id = if is_player {
             st.player.character.map_or(vocab::UNKNOWN, vocab::character)
         } else {
@@ -870,150 +779,7 @@ impl<'a> Enc<'a> {
             }
             self.fr.emit(Tok::Power, pid, zone, tok, 0);
         }
-        if !is_player && alive {
-            self.add_moves(c, entry, tok);
-        }
         tok
-    }
-
-    /// 招式预告（C# `AddMoves`）：当前这一招为第 0 步，固定的下一招概率 1，最多往后推 3 步；随机分支按权重给出各候选并停下；
-    /// 经过条件分支的这一步及之后标“看条件”。
-    fn add_moves(&mut self, c: &Creature, entry: Option<&'static str>, tok: i32) {
-        let Some(ai) = &c.ai else { return };
-        let Some(MonsterState::Move(cur)) = ai.states.get(ai.current_state_id()) else { return };
-        // 被打晕（内核强制换到一个只有“晕眩”意图的招式，并记下晕完接哪一招）：游戏里是临时造的 STUNNED 招式
-        let stunned = is_generic_stun(entry.unwrap_or(""), cur.id)
-            || (!cur.intents.is_empty() && cur.intents.iter().all(|i| matches!(i, Intent::Stun)) && ai.forced_next_state().is_some());
-        let entry0 = if stunned { None } else { entry };
-        if stunned {
-            self.stun_entry = entry;
-        }
-        self.emit_move(c, entry0, tok, cur.id, &cur.intents, 0, 1.0, false);
-        self.stun_entry = None;
-        // C# 选定下一招时就记进出招记录，内核要等招式打出才记：当前这一招补进记录
-        let mut log: Vec<StateId> = ai.move_history().to_vec();
-        log.push(cur.id);
-        let mut mv = cur;
-        let mut cond = false;
-        for k in 1..=3 {
-            // 晕眩等强制招式之后接的是内核记下的“下一招”（C# 的 STUNNED 招式以它为后续）
-            let forced = if k == 1 { ai.forced_next_state() } else { None };
-            let Some(next) = forced.or(mv.follow_up) else { break };
-            // 后续状态按游戏的状态机：游戏没有后续（如 Gas Bomb 自爆）就停；游戏在这里经过条件分支而内核建状态机时
-            // 已经解掉了的（如 Wriggler 出场后），照样标“看条件”
-            let mut game_cond = None;
-            if let Some(entry) = if k == 1 { entry0 } else { entry } {
-                if let Some(g) = game_move(entry, mv.id) {
-                    match tables::get().follow.get(entry).and_then(|f| f.get(g)).map(String::as_str) {
-                        None => break,
-                        Some(t) => game_cond = Some(t == "ConditionalBranchState"),
-                    }
-                }
-            }
-            let mut outs: Vec<(StateId, f64)> = Vec::new();
-            let mut rust_cond = false;
-            if !self.resolve(c, next, 1.0, &mut rust_cond, &mut outs, &log, 0) || outs.is_empty() {
-                break;
-            }
-            cond |= game_cond.unwrap_or(rust_cond);
-            if outs.len() > 1 {
-                for (s, p) in outs {
-                    if let Some(MonsterState::Move(m)) = ai.states.get(s) {
-                        self.emit_move(c, entry, tok, m.id, &m.intents, k, p as f32, cond);
-                    }
-                }
-                break;
-            }
-            let Some(MonsterState::Move(m)) = ai.states.get(outs[0].0) else { break };
-            mv = m;
-            self.emit_move(c, entry, tok, m.id, &m.intents, k, 1.0, cond);
-            log.push(m.id);
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn resolve(&self, c: &Creature, id: StateId, p: f64, cond: &mut bool, outs: &mut Vec<(StateId, f64)>, log: &[StateId], depth: u32) -> bool {
-        if depth > 4 {
-            return false;
-        }
-        let ai = c.ai.as_ref().unwrap();
-        match ai.states.get(id) {
-            Some(MonsterState::Move(m)) => {
-                outs.push((m.id, p));
-                true
-            }
-            Some(MonsterState::ConditionalBranch(cb)) => {
-                *cond = true;
-                let next = cb
-                    .branches
-                    .iter()
-                    .find(|b| b.condition.resolve(self.st, ai.owner_uid().or(Some(CreatureUid(c.id))), ai.counter()))
-                    .map(|b| b.state_id);
-                match next {
-                    Some(n) => self.resolve(c, n, p, cond, outs, log, depth + 1),
-                    None => false,
-                }
-            }
-            Some(MonsterState::RandomBranch(rb)) => {
-                let ws: Vec<(StateId, f64)> =
-                    rb.branches.iter().map(|b| (b.state_id, state_weight(b, log))).filter(|x| x.1 > 0.0).collect();
-                let sum: f64 = ws.iter().map(|x| x.1).sum();
-                if sum <= 0.0 {
-                    return false;
-                }
-                for (sid, wt) in ws {
-                    if !self.resolve(c, sid, p * wt / sum, cond, outs, log, depth + 1) {
-                        return false;
-                    }
-                }
-                true
-            }
-            None => false,
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn emit_move(&mut self, c: &Creature, entry: Option<&'static str>, tok: i32, rust_id: &'static str, intents: &[Intent], step: i32, prob: f32, cond: bool) {
-        let st = self.st;
-        self.fr.begin();
-        let (g, types) = move_intents(entry, rust_id, intents);
-        let f = &mut self.fr.f;
-        f[0] = step as f32;
-        f[1] = prob;
-        f[2] = f32::from(u8::from(cond));
-        let atk = intents.iter().copied().find(|i| matches!(i, Intent::Attack { .. } | Intent::MultiAttack { .. } | Intent::DeathBlow { .. }));
-        for t in types {
-            if t == "Attack" || t == "DeathBlow" {
-                if let Some(it) = atk {
-                    let h = i32::from(it.hits()).max(1);
-                    let single = sts2_core::combat_loop::preview_damage_to_player(st, CreatureRef::Enemy(CreatureUid(c.id)), it.damage(), ValueProps::MOVE, None);
-                    f[3] = it.damage() as f32;
-                    f[4] = h as f32;
-                    f[5] = single as f32;
-                    f[6] += (single * h) as f32;
-                }
-            }
-            f[7 + intent_flag(t)] = 1.0;
-        }
-        let (entry, shown) = match (self.stun_entry, g) {
-            (Some(se), _) => (Some(se), "STUNNED"),
-            (None, Some(g)) => (entry, g),
-            (None, None) => (entry, rust_id),
-        };
-        thread_local! {
-            static IDS: std::cell::RefCell<HashMap<(usize, usize, usize), i32>> = std::cell::RefCell::new(HashMap::new());
-        }
-        let e = entry.unwrap_or("?");
-        let k = (e.as_ptr() as usize, shown.as_ptr() as usize, shown.len());
-        let id = IDS.with(|c| c.borrow().get(&k).copied()).unwrap_or_else(|| {
-            let id = vocab::id(&format!("MOVE:{e}.{shown}"));
-            // 词表外的键每帧都要记一次（头部第 14 项），不缓存
-            if id != vocab::UNKNOWN {
-                IDS.with(|c| c.borrow_mut().insert(k, id));
-            }
-            id
-        });
-        self.fr.emit(Tok::Move, id, Zone::Enemy, tok, 0);
     }
 
     fn add_orbs(&mut self, player_tok: i32) {
@@ -1306,16 +1072,11 @@ impl<'a> Enc<'a> {
                 let ra = self.cards.get(&u).copied().unwrap_or(-1);
                 let tgt = target.and_then(|t| st.enemy_uids.get(usize::from(t)).copied());
                 let rb = tgt.and_then(|t| self.creatures.get(&t).copied()).unwrap_or(-1);
-                if let Some(t) = tgt {
-                    let c = card(st, u);
-                    let (pd, _, hits) = self.preview_damage(c, Some(t));
-                    if pd >= 0.0 {
-                        let cr = creature(st, t).unwrap();
-                        feats[4] = pd;
-                        feats[5] = hits;
-                        feats[6] = pd * hits;
-                        feats[7] = f32::from(u8::from(pd * hits >= (cr.current_hp + cr.block) as f32));
-                    }
+                let (pd, _, hits) = self.preview_damage(card(st, u), tgt);
+                if pd >= 0.0 {
+                    feats[4] = pd;
+                    feats[5] = hits;
+                    feats[6] = pd * hits;
                 }
                 (2, ra, rb)
             }
@@ -1386,26 +1147,4 @@ fn choice_method(k: ChoiceKind) -> (usize, Option<usize>) {
         | K::TransformDrawCardsToMinionDiveBomb => (1, None),
         _ => (3, None),
     }
-}
-
-/// C# `RandomBranchState.GetStateWeight`：不能重复、只用一次、最多连用几次、冷却，命中则权重为 0。
-fn state_weight(b: &WeightedBranch, log: &[StateId]) -> f64 {
-    match b.repeat_type {
-        MoveRepeatType::UseOnlyOnce if log.contains(&b.state_id) => return 0.0,
-        MoveRepeatType::CannotRepeat if log.last() == Some(&b.state_id) => return 0.0,
-        MoveRepeatType::CanRepeatXTimes => {
-            let consecutive = log.iter().rev().take_while(|&&s| s == b.state_id).count();
-            if consecutive >= usize::from(b.max_times) {
-                return 0.0;
-            }
-        }
-        _ => {}
-    }
-    if b.cooldown > 0 {
-        let w = log.len().min(usize::from(b.cooldown));
-        if log[log.len() - w..].contains(&b.state_id) {
-            return 0.0;
-        }
-    }
-    b.weight
 }

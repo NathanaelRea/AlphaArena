@@ -59,17 +59,6 @@ fn bosses(rs: &RunState) -> (i32, i32) {
     (id(g.boss_id), g.second_boss_id.map_or(vocab::PAD, id))
 }
 
-/// C# 的几率是 float，逐次加减；内核用 f64。按内核的值数出加了几次，再用 float 逐次重算（float 在这些格点上与路径无关）。
-fn f32_steps(base: f64, step: f64, v: f64) -> f32 {
-    let k = ((v - base) / step).round() as i32;
-    let (b, s) = (base as f32, step as f32);
-    let mut x = b;
-    for _ in 0..k.abs() {
-        x = if k > 0 { x + s } else { x - s };
-    }
-    x
-}
-
 /// The game's floor number. Each act opens with an ancient's room that counts
 /// as a floor once walked into (Neow in act 1), on top of the visited map rooms.
 fn game_floor(r: &RunSession) -> i32 {
@@ -81,20 +70,12 @@ fn game_floor(r: &RunSession) -> i32 {
 fn run_info(r: &RunSession) -> RunInfo {
     let rs = &r.rm.run_state;
     use sts2_core::runstate::RoomType;
-    // 问号房几率：被抽中的重置为基数，没抽中的加一个基数
-    let odds = |t: RoomType| {
-        let v = rs.unknown_map_point_odds.current.get(&t).copied().unwrap_or(0.0);
-        let base = sts2_core::unknown_room_odds::UnknownMapPointOdds::new().current.get(&t).copied().unwrap_or(0.0);
-        if base > 0.0 { f32_steps(base, base, v).max(0.0) } else { v.max(0.0) as f32 }
-    };
     let room = rs.current_room.map_or(RoomType::Unknown, |r| r.room_type);
     RunInfo {
         act_index: i32::from(rs.act_index) - 1,
         act_id: vocab::id(act_name(rs)),
         total_floor: game_floor(r),
         ascension: i32::from(rs.ascension_level),
-        unknown_odds: [odds(RoomType::Monster), odds(RoomType::Treasure), odds(RoomType::Shop)],
-        potion_odds: f32_steps(sts2_core::card_rewards::POTION_REWARD_INITIAL_VALUE, sts2_core::card_rewards::POTION_REWARD_SWING, rs.potion_reward_odds.current_value),
         boss_encounter: 0,
         room_type: super::combat::room_type_id(room),
         room,
@@ -193,10 +174,6 @@ pub fn encode_into(r: &RunSession, out: &mut super::Frame) {
     f[12] = rs.master_deck.len() as f32;
     f[14] = info.room_type as f32;
     f[15] = selected as f32;
-    f[16] = info.unknown_odds[0];
-    f[17] = info.unknown_odds[1];
-    f[18] = info.unknown_odds[2];
-    f[19] = info.potion_odds;
     let ch = vocab::character(rs.character_id);
     o.e.fr.emit(Tok::Global, ch, Zone::None, -1, info.act_id);
 

@@ -2,7 +2,7 @@
 //! schema and expose only the features the engine actually computes.
 use aa_sim::schema::{ActionType, EntityType, Field, Schema, Setting};
 use serde_json::Value;
-use sts2_core::{CombatState, RelicKind, cards, hooks, relic_effects, runstate::RunState, shop};
+use sts2_core::{CombatState, RelicKind, cards, hooks, relic_effects, runstate::RunState};
 use sts2_serve::obs::{self, Frame, Tok, Zone, vocab};
 
 const ACTIONS: [&str; 19] = [
@@ -65,7 +65,7 @@ pub fn schema() -> Value {
         .fields((0..obs::TOK_FEATS).map(|i| Field::float(&format!("public{i}"))))
         .fields((0..obs::TOK_PRIV).map(|i| Field::float(&format!("hidden{i}")).privileged()))
         .fields([Field::float("group").no_norm(), Field::float("members")]);
-    let mut schema = Schema::new("sts2_rust", "0.111-aa1")
+    let mut schema = Schema::new("sts2_rust", "0.111-aa2")
         .capabilities(&["deterministic_seed", "snapshot_restore", "json_frames"])
         .setting(Setting::cat("mode", &["run", "practice"], "run"))
         .setting(Setting::cat(
@@ -123,10 +123,19 @@ impl View {
         }
         h[26] = 1;
         h[28] = rs.card_shop_removals_used as i32;
-        h[29] = shop::merchant_price_with_modifiers(
-            &rs.relics,
-            shop::card_removal_cost(rs.card_shop_removals_used, rs.ascension_level),
-        );
+        if h[1] == obs::Kind::Shop as i32 {
+            h[29] = frame
+                .ci
+                .chunks_exact(obs::CAND_INTS)
+                .enumerate()
+                .find(|(_, a)| {
+                    a[0] == 14
+                        && a[1] >= 0
+                        && vocab::key(frame.ti[a[1] as usize * obs::TOK_INTS + 1])
+                            == "SHOP:CARD_REMOVAL"
+                })
+                .map_or(0, |(i, _)| frame.cf[i * obs::CAND_FEATS] as i32);
+        }
         if let Some(st) = combat.filter(|_| h[11] != 0) {
             h[26] = i32::from(!cards::card_effect_draw_blocked(st));
             h[27] = cards::HAND_LIMIT.saturating_sub(st.player.hand.len()) as i32;
@@ -258,16 +267,6 @@ fn add_stats(frame: &mut Frame, st: &CombatState) {
             }
             frame.f[5] = log.energy_spent_this_turn as f32;
             frame.f[12] = log.cards_exhausted_this_turn as f32;
-            for foe in st.creatures.iter().filter(|c| c.current_hp > 0) {
-                for power in foe.powers.iter().filter_map(|id| st.powers.get_by_id(id.0)) {
-                    if power.kind == sts2_core::PowerKind::WitheringPresence
-                        && power.amount - power.counter <= 1
-                    {
-                        let upgrades = foe.ai.as_ref().map_or(0, |ai| ai.counter()).max(0);
-                        frame.f[19] += (3 + 3 * upgrades) as f32;
-                    }
-                }
-            }
             Zone::Ally
         } else if vocab::key(row[1]) == "MONSTER.TEST_SUBJECT" {
             // The host keeps the creature during a revive but only annotates live forms.
@@ -286,13 +285,8 @@ fn add_stats(frame: &mut Frame, st: &CombatState) {
                 (0, second + third)
             };
             frame.begin();
-            frame.f[..5].copy_from_slice(&[
-                1.,
-                form as f32,
-                (2 - form) as f32,
-                later as f32,
-                hp + later as f32,
-            ]);
+            frame.f[..3].copy_from_slice(&[1., form as f32, (2 - form) as f32]);
+            frame.p = [later as f32, hp + later as f32];
             Zone::Enemy
         } else {
             continue;
