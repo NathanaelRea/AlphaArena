@@ -1,7 +1,9 @@
 # Native STS2 simulator for AlphaArena
 
-This optional simulator runs Ironclad Ascension 10 from the start of a run. It also
-supports combat practice from a saved player, including two consecutive Act 3 bosses.
+Full runs support all five characters at ascensions 0–10. The default is Ironclad at
+ascension 10. The training config samples `character` and `ascension` independently.
+For a single evaluation use e.g. `--settings character=SILENT --settings ascension=0`.
+Combat practice uses the selected character with the saved deck and relics.
 The training process loads a Rust library directly. Only the differential tests need
 the installed game and the .NET host.
 
@@ -211,7 +213,8 @@ game versions.
 ### Parity checks, automatic fixes and the dashboard
 
 `parity_loop.sh RUN_DIR PARITY_DIR [HOURS] [AUTOFIX_DIR]` runs `parity.py` on a schedule: it records games
-with the run's latest checkpoint at every ascension, replays them on the real game with `verify.py`
+with the run's latest checkpoint across all five characters at every ascension (by default,
+30 greedy and 30 sampled games per character per level), replays them on the real game with `verify.py`
 (every game that reached Act 3 or won, plus a sample of the rest), and writes a summary per cycle.
 With an `AUTOFIX_DIR` it then runs `autofix.py`, which starts one headless agent per kind of difference in
 its own worktree and cherry-picks a fix onto the current branch only if it builds, passes the adapter

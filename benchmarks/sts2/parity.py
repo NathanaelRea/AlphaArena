@@ -5,7 +5,8 @@
 
 Run from the repository root with AA_STS2_ROOT pointing at the game host. The
 cycle snapshots RUN_DIR's latest checkpoint, records `--per-ascension` games at
-each ascension 0-10 (half greedy, half sampled), and verifies up to `--budget`
+each ascension 0-10 (split across characters and greedy/sampled play),
+and verifies up to `--budget`
 of them with verify.py. Every game that reached Act 3 or won is verified; the
 rest of the budget is a random draw from the other games, so the check leans
 toward the states only a stronger model reaches.
@@ -28,6 +29,7 @@ import sys
 import time
 from pathlib import Path
 
+CHARACTERS = ("IRONCLAD", "SILENT", "DEFECT", "REGENT", "NECROBINDER")
 LEVELS = list(range(11))
 SHARDS = 8
 ACT2_FLOOR, ACT3_FLOOR = 17, 34
@@ -51,6 +53,11 @@ def grid(traces):
     return out
 
 
+def character_grids(traces):
+    return {c: grid(t for t in traces if t.get("character", "IRONCLAD") == c)
+            for c in CHARACTERS}
+
+
 def last_version(run_dir):
     try:
         with open(run_dir / "metrics.jsonl", "rb") as f:
@@ -64,18 +71,25 @@ def play(out, snap, per_ascension, first_seed):
     traces = out / "traces"
     traces.mkdir(exist_ok=True)
     env = dict(os.environ, AA_STS2_TRACE=str(traces.resolve()))
-    half = per_ascension // 2
+    base, extra = divmod(per_ascension, 2 * len(CHARACTERS))
     seed = first_seed
     for asc in LEVELS:
-        for mode in ([], ["--sample"]):
+        # Spread any remainder across characters, rotating the first at each level.
+        for i in range(2 * len(CHARACTERS)):
+            count = base + (i < extra)
+            if not count:
+                continue
+            round_index, offset = divmod(i, len(CHARACTERS))
+            character = CHARACTERS[(asc + offset) % len(CHARACTERS)]
+            mode = ["--sample"] if (round_index + offset) % 2 else []
             cmd = ["target/release/alphaarena", "eval", "benchmarks/sts2/train.toml",
-                   "--player", str(snap), "--seeds", str(half),
+                   "--player", str(snap), "--seeds", str(count),
                    "--set", f"seeds.eval_start={seed}", "--settings", f"ascension={asc}",
-                   "--device", "cpu", "--envs", "32",
-                   "--json", str(out / f"eval-a{asc}{'-sample' if mode else ''}.json")] + mode
+                   "--settings", f"character={character}", "--device", "cpu", "--envs", "32",
+                   "--json", str(out / f"eval-{character}-a{asc}{'-sample' if mode else ''}.json")] + mode
             with open(out / "eval.log", "a") as log:
                 subprocess.run(cmd, env=env, stdout=log, stderr=subprocess.STDOUT)
-            seed += half
+            seed += count
     games = []
     for path in sorted(traces.glob("*.jsonl")):
         with open(path) as f:
@@ -158,7 +172,8 @@ def main():
     for m in mismatches:
         field = re.sub(r"\.\d+\.", ".N.", str(m["difference"][0]))
         groups[field] += 1
-        listed.append({"case": m["case"], "seed": m["seed"], "ascension": m["ascension"], "floor": m["floor"],
+        listed.append({"case": m["case"], "seed": m["seed"], "character": m.get("character", "IRONCLAD"),
+                       "ascension": m["ascension"], "floor": m["floor"],
                        "step": m["step"], "field": field, "won": by_seed.get(m["seed"], {}).get("won", False),
                        "game": str(m["difference"][1])[:160], "rust": str(m["difference"][2])[:160]})
 
@@ -186,6 +201,8 @@ def main():
         "host_crashed": totals.get("host_crashed", 0), "positions": totals.get("matched_positions", 0),
         "wins_played": sum(t["won"] for t in games), "wins_verified": len(wins), "wins_mismatched": len(wins_bad),
         "played_grid": grid(games), "matched_grid": grid(matched),
+        "played_grid_by_character": character_grids(games),
+        "matched_grid_by_character": character_grids(matched),
         "estimated_rate": rate, "groups": groups.most_common(), "mismatches": listed, "alarm": alarm,
     }
     (out / "summary.json").write_text(json.dumps(summary, indent=1))
