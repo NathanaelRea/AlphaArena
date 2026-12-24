@@ -1,4 +1,4 @@
-"""Ascension mix for the long Ironclad run, chosen from the run's own win rates.
+"""Ascension mix for the long STS2 run, chosen from the run's own win rates.
 
 Most games go to the frontier: the highest ascension the policy already wins
 regularly, and the two above it. Every other ascension keeps a small share, so
@@ -30,7 +30,9 @@ def win_rates(run):
         lines = metrics.read_text().splitlines()[-WINDOW:]
         for line in lines:
             for key, row in json.loads(line).get("by_settings", {}).items():
-                level = int(key.split("=")[1])
+                # Keys look like "ascension=3" or "ascension=3,character=SILENT":
+                # the mix is judged on each ascension's games across all characters.
+                level = int(dict(part.split("=", 1) for part in key.split(","))["ascension"])
                 games[level] += row["n"]
                 wins[level] += row["n"] * row["win_rate"]
     return {a: (wins[a] / games[a] if games[a] else 0.0, games[a]) for a in LEVELS}

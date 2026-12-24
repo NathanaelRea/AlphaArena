@@ -48,10 +48,16 @@ class Run:
                 continue
             per = {}
             for key, v in d.get("by_settings", {}).items():
-                m = re.fullmatch(r"ascension=(\d+)", key)
-                if m:
-                    n = v.get("n", 0)
-                    per[int(m.group(1))] = (n, v.get("win_rate", 0.0) * n)
+                try:
+                    parts = dict(part.split("=", 1) for part in key.split(","))
+                    level = int(parts["ascension"])
+                except (ValueError, KeyError):
+                    continue
+                n = v.get("n", 0)
+                for slot in (level, parts.get("character", "").strip('"')):
+                    if slot != "":
+                        old = per.get(slot, (0, 0.0))
+                        per[slot] = (old[0] + n, old[1] + v.get("win_rate", 0.0) * n)
             self.rows.append((
                 d.get("version", 0),
                 d.get("games_total", 0),
@@ -63,9 +69,9 @@ class Run:
             ))
 
     @staticmethod
-    def _rates(rows):
+    def _rates(rows, keys=LEVELS):
         out = {}
-        for a in LEVELS:
+        for a in keys:
             n = sum(r[6].get(a, (0, 0))[0] for r in rows)
             w = sum(r[6].get(a, (0, 0))[1] for r in rows)
             out[a] = {"n": n, "rate": (w / n) if n else None}
@@ -152,6 +158,8 @@ class Run:
             last = rows[-1]
             recent = rows[-20:]
             current = self._rates(rows[-WINDOW:])
+            names = sorted({k for r in rows[-WINDOW:] for k in r[6] if isinstance(k, str)})
+            characters = self._rates(rows[-WINDOW:], names)
         mix, exits = self._log_facts()
         try:
             with open(os.path.join(self.run_dir, "curriculum.json")) as f:
@@ -182,6 +190,7 @@ class Run:
             "parity": self._parity(),
             "frontier": frontier,
             "current": current,
+            "characters": characters,
             "shares": shares,
             "exits": exits[-5:],
             "exit_count": len(exits),
@@ -228,6 +237,7 @@ th:first-child,td:first-child{text-align:left}th{color:var(--ink2);font-weight:5
 <div class="sub" id="chartsub"></div>
 <div class="grid" id="grid"></div>
 <h2>Now</h2><div class="card"><table id="tbl"></table></div>
+<div id="chars"></div>
 <h2>Trainer restarts</h2><div class="card" id="exits"></div>
 <h2>Parity with the real game</h2><div class="sub" id="psub"></div>
 <div id="palarm"></div><div class="tiles" id="ptiles"></div>
@@ -319,6 +329,9 @@ async function load(){
   const g=$("grid");g.replaceChildren(...Object.keys(d.current).map(a=>panel(d,+a,ymax)));
   $("tbl").innerHTML="<tr><th>Ascension</th><th>Win rate</th><th>Games in window</th><th>Share of games</th></tr>"+
     Object.keys(d.current).map(a=>`<tr><td>A${a}</td><td>${pct(d.current[a].rate,2)}</td><td>${d.current[a].n.toLocaleString()}</td><td>${pct(d.shares[a])}</td></tr>`).join("");
+  const cn=Object.keys(d.characters||{});
+  $("chars").innerHTML=cn.length?"<h2>By character</h2><div class=\"card\"><table><tr><th>Character</th><th>Win rate</th><th>Games in window</th></tr>"+
+    cn.map(c=>`<tr><td>${esc(c[0]+c.slice(1).toLowerCase())}</td><td>${pct(d.characters[c].rate,2)}</td><td>${d.characters[c].n.toLocaleString()}</td></tr>`).join("")+"</table></div>":"";
   $("exits").innerHTML=d.exits.length?d.exits.slice().reverse().map(e=>`<div class="ex">${e.when}<br><span>${e.why.replace(/</g,"&lt;")}</span></div>`).join(""):"None recorded.";
 }
 load();setInterval(load,60000);
