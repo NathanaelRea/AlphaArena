@@ -63,8 +63,17 @@ fn practice_spec(seed: u64, character: &str) -> Value {
         assert!(!items.is_empty(), "empty practice set");
         items.iter().map(|i| i["spec"].clone()).collect()
     });
-    let mut spec = specs[seed as usize % specs.len()].clone();
-    spec["character"] = json!(character);
+    seeded_practice_spec(specs[seed as usize % specs.len()].clone(), seed, character)
+}
+
+fn seeded_practice_spec(mut spec: Value, seed: u64, character: &str) -> Value {
+    if spec["character"].is_null() {
+        let snapshot = spec["player_snapshot"]
+            .as_str()
+            .and_then(|s| serde_json::from_str::<Value>(s).ok());
+        let id = snapshot.as_ref().and_then(|s| s["character_id"].as_str());
+        spec["character"] = json!(id.map_or(character, |s| s.trim_start_matches("CHARACTER.")));
+    }
     spec["seed"] = json!(format!("AA{seed}"));
     spec
 }
@@ -372,5 +381,21 @@ impl Game for Sts2 {
             eprintln!("STS2 wide decision: {probe}");
         }
         view.encode(f, self.limits.end_turn);
+    }
+}
+
+#[test]
+fn practice_preserves_snapshot_character() {
+    for (spec, expected) in [
+        (json!({"character": "DEFECT"}), "DEFECT"),
+        (
+            json!({"player_snapshot": r#"{"character_id":"CHARACTER.SILENT"}"#}),
+            "SILENT",
+        ),
+        (json!({}), "IRONCLAD"),
+    ] {
+        let seeded = seeded_practice_spec(spec, 42, "IRONCLAD");
+        assert_eq!(seeded["character"], expected);
+        assert_eq!(seeded["seed"], "AA42");
     }
 }

@@ -3,7 +3,8 @@
 Full runs support all five characters at ascensions 0–10. The default is Ironclad at
 ascension 10. The training config samples `character` and `ascension` independently.
 For a single evaluation use e.g. `--settings character=SILENT --settings ascension=0`.
-Combat practice uses the selected character with the saved deck and relics.
+Combat practice uses the saved character, deck and relics. The selected character
+is the fallback when neither the spec nor the player snapshot names one.
 The training process loads a Rust library directly. Only the differential tests need
 the installed game and the .NET host.
 
