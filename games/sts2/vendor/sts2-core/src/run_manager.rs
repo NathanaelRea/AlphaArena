@@ -2924,18 +2924,33 @@ impl RunManager {
         inv.cards.iter_mut().for_each(|e| free(&mut e.price));
         inv.colorless_cards.iter_mut().for_each(|e| free(&mut e.price));
         inv.relics.iter_mut().for_each(|e| free(&mut e.price));
-        for idx in 0..inv.cards.len() + inv.colorless_cards.len() {
-            let _ = crate::shop::buy_card(&mut self.run_state, inv, idx);
+        // The Courier restocks each slot as it is emptied; the restocked
+        // entries stay on the shelf at their price.
+        use crate::shop::{ShopPurchaseOutcome::Bought, ShopSlot};
+        let (n_cards, n_relics) = (inv.cards.len() + inv.colorless_cards.len(), inv.relics.len());
+        let mut opened = false;
+        for idx in 0..n_cards {
+            let Some(inv) = self.shop_inventory.as_mut() else { return };
+            if crate::shop::buy_card(&mut self.run_state, inv, idx) == Bought {
+                self.restock_slot_if_courier(ShopSlot::Card(idx));
+            }
         }
-        for idx in 0..inv.relics.len() {
-            let _ = crate::shop::buy_relic(&mut self.run_state, inv, idx);
+        for idx in 0..n_relics {
+            let Some(inv) = self.shop_inventory.as_mut() else { return };
+            if crate::shop::buy_relic(&mut self.run_state, inv, idx) == Bought {
+                // As on a purchase: the relic's own rewards are rolled
+                // before its replacement.
+                opened |= self.drain_pending_rewards();
+                self.restock_slot_if_courier(ShopSlot::Relic(idx));
+            }
         }
         // The potions and the card removal follow once any card selection a
         // taken relic opened (Gnarled Hammer, ...) has been answered.
         self.sls2_free_shop_removal = true;
         // A taken relic's card rewards (Orrery) are shown on a rewards
         // screen first, as when the relic is bought.
-        if self.drain_pending_rewards() {
+        opened |= self.drain_pending_rewards();
+        if opened {
             self.phase = Phase::CardReward;
         }
     }
@@ -2947,14 +2962,15 @@ impl RunManager {
         if !std::mem::take(&mut self.sls2_free_shop_removal) {
             return false;
         }
-        let Some(inv) = self.shop_inventory.as_mut() else { return false };
-        for idx in 0..inv.potions.len() {
+        let n_potions = self.shop_inventory.as_ref().map_or(0, |inv| inv.potions.len());
+        for idx in 0..n_potions {
+            let Some(inv) = self.shop_inventory.as_mut() else { return false };
             // A potion the belt has no room for stays on the shelf at its price.
             let price = inv.potions[idx].price;
             if crate::shop::is_shop_entry_available(price) {
                 inv.potions[idx].price = 0;
             }
-            let _ = crate::shop::buy_potion(&mut self.run_state, inv, idx);
+            let outcome = crate::shop::buy_potion(&mut self.run_state, inv, idx);
             if crate::shop::is_shop_entry_available(inv.potions[idx].price) {
                 inv.potions[idx].price = price;
             }
@@ -2962,7 +2978,11 @@ impl RunManager {
             for vetoed in inv.vetoed_potions.iter_mut().filter(|v| v.0 == idx) {
                 vetoed.1 = price;
             }
+            if outcome == crate::shop::ShopPurchaseOutcome::Bought {
+                self.restock_slot_if_courier(crate::shop::ShopSlot::Potion(idx));
+            }
         }
+        let Some(inv) = self.shop_inventory.as_mut() else { return false };
         let removal = !inv.removal_used && !self.run_state.removal_offer_order().is_empty();
         if removal {
             inv.removal_cost = 0;
