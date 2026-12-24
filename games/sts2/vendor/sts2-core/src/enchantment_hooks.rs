@@ -214,7 +214,15 @@ fn after_player_turn_start_stub(state: &mut CombatState) {
                 .is_some_and(|c| c.has_enchantment(EnchantmentId::Imbued))
         })
         .collect();
-    for uid in imbued {
+    auto_play_imbued(state, &imbued);
+}
+
+/// Auto-plays the Imbued cards `uids` out of the draw pile, one after the
+/// other. A card that asks the player for a selection (Hidden Daggers'
+/// discard) parks the rest: they stay in the draw pile until that selection
+/// is answered and the card has finished.
+fn auto_play_imbued(state: &mut CombatState, uids: &[CardUid]) {
+    for (n, &uid) in uids.iter().enumerate() {
         // The card may have been auto-played + exhausted already if a
         // prior auto-play reshuffled — check it's still in draw.
         let Some(pos) = state.player.draw.iter().position(|u| *u == uid) else {
@@ -237,7 +245,28 @@ fn after_player_turn_start_stub(state: &mut CombatState) {
         }
         let _ =
             crate::combat_loop::auto_play_card_from_draw_top(state, /*force_exhaust=*/ false);
+        if let Some(resume) = state.pending_autoplay_resume.as_mut() {
+            if n + 1 < uids.len() {
+                resume.continuation = Some(crate::AutoPlayLoopCont {
+                    resume_fn: auto_play_imbued_resume,
+                    iters: 0,
+                    uids: uids[n + 1..].iter().copied().collect(),
+                    force_exhaust: false,
+                });
+            }
+            return;
+        }
     }
+}
+
+/// Resume entry point stored on [`crate::AutoPlayLoopCont`]: the Imbued cards
+/// still owed their turn-one auto-play. Each is a play of its own, so its
+/// selection is the player's to answer, not resolved inline.
+fn auto_play_imbued_resume(state: &mut CombatState, _iters: u32, uids: &[CardUid], _fe: bool) {
+    let prev_inline = state.autoplay_inline_resolve;
+    state.autoplay_inline_resolve = false;
+    auto_play_imbued(state, uids);
+    state.autoplay_inline_resolve = prev_inline;
 }
 
 // ---------------------------------------------------------------------------
