@@ -434,7 +434,7 @@ struct Worker(Movable):
         self.t_hints = 0
         var t_infer = Float64(0)
         var version = job["version"].i()
-        var metadata = self.policy.load(job["weights"].s(), False)
+        var metadata = self.policy.load_weights(job["weights"].s(), False)
         if metadata["version"].i(-1) != version:
             raise Error("actor received the wrong policy version")
         var snapshot = job["snapshot"].s()
@@ -445,7 +445,7 @@ struct Worker(Movable):
                     self.cfg,
                     self.cfg.path("train.actor_device").s(),
                 )
-            _ = self.past.value().load(snapshot, False)
+            _ = self.past.value().load_weights(snapshot, False)
         var loaded = now()
         var seed = job["start"].i()
         var target = job["target"].i()

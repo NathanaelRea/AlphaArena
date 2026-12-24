@@ -155,10 +155,11 @@ def main() raises:
         limit_device_memory(1024)
         check(schema, False, False, True)
         check(schema, True, False, True)
-        check(schema, True, False, False, 4)
+        check(schema, True, False, True, 8)
+        check(schema, True, False, True, 4)
         check(Json.parse(PARITY_SCHEMA), True, False, False)
         check(schema, True, False, True, 16, True)
-        check(schema, False, False, False, 4, True)
+        check(schema, False, False, True, 4, True)
         comptime if bf16_supported():
             check(schema, True, True, True, 16, True)
             check(schema, True, True, True)

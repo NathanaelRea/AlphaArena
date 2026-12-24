@@ -11,7 +11,6 @@ comptime FBuf = DeviceBuffer[DType.float32]
 comptime FP = Pointer[Float32, ImmutAnyOrigin]
 comptime FM = Pointer[Float32, MutAnyOrigin]
 comptime SEG = 64
-comptime CAT = 16
 comptime BLOCK = 128
 
 
@@ -34,7 +33,7 @@ def grid(n: Int) -> Int:
     return (n + BLOCK - 1) // BLOCK
 
 
-def k_project(proj: FM, x: FP, w: FP, nc: Int32, d: Int32):
+def k_project[CAT: Int](proj: FM, x: FP, w: FP, nc: Int32, d: Int32):
     var i = index()
     if i >= nc * d:
         return
@@ -43,6 +42,18 @@ def k_project(proj: FM, x: FP, w: FP, nc: Int32, d: Int32):
     var a = w.unsafe_load[width=CAT](p)
     var b = w.unsafe_load[width=CAT](mat + i % d * Int32(CAT))
     proj[unsafe_offset=i] = (a * b).reduce_add()
+
+
+def k_project_gen(proj: FM, x: FP, w: FP, nc: Int32, d: Int32, cat: Int32):
+    var i = index()
+    if i >= nc * d:
+        return
+    var p = get(x, 2 * (i // d))
+    var mat = get(x, 2 * (i // d) + 1) + i % d * cat
+    var sum: Float32 = 0
+    for k in range(cat):
+        sum += w[unsafe_offset=p + k] * w[unsafe_offset=mat + k]
+    proj[unsafe_offset=i] = sum
 
 
 def k_embed(
@@ -55,12 +66,17 @@ def k_embed(
     nt: Int32,
     nr: Int32,
     base: Int32,
-    stride: Int32,
+    token_stride: Int32,
+    action_stride: Int32,
 ):
     var i = index()
     if i >= nr * d:
         return
-    var at = base + i // d * stride
+    var row = i // d
+    var at = (
+        base + row * token_stride if row
+        < nt else base + nt * token_stride + (row - nt) * action_stride
+    )
     var count = get(x, at)
     var c = i % d
     var total: Float32 = 0
@@ -84,7 +100,8 @@ def k_parts(
     da: FP,
     d: Int32,
     nt: Int32,
-    stride: Int32,
+    token_stride: Int32,
+    action_stride: Int32,
     base: Int32,
     segments: Int32,
     ns: Int32,
@@ -96,15 +113,17 @@ def k_parts(
     var begin = get(x, desc)
     var end = get(x, desc + 1)
     var c = i % d
+    var act_base = base + nt * token_stride
     var sum: Float32 = 0
     for j in range(begin, end):
         var edge = get(x, j)
-        var row = (edge - base) // stride
         var a = x[unsafe_offset=edge + 1]
-        if row < nt:
+        if edge < act_base:
+            var row = (edge - base) // token_stride
             sum += a * dt[unsafe_offset=row * d + c]
         else:
-            sum += a * da[unsafe_offset=(row - nt) * d + c]
+            var arow = (edge - act_base) // action_stride
+            sum += a * da[unsafe_offset=arow * d + c]
     part[unsafe_offset=i] = sum
 
 
@@ -128,28 +147,27 @@ def k_combine(
         proj[unsafe_offset=(-1 - p) * d + c] = sum
 
 
-def k_category_grad(grads: FM, proj: FP, x: FP, w: FP, nc: Int32, d: Int32):
+def k_category_grad(
+    grads: FM, proj: FP, x: FP, w: FP, nc: Int32, d: Int32, cat: Int32
+):
     var i = index()
-    if i >= nc * Int32(CAT):
+    if i >= nc * cat:
         return
-    var row = i // Int32(CAT)
-    var dim = i % Int32(CAT)
+    var row = i // cat
+    var dim = i % cat
     var p = get(x, 2 * row)
     var mat = get(x, 2 * row + 1)
     var sum: Float32 = 0
     for t in range(d):
-        sum += (
-            proj[unsafe_offset=row * d + t]
-            * w[unsafe_offset=mat + t * Int32(CAT) + dim]
-        )
+        sum += proj[unsafe_offset=row * d + t] * w[unsafe_offset=mat + t * cat + dim]
     grads[unsafe_offset=p + dim] += sum
 
 
 def k_projection_grad(
-    grads: FM, proj: FP, x: FP, w: FP, nc: Int32, np: Int32, d: Int32
+    grads: FM, proj: FP, x: FP, w: FP, nc: Int32, np: Int32, d: Int32, cat: Int32
 ):
     var i = index()
-    var size = d * Int32(CAT)
+    var size = d * cat
     if i >= np * size:
         return
     var desc = 2 * nc + 2 * (i // size)
@@ -160,20 +178,23 @@ def k_projection_grad(
     var sum: Float32 = 0
     for t in range(start, end):
         var p = get(x, 2 * t)
-        sum += (
-            proj[unsafe_offset=t * d + j // Int32(CAT)]
-            * w[unsafe_offset=p + j % Int32(CAT)]
-        )
+        sum += proj[unsafe_offset=t * d + j // cat] * w[unsafe_offset=p + j % cat]
     grads[unsafe_offset=mat + j] += sum
 
 
 struct Embeddings(Movable):
     var stride: Int
+    var token_stride: Int
+    var action_stride: Int
+    var cat_width: Int
     var params: List[Int]
     var targets: List[Int]
     var cats: List[Int]
     var projections: List[Int]
     var edges: List[List[Int32]]
+    var touched: List[Int]
+    var is_touched: List[Bool]
+    var chunk_edges: List[List[List[Int32]]]
     var record: Bool
     var segments: Int
     var groups: Int
@@ -183,11 +204,17 @@ struct Embeddings(Movable):
 
     def __init__(out self):
         self.stride = 0
+        self.token_stride = 0
+        self.action_stride = 0
+        self.cat_width = 0
         self.params = []
         self.targets = []
         self.cats = []
         self.projections = []
         self.edges = []
+        self.touched = []
+        self.is_touched = []
+        self.chunk_edges = []
         self.record = False
         self.segments = 0
         self.groups = 0
@@ -195,9 +222,13 @@ struct Embeddings(Movable):
         self.ns = 0
         self.ng = 0
 
-    def configure(mut self, offsets: List[Int]):
+    def configure(mut self, offsets: List[Int], cat_width: Int = 16):
+        self.token_stride = 3
+        self.action_stride = 5
         self.stride = 5
+        self.cat_width = cat_width
         self.targets = List[Int](length=len(offsets), fill=-1)
+        self.is_touched = List[Bool](length=len(offsets), fill=False)
         for _ in range(len(offsets)):
             self.edges.append(List[Int32]())
 
@@ -223,23 +254,26 @@ struct Embeddings(Movable):
     def base(self) -> Int:
         return len(self.cats) + len(self.projections)
 
-    def max_segments(self, nr: Int) -> Int:
-        return (
-            min(nr * (self.stride // 2), len(self.params))
-            + nr * (self.stride // 2) // SEG
-        )
+    def max_edges(self, nt: Int, na: Int) -> Int:
+        return nt * (self.token_stride // 2) + na * (self.action_stride // 2)
 
-    def size(self, nr: Int) -> Int:
+    def max_segments(self, nt: Int, na: Int) -> Int:
+        var edges = self.max_edges(nt, na)
+        return min(edges, len(self.params)) + edges // SEG
+
+    def size(self, nt: Int, na: Int) -> Int:
         if self.stride == 0:
             return 0
         return (
             self.base()
-            + nr * (self.stride + self.stride // 2)
-            + 5 * self.max_segments(nr)
+            + nt * self.token_stride
+            + na * self.action_stride
+            + self.max_edges(nt, na)
+            + 5 * self.max_segments(nt, na)
         )
 
-    def scratch(self, nr: Int, d: Int) -> Int:
-        return (self.max_segments(nr) + len(self.cats) // 2) * d
+    def scratch(self, nt: Int, na: Int, d: Int) -> Int:
+        return (self.max_segments(nt, na) + len(self.cats) // 2) * d
 
     def begin(mut self, x: FM, record: Bool):
         self.record = record
@@ -248,8 +282,27 @@ struct Embeddings(Movable):
         for i in range(len(self.projections)):
             put(x, len(self.cats) + i, self.projections[i])
         if record:
-            for p in self.params:
+            for p in self.touched:
                 self.edges[p].clear()
+                self.is_touched[p] = False
+            self.touched.clear()
+
+    def begin_parallel(mut self, x: FM, record: Bool, workers: Int):
+        self.record = record
+        for i in range(len(self.cats)):
+            put(x, i, self.cats[i])
+        for i in range(len(self.projections)):
+            put(x, len(self.cats) + i, self.projections[i])
+        if not record:
+            return
+        while len(self.chunk_edges) < workers:
+            var per_param = List[List[Int32]]()
+            for _ in range(len(self.targets)):
+                per_param.append(List[Int32]())
+            self.chunk_edges.append(per_param^)
+        for w in range(workers):
+            for p in self.params:
+                self.chunk_edges[w][p].clear()
 
     @always_inline
     def term(mut self, x: FM, at: Int, mut count: Int, p: Int, v: Float32):
@@ -258,19 +311,54 @@ struct Embeddings(Movable):
         put(x, edge, target if target >= 0 else target + 1)
         x[unsafe_offset=edge + 1] = v
         if self.record:
+            if not self.is_touched[p]:
+                self.is_touched[p] = True
+                self.touched.append(p)
             self.edges[p].append(Int32(edge))
         count += 1
 
-    def finish(mut self, x: FM, nr: Int):
-        var cursor = self.base() + self.stride * nr
+    @always_inline
+    def term_norecord(self, x: FM, at: Int, mut count: Int, p: Int, v: Float32):
+        var edge = at + 1 + 2 * count
+        var target = self.targets[p]
+        put(x, edge, target if target >= 0 else target + 1)
+        x[unsafe_offset=edge + 1] = v
+        count += 1
+
+    @always_inline
+    def term_into(
+        self,
+        x: FM,
+        at: Int,
+        mut count: Int,
+        p: Int,
+        v: Float32,
+        mut local_edges: List[List[Int32]],
+    ):
+        var edge = at + 1 + 2 * count
+        var target = self.targets[p]
+        put(x, edge, target if target >= 0 else target + 1)
+        x[unsafe_offset=edge + 1] = v
+        local_edges[p].append(Int32(edge))
+        count += 1
+
+    def finish(mut self, x: FM, nt: Int, na: Int):
+        var cursor = self.base() + nt * self.token_stride + na * self.action_stride
         self.used = cursor
         if not self.record:
             return
-        self.segments = cursor + nr * (self.stride // 2)
-        self.groups = self.segments + 2 * self.max_segments(nr)
+        var total_edges = 0
+        var total_segs = 0
+        for p in self.touched:
+            var n = len(self.edges[p])
+            if n > 0:
+                total_edges += n
+                total_segs += (n + SEG - 1) // SEG
+        self.segments = cursor + total_edges
+        self.groups = self.segments + 2 * total_segs
         self.ns = 0
         self.ng = 0
-        for p in self.params:
+        for p in self.touched:
             ref items = self.edges[p]
             if len(items) == 0:
                 continue
@@ -297,6 +385,55 @@ struct Embeddings(Movable):
             self.ng += 1
         self.used = self.groups + 3 * self.ng
 
+    def finish_parallel(mut self, x: FM, nt: Int, na: Int, workers: Int):
+        var cursor = self.base() + nt * self.token_stride + na * self.action_stride
+        self.used = cursor
+        if not self.record:
+            return
+        var total_edges = 0
+        var total_segs = 0
+        for p in self.params:
+            var n = 0
+            for w in range(workers):
+                n += len(self.chunk_edges[w][p])
+            if n > 0:
+                total_edges += n
+                total_segs += (n + SEG - 1) // SEG
+        self.segments = cursor + total_edges
+        self.groups = self.segments + 2 * total_segs
+        self.ns = 0
+        self.ng = 0
+        for p in self.params:
+            var n = 0
+            for w in range(workers):
+                n += len(self.chunk_edges[w][p])
+            if n == 0:
+                continue
+            var start = self.ns
+            for j in range(0, n, SEG):
+                put(x, self.segments + 2 * self.ns, cursor + j)
+                put(
+                    x,
+                    self.segments + 2 * self.ns + 1,
+                    cursor + min(j + SEG, n),
+                )
+                self.ns += 1
+            for w in range(workers):
+                ref items = self.chunk_edges[w][p]
+                for j in range(len(items)):
+                    put(x, cursor + j, Int(items[j]))
+                cursor += len(items)
+            var target = self.targets[p]
+            put(
+                x,
+                self.groups + 3 * self.ng,
+                target if target >= 0 else target + 1,
+            )
+            put(x, self.groups + 3 * self.ng + 1, start)
+            put(x, self.groups + 3 * self.ng + 2, self.ns)
+            self.ng += 1
+        self.used = self.groups + 3 * self.ng
+
     def forward(
         self,
         ctx: DeviceContext,
@@ -311,15 +448,30 @@ struct Embeddings(Movable):
     ) raises:
         var nc = len(self.cats) // 2
         if nc:
-            ctx.enqueue_function[k_project](
-                temp,
-                x,
-                w,
-                Int32(nc),
-                Int32(d),
-                grid_dim=grid(nc * d),
-                block_dim=BLOCK,
-            )
+            var launched = False
+            comptime for CAT in [4, 8, 16, 32]:
+                if self.cat_width == CAT:
+                    ctx.enqueue_function[k_project[CAT]](
+                        temp,
+                        x,
+                        w,
+                        Int32(nc),
+                        Int32(d),
+                        grid_dim=grid(nc * d),
+                        block_dim=BLOCK,
+                    )
+                    launched = True
+            if not launched:
+                ctx.enqueue_function[k_project_gen](
+                    temp,
+                    x,
+                    w,
+                    Int32(nc),
+                    Int32(d),
+                    Int32(self.cat_width),
+                    grid_dim=grid(nc * d),
+                    block_dim=BLOCK,
+                )
         ctx.enqueue_function[k_embed](
             dt,
             da,
@@ -330,7 +482,8 @@ struct Embeddings(Movable):
             Int32(nt),
             Int32(nt + na),
             Int32(self.base()),
-            Int32(self.stride),
+            Int32(self.token_stride),
+            Int32(self.action_stride),
             grid_dim=grid((nt + na) * d),
             block_dim=BLOCK,
         )
@@ -357,7 +510,8 @@ struct Embeddings(Movable):
             da,
             Int32(d),
             Int32(nt),
-            Int32(self.stride),
+            Int32(self.token_stride),
+            Int32(self.action_stride),
             Int32(self.base()),
             Int32(self.segments),
             Int32(self.ns),
@@ -379,6 +533,7 @@ struct Embeddings(Movable):
             block_dim=BLOCK,
         )
         if nc:
+            var cw = self.cat_width
             ctx.enqueue_function[k_category_grad](
                 grads,
                 temp,
@@ -386,7 +541,8 @@ struct Embeddings(Movable):
                 w,
                 Int32(nc),
                 Int32(d),
-                grid_dim=grid(nc * CAT),
+                Int32(cw),
+                grid_dim=grid(nc * cw),
                 block_dim=BLOCK,
             )
             ctx.enqueue_function[k_projection_grad](
@@ -397,6 +553,7 @@ struct Embeddings(Movable):
                 Int32(nc),
                 Int32(np),
                 Int32(d),
-                grid_dim=grid(np * d * CAT),
+                Int32(cw),
+                grid_dim=grid(np * d * cw),
                 block_dim=BLOCK,
             )

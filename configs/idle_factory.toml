@@ -33,12 +33,18 @@ n_heads = 2
 ff_mult = 2
 cat_dim = 8
 head_hidden = 64
+gpu_embeddings = true
+gpu_value = true
 
 [train]
+# Use train.device = "gpu" (with CPU actors) for GPU training.
 device = "cpu"
 actor_device = "cpu"
 n_actors = 2
 envs_per_actor = 32
+gpu_loss = true
+gpu_optimizer = true
+batch_games = true
 lr = 1e-3
 gamma = 1.0
 duration_field = "seconds"

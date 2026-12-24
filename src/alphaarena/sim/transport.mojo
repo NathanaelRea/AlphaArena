@@ -51,7 +51,7 @@ struct Stream(Movable):
     def receive(
         self, length: Int, allow_eof: Bool = False
     ) raises -> List[UInt8]:
-        var data = List[UInt8](length=length, fill=0)
+        var data = List[UInt8](unsafe_uninit_length=length)
         var offset = 0
         while offset < length:
             var read = external_call["read", Int](
@@ -95,6 +95,20 @@ struct Stream(Movable):
         if size < 4 or size > 268435456:
             raise Error("Invalid simulator message size")
         return (code, self.receive(size - 4))
+
+    def read_reply(self) raises -> List[UInt8]:
+        var header = self.receive(8, True)
+        if len(header) == 0:
+            raise Error("worker exited without a response")
+        var offset = 0
+        var size = Int(word(header, offset))
+        var code = Int(word(header, offset))
+        if size < 4 or size > 268435456:
+            raise Error("Invalid simulator message size")
+        var payload = self.receive(size - 4)
+        if code != 0:
+            raise Error(bytes_text(payload))
+        return payload^
 
     def call(self, op: Int, payload: List[UInt8]) raises -> List[UInt8]:
         self.message(op, payload)

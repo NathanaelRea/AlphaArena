@@ -12,14 +12,17 @@ from std.math import sqrt
 from .gpu import (
     GpuEngine,
     FBuf,
+    IBuf,
     FP,
     FM,
+    IP,
     BLOCK,
     gid,
     grid,
     host_copy,
     device_memory_limit,
 )
+from .bf16 import pack_weights_batch
 from .tape import Vec, Parameter
 
 comptime NORM_SEG = 256
@@ -103,6 +106,32 @@ def k_transpose(wt: FM, w: FP, rows: Int32, cols: Int32):
         wt[unsafe_offset=c * rows + r] = w[unsafe_offset=i]
 
 
+def k_transpose_batch(
+    wt_arena: FM, w_arena: FP, meta: IP, n_mats: Int32, total: Int32
+):
+    """Transpose multiple row-major matrices in one launch.
+    meta[4 * m .. 4 * m + 4] = [offset, rows, cols, element_prefix_end]."""
+    var gi = gid()
+    if gi >= total:
+        return
+    var lo: Int32 = 0
+    var hi = n_mats - 1
+    while lo < hi:
+        var mid = (lo + hi) // 2
+        if gi < meta[unsafe_offset=4 * mid + 3]:
+            hi = mid
+        else:
+            lo = mid + 1
+    var start = meta[unsafe_offset=4 * (lo - 1) + 3] if lo > 0 else Int32(0)
+    var off = meta[unsafe_offset=4 * lo]
+    var rows = meta[unsafe_offset=4 * lo + 1]
+    var cols = meta[unsafe_offset=4 * lo + 2]
+    var i = gi - start
+    var r = i // cols
+    var c = i % cols
+    wt_arena[unsafe_offset=off + c * rows + r] = w_arena[unsafe_offset=off + i]
+
+
 def optimizer_floats(total: Int) -> Int:
     """Device floats the optimizer adds to an engine of `total` parameter floats.
     """
@@ -123,6 +152,12 @@ struct GpuOptimizer(Movable):
     """Per parameter: the device holds its optimizer state."""
     var linear: List[Int]
     """The owned linear weights (they keep a transpose on the device)."""
+    var trans_meta: IBuf
+    var trans_count: Int
+    var trans_total: Int
+    var pack_meta: IBuf
+    var pack_count: Int
+    var pack_threads: Int
 
     def __init__(
         out self, engine: GpuEngine, widths: List[Int], reserved: Int = 0
@@ -159,6 +194,42 @@ struct GpuOptimizer(Movable):
             if not self.owned[p] and widths[p] > 0:
                 self.linear.append(p)
             self.owned[p] = True
+        var t_entries = List[Int32]()
+        var t_total = 0
+        var p_entries = List[Int32]()
+        var p_threads = 0
+        for p in self.linear:
+            var size = engine.plan.sizes[p]
+            var cols = widths[p]
+            var rows = size // cols
+            if engine.packed(p):
+                p_threads += size // 8
+                p_entries.append(Int32(engine.offsets[p]))
+                p_entries.append(Int32(rows))
+                p_entries.append(Int32(cols))
+                p_entries.append(Int32(p_threads))
+            else:
+                t_total += size
+                t_entries.append(Int32(engine.offsets[p]))
+                t_entries.append(Int32(rows))
+                t_entries.append(Int32(cols))
+                t_entries.append(Int32(t_total))
+        self.trans_count = len(t_entries) // 4
+        self.trans_total = t_total
+        self.pack_count = len(p_entries) // 4
+        self.pack_threads = p_threads
+        self.trans_meta = engine.ctx.enqueue_create_buffer[DType.int32](
+            max(len(t_entries), 4)
+        )
+        if len(t_entries):
+            engine.ctx.enqueue_copy(self.trans_meta, t_entries.unsafe_ptr())
+        self.pack_meta = engine.ctx.enqueue_create_buffer[DType.int32](
+            max(len(p_entries), 4)
+        )
+        if len(p_entries):
+            engine.ctx.enqueue_copy(self.pack_meta, p_entries.unsafe_ptr())
+        if len(t_entries) or len(p_entries):
+            engine.ctx.synchronize()
 
     def stage(
         self,
@@ -175,14 +246,18 @@ struct GpuOptimizer(Movable):
             engine.host_transposes.unsafe_ptr() if slot
             == 1 else engine.host_grads.unsafe_ptr()
         )
-        for i in range(engine.total):
-            dst[unsafe_offset=i] = 0
+        var cursor = 0
         for p in range(len(self.owned)):
-            if not self.owned[p]:
-                continue
+            var off = engine.offsets[p]
+            while cursor < off:
+                dst[unsafe_offset=cursor] = 0
+                cursor += 1
             var size = engine.plan.sizes[p]
-            var at = dst.unsafe_offset(engine.offsets[p])
-            if what == O_VALUE:
+            var at = dst.unsafe_offset(off)
+            if not self.owned[p]:
+                for i in range(size):
+                    at[unsafe_offset=i] = 0
+            elif what == O_VALUE:
                 host_copy(at, params[p].value.unsafe_ptr(), size)
             elif what == O_FIRST:
                 host_copy(at, params[p].first.unsafe_ptr(), size)
@@ -190,6 +265,10 @@ struct GpuOptimizer(Movable):
                 host_copy(at, params[p].second.unsafe_ptr(), size)
             else:
                 host_copy(at, vectors[p].unsafe_ptr(), size)
+            cursor = off + size
+        while cursor < engine.total:
+            dst[unsafe_offset=cursor] = 0
+            cursor += 1
 
     def upload(
         self, engine: GpuEngine, params: List[Parameter], ema: List[Vec]
@@ -309,18 +388,24 @@ struct GpuOptimizer(Movable):
             grid_dim=grid(engine.total),
             block_dim=BLOCK,
         )
-        for p in self.linear:
-            if engine.packed(p):
-                engine.pack_matrix(p)
-                continue
-            var size = engine.plan.sizes[p]
-            engine.ctx.enqueue_function[k_transpose](
-                engine.transposed(p),
-                engine.weight(p),
-                Int32(size // widths[p]),
-                Int32(widths[p]),
-                grid_dim=grid(size),
+        if self.trans_count > 0:
+            engine.ctx.enqueue_function[k_transpose_batch](
+                engine.transposes,
+                engine.weights,
+                self.trans_meta,
+                Int32(self.trans_count),
+                Int32(self.trans_total),
+                grid_dim=grid(self.trans_total),
                 block_dim=BLOCK,
+            )
+        if self.pack_count > 0:
+            pack_weights_batch(
+                engine.ctx,
+                engine.transposes,
+                engine.weights,
+                self.pack_meta,
+                self.pack_count,
+                self.pack_threads,
             )
 
     def average(self, engine: GpuEngine, decay: Float32) raises:
