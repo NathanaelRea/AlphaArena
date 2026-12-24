@@ -1601,7 +1601,20 @@ fn apply_dealhploss(
             };
             state.player.block -= absorbed;
             let unblocked = (amount - absorbed).max(0);
-            let modified = if unblocked > 0 {
+            // A relic that takes the whole loss (Tungsten Rod against 1 HP)
+            // acts before Buffer, as in `apply_damage_to_player`: nothing is
+            // left to prevent, so Buffer keeps its stack.
+            let relic_takes_all = unblocked > 0
+                && relic_channel_live(state, PlannedChannel::ModifyHpLost)
+                && CreatureRef::Player.to_creature_uid(state).is_some_and(|target_uid| {
+                    let ml_ctx = crate::relic_effects::ModifyHpLostCtx {
+                        target: target_uid,
+                        dealer: dealer.to_creature_uid(state),
+                        props,
+                    };
+                    crate::relic_effects::dispatch_modify_hp_lost(state, &ml_ctx, unblocked) == 0
+                });
+            let modified = if unblocked > 0 && !relic_takes_all {
                 let hp_lost_ctx = HpLostCtx {
                     dealer,
                     target: CreatureRef::Player,
