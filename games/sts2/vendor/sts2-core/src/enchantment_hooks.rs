@@ -179,72 +179,40 @@ fn on_card_drawn_stub(state: &mut CombatState, card_uid: CardUid, _from_hand_dra
 // 2. after_player_turn_start
 // ---------------------------------------------------------------------------
 
-/// Fire enchantment `after_player_turn_start` once per player turn
-/// start. Walks the draw pile to surface Imbued cards (auto-play on
-/// turn 1).
-///
-/// Python entry: `enchantments.py:126` —
-/// `after_player_turn_start(owner, combat)`.
-///
-/// Empty-bus early-out: if no card in the draw pile has any
-/// enchantments, skip the walk entirely.
+/// Imbued auto-plays on turn one even if Power Cell or the opening draw
+/// has already moved the card into hand.
 pub fn dispatch_after_player_turn_start(state: &mut CombatState) {
-    if !pile_has_any_enchantments(state, &state.player.draw) {
-        return;
-    }
-    after_player_turn_start_stub(state);
-}
-
-#[inline]
-fn after_player_turn_start_stub(state: &mut CombatState) {
     if state.turn_number() > 1 {
         return;
     }
-    // Snapshot Imbued uids in current draw order.
     let imbued: Vec<CardUid> = state
         .player
         .draw
         .iter()
+        .chain(&state.player.hand)
         .copied()
-        .filter(|uid| {
-            let idx = (uid.get() as usize).saturating_sub(1);
-            state
-                .cards
-                .get(idx)
-                .is_some_and(|c| c.has_enchantment(EnchantmentId::Imbued))
-        })
+        .filter(|&uid| card_for(state, uid).is_some_and(|c| c.has_enchantment(EnchantmentId::Imbued)))
         .collect();
     auto_play_imbued(state, &imbued);
 }
 
-/// Auto-plays the Imbued cards `uids` out of the draw pile, one after the
-/// other. A card that asks the player for a selection (Hidden Daggers'
-/// discard) parks the rest: they stay in the draw pile until that selection
-/// is answered and the card has finished.
+/// Leave later cards in place until any selection from this play is answered.
 fn auto_play_imbued(state: &mut CombatState, uids: &[CardUid]) {
+    use crate::cards::{move_card, unpin, PileKind};
+
     for (n, &uid) in uids.iter().enumerate() {
-        // The card may have been auto-played + exhausted already if a
-        // prior auto-play reshuffled — check it's still in draw.
-        let Some(pos) = state.player.draw.iter().position(|u| *u == uid) else {
-            continue;
+        // The card is known even under BeliefDraw. Move it directly so the
+        // remaining draw order is preserved without sampling a random card.
+        let from = if state.player.hand.contains(&uid) {
+            PileKind::Hand
+        } else {
+            PileKind::Draw
         };
-        if state.player.deferred_draw_order {
-            // GH #785: under BeliefDraw the auto-play below pops the top
-            // through `cards::pop_top_card`, which only takes a KNOWN card
-            // deterministically. The Imbued card is known, so move it to the
-            // physical top and PIN it there (it is then popped with no RNG
-            // read). A swap would drop whatever sat at `draw[0]` (a pinned
-            // card, or the head of the sorted unknown middle) into the
-            // middle of the pile and break the pile's segment layout.
-            state.player.draw.remove(pos);
-            state.player.draw.insert(0, uid);
-            crate::cards::pin_top(&mut state.player, uid);
-        } else if pos != 0 {
-            state.player.draw.remove(pos);
-            state.player.draw.insert(0, uid);
+        if move_card(&mut state.player, uid, from, PileKind::Play).is_err() {
+            continue;
         }
-        let _ =
-            crate::combat_loop::auto_play_card_from_draw_top(state, /*force_exhaust=*/ false);
+        unpin(&mut state.player, uid);
+        crate::combat_loop::resolve_auto_played_card(state, uid, false);
         if let Some(resume) = state.pending_autoplay_resume.as_mut() {
             if n + 1 < uids.len() {
                 resume.continuation = Some(crate::AutoPlayLoopCont {
@@ -1161,6 +1129,17 @@ mod tests {
         assert_eq!(state.cards[0].cost, cost_before);
         assert_eq!(state.cards[0].combat_var(VarKey::Generic), generic_before);
         assert_eq!(shuffle, vec![uid(1)]);
+    }
+
+    #[test]
+    fn imbued_auto_plays_from_opening_hand() {
+        let mut state = state_with_one_enchanted_card(EnchantmentId::Imbued, 1);
+        state.cards[0].card_id = CardId::DefendIronclad;
+        state.cards[0].card_type = CardType::Skill;
+        state.cards[0].target_type = TargetType::Self_;
+        dispatch_after_player_turn_start(&mut state);
+        assert!(state.player.hand.is_empty());
+        assert_eq!(state.player.discard.as_slice(), &[uid(1)]);
     }
 
     /// Imbued: after_player_turn_start auto-plays each Imbued card
