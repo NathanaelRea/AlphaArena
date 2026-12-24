@@ -28,6 +28,8 @@ from .bf16 import (
     supported as bf16_supported,
     pack_weights,
     fused_grad,
+    slots_gemm,
+    slots_wgrad,
 )
 
 comptime FP = Pointer[Float32, ImmutAnyOrigin]
@@ -1746,6 +1748,37 @@ def k_scatter(
     dst[unsafe_offset=target[unsafe_offset=u] * width + c] += acc
 
 
+def k_scatter_vec[
+    TW: Int, IDENTITY_TARGET: Bool
+](
+    dst: FM,
+    t: FP,
+    ptr: IP,
+    perm: IP,
+    target: IP,
+    width: Int32,
+    unique: Int32,
+):
+    """Vectorized deterministic CSR scatter across batched slot pairs."""
+    comptime V = SIMD[DType.float32, TW]
+    var index = gid()
+    var cg = width // Int32(TW)
+    if index >= unique * cg:
+        return
+    var u = index // cg
+    var c = (index % cg) * Int32(TW)
+    var start = ptr[unsafe_offset=u]
+    var stop = ptr[unsafe_offset=u + 1]
+    if start == stop:
+        return
+    var acc = V(0)
+    for k in range(start, stop):
+        acc += t.unsafe_load[width=TW](perm[unsafe_offset=k] * width + c)
+    var row = u if IDENTITY_TARGET else target[unsafe_offset=u]
+    var off = row * width + c
+    dst.unsafe_store(off, dst.unsafe_load[width=TW](off) + acc)
+
+
 # ---- Launch helpers: pick the register tile that fits the shape. ----
 
 
@@ -2193,6 +2226,19 @@ struct GpuEngine(Movable):
     var set_pairs: List[Int]
     var set_sources: List[Int]
     """Number of distinct source rows in each set."""
+    var slot_pairs: Int
+    var slot_mtiles: Int
+    var slot_active: Int
+    var slot_tok_unique: Int
+    var slot_src_at: Int
+    var slot_tgt_at: Int
+    var slot_act_ptr_at: Int
+    var slot_act_pair_at: Int
+    var slot_tok_row_at: Int
+    var slot_tok_ptr_at: Int
+    var slot_tok_pair_at: Int
+    var slot_tile_meta_at: Int
+    var slot_active_meta_at: Int
     var final: Int
     """The buffer slot holding the trunk's output before the last normalization."""
     var seconds: List[Float64]
@@ -2255,6 +2301,19 @@ struct GpuEngine(Movable):
         self.set_at = []
         self.set_pairs = []
         self.set_sources = []
+        self.slot_pairs = 0
+        self.slot_mtiles = 0
+        self.slot_active = 0
+        self.slot_tok_unique = 0
+        self.slot_src_at = 0
+        self.slot_tgt_at = 0
+        self.slot_act_ptr_at = 0
+        self.slot_act_pair_at = 0
+        self.slot_tok_row_at = 0
+        self.slot_tok_ptr_at = 0
+        self.slot_tok_pair_at = 0
+        self.slot_tile_meta_at = 0
+        self.slot_active_meta_at = 0
         self.final = F_A
         self.seconds = List[Float64](length=7, fill=0)
         self.bf16 = False
@@ -2263,7 +2322,21 @@ struct GpuEngine(Movable):
             for layer in plan.layers:
                 for i in [2, 4, 8]:
                     self.tile_cols[layer[i]] = plan.d
-                self.tile_cols[layer[10]] = plan.sizes[layer[10]] // plan.d
+                var ff = plan.sizes[layer[10]] // plan.d
+                if ff % 64 == 0:
+                    self.tile_cols[layer[10]] = ff
+            if plan.hidden % 64 == 0 and (2 * plan.d) % 64 == 0:
+                self.tile_cols[plan.hidden_w] = 2 * plan.d
+            for p in plan.slots:
+                self.tile_cols[p] = plan.d
+            for p in plan.links:
+                self.tile_cols[p] = plan.d
+            if len(plan.value) >= 8:
+                self.tile_cols[plan.value[0]] = plan.d
+                self.tile_cols[plan.value[2]] = plan.d
+                var vh = plan.sizes[plan.value[4]] // (2 * plan.d)
+                if vh % 64 == 0 and (2 * plan.d) % 64 == 0:
+                    self.tile_cols[plan.value[4]] = 2 * plan.d
         self.embedding = Embeddings()
         self.host_value = True
         self.trace = False
@@ -2316,6 +2389,7 @@ struct GpuEngine(Movable):
         probs: Int,
         rows: Int,
         policy_only: Bool,
+        slot_pairs: Int = 0,
     ) -> List[Int]:
         """The length of every device buffer (F_*) for a batch of this shape."""
         var d = self.plan.d
@@ -2340,7 +2414,7 @@ struct GpuEngine(Movable):
         out[F_POOLED] = frames * d
         out[F_TMAX] = probs // 8
         out[F_ACT] = actions * d
-        out[F_T] = max(actions, linked) * d
+        out[F_T] = max(max(actions, linked), slot_pairs) * d
         out[F_XG] = max(actions, linked) * d
         out[F_XCAT] = 2 * actions * d
         out[F_ZH] = actions * hidden
@@ -2417,6 +2491,9 @@ struct GpuEngine(Movable):
         )
         return out^
 
+    def use_batched_slots(self) -> Bool:
+        return self.bf16 and len(self.plan.slots) > 1 and self.plan.d % 64 == 0
+
     def fits(
         self,
         frames: Int,
@@ -2429,21 +2506,35 @@ struct GpuEngine(Movable):
     ) -> Bool:
         """Whether a batch of this shape, with at most `pairs` slot and link pairs, fits the
         arenas. `probs` is the sum of `score_floats` over its frames."""
+        var max_slot_pairs = (
+            min(pairs, actions * len(self.plan.slots))
+            if self.use_batched_slots()
+            else 0
+        )
         var floats = 0
         for size in self.sizes(
-            frames, tokens, actions, probs, rows, policy_only
+            frames, tokens, actions, probs, rows, policy_only, max_slot_pairs
         ):
             floats += aligned(size)
         var host = 0
         for size in self.host_sizes(frames, tokens, actions, policy_only):
             host += aligned(size)
+        var pair_ints = (
+            7 * pairs
+            + aligned(actions + 1)
+            + 6 * len(self.plan.slots)
+            + 160
+            + S_PARTS * 16 * (len(self.plan.links) // 2)
+        ) if self.use_batched_slots() else (
+            S_PARTS * pairs
+            + S_PARTS * 16 * (len(self.plan.slots) + len(self.plan.links) // 2)
+        )
         var ints = (
             6 * aligned(tokens)
             + (2 * aligned(tokens) + aligned(rows + 1) if rows < tokens else 0)
             + 5 * aligned(frames)
             + aligned(actions)
-            + S_PARTS * pairs
-            + S_PARTS * 16 * (len(self.plan.slots) + len(self.plan.links) // 2)
+            + pair_ints
         )
         return (
             floats <= self.capacity
@@ -2586,10 +2677,9 @@ struct GpuEngine(Movable):
         self.ctx.enqueue_copy(self.weights, self.host_weights)
         self.ctx.enqueue_copy(self.transposes, self.host_transposes)
         if self.bf16:
-            for layer in self.plan.layers:
-                for i in [2, 4, 8, 10]:
-                    if self.packed(layer[i]):
-                        self.pack_matrix(layer[i])
+            for p in range(len(self.tile_cols)):
+                if self.packed(p):
+                    self.pack_matrix(p)
         self.dirty = False
 
     def zero_grads(self) raises:
@@ -2660,18 +2750,56 @@ struct GpuEngine(Movable):
             for size in [tokens, tokens, self.trunk_rows + 1]:
                 self.int_at.append(count)
                 count += aligned(size)
+        var n_slots = len(self.plan.slots)
+        var batched_slots = self.use_batched_slots()
+        self.slot_pairs = 0
+        self.slot_mtiles = 0
+        self.slot_active = 0
+        self.slot_tok_unique = 0
         self.set_at = []
         self.set_pairs = []
         self.set_sources = []
         for s in range(len(layout.sources)):
             var pairs = len(layout.sources[s])
-            self.set_at.append(count)
             self.set_pairs.append(pairs)
-            count += S_PARTS * aligned(pairs + 1)
+            if batched_slots and s < n_slots:
+                self.set_at.append(0)
+                if pairs > 0:
+                    self.slot_pairs += pairs
+                    self.slot_mtiles += (pairs + 15) // 16
+                    self.slot_active += 1
+            else:
+                self.set_at.append(count)
+                count += S_PARTS * aligned(pairs + 1)
+        if batched_slots and self.slot_pairs > 0:
+            self.slot_src_at = count
+            count += aligned(self.slot_pairs)
+            self.slot_tgt_at = count
+            count += aligned(self.slot_pairs)
+            self.slot_act_ptr_at = count
+            count += aligned(actions + 1)
+            self.slot_act_pair_at = count
+            count += aligned(self.slot_pairs)
+            self.slot_tok_row_at = count
+            count += aligned(self.slot_pairs)
+            self.slot_tok_ptr_at = count
+            count += aligned(self.slot_pairs + 1)
+            self.slot_tok_pair_at = count
+            count += aligned(self.slot_pairs)
+            self.slot_tile_meta_at = count
+            count += aligned(3 * self.slot_mtiles)
+            self.slot_active_meta_at = count
+            count += aligned(3 * self.slot_active)
         self.reserve()
         # Carve the batch's buffers out of the arenas.
         var sizes = self.sizes(
-            frames, tokens, actions, probs, self.trunk_rows, policy_only
+            frames,
+            tokens,
+            actions,
+            probs,
+            self.trunk_rows,
+            policy_only,
+            self.slot_pairs if batched_slots else 0,
         )
         var host_sizes = self.host_sizes(frames, tokens, actions, policy_only)
         var at = 0
@@ -2773,7 +2901,75 @@ struct GpuEngine(Movable):
                     unsafe_offset=self.int_at[I_AFRAME] + self.action_at[f] + a
                 ] = Int32(f)
         var group_of = List[Int](length=max(tokens, actions) + 1, fill=-1)
-        for s in range(len(layout.sources)):
+        if batched_slots and self.slot_pairs > 0:
+            var cur = 0
+            var mt_idx = 0
+            var act_idx = 0
+            for s in range(n_slots):
+                var pairs = self.set_pairs[s]
+                self.set_sources.append(0)
+                if pairs == 0:
+                    continue
+                var w_off = Int32(self.offsets[self.plan.slots[s]])
+                ip[unsafe_offset=self.slot_active_meta_at + 3 * act_idx] = w_off
+                ip[unsafe_offset=self.slot_active_meta_at + 3 * act_idx + 1] = Int32(cur)
+                ip[unsafe_offset=self.slot_active_meta_at + 3 * act_idx + 2] = Int32(pairs)
+                act_idx += 1
+                for mt in range(0, pairs, 16):
+                    ip[unsafe_offset=self.slot_tile_meta_at + 3 * mt_idx] = w_off
+                    ip[unsafe_offset=self.slot_tile_meta_at + 3 * mt_idx + 1] = Int32(cur + mt)
+                    ip[unsafe_offset=self.slot_tile_meta_at + 3 * mt_idx + 2] = Int32(
+                        min(16, pairs - mt)
+                    )
+                    mt_idx += 1
+                for j in range(pairs):
+                    ip[unsafe_offset=self.slot_src_at + cur + j] = Int32(
+                        layout.sources[s][j]
+                    )
+                    ip[unsafe_offset=self.slot_tgt_at + cur + j] = Int32(
+                        layout.targets[s][j]
+                    )
+                cur += pairs
+            var act_bounds = List[Int](length=actions + 1, fill=0)
+            for p in range(self.slot_pairs):
+                var a = Int(ip[unsafe_offset=self.slot_tgt_at + p])
+                act_bounds[a + 1] += 1
+            for a in range(actions):
+                act_bounds[a + 1] += act_bounds[a]
+            for a in range(actions + 1):
+                ip[unsafe_offset=self.slot_act_ptr_at + a] = Int32(act_bounds[a])
+            for p in range(self.slot_pairs):
+                var a = Int(ip[unsafe_offset=self.slot_tgt_at + p])
+                ip[unsafe_offset=self.slot_act_pair_at + act_bounds[a]] = Int32(p)
+                act_bounds[a] += 1
+            if not policy_only:
+                var tok_bounds = List[Int](capacity=self.slot_pairs + 1)
+                tok_bounds.append(0)
+                for p in range(self.slot_pairs):
+                    var r = Int(ip[unsafe_offset=self.slot_src_at + p])
+                    if group_of[r] < 0:
+                        group_of[r] = len(tok_bounds) - 1
+                        ip[unsafe_offset=self.slot_tok_row_at + group_of[r]] = Int32(r)
+                        tok_bounds.append(0)
+                    tok_bounds[group_of[r] + 1] += 1
+                var unique = len(tok_bounds) - 1
+                self.slot_tok_unique = unique
+                for u in range(unique):
+                    tok_bounds[u + 1] += tok_bounds[u]
+                for u in range(unique + 1):
+                    ip[unsafe_offset=self.slot_tok_ptr_at + u] = Int32(tok_bounds[u])
+                for p in range(self.slot_pairs):
+                    var r = Int(ip[unsafe_offset=self.slot_src_at + p])
+                    var g = group_of[r]
+                    ip[unsafe_offset=self.slot_tok_pair_at + tok_bounds[g]] = Int32(p)
+                    tok_bounds[g] += 1
+                for p in range(self.slot_pairs):
+                    group_of[Int(ip[unsafe_offset=self.slot_src_at + p])] = -1
+        elif batched_slots:
+            for _ in range(n_slots):
+                self.set_sources.append(0)
+        var start_set = n_slots if batched_slots else 0
+        for s in range(start_set, len(layout.sources)):
             var pairs = self.set_pairs[s]
             var target = self.set_section(s, S_TARGET)
             var source = self.set_section(s, S_SOURCE)
@@ -3222,6 +3418,7 @@ struct GpuEngine(Movable):
         var d = self.plan.d
         if pairs == 0:
             return
+        var w = self.set_weight(s, reverse)
         self.gather(
             F_XG,
             src,
@@ -3232,7 +3429,7 @@ struct GpuEngine(Movable):
             self.ctx,
             self.fbuf[F_T],
             self.fbuf[F_XG],
-            self.transposed(self.set_weight(s, reverse)),
+            self.transposed(w),
             self.fbuf[F_T],
             self.fbuf[F_T],
             d,
@@ -3240,6 +3437,7 @@ struct GpuEngine(Movable):
             pairs,
             1,
             self.bf16,
+            self.packed(w),
         )
         self.scatter(dst, s, not reverse)
 
@@ -3269,7 +3467,7 @@ struct GpuEngine(Movable):
             self.ctx,
             self.fbuf[F_T],
             self.fbuf[F_DYG],
-            self.weight(w),
+            self.backward_weight(w),
             self.fbuf[F_T],
             self.fbuf[F_T],
             d,
@@ -3277,6 +3475,7 @@ struct GpuEngine(Movable):
             pairs,
             1,
             self.bf16,
+            self.packed(w),
         )
         self.scatter(d_src, s, reverse)
         weight_grad(
@@ -3660,8 +3859,45 @@ struct GpuEngine(Movable):
                     block_dim=BLOCK,
                 )
         if actions > 0:
-            for s in range(len(self.plan.slots)):
-                self.pairs_forward(s, F_ROWS, F_ACT)
+            if self.use_batched_slots():
+                if self.slot_pairs > 0:
+                    slots_gemm(
+                        self.ctx,
+                        self.fbuf[F_T],
+                        self.fbuf[F_ROWS],
+                        self.transposes,
+                        self.ints[0].create_sub_buffer[DType.int32](
+                            self.slot_src_at, self.slot_pairs
+                        ),
+                        self.ints[0].create_sub_buffer[DType.int32](
+                            self.slot_tile_meta_at, 3 * self.slot_mtiles
+                        ),
+                        d,
+                        self.slot_mtiles,
+                        False,
+                    )
+                    comptime for TW in [1, 4, 8]:
+                        if td == TW:
+                            self.ctx.enqueue_function[k_scatter_vec[TW, True]](
+                                self.fbuf[F_ACT],
+                                self.fbuf[F_T],
+                                self.ints[0].create_sub_buffer[DType.int32](
+                                    self.slot_act_ptr_at, actions + 1
+                                ),
+                                self.ints[0].create_sub_buffer[DType.int32](
+                                    self.slot_act_pair_at, self.slot_pairs
+                                ),
+                                self.ints[0].create_sub_buffer[DType.int32](
+                                    self.slot_act_ptr_at, 1
+                                ),
+                                Int32(d),
+                                Int32(actions),
+                                grid_dim=grid(actions * (d // TW)),
+                                block_dim=BLOCK,
+                            )
+            else:
+                for s in range(len(self.plan.slots)):
+                    self.pairs_forward(s, F_ROWS, F_ACT)
             self.ctx.enqueue_function[k_concat](
                 self.fbuf[F_XCAT],
                 self.fbuf[F_ACT],
@@ -3684,6 +3920,7 @@ struct GpuEngine(Movable):
                 actions,
                 0,
                 self.bf16,
+                self.packed(self.plan.hidden_w),
             )
             self.ctx.enqueue_function[k_gelu](
                 self.fbuf[F_AH],
@@ -3792,8 +4029,69 @@ struct GpuEngine(Movable):
                     )
             if not self.embedding.stride:
                 self.download(F_DACT, H_ACT, actions * d)
-            for s in range(len(self.plan.slots)):
-                self.pairs_backward(s, F_DACT, F_DROWS, F_ROWS)
+            if self.use_batched_slots():
+                if self.slot_pairs > 0:
+                    slots_gemm(
+                        self.ctx,
+                        self.fbuf[F_T],
+                        self.fbuf[F_DACT],
+                        self.transposes,
+                        self.ints[0].create_sub_buffer[DType.int32](
+                            self.slot_tgt_at, self.slot_pairs
+                        ),
+                        self.ints[0].create_sub_buffer[DType.int32](
+                            self.slot_tile_meta_at, 3 * self.slot_mtiles
+                        ),
+                        d,
+                        self.slot_mtiles,
+                        True,
+                    )
+                    if self.slot_tok_unique > 0:
+                        comptime for TW in [1, 4, 8]:
+                            if td == TW:
+                                self.ctx.enqueue_function[
+                                    k_scatter_vec[TW, False]
+                                ](
+                                    self.fbuf[F_DROWS],
+                                    self.fbuf[F_T],
+                                    self.ints[0].create_sub_buffer[DType.int32](
+                                        self.slot_tok_ptr_at,
+                                        self.slot_tok_unique + 1,
+                                    ),
+                                    self.ints[0].create_sub_buffer[DType.int32](
+                                        self.slot_tok_pair_at, self.slot_pairs
+                                    ),
+                                    self.ints[0].create_sub_buffer[DType.int32](
+                                        self.slot_tok_row_at,
+                                        self.slot_tok_unique,
+                                    ),
+                                    Int32(d),
+                                    Int32(self.slot_tok_unique),
+                                    grid_dim=grid(
+                                        self.slot_tok_unique * (d // TW)
+                                    ),
+                                    block_dim=BLOCK,
+                                )
+                    slots_wgrad(
+                        self.ctx,
+                        self.grads,
+                        self.fbuf[F_DACT],
+                        self.fbuf[F_ROWS],
+                        self.ints[0].create_sub_buffer[DType.int32](
+                            self.slot_tgt_at, self.slot_pairs
+                        ),
+                        self.ints[0].create_sub_buffer[DType.int32](
+                            self.slot_src_at, self.slot_pairs
+                        ),
+                        self.ints[0].create_sub_buffer[DType.int32](
+                            self.slot_active_meta_at, 3 * self.slot_active
+                        ),
+                        d,
+                        self.slot_active,
+                    )
+            else:
+                for s in range(len(self.plan.slots)):
+                    self.pairs_backward(s, F_DACT, F_DROWS, F_ROWS)
         self.mark(8)
         n = self.trunk_rows
         var drows = F_DROWS

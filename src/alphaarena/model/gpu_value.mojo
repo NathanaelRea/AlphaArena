@@ -23,6 +23,7 @@ Like the engine, every sum runs in a fixed order with no atomics.
 from max.gpu.host import HostBuffer
 from std.math import log
 from alphaarena.data import Frame
+from .bf16 import fused_grad
 from .gpu import (
     GpuEngine,
     FP,
@@ -738,6 +739,8 @@ struct GpuValue(Movable):
                 d,
                 groups,
                 1,
+                engine.bf16,
+                engine.packed(self.plan.gate_w),
             )
             comptime for TW in [1, 4, 8]:
                 if td == TW:
@@ -765,6 +768,8 @@ struct GpuValue(Movable):
                 d,
                 frames,
                 0,
+                engine.bf16,
+                engine.packed(self.plan.out_w),
             )
             engine.ctx.enqueue_function[k_value_concat](
                 self.fbuf[V_XCAT],
@@ -796,6 +801,8 @@ struct GpuValue(Movable):
             2 * d,
             frames,
             0,
+            engine.bf16,
+            engine.packed(self.plan.hidden_w),
         )
         engine.ctx.enqueue_function[k_gelu](
             self.fbuf[V_AH],
@@ -841,35 +848,57 @@ struct GpuValue(Movable):
     ) raises:
         """Gradients of the layer y = x W^T + b over the frames: its weight and bias, then its
         input into `dx`."""
-        weight_grad(
-            engine.ctx,
-            engine.grad(w),
-            self.fbuf[V_PART],
-            self.fbuf[dy],
-            self.fbuf[x],
-            rows,
-            cols,
-            self.frames,
-        )
-        bias_grad(
-            engine.ctx,
-            engine.grad(b),
-            self.fbuf[V_PART2],
-            self.fbuf[dy],
-            rows,
-            self.frames,
-        )
+        if (
+            engine.bf16
+            and self.frames > 0
+            and rows % 128 == 0
+            and cols % 128 == 0
+        ):
+            fused_grad(
+                engine.ctx,
+                engine.grad(w),
+                engine.grad(b),
+                self.fbuf[V_PART],
+                self.fbuf[V_PART2],
+                self.fbuf[dy],
+                self.fbuf[x],
+                rows,
+                cols,
+                self.frames,
+            )
+        else:
+            weight_grad(
+                engine.ctx,
+                engine.grad(w),
+                self.fbuf[V_PART],
+                self.fbuf[dy],
+                self.fbuf[x],
+                rows,
+                cols,
+                self.frames,
+                engine.bf16,
+            )
+            bias_grad(
+                engine.ctx,
+                engine.grad(b),
+                self.fbuf[V_PART2],
+                self.fbuf[dy],
+                rows,
+                self.frames,
+            )
         linear(
             engine.ctx,
             self.fbuf[dx],
             self.fbuf[dy],
-            engine.weight(w),
+            engine.backward_weight(w),
             self.fbuf[dy],
             self.fbuf[dy],
             cols,
             rows,
             self.frames,
             1,
+            engine.bf16,
+            engine.packed(w),
         )
 
     def backward(self, mut engine: GpuEngine, device_loss: Bool = False) raises:
@@ -1008,18 +1037,21 @@ struct GpuValue(Movable):
                 d,
                 d,
                 groups,
+                engine.bf16,
             )
             linear(
                 engine.ctx,
                 self.fbuf[V_DS],
                 self.fbuf[V_DG],
-                engine.weight(self.plan.gate_w),
+                engine.backward_weight(self.plan.gate_w),
                 self.fbuf[V_DG],
                 self.fbuf[V_DG],
                 d,
                 d,
                 groups,
                 1,
+                engine.bf16,
+                engine.packed(self.plan.gate_w),
             )
             comptime for TW in [1, 4, 8]:
                 if td == TW:

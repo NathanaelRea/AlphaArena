@@ -589,3 +589,208 @@ def fused_grad(
         grid_dim=(rows + 255) // 256,
         block_dim=64,
     )
+
+
+def k_slots_gemm[
+    TN: Int, BACKWARD: Bool
+](
+    y: Output,
+    x: Input,
+    w_arena: Input,
+    row_idx: Pointer[Int32, ImmutAnyOrigin],
+    tile_meta: Pointer[Int32, ImmutAnyOrigin],
+    d: Int32,
+    n_mtiles: Int32,
+):
+    """Batched fused gather + packed BF16 GEMM across all active action slots.
+    tile_meta[3 * t .. 3 * t + 3] = [w_off, pair_start, pair_count]."""
+    var wave = Int32(block_idx.x) * 4 + Int32(thread_idx.x) // 32
+    var lane = Int32(thread_idx.x) % 32
+    var lo = lane % 16
+    var hi = (lane // 16) * 8
+    var grid_n = d // Int32(16 * TN)
+    if wave >= n_mtiles * grid_n:
+        return
+    var mt = wave // grid_n
+    var c0 = (wave % grid_n) * Int32(16 * TN)
+    var w_off = tile_meta[unsafe_offset=3 * mt]
+    var p_start = tile_meta[unsafe_offset=3 * mt + 1]
+    var p_count = tile_meta[unsafe_offset=3 * mt + 2]
+    var src_row = row_idx[unsafe_offset=p_start + min(lo, p_count - 1)]
+    var b_off = w_off + (d * d // 2 if BACKWARD else Int32(0))
+    var b_base = w_arena.unsafe_offset(b_off).unsafe_bitcast[Int16]()
+    var acc = Array[F, TN](fill=F(0))
+    var off: Int32 = 0
+    while off < d:
+        var av = pack(x.unsafe_load[width=8](src_row * d + off + hi))
+        comptime for j in range(TN):
+            var cj = c0 + Int32(16 * j) + lo
+            var idx = (cj // 16 * d + off) * 16 + hi * 16 + lo * 8
+            var bv = b_base.unsafe_load[width=8](idx)
+            acc[j] = mma(av, bv, acc[j])
+        off += 16
+    comptime for j in range(TN):
+        var col = c0 + Int32(16 * j) + lo
+        comptime for h in range(8):
+            var row = hi + Int32(h)
+            if row < p_count:
+                y[unsafe_offset=(p_start + row) * d + col] = acc[j][h]
+
+
+def slots_gemm(
+    ctx: DeviceContext,
+    y: Buffer,
+    x: Buffer,
+    w_arena: Buffer,
+    row_idx: DeviceBuffer[DType.int32],
+    tile_meta: DeviceBuffer[DType.int32],
+    d: Int,
+    n_mtiles: Int,
+    backward: Bool,
+) raises:
+    if n_mtiles <= 0:
+        return
+    var tn = 1 if n_mtiles <= 48 else (2 if n_mtiles <= 128 else 4)
+    comptime for TN in [1, 2, 4]:
+        if tn == TN:
+            var waves = n_mtiles * (d // (16 * TN))
+            if backward:
+                ctx.enqueue_function[k_slots_gemm[TN, True]](
+                    y,
+                    x,
+                    w_arena,
+                    row_idx,
+                    tile_meta,
+                    Int32(d),
+                    Int32(n_mtiles),
+                    grid_dim=(waves + 3) // 4,
+                    block_dim=128,
+                )
+            else:
+                ctx.enqueue_function[k_slots_gemm[TN, False]](
+                    y,
+                    x,
+                    w_arena,
+                    row_idx,
+                    tile_meta,
+                    Int32(d),
+                    Int32(n_mtiles),
+                    grid_dim=(waves + 3) // 4,
+                    block_dim=128,
+                )
+
+
+def k_slots_wgrad_lds(
+    grads: Output,
+    dy: Input,
+    x: Input,
+    tgt: Pointer[Int32, ImmutAnyOrigin],
+    src: Pointer[Int32, ImmutAnyOrigin],
+    active_meta: Pointer[Int32, ImmutAnyOrigin],
+    d: Int32,
+):
+    """Batched LDS-tiled (64x64x16) fused-gather weight gradient across all active slots.
+    active_meta[3 * k .. 3 * k + 3] = [w_off, pair_start, pair_count].
+    Directly accumulates into grads[w_off] with no atomics and no segment reduction."""
+    comptime SB = 64
+    comptime S_STRIDE = 24
+    var tid = Int32(thread_idx.x)
+    var wave = tid // 32
+    var lane = tid % 32
+    var lo = lane % 16
+    var hi = (lane // 16) * 8
+    var wr = (wave // 2) * 32
+    var wc = (wave % 2) * 32
+    var c_loc = tid % 64
+    var k_half = (tid // 64) * 8
+
+    var tiles_1d = d // Int32(SB)
+    var tiles_mat = tiles_1d * tiles_1d
+    var bid = Int32(block_idx.x)
+    var slot_k = bid // tiles_mat
+    var rem = bid % tiles_mat
+    var r0 = (rem // tiles_1d) * Int32(SB)
+    var c0 = (rem % tiles_1d) * Int32(SB)
+    var w_off = active_meta[unsafe_offset=3 * slot_k]
+    var p_start = active_meta[unsafe_offset=3 * slot_k + 1]
+    var p_end = p_start + active_meta[unsafe_offset=3 * slot_k + 2]
+
+    var lds_a = stack_allocation[
+        SB * S_STRIDE, Int16, alignment=16, address_space=AddressSpace.SHARED
+    ]()
+    var lds_b = stack_allocation[
+        SB * S_STRIDE, Int16, alignment=16, address_space=AddressSpace.SHARED
+    ]()
+
+    var acc = Array[F, 4](fill=F(0))
+    var ga = r0 + c_loc
+    var gb = c0 + c_loc
+    var lds_off = c_loc * Int32(S_STRIDE) + k_half
+    var off = p_start
+    while off < p_end:
+        var u = F(0)
+        var v = F(0)
+        var z0 = off + k_half
+        if z0 + 8 <= p_end:
+            comptime for h in range(8):
+                var p = z0 + Int32(h)
+                u[h] = dy[unsafe_offset=tgt[unsafe_offset=p] * d + ga]
+                v[h] = x[unsafe_offset=src[unsafe_offset=p] * d + gb]
+        else:
+            comptime for h in range(8):
+                var p = z0 + Int32(h)
+                if p < p_end:
+                    u[h] = dy[unsafe_offset=tgt[unsafe_offset=p] * d + ga]
+                    v[h] = x[unsafe_offset=src[unsafe_offset=p] * d + gb]
+        lds_a.unsafe_store(lds_off, pack(u))
+        lds_b.unsafe_store(lds_off, pack(v))
+        barrier()
+        var av = Array[H, 2](fill=H(0))
+        var bv = Array[H, 2](fill=H(0))
+        comptime for i in range(2):
+            av[i] = lds_a.unsafe_load[width=8](
+                (wr + Int32(16 * i) + lo) * Int32(S_STRIDE) + hi
+            )
+        comptime for j in range(2):
+            bv[j] = lds_b.unsafe_load[width=8](
+                (wc + Int32(16 * j) + lo) * Int32(S_STRIDE) + hi
+            )
+        comptime for i in range(2):
+            comptime for j in range(2):
+                acc[i * 2 + j] = mma(av[i], bv[j], acc[i * 2 + j])
+        barrier()
+        off += 16
+
+    comptime for j in range(2):
+        var col = c0 + wc + Int32(16 * j) + lo
+        comptime for i in range(2):
+            comptime for h in range(8):
+                var row = r0 + wr + Int32(16 * i + h) + hi
+                grads[unsafe_offset=w_off + row * d + col] += acc[i * 2 + j][h]
+
+
+def slots_wgrad(
+    ctx: DeviceContext,
+    grads: Buffer,
+    dy: Buffer,
+    x: Buffer,
+    tgt: DeviceBuffer[DType.int32],
+    src: DeviceBuffer[DType.int32],
+    active_meta: DeviceBuffer[DType.int32],
+    d: Int,
+    n_active: Int,
+) raises:
+    if n_active <= 0:
+        return
+    var tiles_1d = d // 64
+    ctx.enqueue_function[k_slots_wgrad_lds](
+        grads,
+        dy,
+        x,
+        tgt,
+        src,
+        active_meta,
+        Int32(d),
+        grid_dim=n_active * tiles_1d * tiles_1d,
+        block_dim=128,
+    )
