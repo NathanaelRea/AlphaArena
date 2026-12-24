@@ -338,6 +338,13 @@ fn amalgamator_remove_basic_tagged(
 
 fn amalgamator_combine_strikes(state: &mut RunState) -> EventOutcome {
     if state.sls2_real_mode {
+        // With only two eligible cards there is nothing to choose: the game
+        // combines them without opening a selection.
+        let valid = amalgamator_valid_indices(state, sts2_core::cards::CardTag::Strike);
+        if valid.len() <= 2 {
+            amalgamator_finish(state, sts2_core::cards::CardTag::Strike, valid);
+            return EventOutcome::finished("Combined the only 2 Strikes.");
+        }
         state.sls2_pending_amalgamate = Some(sts2_core::cards::CardTag::Strike);
         return EventOutcome::finished("Choose 2 Strikes to combine.");
     }
@@ -348,6 +355,13 @@ fn amalgamator_combine_strikes(state: &mut RunState) -> EventOutcome {
 
 fn amalgamator_combine_defends(state: &mut RunState) -> EventOutcome {
     if state.sls2_real_mode {
+        // With only two eligible cards there is nothing to choose: the game
+        // combines them without opening a selection.
+        let valid = amalgamator_valid_indices(state, sts2_core::cards::CardTag::Defend);
+        if valid.len() <= 2 {
+            amalgamator_finish(state, sts2_core::cards::CardTag::Defend, valid);
+            return EventOutcome::finished("Combined the only 2 Defends.");
+        }
         state.sls2_pending_amalgamate = Some(sts2_core::cards::CardTag::Defend);
         return EventOutcome::finished("Choose 2 Defends to combine.");
     }
