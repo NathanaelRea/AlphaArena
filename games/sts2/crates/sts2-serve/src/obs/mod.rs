@@ -84,7 +84,7 @@ impl<K: PartialEq + Copy, V> FromIterator<(K, V)> for SmallMap<K, V> {
 }
 
 /// 实体记录类型（同 C# `TokenKind`）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[allow(dead_code)]
 pub enum Tok {
     Global = 1,

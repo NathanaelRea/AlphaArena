@@ -125,16 +125,10 @@ impl View {
         h[28] = rs.card_shop_removals_used as i32;
         if h[1] == obs::Kind::Shop as i32 {
             h[29] = frame
-                .ci
-                .chunks_exact(obs::CAND_INTS)
-                .enumerate()
-                .find(|(_, a)| {
-                    a[0] == 14
-                        && a[1] >= 0
-                        && vocab::key(frame.ti[a[1] as usize * obs::TOK_INTS + 1])
-                            == "SHOP:CARD_REMOVAL"
-                })
-                .map_or(0, |(i, _)| frame.cf[i * obs::CAND_FEATS] as i32);
+                .ti
+                .chunks_exact(obs::TOK_INTS)
+                .position(|t| t[0] == Tok::Option as i32 && vocab::key(t[1]) == "SHOP:CARD_REMOVAL")
+                .map_or(0, |i| frame.tf[i * obs::TOK_FEATS + 24] as i32);
         }
         if let Some(st) = combat.filter(|_| h[11] != 0) {
             h[26] = i32::from(!cards::card_effect_draw_blocked(st));
