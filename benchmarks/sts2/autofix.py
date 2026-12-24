@@ -224,12 +224,15 @@ def gate(item, gate_dir, traces, state, tag):
     if new:
         index = {json.loads(line)["seed"]: i for i, line in enumerate(open(traces))}
         again = verify(gate_dir, traces, out, [index[s] for s in new])
-        confirmed = new & again[0] if again is not None else new
+        # Only a retry that ran to the end clears a difference.
+        confirmed = new & (again[0] | again[1]) if again is not None else new
         bad -= new - confirmed  # cleared on retry: keep them out of the next baseline
         new = confirmed
     if new:
         return f"{len(new)} games that matched before now differ ({', '.join(sorted(new)[:5])})"
     item["bad_after"] = sorted(bad)
+    item["tip"] = git("rev-parse", "HEAD", cwd=gate_dir).stdout.strip()
+    item["picked"] = git("rev-list", f"{head}..HEAD", cwd=gate_dir).stdout.split()  # newest first
     return None
 
 
@@ -263,7 +266,8 @@ def run(args, af):
     traces, summary = cycle / "selected.jsonl", cycle / "summary.json"
     found = json.loads(summary.read_text())["mismatches"]
     state.data["baseline"].setdefault(tag, sorted({m["seed"] for m in found}))
-    todo = [m for m in found if m["seed"] not in state.data["attempted"]]
+    # Seeds come round again in later cycles, so an earlier cycle's attempt does not count.
+    todo = [m for m in found if not state.data["attempted"].get(m["seed"], "").startswith(tag + "-")]
     if todo:
         still = verify(ROOT, traces, af / f"recheck-{tag}", [m["case"] for m in todo])
         if still is not None:
@@ -309,18 +313,16 @@ def run(args, af):
         git("worktree", "add", "--detach", str(gate_dir), base)
     prepare(gate_dir)
     merged = []
+    baseline = list(state.data["baseline"][tag])
     for item in items:
         if not item["commits"]:
             continue
         item["status"] = "in the gate"
         state.save()
         reason = gate(item, gate_dir, traces, state, tag)
-        if reason is None:
-            head = git("rev-parse", "HEAD").stdout.strip()
-            if git("cherry-pick", *item["commits"]).returncode:
-                git("cherry-pick", "--abort")
-                reason = "its commits do not apply to the current branch"
-            item["picked"] = git("rev-list", f"{head}..HEAD").stdout.split()  # newest first
+        # Move the branch to exactly the commits the gate tested; refuse if it moved meanwhile.
+        if reason is None and git("merge", "--ff-only", item["tip"]).returncode:
+            reason = "the branch changed while the gate ran"
         if reason is None:
             item["status"] = "merged"
             state.data["baseline"][tag] = item["bad_after"]
@@ -339,7 +341,9 @@ def run(args, af):
             # Revert only what this run picked, newest first; other commits may have landed meanwhile.
             picked = [sha for item in reversed(merged) for sha in item["picked"]]
             reverted = git("revert", "--no-edit", *picked).returncode == 0
-            if not reverted:
+            if reverted:
+                state.data["baseline"][tag] = baseline
+            else:
                 git("revert", "--abort")
             build(ROOT, log)
             for item in merged:

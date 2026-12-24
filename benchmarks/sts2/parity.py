@@ -175,7 +175,7 @@ def main():
     finished = shards == SHARDS and totals.get("cases", 0) >= len(selected)
     # A shard that stopped early says nothing about the games it never reached.
     matched = [t for t in selected if t["seed"] not in bad and t["seed"] not in unsupported] if finished else []
-    wins = [t for t in selected if t["won"] and t["seed"] not in unsupported]
+    wins = [t for t in selected if t["won"] and t["seed"] not in unsupported] if finished else []
     wins_bad = [t for t in wins if t["seed"] in bad]
     groups = collections.Counter()
     listed = []
