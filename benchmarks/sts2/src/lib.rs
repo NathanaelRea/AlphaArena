@@ -35,6 +35,7 @@ pub struct Sts2 {
 #[derive(Clone)]
 struct Trace {
     seed: String,
+    character: String,
     ascension: u8,
     actions: Vec<u16>,
 }
@@ -51,7 +52,7 @@ fn trace_file() -> Option<&'static Mutex<std::fs::File>> {
 }
 
 // Practice is opt-in. Do not silently train on the held-out boss exam.
-fn practice_spec(seed: u64) -> Value {
+fn practice_spec(seed: u64, character: &str) -> Value {
     static SPECS: OnceLock<Vec<Value>> = OnceLock::new();
     let specs = SPECS.get_or_init(|| {
         let path = std::env::var("AA_STS2_PRACTICE")
@@ -63,6 +64,7 @@ fn practice_spec(seed: u64) -> Value {
         items.iter().map(|i| i["spec"].clone()).collect()
     });
     let mut spec = specs[seed as usize % specs.len()].clone();
+    spec["character"] = json!(character);
     spec["seed"] = json!(format!("AA{seed}"));
     spec
 }
@@ -88,14 +90,15 @@ fn collect_relics(run: &mut RunSession) -> Result<(), String> {
 }
 
 impl Sts2 {
-    pub fn run(seed: &str, ascension: u8) -> Result<Self, String> {
+    pub fn run(seed: &str, ascension: u8, character: &str) -> Result<Self, String> {
         obs::run::set_route_summary(true);
         let r = RunSession::start(
-            &json!({"character":"IRONCLAD","ascension":ascension,"seed":seed}),
+            &json!({"character":character,"ascension":ascension,"seed":seed}),
         )?;
         let mut game = Self::start(Episode::Run(Box::new(r)));
         game.trace = trace_file().map(|_| Trace {
             seed: seed.into(),
+            character: character.into(),
             ascension,
             actions: Vec::new(),
         });
@@ -307,10 +310,11 @@ impl Game for Sts2 {
     }
 
     fn new(seed: u64, settings: &Settings) -> Self {
+        let character = settings.cat_name("character");
         let mut game = if settings.cat_name("mode") == "practice" {
-            Self::practice(&practice_spec(seed))
+            Self::practice(&practice_spec(seed, character))
         } else {
-            Self::run(&format!("AA{seed}"), settings.int("ascension") as u8)
+            Self::run(&format!("AA{seed}"), settings.int("ascension") as u8, character)
         }
         .unwrap_or_else(|e| panic!("STS2 reset: {e}"));
         game.check_limits();
@@ -339,7 +343,7 @@ impl Game for Sts2 {
             && let Some(file) = trace_file()
         {
             let line = json!({
-                "seed": trace.seed, "ascension": trace.ascension, "actions": trace.actions,
+                "character": trace.character, "seed": trace.seed, "ascension": trace.ascension, "actions": trace.actions,
                 "won": self.won(), "floor": self.floor(), "stalled": self.limits.stalled,
             });
             writeln!(file.lock().unwrap(), "{line}").expect("write the STS2 trace");

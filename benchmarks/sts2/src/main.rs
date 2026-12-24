@@ -34,7 +34,8 @@ fn main() {
                 Some("reset") if req["mode"] == "run" => {
                     let ascension = req["ascension"].as_u64().unwrap_or(10).min(10) as u8;
                     let seed = req["seed"].as_str().ok_or("expected run seed")?;
-                    game = Some(Sts2::run(seed, ascension)?);
+                    let character = req["character"].as_str().unwrap_or("IRONCLAD");
+                    game = Some(Sts2::run(seed, ascension, character)?);
                 }
                 Some("reset") if req["spec"].is_object() => {
                     game = Some(Sts2::practice(&req["spec"])?)

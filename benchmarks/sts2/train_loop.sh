@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Keeps the long Ironclad run training, on the ascension mix curriculum.py picks.
+# Keeps the long run training, on the ascension mix curriculum.py picks.
 #   train_loop.sh RUN_DIR      (run from the repository root; resumes RUN_DIR if it has a checkpoint)
 # The trainer is restarted, resuming from its checkpoint, whenever it exits or the
 # mix changes (checked every 10 minutes). Old checkpoints are pruned at each check

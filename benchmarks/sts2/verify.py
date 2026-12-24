@@ -190,12 +190,12 @@ def compare(cs, rust, spec, limit, controlled, first, rng, totals, running=False
             "mode": "run",
             "seed": spec["seed"],
             "ascension": spec.get("ascension", 10),
+            "character": spec.get("character", "IRONCLAD"),
         }
         data = host(
             cs,
             obs_format=28,
             privileged=True,
-            character="IRONCLAD",
             route_summary=True,
             **request,
         )
@@ -444,6 +444,7 @@ def main():
                             "step": steps,
                             "seed": spec["seed"],
                             "ascension": spec.get("ascension"),
+                            "character": spec.get("character", "IRONCLAD"),
                             "floor": spec.get("floor"),
                             "encounter": spec.get("encounter"),
                             "difference": mismatch,

@@ -68,6 +68,11 @@ pub fn schema() -> Value {
     let mut schema = Schema::new("sts2_rust", "0.111-aa1")
         .capabilities(&["deterministic_seed", "snapshot_restore", "json_frames"])
         .setting(Setting::cat("mode", &["run", "practice"], "run"))
+        .setting(Setting::cat(
+            "character",
+            &["IRONCLAD", "SILENT", "DEFECT", "REGENT", "NECROBINDER"],
+            "IRONCLAD",
+        ))
         .setting(Setting::int("ascension", 0, 10, 10))
         .name_list(
             "content",
