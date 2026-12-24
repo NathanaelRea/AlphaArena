@@ -102,7 +102,6 @@ pub enum Tok {
     SelectedCard = 13,
     RouteSummary = 14,
     CombatStat = 15,
-    MapRow = 16,
 }
 
 /// 区域（同 C# `Zone`）。

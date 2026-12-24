@@ -38,7 +38,17 @@ fn public_run_frames() {
             assert_eq!(h[29], 0);
         }
         if h[1] != obs::Kind::Map as i32 {
-            assert!(rows(&data).any(|(t, _)| t[0] == Tok::MapRow as i32));
+            assert!(rows(&data).all(|(t, _)| t[0] != Tok::MapNode as i32));
+            let routes: Vec<_> = rows(&data)
+                .filter(|(t, _)| t[0] == Tok::RouteSummary as i32)
+                .collect();
+            assert_eq!(routes.len(), 1);
+            let route = routes[0].1;
+            assert!(route[0].as_f64().unwrap() > 0.);
+            assert!(route[10..16].iter().any(|v| v.as_f64().unwrap() > 0.));
+            for (lo, hi) in [(7, 2), (8, 3), (16, 4), (17, 5), (9, 6), (18, 19)] {
+                assert!(route[lo].as_f64().unwrap() <= route[hi].as_f64().unwrap());
+            }
         }
         for p in data["cf"].as_array().unwrap().chunks_exact(obs::CAND_FEATS) {
             assert_eq!(p[7], 0.0);

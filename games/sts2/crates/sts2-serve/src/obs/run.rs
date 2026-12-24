@@ -133,7 +133,7 @@ pub fn encode_into(r: &RunSession, out: &mut super::Frame) {
         };
         info.room_type = super::combat::room_type_id(room);
         super::combat::encode_into(st, &actions, r.obs_picked(), &info, steps, super::combats_won(), out);
-        add_map_rows(out, rs);
+        add_route_overview(out, r);
         out.header[2] = out.num_tokens() as i32;
         out.header[16] = b1;
         out.header[17] = b2;
@@ -204,7 +204,7 @@ pub fn encode_into(r: &RunSession, out: &mut super::Frame) {
     if kind == Kind::Map {
         o.add_map(r);
     } else if kind != Kind::GameOver {
-        add_map_rows(o.e.fr, rs);
+        add_route_overview(o.e.fr, r);
     }
     if kind == Kind::Minigame {
         o.add_crystal_sphere(r);
@@ -379,36 +379,49 @@ pub fn deck_view(fr: &mut super::Frame, rs: &RunState, st: &CombatState) {
     }
 }
 
-/// Seven columns per row. Each column has a room kind, a child-column bitset
-/// and a visited flag. Iterate only live grid nodes and the special endpoints.
-fn add_map_rows(fr: &mut super::Frame, rs: &RunState) {
+/// One record for the routes ahead, excluding the room we are in. Use the
+/// same legal next columns as the map screen (including Winged Boots), then
+/// follow the visible edges. Do not resolve any unknown rooms.
+fn add_route_overview(fr: &mut super::Frame, r: &RunSession) {
+    use sts2_core::map::MapCoord;
+    let rs = &r.rm.run_state;
     let Some(m) = &rs.current_act_map else { return };
-    let cur = rs.current_room.and_then(|r| r.map_coord).or_else(|| rs.visited_map_coords.last().copied())
-        .or_else(|| m.start.map(|i| m.points[i as usize].coord));
-    let quest = rs.sls2_spoils_coord.filter(|_| rs.master_deck.iter().any(|c| c.card_id == sts2_core::cards::CardId::SpoilsMap));
-    let mut rows = vec![[0.0; super::TOK_FEATS]; (m.map_length + 2) as usize];
-    for i in m.grid.values().copied().chain(m.start).chain(m.boss).chain(m.second_boss) {
-        let p = &m.points[i as usize];
-        let col = p.coord.col as usize;
-        let row = &mut rows[p.coord.row as usize];
-        row[0] = p.coord.row as f32;
-        row[1 + col] = match p.point_type {
-            MapPointType::Unknown => 1., MapPointType::Monster => 2., MapPointType::Elite => 3.,
-            MapPointType::Boss => 4., MapPointType::Shop => 5., MapPointType::RestSite => 6.,
-            MapPointType::Treasure => 7., MapPointType::Ancient => 8., MapPointType::Unassigned => 9.,
-        };
-        row[8 + col] = p.children.iter().fold(0u32, |bits, &c| bits | (1 << m.points[c as usize].coord.col)) as f32;
-        row[15 + col] = u8::from(rs.visited_map_coords.contains(&p.coord) || Some(i) == m.start) as f32;
-        if cur == Some(p.coord) { row[22] = (col + 1) as f32; }
-        if quest == Some(p.coord) { row[23] = (col + 1) as f32; }
-    }
-    for row in rows {
-        if row[1..8].iter().any(|&v| v != 0.) {
-            fr.begin();
-            fr.f = row;
-            fr.emit(Tok::MapRow, vocab::PAD, Zone::None, -1, 0);
+    let row = rs.current_room.and_then(|room| room.map_coord).map_or(0, |c| c.row);
+    let bosses: Vec<_> = m.boss.into_iter().chain(m.second_boss).map(|i| i as usize).collect();
+    let boss_row = bosses.iter().map(|&i| m.points[i].coord.row).find(|&b| b > row);
+    fr.begin();
+    if let Some(boss) = boss_row {
+        let mut memo = HashMap::new();
+        let mut low = [i32::MAX; ROUTE_KINDS];
+        let mut high = [0; ROUTE_KINDS];
+        let mut paths = 0.;
+        for col in r.rm.sls2_next_map_cols() {
+            let coord = MapCoord::new(col, row + 1);
+            let Some(i) = m.grid.get(&coord).map(|&i| i as usize)
+                .or_else(|| bosses.iter().copied().find(|&i| m.points[i].coord == coord)) else { continue };
+            let route = route_from(m, i, &bosses, &mut memo);
+            paths += route.paths;
+            for k in 0..ROUTE_KINDS {
+                low[k] = low[k].min(route.min[k]);
+                high[k] = high[k].max(route.max[k]);
+            }
+            let kind = route_kind(m.points[i].point_type);
+            if kind >= 0 {
+                fr.f[10 + kind as usize] += 1.;
+            } else if m.points[i].point_type == MapPointType::Boss {
+                fr.f[20] += 1.;
+            }
+        }
+        fr.f[0] = (boss - row) as f32;
+        fr.f[1] = (paths + 1.).log2() as f32;
+        if paths > 0. {
+            for (k, (min_col, max_col)) in [(7, 2), (8, 3), (16, 4), (17, 5), (9, 6), (18, 19)].into_iter().enumerate() {
+                fr.f[min_col] = low[k] as f32;
+                fr.f[max_col] = high[k] as f32;
+            }
         }
     }
+    fr.emit(Tok::RouteSummary, vocab::PAD, Zone::None, -1, 0);
 }
 
 struct RunEnc<'a> {
@@ -649,7 +662,7 @@ impl RunEnc<'_> {
             let f = &mut self.e.fr.f;
             f[0] = (boss_row - m.points[t].coord.row) as f32;
             f[1] = (r.paths + 1.0).log2() as f32;
-            for k in 0..ROUTE_KINDS {
+            for k in 0..5 {
                 f[2 + k] = r.max[k] as f32;
             }
             f[7] = r.min[0] as f32;
@@ -961,7 +974,7 @@ pub fn debug_op(op: &str, r: &RunSession) -> Result<serde_json::Value, String> {
 
 // ---------------------------------------------------------------- 路线摘要（C# `Observation.Route` / `RouteFrom`）
 
-const ROUTE_KINDS: usize = 5;
+const ROUTE_KINDS: usize = 6;
 
 /// 从某节点（含）到本幕 Boss（不含）的全部路线的汇总：路线条数，普通战、精英、未知、商店、休息处各自最少、最多几个，
 /// 走 0、1、2、3 个及以上精英时最多几个休息处（走不到为 −1），“前面有火堆”的精英最多几个与每个精英前都有火堆时最多几个精英
@@ -989,6 +1002,7 @@ fn route_kind(t: MapPointType) -> i32 {
         MapPointType::Unknown => 2,
         MapPointType::Shop => 3,
         MapPointType::RestSite => 4,
+        MapPointType::Treasure => 5,
         _ => -1,
     }
 }
