@@ -7436,6 +7436,9 @@ fn after_damage_received_lanes(
     if damage > 0
         && ctx.props.is_powered()
         && matches!(ctx.target, CreatureRef::Player)
+        // A lethal hit goes straight to death prevention. If revived, the
+        // player still has The Gambit for the next unblocked hit.
+        && state.player.current_hp > 0
         && power_kind_live(state, PowerKind::TheGambit)
     {
         let gambit_uids: SmallVec<[PowerUid; 2]> = state

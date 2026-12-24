@@ -6991,6 +6991,27 @@ mod tests {
     // ── FairyInABottle automatic trigger (A8 audit §7a companion) ───────
 
     #[test]
+    fn the_gambit_only_triggers_if_the_hit_leaves_the_player_alive() {
+        for (hp, remaining) in [(5, 1), (6, 0)] {
+            let mut state = state_with_cultists(1);
+            state.player.current_hp = hp;
+            let player = state.init_player_creature();
+            state.player.potions.push(crate::potions::PotionKind::FairyInABottle);
+            crate::card_effects::apply_power_to_creature(
+                &mut state,
+                player,
+                crate::PowerKind::TheGambit,
+                1,
+            );
+            let dealer = CreatureRef::Enemy(state.enemy_uids[0]);
+            let _ = apply_damage_to_player(&mut state, dealer, 5, ValueProps::MOVE, None);
+            assert_eq!(state.player.current_hp, 24);
+            assert!(state.player.potions.is_empty());
+            assert_eq!(state.player_power_amount(crate::PowerKind::TheGambit), remaining);
+        }
+    }
+
+    #[test]
     fn fairy_auto_revive_fires_despite_manual_drink_gate() {
         let mut state = state_with_cultists(1);
         state.player.max_hp = 70;
