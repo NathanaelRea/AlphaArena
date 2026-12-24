@@ -69,7 +69,7 @@ const PROJECTS: &[(usize, &str, u32, u32, u32, i32)] = &[
     (70, "HypnoDrones", 70000, 0, 0, 0),
 ];
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 struct Stock {
     price: f64,
     shares: f64,
@@ -101,12 +101,17 @@ pub struct Human {
     prev_trust: f64,
     bribe: f64,
     bankroll: f64,
-    stocks: Vec<Stock>,
+    stocks: [Stock; 5],
+    stock_len: usize,
     risk: f64,
     sell_delay: u64,
     level: u32,
     upgrade_cost: f64,
     gain_threshold: f64,
+    cached_margin: f64,
+    cached_marketing: f64,
+    cached_demand: f64,
+    cached_quantity: f64,
 }
 impl Default for Human {
     fn default() -> Self {
@@ -135,12 +140,17 @@ impl Default for Human {
             prev_trust: 2000.,
             bribe: 500000.,
             bankroll: 0.,
-            stocks: Vec::new(),
+            stocks: [Stock::default(); 5],
+            stock_len: 0,
             risk: 5.,
             sell_delay: 0,
             level: 0,
             upgrade_cost: 100.,
             gain_threshold: 0.5,
+            cached_margin: -1.,
+            cached_marketing: -1.,
+            cached_demand: 0.,
+            cached_quantity: 0.,
         }
     }
 }
@@ -163,7 +173,11 @@ impl Human {
         self.auto as f64 * self.auto_boost + 500. * self.mega as f64 * self.mega_boost
     }
     fn portfolio(&self) -> f64 {
-        self.bankroll + self.stocks.iter().map(|s| s.price * s.shares).sum::<f64>()
+        self.bankroll
+            + self.stocks[..self.stock_len]
+                .iter()
+                .map(|s| s.price * s.shares)
+                .sum::<f64>()
     }
     fn auto_cost(&self, offset: i32) -> f64 {
         if self.auto + offset == 0 {
@@ -224,9 +238,16 @@ impl Human {
                 self.unlock(FOAM);
             }
         }
-        let demand = 0.8 / self.margin * self.marketing;
+        if self.margin != self.cached_margin || self.marketing != self.cached_marketing {
+            let demand = 0.8 / self.margin * self.marketing;
+            self.cached_margin = self.margin;
+            self.cached_marketing = self.marketing;
+            self.cached_demand = demand;
+            self.cached_quantity = (0.7 * demand.powf(1.15)).floor();
+        }
+        let demand = self.cached_demand;
         if random(rng) < demand / 100. && self.unsold > 0. {
-            let quantity = (0.7 * demand.powf(1.15)).floor();
+            let quantity = self.cached_quantity;
             let sale = quantity.min(self.unsold);
             self.funds += (sale * self.margin * 1000.).floor() / 1000.;
             if quantity <= self.unsold {
@@ -237,7 +258,7 @@ impl Human {
     }
 
     fn finance_tick(&mut self, ticks: u64, rng: &mut Rng) {
-        if ticks.is_multiple_of(100) && self.stocks.len() < 5 && self.bankroll >= 5. {
+        if ticks.is_multiple_of(100) && self.stock_len < 5 && self.bankroll >= 5. {
             let total = self.portfolio();
             let budget = if self.risk == 1. {
                 if self.bankroll > total / 10. {
@@ -270,17 +291,22 @@ impl Human {
                 price = price.max(1.);
                 let shares = (budget / price).floor().min(1e6);
                 self.bankroll -= price * shares;
-                self.stocks.push(Stock { price, shares });
+                self.stocks[self.stock_len] = Stock { price, shares };
+                self.stock_len += 1;
             }
         }
         if ticks.is_multiple_of(250) {
             self.sell_delay += 1;
-            if !self.stocks.is_empty() && self.sell_delay >= 5 && random(rng) <= 0.3 {
-                let s = self.stocks.remove(0);
+            if self.stock_len > 0 && self.sell_delay >= 5 && random(rng) <= 0.3 {
+                let s = self.stocks[0];
+                for i in 1..self.stock_len {
+                    self.stocks[i - 1] = self.stocks[i];
+                }
+                self.stock_len -= 1;
                 self.bankroll += s.price * s.shares;
                 self.sell_delay = 0;
             }
-            for s in &mut self.stocks {
+            for s in &mut self.stocks[..self.stock_len] {
                 if random(rng) < 0.6 {
                     let gain = random(rng) <= self.gain_threshold;
                     let delta = (random(rng) * s.price / (4. * self.risk)).ceil();
@@ -348,8 +374,12 @@ impl State {
                 self.make_clips((now - prev) as f64);
             }
         }
-        self.make_clips(self.human.auto as f64 * self.human.auto_boost / 100.);
-        self.make_clips(self.human.mega as f64 * self.human.mega_boost * 5.);
+        if self.human.auto > 0 {
+            self.make_clips(self.human.auto as f64 * self.human.auto_boost / 100.);
+        }
+        if self.human.mega > 0 {
+            self.make_clips(self.human.mega as f64 * self.human.mega_boost * 5.);
+        }
         if self.ticks.is_multiple_of(10) {
             self.human.market_tick(&mut self.rng);
         }
@@ -394,11 +424,18 @@ impl State {
         }
     }
     pub fn human_actions(&self) -> Vec<Choice> {
+        let mut actions = Vec::with_capacity(32);
+        self.fill_human_actions(&mut actions);
+        actions
+    }
+    pub(crate) fn fill_human_actions(&self, actions: &mut Vec<Choice>) {
+        actions.clear();
         let h = &self.human;
-        let mut actions = vec![
-            Choice::new(0, "Wait"),
-            Choice::new(LONG_WAIT, "Wait 30 seconds"),
-        ];
+        let skip_waits = self.ticks == 0 && self.clips == 0.;
+        if !skip_waits {
+            actions.push(Choice::new(0, "Wait"));
+            actions.push(Choice::new(LONG_WAIT, "Wait 30 seconds"));
+        }
         if self.wire >= 1. {
             actions.push(Choice::new(MANUAL, "Make 50 paperclips").with([
                 0.,
@@ -505,10 +542,6 @@ impl State {
                 ]),
             );
         }
-        if self.ticks == 0 && self.clips == 0. {
-            actions.retain(|a| !matches!(a.id, 0 | LONG_WAIT));
-        }
-        actions
     }
     // Count manufacturing, flagged projects and equipment orders. Time
     // controls, price adjustments and portfolio transfers are bookkeeping.
@@ -661,29 +694,43 @@ impl State {
     // production line. Index the same legal list as the policy.
     pub fn human_reference(&self) -> usize {
         let actions = self.human_actions();
+        self.human_reference_in(&actions)
+    }
+    pub(crate) fn human_reference_in(&self, actions: &[Choice]) -> usize {
         let h = &self.human;
         let index = |id| actions.iter().position(|a| a.id == id);
         // Banking early operations for Creativity gets the trust projects
         // online sooner. Research wire efficiency as the line expands, then
         // spend one trust on Hypno Harmonics after reaching quantum capacity.
-        let mut order = Vec::with_capacity(32);
+        let mut order = [0usize; 48];
+        let mut n = 0usize;
+        let mut push = |id: usize| {
+            order[n] = id;
+            n += 1;
+        };
         if self.unused_clips >= 112e6 && self.memory >= 70. {
-            order.push(35);
+            push(35);
         }
-        order.extend([
+        for id in [
             27, 31, 28, 29, 30, 70, 38, 37, 3, 6, 13, 14, 15, 17, 19, FOAM, 10, 16, 22, 20,
-        ]);
+        ] {
+            push(id);
+        }
         // Hold operation-heavy wire research for the first photonic chip.
         // After an emergency wire grant, prioritize reducing the cost per clip.
         if h.has(2) {
-            order.extend([7, 8, 9]);
+            for id in [7, 8, 9] {
+                push(id);
+            }
         }
         if self.computer.chips > 0 || self.trust >= 18. {
-            order.extend([34, 7, 8, 9, 26, 11, 12, 21, 1, 4, 5]);
+            for id in [34, 7, 8, 9, 26, 11, 12, 21, 1, 4, 5] {
+                push(id);
+            }
         } else {
             for (threshold, project) in [(9., 11), (14., 12), (6., 1)] {
                 if self.trust >= threshold {
-                    order.push(project);
+                    push(project);
                 }
             }
         }
@@ -692,12 +739,14 @@ impl State {
         let liability = h.bribe * (2_f64.powf(100. - self.trust) - 1.);
         let cash_target = 0.35 * liability;
         if h.has(38) && h.funds >= cash_target {
-            order.push(40);
+            push(40);
         }
         if h.has(20) && h.has(22) && self.trust >= 21. {
-            order.extend([23, 24, 25]);
+            for id in [23, 24, 25] {
+                push(id);
+            }
         }
-        if let Some(i) = order.into_iter().find_map(index) {
+        if let Some(i) = order[..n].iter().copied().find_map(index) {
             return i;
         }
         if !h.wire_buyer {

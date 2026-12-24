@@ -71,6 +71,17 @@ const PROJECTS: [Project; 8] = [
 ];
 const N: usize = PROJECTS.len();
 const CAP: u64 = 24;
+const CHILDREN: [f32; N] = {
+    let mut out = [0.0; N];
+    let mut i = 0;
+    while i < N {
+        if let Some((j, _)) = PROJECTS[i].requires {
+            out[j] += 1.0;
+        }
+        i += 1;
+    }
+    out
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Order {
@@ -103,8 +114,17 @@ pub struct Factory {
     decisions: u64,
     first_robot: Option<u64>,
     first_prestige: Option<u64>,
-    choices: Vec<Choice>,
+    choices: [Choice; 2 * N + 2],
+    n_choices: usize,
 }
+
+const EMPTY_CHOICE: Choice = Choice {
+    order: Order::Advance,
+    seconds: 0,
+    price: 0,
+    science: 0,
+    gain: 0,
+};
 
 fn wait(cost: u64, balance: u64, rate: u64) -> u64 {
     let due = cost.saturating_sub(balance);
@@ -147,9 +167,18 @@ impl Factory {
         }
     }
 
+    fn push_choice(&mut self, c: Choice) {
+        self.choices[self.n_choices] = c;
+        self.n_choices += 1;
+    }
+
+    fn choices(&self) -> &[Choice] {
+        &self.choices[..self.n_choices]
+    }
+
     // Enumerate once per transition. Encoding, reference play and execution share the same quote.
     fn refresh(&mut self) {
-        self.choices.clear();
+        self.n_choices = 0;
         if self.is_over() {
             return;
         }
@@ -157,13 +186,16 @@ impl Factory {
         let rate = self.rate();
         let research = self.science_rate();
         let mut interrupted = false;
+        let mut has_gain = false;
+        let mult = (1 + self.levels[3]) * (1 << self.stars) * (1 + u64::from(self.now >= self.event));
         for (i, p) in PROJECTS.iter().enumerate() {
             if !self.unlocked(i) {
                 continue;
             }
+            let level = self.levels[i];
+            let max_level = if p.output == 0 { 1 } else { CAP };
             for count in [1, 5] {
-                let level = self.levels[i];
-                if level + count > if p.output == 0 { 1 } else { CAP } {
+                if level + count > max_level {
                     continue;
                 }
                 let price = (p.price << level) * ((1 << count) - 1);
@@ -177,13 +209,10 @@ impl Factory {
                 let gain = if i == 3 {
                     rate
                 } else {
-                    p.output
-                        * count
-                        * (1 + self.levels[3])
-                        * (1 << self.stars)
-                        * (1 + u64::from(self.now >= self.event))
+                    p.output * count * mult
                 };
-                self.choices.push(Choice {
+                has_gain |= gain > 0;
+                self.push_choice(Choice {
                     order: Order::Buy(i, count),
                     seconds,
                     price,
@@ -193,7 +222,7 @@ impl Factory {
             }
         }
         if self.levels[6] >= 1 && self.stars < 3 {
-            self.choices.push(Choice {
+            self.push_choice(Choice {
                 order: Order::Prestige,
                 seconds: 0,
                 price: 0,
@@ -203,10 +232,8 @@ impl Factory {
         }
         // All commitments crossing the shift change have the same prefix.
         // At the deadline banking dominates a reset, but never a productive purchase.
-        if (interrupted && self.next_event() == self.event)
-            || !self.choices.iter().any(|c| c.gain > 0)
-        {
-            self.choices.push(Choice {
+        if (interrupted && self.next_event() == self.event) || !has_gain {
+            self.push_choice(Choice {
                 order: Order::Advance,
                 seconds: span,
                 price: 0,
@@ -311,13 +338,14 @@ impl Game for Factory {
             decisions: 0,
             first_robot: None,
             first_prestige: None,
-            choices: Vec::new(),
+            choices: [EMPTY_CHOICE; 2 * N + 2],
+            n_choices: 0,
         };
         g.refresh();
         g
     }
     fn n_actions(&self) -> usize {
-        self.choices.len()
+        self.n_choices
     }
     fn step(&mut self, a: usize) {
         self.decisions += 1;
@@ -364,10 +392,6 @@ impl Game for Factory {
         );
         for (i, p) in PROJECTS.iter().enumerate() {
             let (parent, n) = p.requires.unwrap_or((N, 0));
-            let children = PROJECTS
-                .iter()
-                .filter(|q| q.requires.is_some_and(|(j, _)| j == i))
-                .count();
             f.entity(
                 1,
                 0,
@@ -380,11 +404,11 @@ impl Game for Factory {
                     log(p.price << self.levels[i]),
                     log(p.science),
                     log(p.output),
-                    children as f32,
+                    CHILDREN[i],
                 ],
             );
         }
-        for c in &self.choices {
+        for c in self.choices() {
             let (ty, slot, n) = match c.order {
                 Order::Buy(i, n) => (if n == 1 { 0 } else { 3 }, i as i32, n),
                 Order::Prestige => (1, -1, 0),
@@ -411,7 +435,7 @@ impl Game for Factory {
     }
     fn reference_action(&self) -> Option<usize> {
         // Prioritize unlocks, then choose the shortest payback including time to save.
-        self.choices
+        self.choices()
             .iter()
             .enumerate()
             .min_by_key(|(_, c)| match c.order {
@@ -431,7 +455,7 @@ impl Game for Factory {
             self.quota,
             self.rate(),
             self.stars,
-            self.choices
+            self.choices()
                 .iter()
                 .map(|c| match c.order {
                     Order::Buy(i, n) => format!("{} x{n} in {}s", PROJECTS[i].name, c.seconds),
@@ -454,7 +478,7 @@ mod tests {
         Factory::new(seed, &settings)
     }
     fn choose(g: &mut Factory, order: Order) {
-        let index = g.choices.iter().position(|c| c.order == order).unwrap();
+        let index = g.choices().iter().position(|c| c.order == order).unwrap();
         g.step(index);
     }
 
@@ -479,7 +503,7 @@ mod tests {
     fn shift_preempts_long_orders_once() {
         let mut g = start(4, 60);
         let rate = g.rate();
-        assert!(!g.choices.iter().any(|c| c.order == Order::Buy(0, 5)));
+        assert!(!g.choices().iter().any(|c| c.order == Order::Buy(0, 5)));
         choose(&mut g, Order::Advance);
         assert_eq!(g.now, g.event);
         assert_eq!(g.gross, rate * g.event);
@@ -489,7 +513,7 @@ mod tests {
     #[test]
     fn prestige_preserves_lifetime_income() {
         let mut g = start(2, 1800);
-        while !g.choices.iter().any(|c| c.order == Order::Prestige) {
+        while !g.choices().iter().any(|c| c.order == Order::Prestige) {
             g.step(g.reference_action().unwrap());
         }
         let before = (g.now, g.gross);

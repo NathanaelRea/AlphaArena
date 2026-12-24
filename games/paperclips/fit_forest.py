@@ -15,41 +15,77 @@ CONTROLS = 128
 WIDTH = 4
 
 
-def samples(source):
-    with source.open() as f:
-        header = json.loads(next(f))
-        if (
-            header["game"] != "paperclips"
-            or header["format"] != "alphaarena-demonstrations"
-            or header["channel"] != "public"
-            or header["split"] != "train"
-            or header["input_hash"] != header["schema_hash"]
-        ):
-            raise ValueError(
-                "expected public Paperclips demonstrations without hints or history"
-            )
-        for line in f:
-            record = json.loads(line)
+def load_samples(sources):
+    schema_hash = None
+    chunks = []
+    labels = []
+    n_state = None
+    chunk = None
+    pos = 0
+    chunk_size = 4096
+    for source in sources:
+        with source.open() as f:
+            header = json.loads(next(f))
             if (
-                record["seed"] < header["train_start"]
-                or record["observation"] != "public"
+                header["game"] != "paperclips"
+                or header["format"] != "alphaarena-demonstrations"
+                or header["channel"] != "public"
+                or header["split"] != "train"
+                or header["input_hash"] != header["schema_hash"]
             ):
-                raise ValueError("expected public training records")
-            target = record["target"]["action"]
-            if target is None:
-                continue
-            frame = record["frame"]
-            (state,) = frame["entities"]["production"]["fields"]
-            inputs = np.zeros(len(state) + CONTROLS * (1 + WIDTH), dtype=np.float32)
-            inputs[: len(state)] = state
-            for action in frame["actions"]:
-                code = action["id"]
-                if not 0 <= code < CONTROLS or inputs[len(state) + code]:
-                    raise ValueError("invalid or duplicate action id")
-                inputs[len(state) + code] = 1
-                offset = len(state) + CONTROLS + WIDTH * code
-                inputs[offset : offset + WIDTH] = action["fields"]
-            yield header["schema_hash"], inputs, frame["actions"][target]["id"]
+                raise ValueError(
+                    "expected public Paperclips demonstrations without hints or history"
+                )
+            h = header["schema_hash"]
+            if schema_hash is None:
+                schema_hash = h
+            elif schema_hash != h:
+                raise ValueError("mixed simulator schemas")
+            train_start = header["train_start"]
+            for line in f:
+                record = json.loads(line)
+                if (
+                    record["seed"] < train_start
+                    or record["observation"] != "public"
+                ):
+                    raise ValueError("expected public training records")
+                target = record["target"]["action"]
+                if target is None:
+                    continue
+                frame = record["frame"]
+                (state,) = frame["entities"]["production"]["fields"]
+                s_len = len(state)
+                if n_state is None:
+                    n_state = s_len
+                    chunk = np.zeros(
+                        (chunk_size, n_state + CONTROLS * (1 + WIDTH)),
+                        dtype=np.float32,
+                    )
+                elif pos == chunk_size:
+                    chunks.append(chunk)
+                    chunk = np.zeros(
+                        (chunk_size, n_state + CONTROLS * (1 + WIDTH)),
+                        dtype=np.float32,
+                    )
+                    pos = 0
+                assert chunk is not None
+                row = chunk[pos]
+                row[:s_len] = state
+                actions = frame["actions"]
+                for action in actions:
+                    code = action["id"]
+                    if not 0 <= code < CONTROLS or row[s_len + code]:
+                        raise ValueError("invalid or duplicate action id")
+                    row[s_len + code] = 1
+                    offset = s_len + CONTROLS + WIDTH * code
+                    row[offset : offset + WIDTH] = action["fields"]
+                labels.append(actions[target]["id"])
+                pos += 1
+    if chunk is None:
+        raise ValueError("no labeled samples found")
+    chunks.append(chunk[:pos])
+    x = chunks[0] if len(chunks) == 1 else np.concatenate(chunks, axis=0)
+    return schema_hash, x, np.array(labels)
 
 
 def serialize(estimator, classes):
@@ -67,7 +103,7 @@ def serialize(estimator, classes):
     ]
 
 
-def phase_forest(x, y, trees, seed):
+def phase_forest(x, y, trees, seed, jobs):
     """Train each phase independently. Route by production.phase at inference."""
     rows = []
     for phase in (1, 2, 3):
@@ -79,7 +115,7 @@ def phase_forest(x, y, trees, seed):
         # fitting to avoid spending split searches on unrelated controls.
         columns = np.flatnonzero(features.min(axis=0) != features.max(axis=0))
         forest = RandomForestClassifier(
-            n_estimators=trees, max_features=0.75, random_state=seed, n_jobs=4
+            n_estimators=trees, max_features=0.75, random_state=seed, n_jobs=jobs
         ).fit(features[:, columns], y[mask])
         rows.append((forest, columns))
     for i in range(trees):
@@ -105,21 +141,23 @@ def main():
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--trees", type=int, default=15)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--jobs", type=int, default=-1)
     parser.add_argument("--phase-split", action="store_true")
     args = parser.parse_args()
-    hashes, x, y = zip(*(sample for source in args.data for sample in samples(source)))
-    if len(set(hashes)) != 1:
-        raise ValueError("mixed simulator schemas")
+    schema_hash, x, y = load_samples(args.data)
     if args.phase_split:
-        trees = list(phase_forest(np.stack(x), np.array(y), args.trees, args.seed))
+        trees = list(phase_forest(x, y, args.trees, args.seed, args.jobs))
     else:
         forest = RandomForestClassifier(
-            n_estimators=args.trees, max_features=0.5, random_state=args.seed, n_jobs=4
-        ).fit(np.stack(x), y)
+            n_estimators=args.trees,
+            max_features=0.5,
+            random_state=args.seed,
+            n_jobs=args.jobs,
+        ).fit(x, y)
         trees = [serialize(tree, forest.classes_) for tree in forest.estimators_]
     model = {
         "format": "aa-tabular-1",
-        "schema_hash": hashes[0],
+        "schema_hash": schema_hash,
         "trees": trees,
     }
     args.out.parent.mkdir(exist_ok=True, parents=True)

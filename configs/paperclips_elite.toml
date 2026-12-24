@@ -2,6 +2,7 @@
 [simulator]
 kind = "capi"
 library = "target/release/libaa_paperclips.so"
+options = { threads = 8 }
 
 [settings.train]
 deadline = 21600
@@ -50,12 +51,19 @@ n_heads = 8
 ff_mult = 2
 cat_dim = 8
 head_hidden = 64
+gpu_embeddings = true
+gpu_value = true
 
 [train]
+# Use train.device = "gpu" (with CPU actors) for GPU training, and add model.bf16 = true on RDNA 4.
 device = "cpu"
 actor_device = "cpu"
-n_actors = 2
-envs_per_actor = 2
+n_actors = 4
+envs_per_actor = 1
+gpu_loss = true
+gpu_optimizer = true
+batch_games = true
+overlap = true
 lr = 0.0003
 gamma = 1.0
 gae_lambda = 0.98
@@ -69,7 +77,7 @@ time_limit_minutes = 180.0
 
 [eval]
 games = 128
-envs = 16
+envs = 32
 every = 0
 device = "cpu"
 max_steps = 48000

@@ -1,7 +1,7 @@
 # Adapted from AlphaDefect (https://github.com/hmty-CHEN/AlphaDefect-Public, MIT, (c) 2026 Qiyue Chen), python/sts2rl/train.py at 51b6ccb.
 """Clipped PPO, with behavior values and log probabilities held fixed for all epochs."""
 from std.math import exp, log, sqrt, isfinite, expm1, log1p, cos, pi
-from std.sys import num_logical_cores, has_accelerator
+from std.sys import num_logical_cores, has_accelerator, simd_width_of
 from .gpu_loss import device_loss
 from max.algorithm import parallelize
 from alphaarena.data import Json, Rng, now
@@ -208,11 +208,26 @@ def device_minibatch(
     a device batch adds the gradients of its CPU part to buffer `i % len(local)`; the buffers
     are added in order and the device's gradients last, so the result depends only on the
     thread count. Returns False when a sample's loss is not finite."""
-    for w in range(len(local)):
-        for i in range(len(local[w])):
-            var g = local[w][i].unsafe_ptr()
-            for k in range(len(local[w][i])):
-                g[unsafe_offset=k] = 0
+    if len(local) > 0 and len(local[0]) > 0:
+        comptime W = simd_width_of[DType.float32]()
+        var nw = len(local)
+
+        def zero_worker(w: Int) {mut local}:
+            for i in range(len(local[w])):
+                var g = local[w][i].unsafe_ptr()
+                var n = len(local[w][i])
+                var k = 0
+                while k + W <= n:
+                    g.unsafe_store(k, SIMD[DType.float32, W](0))
+                    k += W
+                while k < n:
+                    g[unsafe_offset=k] = 0
+                    k += 1
+
+        if nw > 1:
+            parallelize(zero_worker, nw, nw)
+        else:
+            zero_worker(0)
     net.zero_device_grads()
     var frames = List[FramePointer]()
     for j in range(start, start + size):
@@ -304,12 +319,21 @@ def device_minibatch(
         phases.embed += net.gpu.value().seconds[6] - embed
         phases.slowest = max(phases.slowest, elapsed)
         first = end
-    for w in range(len(local)):
-        for i in range(len(local[w])):
+    if len(local) > 0 and len(local[0]) > 0:
+        var nw = len(local)
+        var np = len(net.grads)
+
+        def merge_param(i: Int) {mut net, ref local, var nw}:
+            var n = len(net.grads[i])
             var dst = net.grads[i].unsafe_ptr()
-            var src = local[w][i].unsafe_ptr()
-            for k in range(len(net.grads[i])):
-                dst[unsafe_offset=k] += src[unsafe_offset=k]
+            for w in range(nw):
+                add_into(dst, local[w][i].unsafe_ptr(), n)
+
+        if nw > 1:
+            parallelize(merge_param, np, min(np, nw))
+        else:
+            for i in range(np):
+                merge_param(i)
     # With the device optimizer the device's gradients stay there for `Net.update`.
     if not net.device_optimizer:
         net.add_device_grads()
@@ -601,13 +625,12 @@ def update_steps(
         and not net.gpu.value().host_value
         and net.gpu.value().embedding.stride > 0
     )
-    # Opt in: Adam and the weight average of the device's parameters run on the device. An
-    # imitation minibatch runs the whole network on the CPU, so those updates stay on the host.
+    # Opt in: Adam and the weight average of the device's parameters run on the device,
+    # including hybrid PPO + distillation (imitation runs batched on the GPU as well).
     var moved = now()
     var on_device = (
         device
         and tc["gpu_optimizer"].b()
-        and not imitate
         and len(indices) > 0
         and net.begin_device_optimizer()
     )
@@ -698,8 +721,8 @@ def update_steps(
             var summed = now()
             clock[3] += summed - sized
             if good and imitate:
-                good = distiller.accumulate(
-                    net, version, epoch, start // minibatch
+                good = distiller.accumulate_batched(
+                    net, version, epoch, start // minibatch, local, threads
                 )
             var stepping = now()
             clock[5] += stepping - summed

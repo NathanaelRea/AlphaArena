@@ -2,6 +2,7 @@
 //! One simulated tick is 10 ms. Choose aggregate or spatial combat.
 use super::{Choice, State};
 use crate::combat::Combat;
+use std::cell::RefCell;
 
 const UNIVERSE: f64 = 3e55;
 const PROBE_COST: f64 = 1e17;
@@ -139,7 +140,40 @@ const CORE: Design = [1, 1, 1, 2, 1, 1, 1, 0];
 fn preview(a: Design) -> [f32; 4] {
     [a[2] as f32, a[3] as f32, (a[0] * a[1]) as f32, a[7] as f32]
 }
+
+type RowPreviewEntry = (usize, bool, Vec<[f32; 4]>);
+
+thread_local! {
+    // Cached row preview features keyed by (trust, combat).
+    static ROW_PREVIEWS: RefCell<Vec<RowPreviewEntry>> = const { RefCell::new(Vec::new()) };
+}
+
 impl Space {
+    fn fill_row_previews(&self, out: &mut Vec<Choice>) {
+        if self.trust < 8 {
+            return;
+        }
+        let trust = self.trust;
+        let combat = self.combat;
+        ROW_PREVIEWS.with_borrow_mut(|cache| {
+            if let Some((_, _, rows)) = cache.iter().find(|&&(t, c, _)| t == trust && c == combat) {
+                for (row, &feat) in rows.iter().enumerate() {
+                    out.push(Choice::new(MENU + row, "Inspect probe designs").with(feat));
+                }
+                return;
+            }
+            let count = self.population().min(4096) as usize;
+            let nrows = count.div_ceil(MENU);
+            let mut rows = Vec::with_capacity(nrows);
+            for row in 0..nrows {
+                let mid = (row * MENU + MENU / 2).min(count - 1);
+                let feat = preview(self.design_at(mid));
+                rows.push(feat);
+                out.push(Choice::new(MENU + row, "Inspect probe designs").with(feat));
+            }
+            cache.push((trust, combat, rows));
+        });
+    }
     fn population(&self) -> u64 {
         if self.trust < 8 {
             0
@@ -382,6 +416,12 @@ impl State {
         self.space.interval
     }
     pub fn space_actions(&self) -> Vec<Choice> {
+        let mut out = Vec::with_capacity(96);
+        self.fill_space_actions(&mut out);
+        out
+    }
+    pub(crate) fn fill_space_actions(&self, out: &mut Vec<Choice>) {
+        out.clear();
         let s = &self.space;
         let wait = Choice::new(0, "Run probes");
         if s.ending > 0 {
@@ -393,22 +433,22 @@ impl State {
                 16 => Choice::new(45, "Make the final 100 paperclips"),
                 _ => Choice::new(0, "Await disassembly"),
             };
-            return vec![next];
+            out.push(next);
+            return;
         }
-        let count = s.population().min(4096) as usize;
         if let Some(row) = s.row {
+            let count = s.population().min(4096) as usize;
             let begin = row * MENU;
-            return (begin..count.min(begin + MENU))
-                .map(|i| {
-                    Choice::new(MENU + i - begin, "Set probe design").with(preview(s.design_at(i)))
-                })
-                .collect();
+            for i in begin..count.min(begin + MENU) {
+                out.push(
+                    Choice::new(MENU + i - begin, "Set probe design").with(preview(s.design_at(i))),
+                );
+            }
+            return;
         }
-        let mut out = vec![
-            wait,
-            Choice::new(21, "Cruise for one minute").with([60., 0., 0., 0.]),
-            Choice::new(22, "Cruise for five minutes").with([300., 0., 0., 0.]),
-        ];
+        out.push(wait);
+        out.push(Choice::new(21, "Cruise for one minute").with([60., 0., 0., 0.]));
+        out.push(Choice::new(22, "Cruise for five minutes").with([300., 0., 0., 0.]));
         for (i, amount) in [1, 10, 100].into_iter().enumerate() {
             if self.unused_clips > PROBE_COST * amount as f64 {
                 out.push(Choice::new(i + 1, "Launch probes").with([amount as f32, 0., 0., 0.]));
@@ -517,13 +557,7 @@ impl State {
                 out.push(Choice::new(id, label));
             }
         }
-        for row in 0..count.div_ceil(MENU) {
-            let mid = (row * MENU + MENU / 2).min(count - 1);
-            out.push(
-                Choice::new(MENU + row, "Inspect probe designs").with(preview(s.design_at(mid))),
-            );
-        }
-        out
+        s.fill_row_previews(out);
     }
     pub fn space_apply(&mut self, id: usize) {
         let s = &mut self.space;
@@ -678,17 +712,19 @@ impl State {
             }
             return;
         }
-        if self.spatial && Combat::due(self.ticks) {
+        if self.spatial && Combat::due(self.ticks) && self.space.field.needs_frame() {
             let mut field = std::mem::take(&mut self.space.field);
             field.frame(&mut self.space, &mut self.rng);
             self.space.field = field;
         }
         if self.space.probes >= 1. {
             let d = self.space.design;
-            let delta = (self.space.probes.floor() * 1.75e18 * (d[0] * d[1]) as f64)
-                .min(UNIVERSE - self.space.found);
-            self.space.found += delta;
-            self.available_matter += delta;
+            if d[0] > 0 && d[1] > 0 && self.space.found < UNIVERSE {
+                let delta = (self.space.probes.floor() * 1.75e18 * (d[0] * d[1]) as f64)
+                    .min(UNIVERSE - self.space.found);
+                self.space.found += delta;
+                self.available_matter += delta;
+            }
         }
         self.swarm_tick();
         self.matter_tick(1.);
@@ -718,10 +754,18 @@ impl State {
         loss = loss.min(s.probes);
         s.probes -= loss;
         s.lost_haz += loss;
-        self.factories += construct(&mut self.unused_clips, s.probes * 1e-6 * d[4] as f64, 1e8);
-        self.harvesters += construct(&mut self.unused_clips, s.probes * 2e-6 * d[5] as f64, 2e6);
-        self.wire_drones += construct(&mut self.unused_clips, s.probes * 2e-6 * d[6] as f64, 2e6);
-        if s.probes < 1e48 {
+        if d[4] > 0 {
+            self.factories += construct(&mut self.unused_clips, s.probes * 1e-6 * d[4] as f64, 1e8);
+        }
+        if d[5] > 0 {
+            self.harvesters +=
+                construct(&mut self.unused_clips, s.probes * 2e-6 * d[5] as f64, 2e6);
+        }
+        if d[6] > 0 {
+            self.wire_drones +=
+                construct(&mut self.unused_clips, s.probes * 2e-6 * d[6] as f64, 2e6);
+        }
+        if d[2] > 0 && s.probes < 1e48 {
             let mut amount = s.probes * 0.00005 * d[2] as f64;
             if amount > 0. && amount < 1. {
                 s.partial_spawn += amount;
@@ -747,7 +791,20 @@ impl State {
             return 0;
         }
         let actions = self.space_actions();
-        let mut priorities = vec![16, 4, 18, 19, 20, 9, 10, 11, 12, 13];
+        self.space_reference_in(&actions)
+    }
+    pub(crate) fn space_reference_in(&self, actions: &[Choice]) -> usize {
+        let s = &self.space;
+        if s.ending > 0 || s.row.is_some() {
+            return 0;
+        }
+        let mut priorities = [0usize; 28];
+        let mut n = 10;
+        priorities[..10].copy_from_slice(&[16, 4, 18, 19, 20, 9, 10, 11, 12, 13]);
+        let mut push = |id: usize| {
+            priorities[n] = id;
+            n += 1;
+        };
         if s.trust >= 8 {
             let plan = s.plan();
             // The spatial rule set can wipe out an unarmed formation. Keep
@@ -765,10 +822,12 @@ impl State {
             let explorer = s.preset(29);
             let search_rate = 1.75e18 * s.probes * (explorer[0] * explorer[1]) as f64;
             if s.found >= UNIVERSE {
-                priorities.extend([5, 21]);
+                push(5);
+                push(21);
             }
             if s.found + search_rate * plan.survey_window as f64 > UNIVERSE {
-                priorities.extend([s.control(29), 0]);
+                push(s.control(29));
+                push(0);
             }
             if self.spatial
                 && s.combat
@@ -776,37 +835,45 @@ impl State {
                 && s.probes > 1e5
                 && s.drifters > 0.18 * s.probes
             {
-                priorities.extend([8, 0]);
+                push(8);
+                push(0);
             }
             if s.honor < MAX_TRUST_COST {
-                priorities.push(14);
+                push(14);
             }
             // Measure reserves in complete fleet replacements. Pulse
             // manufacturing when the remaining clips cannot sustain growth.
             let reserves = self.unused_clips / PROBE_COST / s.probes.max(1.);
             if reserves < 50. && self.available_matter > 0. && s.probes < 1e12 {
-                priorities.push(25);
+                push(25);
             } else if reserves > 100. && self.earth.swarm && s.design == s.preset(growth) {
-                priorities.push(24);
+                push(24);
             }
             if s.probes < plan.launch as f64 {
-                priorities.extend([growth, 3, 2, 1, 17]);
+                for id in [growth, 3, 2, 1, 17] {
+                    push(id);
+                }
             } else if !s.hull && self.harvesters < (s.probes * 0.002).min(plan.seed_drones as f64) {
-                priorities.extend([7, 0]);
+                push(7);
+                push(0);
             } else if reserves < plan.reserve as f64
                 || self.harvesters < 1.
                 || self.wire_drones < 1.
                 || self.factories < 1.
             {
-                priorities.extend([supply, 0]);
+                push(supply);
+                push(0);
             } else if (self.spatial && s.drifters > 1e6) || s.probes > plan.approach as f64 * 1e30 {
-                priorities.extend([growth, 0]);
+                push(growth);
+                push(0);
             } else {
-                priorities.extend([growth, 21]);
+                push(growth);
+                push(21);
             }
         }
-        priorities
-            .into_iter()
+        priorities[..n]
+            .iter()
+            .copied()
             .find_map(|id| actions.iter().position(|a| a.id == id))
             .unwrap_or(0)
     }

@@ -38,9 +38,30 @@ pub(crate) struct Computer {
     theory: bool,
     attachment: bool,
     last: [usize; 2],
+    trig_origin: u64,
+    trig_tick: u64,
+    trig_sin: f64,
+    trig_cos: f64,
+    trig_valid: u16,
 }
 
 const RESEARCH: [f64; 7] = [15000., 17500., 20000., 22500., 25000., 30000., 32500.];
+// Exact IEEE-754 value of 3_f64.powf(3.5).
+const FADE_POW: f64 = 46.76537180435969;
+// (sin(dt * 0.001), cos(dt * 0.001)) for incremental quantum clock rotation.
+const STEP_SIN_COS: [(f64, f64); 11] = [
+    (0.0, 1.0),
+    (0.0009999998333333417, 0.9999995000000417),
+    (0.0019999986666669333, 0.9999980000006666),
+    (0.002999995500002025, 0.999995500003375),
+    (0.003999989333341867, 0.9999920000106667),
+    (0.004999979166692708, 0.9999875000260416),
+    (0.0059999640000648, 0.999982000054),
+    (0.006999942833473391, 0.9999755001000415),
+    (0.007999914666939733, 0.9999680001706663),
+    (0.008999878500492076, 0.9999595002733742),
+    (0.009999833334166664, 0.9999500004166653),
+];
 
 fn play(strategy: usize, last: usize, grid: [u32; 4], best: usize, rng: &mut Rng) -> usize {
     match strategy {
@@ -119,7 +140,7 @@ impl Computer {
 
 impl State {
     pub(crate) fn compute_tick(&mut self) {
-        if self.phase == 1 && self.clips.ceil() < 2000. && !self.human.computing() {
+        if !self.human.computing() && self.phase == 1 && self.clips.ceil() < 2000. {
             return;
         }
         if self.computer.finish == self.ticks {
@@ -132,7 +153,7 @@ impl State {
         let c = &mut self.computer;
         if c.temporary > 0. {
             let elapsed = self.ticks.saturating_sub(c.overflow_at + 800);
-            let fade = 0.01 + elapsed as f64 * 3_f64.powf(3.5) / 1000.;
+            let fade = 0.01 + elapsed as f64 * FADE_POW / 1000.;
             let remaining = (c.temporary - fade).round().max(0.);
             self.ops = (self.ops - c.temporary + remaining).max(0.);
             c.temporary = if self.ops < cap { 0. } else { remaining };
@@ -147,18 +168,59 @@ impl State {
             }
         }
         if let Some(origin) = self.computer.quantum
+            && self.computer.chips > 0
             && (self.ticks * self.repeat_hz) % 100 < self.repeat_hz
             && !self.dismantling()
         {
-            let clock = (self.ticks - origin) as f64 / 100.;
-            let wave: f64 = (1..=self.computer.chips)
-                .map(|i| (clock * i as f64 * 0.1).sin())
-                .sum();
+            let chips = self.computer.chips;
+            let c = &mut self.computer;
+            let (s1, c1) = if c.trig_valid > 0
+                && c.trig_origin == origin
+                && self.ticks > c.trig_tick
+                && self.ticks - c.trig_tick <= 10
+            {
+                let dt = (self.ticks - c.trig_tick) as usize;
+                let (ds, dc) = STEP_SIN_COS[dt];
+                let ns = c.trig_sin * dc + c.trig_cos * ds;
+                let nc = c.trig_cos * dc - c.trig_sin * ds;
+                c.trig_sin = ns;
+                c.trig_cos = nc;
+                c.trig_tick = self.ticks;
+                c.trig_valid -= 1;
+                (ns, nc)
+            } else {
+                let clock = (self.ticks - origin) as f64 / 100.;
+                let (ns, nc) = (clock * 0.1).sin_cos();
+                c.trig_origin = origin;
+                c.trig_tick = self.ticks;
+                c.trig_sin = ns;
+                c.trig_cos = nc;
+                c.trig_valid = 255;
+                (ns, nc)
+            };
+            let mut prev2 = 0.;
+            let mut prev1 = s1;
+            let mut wave = s1;
+            let two_c = 2. * c1;
+            for _ in 2..=chips {
+                let cur = two_c * prev1 - prev2;
+                wave += cur;
+                prev2 = prev1;
+                prev1 = cur;
+            }
             // Pulse positive waves at the selected repeat rate. Repeated pulses above the
             // standard memory cap are damped as in qComp in main_xAo-.js.
-            let pulse = (wave * 360.).ceil();
+            let scaled = wave * 360.;
+            let pulse = if scaled <= -1e-4 {
+                0.
+            } else if (scaled - scaled.round()).abs() > 1e-4 {
+                scaled.ceil()
+            } else {
+                let clock = (self.ticks - origin) as f64 / 100.;
+                let exact: f64 = (1..=chips).map(|i| (clock * i as f64 * 0.1).sin()).sum();
+                (exact * 360.).ceil()
+            };
             if pulse > 0. {
-                let c = &mut self.computer;
                 let buffer = cap - (self.ops - c.temporary);
                 if pulse > buffer {
                     let damper = c.temporary / 100. + 5.;

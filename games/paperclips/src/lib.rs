@@ -115,16 +115,16 @@ impl State {
             space: Default::default(),
         }
     }
-    fn choices(&self) -> Vec<Choice> {
+    fn fill_choices(&self, out: &mut Vec<Choice>) {
         match self.phase {
             1 => {
-                let mut options = self.human_actions();
+                self.fill_human_actions(out);
                 // A single optional allocation change, before Volition. Existing
                 // processors and memory stay paid for and cannot be reassigned.
                 if self.ticks > 0 && self.plan_choice == 0 && !self.human.has(27) {
                     for (i, (label, plan)) in PLANS.iter().enumerate() {
                         let p = plan.0;
-                        options.push(Choice::new(PLAN_START + i, label).with([
+                        out.push(Choice::new(PLAN_START + i, label).with([
                             p[4] as f32,
                             p[8] as f32,
                             p[9] as f32,
@@ -132,11 +132,10 @@ impl State {
                         ]));
                     }
                 }
-                options
             }
-            2 => self.earth_actions(),
-            3 => self.space_actions(),
-            _ => Vec::new(),
+            2 => self.fill_earth_actions(out),
+            3 => self.fill_space_actions(out),
+            _ => out.clear(),
         }
     }
     fn indicators(&self) -> [f32; 8] {
@@ -151,28 +150,48 @@ impl State {
     fn advance(&mut self, duration: u64, deadline: u64) {
         let phase = self.phase;
         let end = (self.ticks + duration).min(deadline);
-        let closing = self.dismantling();
-        while self.ticks < end && self.phase == phase && self.phase < 4 {
-            self.ticks += 1;
-            self.compute_tick();
-            match self.phase {
-                1 => self.human_tick(),
-                2 => self.earth_tick(),
-                3 => self.space_tick(),
-                _ => unreachable!(),
-            }
-            if phase == 3 && self.space.found >= 3e55 {
-                self.explored_at.get_or_insert(self.ticks);
-                if self.stop_at_exploration {
-                    break;
+        match phase {
+            1 => {
+                while self.ticks < end {
+                    self.ticks += 1;
+                    self.compute_tick();
+                    self.human_tick();
+                    if self.ticks < end && self.ticks.is_multiple_of(INTERVAL) {
+                        self.allocate();
+                    }
                 }
             }
-            if phase == 3 && !closing && self.dismantling() {
-                break;
+            2 => {
+                while self.ticks < end {
+                    self.ticks += 1;
+                    self.compute_tick();
+                    self.earth_tick();
+                    if self.ticks < end && self.ticks.is_multiple_of(INTERVAL) {
+                        self.allocate();
+                    }
+                }
             }
-            if self.ticks < end && self.ticks.is_multiple_of(INTERVAL) {
-                self.allocate();
+            3 => {
+                let closing = self.dismantling();
+                while self.ticks < end && self.phase == 3 {
+                    self.ticks += 1;
+                    self.compute_tick();
+                    self.space_tick();
+                    if self.space.found >= 3e55 {
+                        self.explored_at.get_or_insert(self.ticks);
+                        if self.stop_at_exploration {
+                            break;
+                        }
+                    }
+                    if !closing && self.dismantling() {
+                        break;
+                    }
+                    if self.ticks < end && self.ticks.is_multiple_of(INTERVAL) {
+                        self.allocate();
+                    }
+                }
             }
+            _ => {}
         }
         if self.phase < 4 && duration > 0 {
             self.allocate();
@@ -214,7 +233,7 @@ impl Paperclips {
                 self.choices.clear();
                 return;
             }
-            self.choices = self.state.choices();
+            self.state.fill_choices(&mut self.choices);
             assert!(!self.choices.is_empty() && self.choices.len() <= MAX_ACTIONS);
             // A forced wait to the next control window contains no policy decision.
             if self.choices.len() != 1 || self.choices[0].id != 0 || self.state.phase == 3 {
@@ -336,7 +355,7 @@ impl Game for Paperclips {
     fn new(seed: u64, s: &Settings) -> Self {
         let mut g = Self {
             state: State::initial(seed),
-            choices: Vec::new(),
+            choices: Vec::with_capacity(96),
             deadline: s.int("deadline") as u64 * HZ,
             decisions: 0,
             orders: 0,
@@ -472,9 +491,9 @@ impl Game for Paperclips {
         }
         let s = &self.state;
         Some(match s.phase {
-            1 => s.human_reference(),
-            2 => s.earth_reference(),
-            3 => s.space_reference(),
+            1 => s.human_reference_in(&self.choices),
+            2 => s.earth_reference_in(&self.choices),
+            3 => s.space_reference_in(&self.choices),
             _ => unreachable!(),
         })
     }
