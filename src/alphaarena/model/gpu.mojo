@@ -25,6 +25,7 @@ from std.time import perf_counter_ns
 from .gpu_embed import Embeddings
 from .bf16 import (
     launch as launch_bf16,
+    launch_lds as launch_bf16_lds,
     supported as bf16_supported,
     pack_weights,
     fused_grad,
@@ -1823,20 +1824,29 @@ def linear(
     if batch == 0:
         return
     if packed:
-        # Small actor batches need more blocks than the learner's
-        # wide tile provides. Both read the same prepacked weights.
-        if batch <= 384:
-            launch_bf16[1, 1, False, True](
-                ctx, y, x, wt, bias, res, batch, rows, cols, mode, cols
-            )
-        elif batch <= 1024:
-            launch_bf16[1, 4, False, True](
-                ctx, y, x, wt, bias, res, batch, rows, cols, mode, cols
-            )
-        else:
-            launch_bf16[2, 4, False, True](
-                ctx, y, x, wt, bias, res, batch, rows, cols, mode, cols
-            )
+        if cols % 32 == 0 and batch > 32:
+            if (
+                rows % 128 == 0
+                and ((batch + 63) // 64) * (rows // 128) >= 96
+            ):
+                launch_bf16_lds[64, 128, 2, 4](
+                    ctx, y, x, wt, bias, res, batch, rows, cols, mode
+                )
+                return
+            if rows % 64 == 0 and ((batch + 63) // 64) * (rows // 64) >= 64:
+                launch_bf16_lds[64, 64, 2, 2](
+                    ctx, y, x, wt, bias, res, batch, rows, cols, mode
+                )
+                return
+            if rows % 32 == 0:
+                launch_bf16_lds[32, 32, 2, 2](
+                    ctx, y, x, wt, bias, res, batch, rows, cols, mode
+                )
+                return
+        # Tiny batches (<= 32) fall back to wave-level packed WMMA.
+        launch_bf16[1, 1, False, True](
+            ctx, y, x, wt, bias, res, batch, rows, cols, mode, cols
+        )
         return
     if bf16 and rows % 32 == 0 and cols % 32 == 0:
         # Use smaller tiles to give short actor batches enough parallel work.
