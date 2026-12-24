@@ -150,6 +150,7 @@ impl View {
                 }
             }
             h[33] = h[31].min((cards::HAND_LIMIT as i32 - h[32]).max(0));
+            obs::run::deck_view(&mut frame, rs, st);
             add_stats(&mut frame, st);
         }
         h[2] = frame.num_tokens() as i32;

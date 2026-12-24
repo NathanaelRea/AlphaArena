@@ -316,6 +316,38 @@ fn option_vars(f: &mut [f32], opt: &sts2_core::EventOptionInfo) {
     }
 }
 
+/// Represent the deck viewer as a multiset, without duplicating the combat
+/// piles. Match visible attributes, never an internal card's provenance. A
+/// changed or absent card gets an explicit Deck record in its original form.
+pub fn deck_view(fr: &mut super::Frame, rs: &RunState, st: &CombatState) {
+    use super::{TOK_FEATS, TOK_INTS};
+    let mut unmatched: Vec<_> = rs.master_deck.iter().map(|c| (vocab::card(c.card_id), c)).collect();
+    for stolen in st.swipe_stolen.iter().filter(|s| !s.reclaimed) {
+        if let Some(i) = unmatched.iter().position(|(_, c)| c.card_id == stolen.card_id && c.upgraded == stolen.upgraded) {
+            unmatched.remove(i);
+        }
+    }
+    for (t, f) in fr.ti.chunks_exact(TOK_INTS).zip(fr.tf.chunks_exact_mut(TOK_FEATS)).skip(fr.tok_base) {
+        if t[0] != Tok::Card as i32 || !(Zone::Hand as i32..=Zone::Exhaust as i32).contains(&t[2]) {
+            continue;
+        }
+        if let Some(i) = unmatched.iter().position(|&(id, c)| {
+            id == t[1] && c.upgraded == (f[3] != 0.) &&
+                c.enchantments.first().map_or((vocab::PAD, 0), |&(e, n)| (vocab::enchantment(e), n)) == (t[4], f[13] as i32)
+        }) {
+            f[24] = 1.;
+            unmatched.swap_remove(i);
+        }
+    }
+    let mut enc = Enc::new(empty_combat(), fr);
+    for (id, c) in unmatched {
+        enc.card_feats(c, false);
+        let ench = c.enchantments.first().map_or(vocab::PAD, |&(e, _)| vocab::enchantment(e));
+        let tok = enc.fr.emit(Tok::Card, id, Zone::Deck, -1, ench);
+        enc.card_modifiers(c, Zone::Deck, tok);
+    }
+}
+
 /// Seven columns per row. Each column has a room kind, a child-column bitset
 /// and a visited flag. Iterate only live grid nodes and the special endpoints.
 fn add_map_rows(fr: &mut super::Frame, rs: &RunState) {
