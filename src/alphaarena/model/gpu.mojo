@@ -971,6 +971,345 @@ def k_attn_cols[
         dst.unsafe_store(o + 9 * d, t3)
 
 
+@always_inline
+def subwarp_sum8(var v: Float32) -> Float32:
+    v += shuffle_xor(v, 4)
+    v += shuffle_xor(v, 2)
+    v += shuffle_xor(v, 1)
+    return v
+
+
+def k_attn_warp_fwd[
+    W: Int, STORE_PROBS: Bool
+](
+    dst: FM,
+    probs: FM,
+    qkv: FP,
+    grow: IP,
+    tstart: IP,
+    tcount: IP,
+    tprob: IP,
+    d: Int32,
+    heads: Int32,
+    groups: Int32,
+    scale: Float32,
+):
+    """Online FlashAttention forward for any sequence length: 8 lanes per (2 tokens, head),
+    reusing K and V loads across 2 tokens of the same frame with single-exp online softmax."""
+    comptime E = W // 8
+    comptime VW = 4 if E % 4 == 0 else 2
+    comptime STEPS = E // VW
+    comptime V = SIMD[DType.float32, VW]
+    var tid = Int32(thread_idx.x)
+    var slot = Int32(block_idx.x) * 16 + (tid // 8)
+    var total_slots = groups * 2 * heads
+    if slot >= total_slots:
+        return
+    var lane = tid % 8
+    var h = slot % heads
+    var gh = slot // heads
+    var g = gh // 2
+    var half = gh & 1
+    var i0 = grow[unsafe_offset=g] + half * 2
+    var base_row = grow[unsafe_offset=g]
+    var first = tstart[unsafe_offset=base_row]
+    var n = tcount[unsafe_offset=base_row]
+    var last = first + n - 1
+    if i0 > last:
+        return
+    var has1 = i0 + 1 <= last
+    var i1 = i0 + 1 if has1 else i0
+    var h_off = h * Int32(W)
+    var q0_base = i0 * 3 * d + h_off
+    var q1_base = i1 * 3 * d + h_off
+    var k_off = d + h_off
+    var v_off = 2 * d + h_off
+    var q0 = Array[V, STEPS](fill=V(0))
+    var q1 = Array[V, STEPS](fill=V(0))
+    comptime for step in range(STEPS):
+        var col = Int32(step * 8 * VW) + lane * Int32(VW)
+        q0[step] = qkv.unsafe_load[width=VW](q0_base + col)
+        q1[step] = qkv.unsafe_load[width=VW](q1_base + col)
+    var out0 = Array[V, STEPS](fill=V(0))
+    var out1 = Array[V, STEPS](fill=V(0))
+    var m0: Float32 = 0
+    var l0: Float32 = 0
+    var m1: Float32 = 0
+    var l1: Float32 = 0
+    var s0_a: Float32 = 0
+    var s0_b: Float32 = 0
+    var s1_a: Float32 = 0
+    var s1_b: Float32 = 0
+    var prow0: Int32 = 0
+    var np: Int32 = 0
+    comptime if STORE_PROBS:
+        np = (n + 7) // 8 * 8
+        prow0 = tprob[unsafe_offset=base_row] + (h * n + (i0 - first)) * np
+    for j in range(n):
+        var row_j = (first + j) * 3 * d
+        var dot0: Float32 = 0
+        var dot1: Float32 = 0
+        comptime for step in range(STEPS):
+            var col = Int32(step * 8 * VW) + lane * Int32(VW)
+            var kv = qkv.unsafe_load[width=VW](row_j + k_off + col)
+            dot0 += (q0[step] * kv).reduce_add()
+            dot1 += (q1[step] * kv).reduce_add()
+        var s0 = subwarp_sum8(dot0) * scale
+        var s1 = subwarp_sum8(dot1) * scale
+        comptime if STORE_PROBS:
+            if n <= 16:
+                if j == lane:
+                    s0_a = s0
+                    s1_a = s1
+                elif j == lane + 8:
+                    s0_b = s0
+                    s1_b = s1
+            elif (j & 7) == lane:
+                probs[unsafe_offset=prow0 + j] = s0
+                if has1:
+                    probs[unsafe_offset=prow0 + np + j] = s1
+        var vv = Array[V, STEPS](fill=V(0))
+        comptime for step in range(STEPS):
+            var col = Int32(step * 8 * VW) + lane * Int32(VW)
+            vv[step] = qkv.unsafe_load[width=VW](row_j + v_off + col)
+        if j == 0:
+            m0 = s0
+            l0 = Float32(1)
+            m1 = s1
+            l1 = Float32(1)
+            comptime for step in range(STEPS):
+                out0[step] = vv[step]
+                out1[step] = vv[step]
+        else:
+            var up0 = s0 > m0
+            var e0 = exp(m0 - s0 if up0 else s0 - m0)
+            var a0 = e0 if up0 else Float32(1)
+            var w0 = Float32(1) if up0 else e0
+            m0 = s0 if up0 else m0
+            l0 = l0 * a0 + w0
+            var up1 = s1 > m1
+            var e1 = exp(m1 - s1 if up1 else s1 - m1)
+            var a1 = e1 if up1 else Float32(1)
+            var w1 = Float32(1) if up1 else e1
+            m1 = s1 if up1 else m1
+            l1 = l1 * a1 + w1
+            comptime for step in range(STEPS):
+                out0[step] = out0[step] * a0 + w0 * vv[step]
+                out1[step] = out1[step] * a1 + w1 * vv[step]
+    var inv_l0 = Float32(1) / l0
+    var dst0_base = i0 * d + h_off
+    comptime for step in range(STEPS):
+        var col = Int32(step * 8 * VW) + lane * Int32(VW)
+        dst.unsafe_store(dst0_base + col, out0[step] * inv_l0)
+    var inv_l1 = Float32(1) / l1 if has1 else Float32(0)
+    if has1:
+        var dst1_base = i1 * d + h_off
+        comptime for step in range(STEPS):
+            var col = Int32(step * 8 * VW) + lane * Int32(VW)
+            dst.unsafe_store(dst1_base + col, out1[step] * inv_l1)
+    comptime if STORE_PROBS:
+        if n <= 16:
+            if lane < n:
+                probs[unsafe_offset=prow0 + lane] = exp(s0_a - m0) * inv_l0
+                if has1:
+                    probs[unsafe_offset=prow0 + np + lane] = (
+                        exp(s1_a - m1) * inv_l1
+                    )
+            if lane + 8 < n:
+                probs[unsafe_offset=prow0 + lane + 8] = exp(s0_b - m0) * inv_l0
+                if has1:
+                    probs[unsafe_offset=prow0 + np + lane + 8] = (
+                        exp(s1_b - m1) * inv_l1
+                    )
+        else:
+            var j = lane
+            while j < n:
+                probs[unsafe_offset=prow0 + j] = (
+                    exp(probs[unsafe_offset=prow0 + j] - m0) * inv_l0
+                )
+                if has1:
+                    probs[unsafe_offset=prow0 + np + j] = (
+                        exp(probs[unsafe_offset=prow0 + np + j] - m1) * inv_l1
+                    )
+                j += 8
+
+
+def k_attn_warp_bwd_dq[
+    W: Int
+](
+    dqkv: FM,
+    ds: FM,
+    probs: FP,
+    dc: FP,
+    ctx_buf: FP,
+    qkv: FP,
+    grow: IP,
+    tstart: IP,
+    tcount: IP,
+    tprob: IP,
+    d: Int32,
+    heads: Int32,
+    groups: Int32,
+    scale: Float32,
+):
+    """Fused center + dS + dQ for any sequence length: 8 lanes per (2 tokens, head),
+    reusing V and K loads across 2 tokens of the same frame."""
+    comptime E = W // 8
+    comptime VW = 4 if E % 4 == 0 else 2
+    comptime STEPS = E // VW
+    comptime V = SIMD[DType.float32, VW]
+    var tid = Int32(thread_idx.x)
+    var slot = Int32(block_idx.x) * 16 + (tid // 8)
+    if slot >= groups * 2 * heads:
+        return
+    var lane = tid % 8
+    var h = slot % heads
+    var gh = slot // heads
+    var g = gh // 2
+    var half = gh & 1
+    var base_row = grow[unsafe_offset=g]
+    var i0 = base_row + half * 2
+    var first = tstart[unsafe_offset=base_row]
+    var n = tcount[unsafe_offset=base_row]
+    var last = first + n - 1
+    if i0 > last:
+        return
+    var has1 = i0 + 1 <= last
+    var i1 = i0 + 1 if has1 else i0
+    var np = (n + 7) // 8 * 8
+    var prow0 = tprob[unsafe_offset=base_row] + (h * n + (i0 - first)) * np
+    var h_off = h * Int32(W)
+    var dc0_base = i0 * d + h_off
+    var dc1_base = i1 * d + h_off
+    var k_off = d + h_off
+    var v_off = 2 * d + h_off
+    var dci0 = Array[V, STEPS](fill=V(0))
+    var dci1 = Array[V, STEPS](fill=V(0))
+    var c0_dot: Float32 = 0
+    var c1_dot: Float32 = 0
+    var prow1 = prow0 + (np if has1 else Int32(0))
+    comptime for step in range(STEPS):
+        var col = Int32(step * 8 * VW) + lane * Int32(VW)
+        var g0 = dc.unsafe_load[width=VW](dc0_base + col)
+        dci0[step] = g0
+        c0_dot += (g0 * ctx_buf.unsafe_load[width=VW](dc0_base + col)).reduce_add()
+        var g1 = dc.unsafe_load[width=VW](dc1_base + col)
+        dci1[step] = g1
+        c1_dot += (g1 * ctx_buf.unsafe_load[width=VW](dc1_base + col)).reduce_add()
+    var center0 = subwarp_sum8(c0_dot)
+    var center1 = subwarp_sum8(c1_dot)
+    var dq0 = Array[V, STEPS](fill=V(0))
+    var dq1 = Array[V, STEPS](fill=V(0))
+    for j in range(n):
+        var row_j = (first + j) * 3 * d
+        var dp0: Float32 = 0
+        var dp1: Float32 = 0
+        comptime for step in range(STEPS):
+            var col = Int32(step * 8 * VW) + lane * Int32(VW)
+            var vv = qkv.unsafe_load[width=VW](row_j + v_off + col)
+            dp0 += (dci0[step] * vv).reduce_add()
+            dp1 += (dci1[step] * vv).reduce_add()
+        var ds0 = probs[unsafe_offset=prow0 + j] * (subwarp_sum8(dp0) - center0) * scale
+        var ds1 = probs[unsafe_offset=prow1 + j] * (subwarp_sum8(dp1) - center1) * scale
+        if (j & 7) == lane:
+            ds[unsafe_offset=prow0 + j] = ds0
+            if has1:
+                ds[unsafe_offset=prow0 + np + j] = ds1
+        comptime for step in range(STEPS):
+            var col = Int32(step * 8 * VW) + lane * Int32(VW)
+            var kv = qkv.unsafe_load[width=VW](row_j + k_off + col)
+            dq0[step] += ds0 * kv
+            dq1[step] += ds1 * kv
+    var dq0_base = i0 * 3 * d + h_off
+    comptime for step in range(STEPS):
+        var col = Int32(step * 8 * VW) + lane * Int32(VW)
+        dqkv.unsafe_store(dq0_base + col, dq0[step])
+    if has1:
+        var dq1_base = i1 * 3 * d + h_off
+        comptime for step in range(STEPS):
+            var col = Int32(step * 8 * VW) + lane * Int32(VW)
+            dqkv.unsafe_store(dq1_base + col, dq1[step])
+
+
+def k_attn_warp_bwd_dkv[
+    W: Int
+](
+    dqkv: FM,
+    ds: FP,
+    probs: FP,
+    dc: FP,
+    qkv: FP,
+    grow: IP,
+    tstart: IP,
+    tcount: IP,
+    tprob: IP,
+    d: Int32,
+    heads: Int32,
+    groups: Int32,
+):
+    """Fused dK + dV for any sequence length: 8 lanes per (2 tokens, head),
+    reusing Q and dC loads across 2 columns of the same frame."""
+    comptime E = W // 8
+    comptime VW = 4 if E % 4 == 0 else 2
+    comptime STEPS = E // VW
+    comptime V = SIMD[DType.float32, VW]
+    var tid = Int32(thread_idx.x)
+    var slot = Int32(block_idx.x) * 16 + (tid // 8)
+    if slot >= groups * 2 * heads:
+        return
+    var lane = tid % 8
+    var h = slot % heads
+    var gh = slot // heads
+    var g = gh // 2
+    var half = gh & 1
+    var base_row = grow[unsafe_offset=g]
+    var j0 = base_row + half * 2
+    var first = tstart[unsafe_offset=base_row]
+    var n = tcount[unsafe_offset=base_row]
+    var last = first + n - 1
+    if j0 > last:
+        return
+    var has1 = j0 + 1 <= last
+    var j1 = j0 + 1 if has1 else j0
+    var np = (n + 7) // 8 * 8
+    var col_base = tprob[unsafe_offset=base_row] + h * n * np + (j0 - first)
+    var h_off = h * Int32(W)
+    var dk0 = Array[V, STEPS](fill=V(0))
+    var dv0 = Array[V, STEPS](fill=V(0))
+    var dk1 = Array[V, STEPS](fill=V(0))
+    var dv1 = Array[V, STEPS](fill=V(0))
+    var col_step: Int32 = 1 if has1 else 0
+    for i in range(n):
+        var off = col_base + i * np
+        var ds0 = ds[unsafe_offset=off]
+        var p0 = probs[unsafe_offset=off]
+        var ds1 = ds[unsafe_offset=off + col_step]
+        var p1 = probs[unsafe_offset=off + col_step]
+        var q_row = (first + i) * 3 * d + h_off
+        var dc_row = (first + i) * d + h_off
+        comptime for step in range(STEPS):
+            var col = Int32(step * 8 * VW) + lane * Int32(VW)
+            var qv = qkv.unsafe_load[width=VW](q_row + col)
+            var dcv = dc.unsafe_load[width=VW](dc_row + col)
+            dk0[step] += ds0 * qv
+            dv0[step] += p0 * dcv
+            dk1[step] += ds1 * qv
+            dv1[step] += p1 * dcv
+    var dk0_base = j0 * 3 * d + d + h_off
+    var dv0_base = j0 * 3 * d + 2 * d + h_off
+    comptime for step in range(STEPS):
+        var col = Int32(step * 8 * VW) + lane * Int32(VW)
+        dqkv.unsafe_store(dk0_base + col, dk0[step])
+        dqkv.unsafe_store(dv0_base + col, dv0[step])
+    if has1:
+        var dk1_base = j1 * 3 * d + d + h_off
+        var dv1_base = j1 * 3 * d + 2 * d + h_off
+        comptime for step in range(STEPS):
+            var col = Int32(step * 8 * VW) + lane * Int32(VW)
+            dqkv.unsafe_store(dk1_base + col, dk1[step])
+            dqkv.unsafe_store(dv1_base + col, dv1[step])
+
+
 def k_attn_small_fwd[
     TP: Int, STORE_PROBS: Bool
 ](
@@ -3134,7 +3473,48 @@ struct GpuEngine(Movable):
                 self.packed(p[2]),
             )
             self.mark(2)
-            if self.max_rows <= 16:
+            var head_w = d // heads
+            var warp_attn = head_w == 16 or head_w == 32 or head_w == 64 or head_w == 128
+            if warp_attn and n > 0:
+                comptime for W in [16, 32, 64, 128]:
+                    if head_w == W:
+                        if not store_tape:
+                            self.ctx.enqueue_function[
+                                k_attn_warp_fwd[W, False]
+                            ](
+                                self.fbuf[base + L_CTX],
+                                self.fbuf[base + L_PROBS],
+                                self.fbuf[base + L_QKV],
+                                self.index(I_GROW, self.groups),
+                                self.index(I_TSTART, n),
+                                self.index(I_TCOUNT, n),
+                                self.index(I_TPROB, n),
+                                Int32(d),
+                                Int32(heads),
+                                Int32(self.groups),
+                                scale,
+                                grid_dim=(self.groups * 2 * heads + 15) // 16,
+                                block_dim=128,
+                            )
+                        else:
+                            self.ctx.enqueue_function[
+                                k_attn_warp_fwd[W, True]
+                            ](
+                                self.fbuf[base + L_CTX],
+                                self.fbuf[base + L_PROBS],
+                                self.fbuf[base + L_QKV],
+                                self.index(I_GROW, self.groups),
+                                self.index(I_TSTART, n),
+                                self.index(I_TCOUNT, n),
+                                self.index(I_TPROB, n),
+                                Int32(d),
+                                Int32(heads),
+                                Int32(self.groups),
+                                scale,
+                                grid_dim=(self.groups * 2 * heads + 15) // 16,
+                                block_dim=128,
+                            )
+            elif self.max_rows <= 16:
                 var tp = tile(d // heads)
                 comptime for TP in [1, 4, 8]:
                     if tp == TP:
@@ -3466,7 +3846,46 @@ struct GpuEngine(Movable):
             self.mark(11)
             self.dense_backward(F_DC, F_GR, base + L_CTX, p[4], p[5], d, d, n)
             self.mark(9)
-            if self.max_rows <= 4:
+            var head_w = d // heads
+            var warp_attn = head_w == 16 or head_w == 32 or head_w == 64 or head_w == 128
+            if warp_attn and n > 0:
+                comptime for W in [16, 32, 64, 128]:
+                    if head_w == W:
+                        self.ctx.enqueue_function[k_attn_warp_bwd_dq[W]](
+                            self.fbuf[F_DQKV],
+                            self.fbuf[F_DS],
+                            self.fbuf[base + L_PROBS],
+                            self.fbuf[F_DC],
+                            self.fbuf[base + L_CTX],
+                            self.fbuf[base + L_QKV],
+                            self.index(I_GROW, self.groups),
+                            self.index(I_TSTART, n),
+                            self.index(I_TCOUNT, n),
+                            self.index(I_TPROB, n),
+                            Int32(d),
+                            Int32(heads),
+                            Int32(self.groups),
+                            scale,
+                            grid_dim=(self.groups * 2 * heads + 15) // 16,
+                            block_dim=128,
+                        )
+                        self.ctx.enqueue_function[k_attn_warp_bwd_dkv[W]](
+                            self.fbuf[F_DQKV],
+                            self.fbuf[F_DS],
+                            self.fbuf[base + L_PROBS],
+                            self.fbuf[F_DC],
+                            self.fbuf[base + L_QKV],
+                            self.index(I_GROW, self.groups),
+                            self.index(I_TSTART, n),
+                            self.index(I_TCOUNT, n),
+                            self.index(I_TPROB, n),
+                            Int32(d),
+                            Int32(heads),
+                            Int32(self.groups),
+                            grid_dim=(self.groups * 2 * heads + 15) // 16,
+                            block_dim=128,
+                        )
+            elif self.max_rows <= 4:
                 var tp = tile(d // heads)
                 comptime for TP in [1, 4, 8]:
                     if tp == TP:
