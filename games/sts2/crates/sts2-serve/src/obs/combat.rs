@@ -168,6 +168,10 @@ pub fn encode_into(st: &CombatState, actions: &[Choice], picked: &[u8], info: &R
                 slot += 1;
             }
         }
+        // Append Osty after the enemies to preserve their slots, even when he is at zero HP.
+        if let Some(pet) = st.player.pet_uid {
+            e.add_creature(pet, slot);
+        }
         let player_tok = e.player_uid.and_then(|u| e.creatures.get(&u).copied()).unwrap_or(-1);
         e.add_orbs(player_tok);
         for &u in &st.player.hand {
@@ -710,6 +714,7 @@ impl<'a> Enc<'a> {
         let st = self.st;
         let Some(c) = creature(st, u) else { return -1 };
         let is_player = Some(u) == self.player_uid;
+        let is_ally = is_player || Some(u) == st.player.pet_uid;
         let alive = c.current_hp > 0;
         self.fr.begin();
         let f = &mut self.fr.f;
@@ -725,7 +730,7 @@ impl<'a> Enc<'a> {
             f[2] = st.player.block as f32;
         }
         let entry = monster_entry(c);
-        if !is_player && alive {
+        if !is_ally && alive {
             if let Some(ai) = &c.ai {
                 // state_log is appended after a move is performed. Expose only its icons.
                 if let Some(MonsterState::Move(last)) = ai.move_history().last().and_then(|id| ai.states.get(id)) {
@@ -761,7 +766,7 @@ impl<'a> Enc<'a> {
         } else {
             c.species.map_or(vocab::UNKNOWN, vocab::monster)
         };
-        let zone = if is_player { Zone::Ally } else { Zone::Enemy };
+        let zone = if is_ally { Zone::Ally } else { Zone::Enemy };
         let tok = self.fr.emit(Tok::Creature, id, zone, -1, slot);
         self.creatures.insert(u, tok);
         // 游戏按施加先后列能力；内核玩家的能力分在生物与旧式玩家列表两处，能力 ID 按创建先后分配，按 ID 排序还原先后

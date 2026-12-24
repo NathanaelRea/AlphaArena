@@ -1,4 +1,4 @@
-//! Policy regressions from the AA45593 ascension 7 trace.
+//! Policy regressions for seeded runs.
 use aa_sts2::Sts2;
 use serde_json::Value;
 use sts2_serve::obs::{self, Tok, Zone, vocab};
@@ -107,5 +107,42 @@ fn public_run_frames() {
         if let Some(&action) = actions.get(step) {
             game.advance(action).unwrap();
         }
+    }
+}
+
+#[test]
+fn necrobinder_osty_is_an_ally() {
+    let mut game = Sts2::run("AA0", 0, "NECROBINDER").unwrap();
+    game.advance(0).unwrap(); // Neow
+    game.advance(0).unwrap(); // first fight
+    let data = game.probe().unwrap();
+    assert_eq!(data["header"][1], obs::Kind::Combat as i32);
+    let tokens: Vec<_> = rows(&data).collect();
+    let (pet, (t, f)) = tokens
+        .iter()
+        .enumerate()
+        .find(|(_, (t, _))| t[0] == Tok::Creature as i32 && t[1] == vocab::id("MONSTER.OSTY"))
+        .expect("missing Osty");
+    assert_eq!(t[2], Zone::Ally as i32);
+    assert_eq!(&f[..4], &[1., 1., 0., 1.]);
+    assert_eq!(f[5], 0.);
+    assert!(
+        !tokens
+            .iter()
+            .any(|(t, _)| t[0] == Tok::CombatStat as i32 && t[3] == pet)
+    );
+    assert!(tokens.iter().any(|(t, _)| t[0] == Tok::Power as i32
+        && t[3] == pet
+        && t[1] == vocab::id("POWER.DIE_FOR_YOU_POWER")));
+    for (slot, action) in data["ci"]
+        .as_array()
+        .unwrap()
+        .chunks_exact(obs::CAND_INTS)
+        .take(3)
+        .enumerate()
+    {
+        let target = action[2].as_u64().unwrap() as usize;
+        assert_eq!(tokens[target].0[2], Zone::Enemy as i32);
+        assert_eq!(tokens[target].0[4], slot + 1);
     }
 }

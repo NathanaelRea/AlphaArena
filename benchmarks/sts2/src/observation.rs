@@ -254,7 +254,8 @@ fn add_stats(frame: &mut Frame, st: &CombatState) {
         if row[0] != Tok::Creature as i32 {
             continue;
         }
-        let zone = if row[2] == Zone::Ally as i32 {
+        // Only the player has the player flag set. Osty shares the ally zone.
+        let zone = if row[2] == Zone::Ally as i32 && frame.tf[i * obs::TOK_FEATS + 5] != 0.0 {
             frame.begin();
             let log = &st.combat_log;
             frame.f[1] = log.card_plays_finished_this_turn as f32;
