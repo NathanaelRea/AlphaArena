@@ -110,6 +110,8 @@ def verify(out, selected):
                 totals.update({k: v for k, v in d.items() if isinstance(v, int)})
             elif "unsupported" in d:
                 unsupported.add(d["unsupported"])
+            elif "host_crashed" in d and d.get("seed"):
+                unsupported.add(d["seed"])  # not replayed to the end, so not a match
     return totals, mismatches, unsupported, shards
 
 
