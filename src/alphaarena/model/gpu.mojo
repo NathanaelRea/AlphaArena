@@ -16,6 +16,7 @@ cut into segments reduced by a second kernel, and anything elementwise is one th
 element.
 """
 from max.gpu import block_idx, block_dim, thread_idx
+from max.gpu.primitives.warp import shuffle_xor
 from max.gpu.host import DeviceContext, DeviceBuffer, HostBuffer
 from std.math import exp, sqrt, erf
 from std.os import getenv, setenv
@@ -220,6 +221,112 @@ def k_reduce_pair(
         b2 += pb[unsafe_offset=(s + 2) * size + e]
     dw[unsafe_offset=e] += (w0 + w1) + (w2 + w3)
     db[unsafe_offset=e] += (b0 + b1) + (b2 + b3)
+
+
+@always_inline
+def warp_sum32(var v: Float32) -> Float32:
+    v += shuffle_xor(v, 16)
+    v += shuffle_xor(v, 8)
+    v += shuffle_xor(v, 4)
+    v += shuffle_xor(v, 2)
+    v += shuffle_xor(v, 1)
+    return v
+
+
+def k_norm_warp[
+    E: Int, STORE_TAPE: Bool
+](
+    y: FM,
+    hat: FM,
+    inv: FM,
+    x: FP,
+    w: FP,
+    b: FP,
+    count: Int32,
+):
+    """Single-pass warp-parallel LayerNorm forward: one 32-lane warp per row of 32*E floats."""
+    comptime VW = 4 if E % 4 == 0 else (2 if E % 2 == 0 else 1)
+    comptime STEPS = E // VW
+    comptime V = SIMD[DType.float32, VW]
+    var tid = Int32(thread_idx.x)
+    var r = Int32(block_idx.x) * 4 + (tid // 32)
+    if r >= count:
+        return
+    var lane = tid % 32
+    var base = r * Int32(32 * E)
+    var xs = Array[V, STEPS](fill=V(0))
+    var total: Float32 = 0
+    comptime for step in range(STEPS):
+        var col = Int32(step * 32 * VW) + lane * Int32(VW)
+        var v = x.unsafe_load[width=VW](base + col)
+        xs[step] = v
+        total += v.reduce_add()
+    var m = warp_sum32(total) / Float32(32 * E)
+    var sq: Float32 = 0
+    comptime for step in range(STEPS):
+        var c = xs[step] - m
+        xs[step] = c
+        sq += (c * c).reduce_add()
+    var iv = 1 / sqrt(warp_sum32(sq) / Float32(32 * E) + Float32(0.00001))
+    comptime if STORE_TAPE:
+        if lane == 0:
+            inv[unsafe_offset=r] = iv
+    comptime for step in range(STEPS):
+        var col = Int32(step * 32 * VW) + lane * Int32(VW)
+        var h = xs[step] * iv
+        comptime if STORE_TAPE:
+            hat.unsafe_store(base + col, h)
+        y.unsafe_store(
+            base + col,
+            h * w.unsafe_load[width=VW](col) + b.unsafe_load[width=VW](col),
+        )
+
+
+def k_norm_bwd_warp[
+    E: Int
+](
+    dx: FM,
+    dy: FP,
+    hat: FP,
+    inv: FP,
+    w: FP,
+    base_buf: FP,
+    count: Int32,
+    use_base: Int32,
+):
+    """Single-pass warp-parallel LayerNorm backward: one 32-lane warp per row of 32*E floats."""
+    comptime VW = 4 if E % 4 == 0 else (2 if E % 2 == 0 else 1)
+    comptime STEPS = E // VW
+    comptime V = SIMD[DType.float32, VW]
+    var tid = Int32(thread_idx.x)
+    var r = Int32(block_idx.x) * 4 + (tid // 32)
+    if r >= count:
+        return
+    var lane = tid % 32
+    var base = r * Int32(32 * E)
+    var hs = Array[V, STEPS](fill=V(0))
+    var ghs = Array[V, STEPS](fill=V(0))
+    var total: Float32 = 0
+    var product: Float32 = 0
+    comptime for step in range(STEPS):
+        var col = Int32(step * 32 * VW) + lane * Int32(VW)
+        var h = hat.unsafe_load[width=VW](base + col)
+        var gh = dy.unsafe_load[width=VW](base + col) * w.unsafe_load[
+            width=VW
+        ](col)
+        hs[step] = h
+        ghs[step] = gh
+        total += gh.reduce_add()
+        product += (gh * h).reduce_add()
+    var mg = warp_sum32(total) / Float32(32 * E)
+    var mp = warp_sum32(product) / Float32(32 * E)
+    var iv = inv[unsafe_offset=r]
+    comptime for step in range(STEPS):
+        var col = Int32(step * 32 * VW) + lane * Int32(VW)
+        var g = iv * (ghs[step] - mg - hs[step] * mp)
+        if use_base != 0:
+            g += base_buf.unsafe_load[width=VW](base + col)
+        dx.unsafe_store(base + col, g)
 
 
 def k_norm_fused[
@@ -2366,8 +2473,48 @@ struct GpuEngine(Movable):
                 self.host_ints[0].create_sub_buffer[DType.int32](0, count),
             )
 
-    def norm(self, y: Int, hat: Int, inv: Int, x: Int, w: Int, b: Int) raises:
+    def norm(
+        self,
+        y: Int,
+        hat: Int,
+        inv: Int,
+        x: Int,
+        w: Int,
+        b: Int,
+        store_tape: Bool = True,
+    ) raises:
         var d = self.plan.d
+        var n = self.trunk_rows
+        if n == 0:
+            return
+        if d % 32 == 0 and d <= 512:
+            comptime for E in [1, 2, 4, 8, 16]:
+                if d == 32 * E:
+                    if store_tape:
+                        self.ctx.enqueue_function[k_norm_warp[E, True]](
+                            self.fbuf[y],
+                            self.fbuf[hat],
+                            self.fbuf[inv],
+                            self.fbuf[x],
+                            self.weight(w),
+                            self.weight(b),
+                            Int32(n),
+                            grid_dim=(n + 3) // 4,
+                            block_dim=128,
+                        )
+                    else:
+                        self.ctx.enqueue_function[k_norm_warp[E, False]](
+                            self.fbuf[y],
+                            self.fbuf[hat],
+                            self.fbuf[inv],
+                            self.fbuf[x],
+                            self.weight(w),
+                            self.weight(b),
+                            Int32(n),
+                            grid_dim=(n + 3) // 4,
+                            block_dim=128,
+                        )
+                    return
         var tw = tile(d)
         if d <= 256:
             comptime for TW in [1, 4, 8]:
@@ -2380,8 +2527,8 @@ struct GpuEngine(Movable):
                         self.weight(w),
                         self.weight(b),
                         Int32(d),
-                        Int32(self.trunk_rows),
-                        grid_dim=grid(self.trunk_rows),
+                        Int32(n),
+                        grid_dim=grid(n),
                         block_dim=BLOCK,
                     )
             return
@@ -2448,6 +2595,22 @@ struct GpuEngine(Movable):
             grid_dim=grid(d),
             block_dim=BLOCK,
         )
+        if d % 32 == 0 and d <= 512:
+            comptime for E in [1, 2, 4, 8, 16]:
+                if d == 32 * E:
+                    self.ctx.enqueue_function[k_norm_bwd_warp[E]](
+                        self.fbuf[dx],
+                        self.fbuf[dy],
+                        self.fbuf[hat],
+                        self.fbuf[inv],
+                        self.weight(w),
+                        self.fbuf[base],
+                        Int32(self.trunk_rows),
+                        Int32(use_base),
+                        grid_dim=(self.trunk_rows + 3) // 4,
+                        block_dim=128,
+                    )
+                    return
         if d <= 256:
             comptime for TW in [1, 4, 8]:
                 if tw == TW:
@@ -2886,7 +3049,10 @@ struct GpuEngine(Movable):
         )
 
     def forward(
-        mut self, device_loss: Bool = False, policy_only: Bool = False
+        mut self,
+        device_loss: Bool = False,
+        policy_only: Bool = False,
+        record: Bool = True,
     ) raises:
         """Run the trunk and the policy head on the batch in H_X0 and H_ACT. Afterwards H_ROWS
         holds every final token, H_POOLED each frame's pooled row and H_LOGITS every action's
@@ -2897,6 +3063,7 @@ struct GpuEngine(Movable):
         var n = self.tokens
         var frames = self.frames
         var actions = self.actions
+        var store_tape = record and not policy_only
         var scale = 1 / sqrt(Float32(d // heads))
         self.mark(-1)
         if self.embedding.stride:
@@ -2943,7 +3110,13 @@ struct GpuEngine(Movable):
             var base = F_LAYER + (0 if policy_only else l * L_COUNT)
             var ff = self.plan.sizes[p[9]]
             self.norm(
-                base + L_H1, base + L_HAT1, base + L_INV1, cur, p[0], p[1]
+                base + L_H1,
+                base + L_HAT1,
+                base + L_INV1,
+                cur,
+                p[0],
+                p[1],
+                store_tape,
             )
             self.mark(1)
             linear(
@@ -2965,7 +3138,7 @@ struct GpuEngine(Movable):
                 var tp = tile(d // heads)
                 comptime for TP in [1, 4, 8]:
                     if tp == TP:
-                        if policy_only:
+                        if not store_tape:
                             self.ctx.enqueue_function[
                                 k_attn_small_fwd[TP, False]
                             ](
@@ -3026,7 +3199,13 @@ struct GpuEngine(Movable):
             )
             self.mark(2)
             self.norm(
-                base + L_H2, base + L_HAT2, base + L_INV2, res, p[6], p[7]
+                base + L_H2,
+                base + L_HAT2,
+                base + L_INV2,
+                res,
+                p[6],
+                p[7],
+                store_tape,
             )
             self.mark(1)
             linear(
@@ -3073,7 +3252,13 @@ struct GpuEngine(Movable):
         self.final = cur
         var normalized = F_B if n < self.tokens else F_ROWS
         self.norm(
-            normalized, F_HATF, F_INVF, cur, self.plan.norm_w, self.plan.norm_b
+            normalized,
+            F_HATF,
+            F_INVF,
+            cur,
+            self.plan.norm_w,
+            self.plan.norm_b,
+            store_tape,
         )
         if n < self.tokens:
             self.expand_rows[False](F_ROWS, normalized)
