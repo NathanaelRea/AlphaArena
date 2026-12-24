@@ -2161,6 +2161,56 @@ fn decisions_decisions_surfaces_skill_select_with_multiple_skills() {
 }
 
 #[test]
+fn decisions_decisions_waits_for_each_begone_choice_before_finishing_the_batch() {
+    crate::cards::dispatch::install_default_registry();
+    sts2_core::register_card_factory(crate::cards::spec_index::card_pod_from_id);
+    install_pool();
+    for multiple in [false, true] {
+        let (mut state, _) = fresh_state_with_enemy(200);
+        let skill = push_hand_skill(&mut state, CardId::Begone);
+        if multiple {
+            push_hand_skill(&mut state, CardId::Venerate);
+        }
+        for _ in 0..3 {
+            push_hand_card(&mut state, CardId::StrikeRegent);
+        }
+        let parent = push_hand_skill(&mut state, CardId::DecisionsDecisions);
+        let sibling = push_hand_skill(&mut state, CardId::DefendRegent);
+        let last = push_hand_skill(&mut state, CardId::Begone);
+        for uid in [parent, sibling, last] {
+            state.player.hand.retain(|u| *u != uid);
+            state.player.draw.push(uid);
+        }
+        let pick_first = || sts2_core::Action::ResolveChoice {
+            selection: [0].into_iter().collect(),
+        };
+        sts2_core::combat_loop::auto_play_n_from_draw_top(&mut state, 3, false);
+        if multiple {
+            let _ = sts2_core::apply(&mut state, pick_first());
+        }
+        for _ in 0..3 {
+            assert_eq!(
+                state.pending_choice.as_ref().map(|pc| pc.kind),
+                Some(sts2_core::ChoiceKind::TransformInHandToMinionStrike)
+            );
+            assert!(state.player.play.contains(&parent));
+            assert!(state.player.play.contains(&skill));
+            assert_eq!(state.player.block, 0);
+            let _ = sts2_core::apply(&mut state, pick_first());
+        }
+        // The final card in the batch still needs a separate selection.
+        assert!(state.pending_choice.is_some());
+        assert_eq!(state.player.play.as_slice(), &[last]);
+        let _ = sts2_core::apply(&mut state, pick_first());
+        assert!(state.pending_choice.is_none());
+        assert!(state.player.play.is_empty());
+        assert!(state.player.exhaust.contains(&parent));
+        assert!(state.player.discard.contains(&skill));
+        assert_eq!(state.player.block, 5);
+    }
+}
+
+#[test]
 fn decisions_decisions_resolves_to_three_auto_plays() {
     crate::cards::dispatch::install_default_registry();
     sts2_core::register_card_factory(crate::cards::spec_index::card_pod_from_id);

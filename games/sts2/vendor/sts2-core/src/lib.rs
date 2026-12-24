@@ -2219,6 +2219,14 @@ pub struct AutoPlayLoopCont {
     pub force_exhaust: bool,
 }
 
+impl AutoPlayLoopCont {
+    fn resume(self, state: &mut CombatState) {
+        let prev_inline = std::mem::replace(&mut state.autoplay_inline_resolve, true);
+        (self.resume_fn)(state, self.iters, &self.uids, self.force_exhaust);
+        state.autoplay_inline_resolve = prev_inline;
+    }
+}
+
 // `PartialEq`/`Eq` are hand-written rather than derived: deriving `==` over the
 // `resume_fn` field trips the `unpredictable_function_pointer_comparisons` lint
 // (fn addresses are not guaranteed unique across codegen units). Comparing the
@@ -6735,65 +6743,67 @@ fn resolve_choice_atomic(
                 continuation,
                 parent_chain,
             } = resume;
-            let prev_inline = state.autoplay_inline_resolve;
-            crate::combat_loop::finish_auto_played_card(state, finish);
-            if let Some(replay) = state.pending_autoplay_resume.as_mut() {
-                replay.remaining = remaining;
-                replay.force_exhaust = force_exhaust;
-                replay.continuation = continuation;
-                replay.parent_chain = parent_chain;
-                return StepResult::PendingChoice;
-            }
-            // Play the remaining collected cards (Cascade-for-N where the
-            // surfacing card was not the last). A later card that opens a
-            // selection of its own (a second Headbutt out of Distilled Chaos)
-            // asks the player again: park the rest of the batch behind it.
-            let mut rest = remaining.into_iter();
-            for uid in rest.by_ref() {
-                if state.is_over {
-                    break;
+            // Finish the innermost play first. Every enclosing play can
+            // have its own repeats and batch siblings that ask for a choice.
+            let first = combat_loop::AutoPlayParentFrame {
+                finish,
+                remaining,
+                force_exhaust,
+                continuation: None,
+            };
+            let mut frames = std::iter::once(first).chain(parent_chain);
+            while let Some(mut frame) = frames.next() {
+                if let Some(cont) = frame.continuation.take() {
+                    cont.resume(state);
+                    if let Some(inner) = state.pending_autoplay_resume.as_mut() {
+                        frame.continuation = inner.continuation.take();
+                        inner.parent_chain.push(frame);
+                        inner.parent_chain.extend(frames);
+                        inner.continuation = continuation;
+                        return StepResult::PendingChoice;
+                    }
+                    if state.is_over {
+                        break;
+                    }
                 }
-                crate::combat_loop::resolve_auto_played_card(state, uid, force_exhaust);
+                combat_loop::finish_auto_played_card(state, frame.finish);
                 if let Some(replay) = state.pending_autoplay_resume.as_mut() {
-                    if let Some(parent) = replay.parent_chain.last_mut() {
-                        parent.remaining = rest.collect();
-                        parent.force_exhaust = force_exhaust;
-                    } else {
-                        replay.remaining = rest.collect();
-                        replay.force_exhaust = force_exhaust;
-                    }
-                    replay.parent_chain.extend(parent_chain);
-                    if replay.continuation.is_none() {
-                        replay.continuation = continuation;
-                    }
+                    replay.remaining = frame.remaining;
+                    replay.force_exhaust = frame.force_exhaust;
+                    replay.continuation = continuation;
+                    replay.parent_chain.extend(frames);
                     return StepResult::PendingChoice;
                 }
-            }
-            state.autoplay_inline_resolve = true;
-            for frame in parent_chain {
+                let mut rest = frame.remaining.into_iter();
+                for uid in rest.by_ref() {
+                    if state.is_over {
+                        break;
+                    }
+                    combat_loop::resolve_auto_played_card(state, uid, frame.force_exhaust);
+                    if let Some(replay) = state.pending_autoplay_resume.as_mut() {
+                        if let Some(parent) = replay.parent_chain.last_mut() {
+                            parent.remaining = rest.collect();
+                            parent.force_exhaust = frame.force_exhaust;
+                        } else {
+                            replay.remaining = rest.collect();
+                            replay.force_exhaust = frame.force_exhaust;
+                        }
+                        replay.parent_chain.extend(frames);
+                        if replay.continuation.is_none() {
+                            replay.continuation = continuation;
+                        }
+                        return StepResult::PendingChoice;
+                    }
+                }
                 if state.is_over {
                     break;
-                }
-                if let Some(cont) = frame.continuation {
-                    (cont.resume_fn)(state, cont.iters, &cont.uids, cont.force_exhaust);
-                    if state.is_over {
-                        break;
-                    }
-                }
-                crate::combat_loop::finish_auto_played_card(state, frame.finish);
-                for uid in frame.remaining {
-                    if state.is_over {
-                        break;
-                    }
-                    crate::combat_loop::resolve_auto_played_card(state, uid, frame.force_exhaust);
                 }
             }
             if let Some(cont) = continuation {
                 if !state.is_over {
-                    (cont.resume_fn)(state, cont.iters, &cont.uids, cont.force_exhaust);
+                    cont.resume(state);
                 }
             }
-            state.autoplay_inline_resolve = prev_inline;
             if state.pending_choice.is_none() {
                 if let Some(pdr) = state.pending_draw_resume.take() {
                     if let Some(r) = state.resume_suspended_draw(pdr) {
@@ -7180,13 +7190,58 @@ fn resolve_auto_play_skill_from_hand(
     pc: &PendingChoice,
     selection: &[u8],
 ) {
-    const REPEAT: usize = 3;
     let Some(uid) = selected_card_uid(pc, selection) else {
         return;
     };
-    for _ in 0..REPEAT {
-        crate::combat_loop::auto_play_specific_card_from_discard(state, uid, false);
+    // An auto-played Decisions, Decisions may already be waiting on this
+    // pick. Its finish and batch siblings belong *after* the chosen Skill.
+    let outer = state.pending_autoplay_resume.take();
+    auto_play_skill_three_times(state, uid);
+    if let Some(parent) = outer {
+        if let Some(inner) = state.pending_autoplay_resume.as_mut() {
+            inner.parent_chain.push(combat_loop::AutoPlayParentFrame {
+                finish: parent.finish,
+                remaining: parent.remaining,
+                force_exhaust: parent.force_exhaust,
+                continuation: inner.continuation.take(),
+            });
+            inner.parent_chain.extend(parent.parent_chain);
+            inner.continuation = parent.continuation;
+        } else {
+            state.pending_autoplay_resume = Some(parent);
+        }
     }
+}
+
+/// Decisions, Decisions makes three separate plays, each with its own
+/// selections, replay modifiers and destination pile.
+pub fn auto_play_skill_three_times(state: &mut CombatState, uid: CardUid) {
+    repeat_skill(state, uid, 3);
+}
+
+fn repeat_skill(state: &mut CombatState, uid: CardUid, count: u32) {
+    for left in (0..count).rev() {
+        if state.is_over || !combat_loop::auto_play_specific_card_from_discard(state, uid, false) {
+            break;
+        }
+        if let Some(resume) = state.pending_autoplay_resume.as_mut() {
+            if left > 0 {
+                resume.continuation = Some(AutoPlayLoopCont {
+                    resume_fn: resume_repeat_skill,
+                    iters: left,
+                    uids: [uid].into_iter().collect(),
+                    force_exhaust: false,
+                });
+            }
+            break;
+        }
+    }
+}
+
+fn resume_repeat_skill(state: &mut CombatState, left: u32, uids: &[CardUid], _: bool) {
+    let prev_inline = std::mem::replace(&mut state.autoplay_inline_resolve, false);
+    repeat_skill(state, uids[0], left);
+    state.autoplay_inline_resolve = prev_inline;
 }
 
 fn resolve_transform_draw_card_to_soul(

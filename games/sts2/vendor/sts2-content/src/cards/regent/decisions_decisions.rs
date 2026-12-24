@@ -23,14 +23,7 @@ pub(crate) fn play_decisions_decisions(
 
     match candidates.as_slice() {
         [] => {}
-        &[uid] => {
-            for _ in 0..3 {
-                // Re-locate the card each repeat (hand on the 1st play, discard
-                // on the 2nd/3rd for non-Exhaust Skills) — see
-                // `auto_play_specific_card_from_discard`.
-                sts2_core::combat_loop::auto_play_specific_card_from_discard(state, uid, false);
-            }
-        }
+        &[uid] => sts2_core::auto_play_skill_three_times(state, uid),
         // 2+ candidate Skills → surface a single-pick choice in hand order. The
         // resolver auto-plays the chosen Skill 3 times.
         _ => {
