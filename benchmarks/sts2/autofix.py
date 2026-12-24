@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fix the differences a parity cycle found, unattended, behind a gate.
 
-    python3 benchmarks/sts2/autofix.py PARITY_DIR AUTOFIX_DIR [--tools DIR] [--agents N]
+    python3 benchmarks/sts2/autofix.py PARITY_DIR AUTOFIX_DIR [--tools DIR] [--agents N] [--agent codex|claude]
 
 Run from the repository root with AA_STS2_ROOT set, after parity.py. For the
 latest cycle it:
@@ -174,8 +174,14 @@ def run_agent(item, args, traces, summary, state):
     brief = BRIEF.format(main=ROOT, tools=args.tools, traces=traces, summary=summary,
                          cases="\n".join(lines), minutes=AGENT_MINUTES - 10)
     (Path(item["dir"]) / "brief.md").write_text(brief)
-    cmd = ["claude", "-p", brief, "--permission-mode", "acceptEdits",
-           "--allowedTools", "Bash", "Read", "Edit", "Write", "Grep", "Glob"]
+    # The agent commits from a git worktree, whose metadata lives outside its directory, and drives
+    # the game host under runs/sts2-pilot, so a directory-scoped sandbox cannot hold it.
+    if args.agent == "codex":
+        cmd = ["codex", "exec", "-m", args.model, "-C", str(work),
+               "--dangerously-bypass-approvals-and-sandbox", brief]
+    else:
+        cmd = ["claude", "-p", brief, "--permission-mode", "acceptEdits",
+               "--allowedTools", "Bash", "Read", "Edit", "Write", "Grep", "Glob"]
     code = sh(cmd, cwd=work, log=Path(item["dir"]) / "agent.log", timeout=AGENT_MINUTES * 60)
     item["agent_exit"] = code
     item["commits"] = git("rev-list", "--reverse", f"{item['base']}..HEAD", cwd=work).stdout.split()
@@ -222,6 +228,8 @@ def main():
     ap.add_argument("autofix_dir", type=Path)
     ap.add_argument("--tools", default=str(ROOT / "runs/sts2-train/tools"))
     ap.add_argument("--agents", type=int, default=4)
+    ap.add_argument("--agent", choices=["codex", "claude"], default="codex", help="headless CLI that runs the fix")
+    ap.add_argument("--model", default="gpt-6.3-astra", help="model for the codex agent")
     args = ap.parse_args()
     af = args.autofix_dir.resolve()
     af.mkdir(parents=True, exist_ok=True)
