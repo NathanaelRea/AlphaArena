@@ -18,12 +18,7 @@ def child(mode: String) raises -> Stream:
 
 
 def _reply(stream: Stream) raises -> List[UInt8]:
-    var msg = stream.read_message()
-    if msg[0] < 0:
-        raise Error("worker exited without a response")
-    if msg[0] != 0:
-        raise Error(bytes_text(msg[1]))
-    return msg[1].copy()
+    return stream.read_reply()
 
 
 def child_main(evaluate: Bool) raises -> Int:
