@@ -7345,6 +7345,9 @@ fn after_damage_received_lanes(
     if damage > 0
         && matches!(ctx.target, CreatureRef::Player)
         && state.side == Side::Player
+        // A hit that takes the owner to 0 HP gives no Strength, even when
+        // the death is then prevented (Fairy in a Bottle).
+        && state.player.current_hp > 0
         && power_kind_live(state, PowerKind::Rupture)
     {
         // q6bix F-Q: Rupture is applied by Ironclad cards through the
@@ -7455,6 +7458,11 @@ fn after_damage_received_lanes(
         return;
     }
     if state.side != Side::Player {
+        return;
+    }
+    // A hit that takes the owner to 0 HP does not retaliate, even when the
+    // death is then prevented (Fairy in a Bottle).
+    if state.player.current_hp <= 0 {
         return;
     }
     // present_kinds lane gate (perf): no live Inferno ⇒ `player_power_amount`
