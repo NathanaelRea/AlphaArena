@@ -9603,6 +9603,15 @@ pub fn effective_star_cost_in_combat(state: &CombatState, card: &crate::cards::C
     } else {
         base
     };
+    // Brilliant Scarf's free fifth card is free of its star cost too, as of
+    // its energy cost (`hooks::effective_card_cost_inst_with_mask`).
+    if state
+        .relics
+        .iter()
+        .any(|r| !r.is_melted && r.kind == RelicKind::BrilliantScarf && r.counter == 4)
+    {
+        return 0;
+    }
     let vf_amount = state.player_power_amount(crate::powers::PowerKind::VoidForm);
     if vf_amount > 0 {
         let played = crate::combat_loop::void_form_cards_played_this_turn(state);
