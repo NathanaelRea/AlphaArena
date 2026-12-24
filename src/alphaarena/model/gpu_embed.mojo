@@ -192,6 +192,8 @@ struct Embeddings(Movable):
     var cats: List[Int]
     var projections: List[Int]
     var edges: List[List[Int32]]
+    var touched: List[Int]
+    var is_touched: List[Bool]
     var chunk_edges: List[List[List[Int32]]]
     var record: Bool
     var segments: Int
@@ -210,6 +212,8 @@ struct Embeddings(Movable):
         self.cats = []
         self.projections = []
         self.edges = []
+        self.touched = []
+        self.is_touched = []
         self.chunk_edges = []
         self.record = False
         self.segments = 0
@@ -224,6 +228,7 @@ struct Embeddings(Movable):
         self.stride = 5
         self.cat_width = cat_width
         self.targets = List[Int](length=len(offsets), fill=-1)
+        self.is_touched = List[Bool](length=len(offsets), fill=False)
         for _ in range(len(offsets)):
             self.edges.append(List[Int32]())
 
@@ -277,8 +282,10 @@ struct Embeddings(Movable):
         for i in range(len(self.projections)):
             put(x, len(self.cats) + i, self.projections[i])
         if record:
-            for p in self.params:
+            for p in self.touched:
                 self.edges[p].clear()
+                self.is_touched[p] = False
+            self.touched.clear()
 
     def begin_parallel(mut self, x: FM, record: Bool, workers: Int):
         self.record = record
@@ -304,6 +311,9 @@ struct Embeddings(Movable):
         put(x, edge, target if target >= 0 else target + 1)
         x[unsafe_offset=edge + 1] = v
         if self.record:
+            if not self.is_touched[p]:
+                self.is_touched[p] = True
+                self.touched.append(p)
             self.edges[p].append(Int32(edge))
         count += 1
 
@@ -339,7 +349,7 @@ struct Embeddings(Movable):
             return
         var total_edges = 0
         var total_segs = 0
-        for p in self.params:
+        for p in self.touched:
             var n = len(self.edges[p])
             if n > 0:
                 total_edges += n
@@ -348,7 +358,7 @@ struct Embeddings(Movable):
         self.groups = self.segments + 2 * total_segs
         self.ns = 0
         self.ng = 0
-        for p in self.params:
+        for p in self.touched:
             ref items = self.edges[p]
             if len(items) == 0:
                 continue

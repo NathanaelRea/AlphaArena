@@ -635,6 +635,9 @@ def update_steps(
         and net.begin_device_optimizer()
     )
     var moving = now() - moved
+    var fast_resident = on_device and resident and not imitate
+    if fast_resident:
+        net.zero_grad()
     for epoch in range(epochs):
         if not len(indices):
             break
@@ -648,7 +651,10 @@ def update_steps(
         for start in range(0, len(indices), minibatch):
             var size = min(len(indices) - start, minibatch)
             var sized = now()
-            net.zero_grad()
+            if fast_resident:
+                net.zero_host_grads()
+            else:
+                net.zero_grad()
             var acc = Array[Float64, 5](fill=0)
             var good = True
             if device:
@@ -726,8 +732,10 @@ def update_steps(
                 )
             var stepping = now()
             clock[5] += stepping - summed
-            var norm = net.update(
-                tc["lr"].f(), tc["max_grad_norm"].f(), threads
+            var norm = (
+                net.update_device_resident(tc["lr"].f(), tc["max_grad_norm"].f())
+                if fast_resident
+                else net.update(tc["lr"].f(), tc["max_grad_norm"].f(), threads)
             ) if good else Float64(-1)
             clock[4] += now() - stepping
             if norm < 0 or not isfinite(norm):

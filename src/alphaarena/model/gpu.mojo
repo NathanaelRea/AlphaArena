@@ -2400,19 +2400,27 @@ struct GpuEngine(Movable):
         if policy_only:
             layers = min(layers, 1)
         var ff = self.plan.sizes[self.plan.layers[0][9]] if layers else d
+        var head_w = d // self.plan.heads
+        var warp_attn = (
+            head_w == 16 or head_w == 32 or head_w == 64 or head_w == 128
+        )
+        var warp_norm = d % 32 == 0 and d <= 512
         var nd = tokens * d
+        var rd = rows * d
         var out = List[Int](length=F_LAYER + L_COUNT * layers, fill=0)
-        for slot in [F_A, F_B, F_C, F_HATF, F_ROWS]:
-            out[slot] = nd
+        out[F_A] = nd
+        out[F_ROWS] = nd
+        for slot in [F_B, F_C, F_HATF]:
+            out[slot] = rd
         var linked = tokens if len(self.plan.links) else 0
         out[F_FEATURES] = self.embedding.size(tokens, actions)
         out[F_SCRATCH] = self.embedding.scratch(tokens, actions, d)
         out[F_X0] = linked * d
-        out[F_INVF] = tokens
-        out[F_MEAN] = tokens
-        out[F_KT] = (tokens + 7 * frames) * d
+        out[F_INVF] = rows
+        out[F_MEAN] = 0 if (warp_norm or d <= 256) else rows
+        out[F_KT] = 0 if warp_attn else (rows + 7 * frames) * d
         out[F_POOLED] = frames * d
-        out[F_TMAX] = probs // 8
+        out[F_TMAX] = 0 if warp_attn else probs // 8
         out[F_ACT] = actions * d
         out[F_T] = max(max(actions, linked), slot_pairs) * d
         out[F_XG] = max(actions, linked) * d
@@ -2425,46 +2433,49 @@ struct GpuEngine(Movable):
         for l in range(layers):
             var base = F_LAYER + l * L_COUNT
             for slot in [L_HAT1, L_H1, L_CTX, L_HAT2, L_H2]:
-                out[base + slot] = rows * d
+                out[base + slot] = rd
             out[base + L_INV1] = rows
             out[base + L_INV2] = rows
-            out[base + L_QKV] = 3 * rows * d
+            out[base + L_QKV] = 3 * rd
             out[base + L_PROBS] = probs
-            out[base + L_STAT] = 2 * rows * self.plan.heads
+            out[base + L_STAT] = 0 if warp_attn else 2 * rows * self.plan.heads
             out[base + L_Z] = rows * ff
             out[base + L_ACT] = rows * ff
         if policy_only:
             return out^
 
-        for slot in [F_G, F_GR, F_DH, F_DC, F_DROWS]:
-            out[slot] = nd
+        out[F_DH] = nd
+        out[F_DROWS] = nd
+        for slot in [F_G, F_GR, F_DC]:
+            out[slot] = rd
         out[F_LOSS] = (
             10 * frames if self.embedding.stride and not self.host_value else 0
         )
         out[F_DX0] = linked * d
-        out[F_S1] = tokens
-        out[F_S2] = tokens
+        out[F_S1] = 0 if (warp_norm or d <= 256) else rows
+        out[F_S2] = 0 if (warp_norm or d <= 256) else rows
         out[F_DPOOLED] = frames * d
-        out[F_T1] = tokens * ff
-        out[F_T2] = tokens * ff
-        out[F_DQKV] = 3 * nd
+        out[F_T1] = rows * ff
+        out[F_T2] = 0
+        out[F_DQKV] = 3 * rd
         out[F_DS] = probs
-        out[F_CENTER] = tokens * self.plan.heads
+        out[F_CENTER] = 0 if warp_attn else rows * self.plan.heads
         out[F_DACT] = actions * d
         out[F_DYG] = max(actions, linked) * d
         out[F_DXCAT] = 2 * actions * d
         out[F_DAH] = actions * hidden
         out[F_DZH] = actions * hidden
         out[F_DLOG] = actions
-        var sums = (tokens + SUM_SEG - 1) // SUM_SEG
+        var row_sums = (rows + SUM_SEG - 1) // SUM_SEG
         var action_sums = (actions + SUM_SEG - 1) // SUM_SEG
-        var part = sums * d
-        for size in [3 * d * d, ff * d, d * d]:
-            part = max(part, segment_floats(tokens, size))
-        for size in [hidden * 2 * d, hidden, d * d]:
+        var part = row_sums * d
+        for size in [3 * d * d, ff * d]:
+            part = max(part, segment_floats(rows, size))
+        part = max(part, segment_floats(max(rows, max(actions, linked)), d * d))
+        for size in [hidden * 2 * d, hidden]:
             part = max(part, segment_floats(actions, size))
         out[F_PART] = part
-        out[F_PART2] = max(sums * max(3 * d, ff), action_sums * hidden)
+        out[F_PART2] = max(row_sums * max(3 * d, ff), action_sums * hidden)
         return out^
 
     def host_sizes(
@@ -2642,7 +2653,7 @@ struct GpuEngine(Movable):
             value.unsafe_ptr(),
             len(value),
         )
-        if len(transposed) == len(value):
+        if len(transposed) == len(value) and not self.packed(p):
             host_copy(
                 self.host_transposes.unsafe_ptr().unsafe_offset(
                     self.offsets[p]
@@ -4127,7 +4138,7 @@ struct GpuEngine(Movable):
             self.dense_backward(F_T1, F_G, base + L_ACT, p[10], p[11], d, ff, n)
             self.mark(9)
             self.ctx.enqueue_function[k_gelu_bwd](
-                self.fbuf[F_T2],
+                self.fbuf[F_T1],
                 self.fbuf[F_T1],
                 self.fbuf[base + L_Z],
                 Int32(n * ff),
@@ -4135,7 +4146,7 @@ struct GpuEngine(Movable):
                 block_dim=BLOCK,
             )
             self.mark(10)
-            self.dense_backward(F_DH, F_T2, base + L_H2, p[8], p[9], ff, d, n)
+            self.dense_backward(F_DH, F_T1, base + L_H2, p[8], p[9], ff, d, n)
             self.mark(9)
             self.norm_backward(
                 F_GR, F_DH, base + L_HAT2, base + L_INV2, p[6], p[7], F_G, True
