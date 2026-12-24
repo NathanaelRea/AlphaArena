@@ -25,7 +25,7 @@ fn public_run_frames() {
         0, 9, 8, 5, 0, 0, 0, 0, 2, 0, 1, 0, 0, 2, 0, 2, 0, 0, 0, 2, 1, 1, 0, 0, 0, 1, 0, 2, 2, 1,
         0, 3,
     ];
-    let mut game = Sts2::run("AA45593", 7).unwrap();
+    let mut game = Sts2::run("AA45593", 7, "IRONCLAD").unwrap();
     for step in 0..=actions.len() {
         let data = game.probe().unwrap();
         let h = &data["header"];
