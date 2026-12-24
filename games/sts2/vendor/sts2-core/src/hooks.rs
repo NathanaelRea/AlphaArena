@@ -2889,6 +2889,15 @@ fn power_modify_damage_multiplicative(
             }
         }
         PowerKind::Lethality => {
+            // The turn tally only includes finished plays. An enclosing
+            // attack (e.g. Uproar) already claimed the bonus, but cards
+            // queued for later in an auto-play batch haven't started yet.
+            let enclosing_attack = state.player.play.iter().rev().skip(1).any(|&uid| {
+                crate::card_by_uid(&state.cards, uid).is_some_and(|card| {
+                    card.card_type == crate::cards::CardType::Attack
+                        && card.combat_var(crate::cards::VarKey::PendingBatchAutoPlay) == 0
+                })
+            });
             let dealer_is_owner_or_osty = owner == Some(ctx.dealer)
                 || (owner == Some(CreatureRef::Player)
                     && state
@@ -2898,6 +2907,7 @@ fn power_modify_damage_multiplicative(
             if ctx.props.is_powered()
                 && dealer_is_owner_or_osty
                 && !state.player.play.is_empty()
+                && !enclosing_attack
                 && state.player.cards_played_this_turn[crate::cards::CardType::Attack.index()] == 0
             {
                 // +Amount% → (100 + Amount) / 100.

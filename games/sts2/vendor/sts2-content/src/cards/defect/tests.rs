@@ -403,6 +403,26 @@ fn play_uproar_auto_plays_an_attack_from_draw_not_a_skill() {
 }
 
 #[test]
+fn lethality_boosts_both_uproar_hits_but_not_its_auto_played_strike() {
+    install_pool();
+    let (mut state, euid) = fresh_state(CardId::Uproar, 6, 0);
+    apply_power_to_player(&mut state, PowerKind::Lethality, 50);
+    let uid = sts2_core::CardUid::new(2).unwrap();
+    state.cards.push(Card {
+        uid,
+        card_id: CardId::StrikeDefect,
+        card_type: CardType::Attack,
+        target_type: TargetType::Enemy,
+        base_damage: 6,
+        ..Card::pod_defaults()
+    });
+    state.player.draw.push(uid);
+
+    let _ = play_uproar(&mut state, Some(euid));
+    assert_eq!(state.creatures[0].current_hp, 100 - 2 * 9 - 6);
+}
+
+#[test]
 fn play_refract_deals_two_hits_and_channels_two_glass() {
     install_pool();
     let (mut state, euid) = fresh_state(CardId::Refract, 9, 0);
