@@ -1620,6 +1620,9 @@ fn listener_burning_sticks(state: &mut CombatState, ctx: &CardEventCtx) -> Effec
     // invalidated any prior borrow) and clone it into hand.
     let cloned = state.cards[idx];
     spawn_card_into_hand(state, cloned);
+    // A Joss Paper obtained after this relic draws for the same exhaust
+    // only now (it left the draw to us; a no-op in every other case).
+    sts2_core::relic_effects::joss_paper::joss_paper_draw_if_threshold_met(state);
     EffectResult::Resolved
 }
 
