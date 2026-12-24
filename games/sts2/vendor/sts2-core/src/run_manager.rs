@@ -1769,6 +1769,13 @@ impl RunManager {
         self.combats_entered = self.combats_entered.saturating_add(1);
         self.phase = Phase::Combat;
         if over {
+            // An event fight that is over before the player's first decision
+            // takes the act's next monster encounter with it: after a
+            // Battleworn Dummy killed by the opening draw, the game's next
+            // monster room holds the encounter one further down the act's list.
+            if self.run_state.event_combat.is_some() {
+                self.run_state.monster_combats_this_act += 1;
+            }
             return self.exit_combat_and_transition();
         }
         ActionResult::Advanced
