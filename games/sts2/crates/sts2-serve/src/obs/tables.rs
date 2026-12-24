@@ -33,8 +33,8 @@ pub struct Tables {
     pub cards: HashMap<String, Vec<CardForm>>,
     /// 怪物条目（如 NIBBIT）→ 招式状态 ID（如 BUTT_MOVE）→ 意图列表
     pub moves: HashMap<String, HashMap<String, Vec<MoveIntent>>>,
-    /// 怪物条目 → 招式状态 ID → 后续状态的类型（MoveState / ConditionalBranchState / RandomBranchState；没有后续则不在表里）
-    pub follow: HashMap<String, HashMap<String, String>>,
+    /// Card type/rarity or potion DynamicVars in the v0.111 catalog.
+    pub tooltips: HashMap<String, Vec<f32>>,
     pub debuffs: HashSet<String>,
     /// 药水键 → (Usage, TargetType)
     pub potions: HashMap<String, (String, String)>,
@@ -82,14 +82,8 @@ pub fn get() -> &'static Tables {
             }
             moves.insert(m.clone(), d);
         }
-        let follow = v["follow"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .map(|(m, f)| {
-                (m.clone(), f.as_object().into_iter().flatten().map(|(k, t)| (k.clone(), t.as_str().unwrap_or("").to_owned())).collect())
-            })
-            .collect();
+        let tooltips = serde_json::from_str::<std::collections::HashMap<String, Vec<f32>>>(include_str!("tooltips.json"))
+            .expect("tooltips.json").into_iter().collect();
         let debuffs = v["debuffs"].as_array().into_iter().flatten().filter_map(|k| k.as_str().map(str::to_owned)).collect();
         let potions = v["potions"]
             .as_object()
@@ -103,7 +97,7 @@ pub fn get() -> &'static Tables {
             .flatten()
             .map(|(k, xs)| (k.clone(), xs.as_array().into_iter().flatten().map(|x| x.as_f64().unwrap_or(0.0) as f32).collect()))
             .collect();
-        Tables { cards, moves, follow, debuffs, potions, relic_vars }
+        Tables { cards, moves, tooltips, debuffs, potions, relic_vars }
     })
 }
 

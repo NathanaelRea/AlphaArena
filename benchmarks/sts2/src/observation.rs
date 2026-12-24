@@ -194,7 +194,7 @@ impl View {
                     }
                     groups[i] = *pile;
                 }
-                (3 | 10 | 15, _) if t[3] >= 0 => {
+                (3 | 15, _) if t[3] >= 0 => {
                     let owner = t[3] as usize;
                     if src.ti[owner * obs::TOK_INTS] == Tok::Creature as i32 {
                         groups[i] = owner + 1;
@@ -213,10 +213,11 @@ impl View {
             assert!(!matches!(t[0], 17 | 20), "future-content record");
             let mut row = [0.0; 4 + obs::TOK_FEATS + obs::TOK_PRIV + 2];
             row[..4].copy_from_slice(&[t[0] as f32, t[2] as f32, t[3] as f32, t[4] as f32]);
-            row[4..24].copy_from_slice(&src.tf[i * 20..i * 20 + 20]);
-            row[24..26].copy_from_slice(&src.tp[i * 2..i * 2 + 2]);
-            row[26] = groups[i] as f32;
-            row[27] = counts[groups[i]] as f32;
+            let end = 4 + obs::TOK_FEATS;
+            row[4..end].copy_from_slice(&src.tf[i * obs::TOK_FEATS..(i + 1) * obs::TOK_FEATS]);
+            row[end..end + 2].copy_from_slice(&src.tp[i * 2..i * 2 + 2]);
+            row[end + 2] = groups[i] as f32;
+            row[end + 3] = counts[groups[i]] as f32;
             dst.entity(0, t[1], &row);
         }
         dst.entity(1, 0, &PUBLIC.map(|(i, _)| self.header[i] as f32));
@@ -266,6 +267,19 @@ fn add_stats(frame: &mut Frame, st: &CombatState) {
                 frame.f[j + 2] = st.player.cards_played_this_turn[j] as f32;
             }
             frame.f[5] = log.energy_spent_this_turn as f32;
+            frame.f[6] = log.unblocked_damage_received_this_combat as f32;
+            frame.f[7] = log.hp_lost_this_turn as f32;
+            frame.f[8] = st.player.hand.len() as f32;
+            frame.f[9] = st.player.draw.len() as f32;
+            frame.f[10] = st.player.discard.len() as f32;
+            frame.f[11] = st.player.exhaust.len() as f32;
+            frame.f[13] = frame
+                .ti
+                .chunks_exact(obs::TOK_INTS)
+                .enumerate()
+                .filter(|(_, t)| t[0] == Tok::Creature as i32 && t[2] == Zone::Enemy as i32)
+                .map(|(j, _)| frame.tf[j * obs::TOK_FEATS + 8])
+                .sum();
             frame.f[12] = log.cards_exhausted_this_turn as f32;
             Zone::Ally
         } else if vocab::key(row[1]) == "MONSTER.TEST_SUBJECT" {

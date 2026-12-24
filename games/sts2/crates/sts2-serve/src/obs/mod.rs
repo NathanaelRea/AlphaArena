@@ -29,7 +29,7 @@ pub fn combats_won() -> i32 {
 
 pub const FORMAT_VERSION: i32 = 11;
 pub const TOK_INTS: usize = 5;
-pub const TOK_FEATS: usize = 20;
+pub const TOK_FEATS: usize = 26;
 pub const TOK_PRIV: usize = 2;
 pub const CAND_INTS: usize = 5;
 pub const CAND_FEATS: usize = 8;
@@ -102,6 +102,7 @@ pub enum Tok {
     SelectedCard = 13,
     RouteSummary = 14,
     CombatStat = 15,
+    MapRow = 16,
 }
 
 /// 区域（同 C# `Zone`）。
@@ -212,6 +213,13 @@ impl Frame {
 
     /// 追加一条记录，返回它的下标（C# `Emit`）。
     pub fn emit(&mut self, kind: Tok, id: i32, zone: Zone, owner: i32, aux: i32) -> i32 {
+        // Shared by actual cards, upgrade previews, rewards, and hover tips.
+        if matches!(kind, Tok::Card | Tok::SelectedCard | Tok::Potion) {
+            let start = if kind == Tok::Potion { 3 } else { 20 };
+            if let Some(values) = tables::get().tooltips.get(vocab::key(id)) {
+                self.f[start..start + values.len()].copy_from_slice(values);
+            }
+        }
         let idx = self.num_tokens() as i32;
         self.ti.extend_from_slice(&[kind as i32, id, zone as i32, owner, aux]);
         self.tf.extend_from_slice(&self.f);
@@ -262,7 +270,7 @@ impl Frame {
 
 /// 一批观测的拼接形式（Python 端 `sts2rl.features.Ragged` 的布局）：各段首尾相接，`tok_off`、`cand_off` 为 N+1 个分界。
 /// 编码器直接往同一组缓冲区里追加（[`Batch::push`]），不按帧复制；只读状态，不消耗随机数。
-/// 以后经 PyO3 把各段原样转成 numpy 数组：header [N,18]、tok_ints [ΣT,5]、tok_feats [ΣT,20]、tok_priv [ΣT,2]、
+/// 以后经 PyO3 把各段原样转成 numpy 数组：header [N,18]、tok_ints [ΣT,5]、tok_feats [ΣT,26]、tok_priv [ΣT,2]、
 /// cand_ints [ΣM,5]、cand_feats [ΣM,8]。
 pub struct Batch {
     /// 共用的缓冲区（ti、tf、tp、ci、cf）与正在写的帧

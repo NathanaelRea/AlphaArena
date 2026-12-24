@@ -727,6 +727,12 @@ impl<'a> Enc<'a> {
         let entry = monster_entry(c);
         if !is_player && alive {
             if let Some(ai) = &c.ai {
+                // state_log is appended after a move is performed. Expose only its icons.
+                if let Some(MonsterState::Move(last)) = ai.move_history().last().and_then(|id| ai.states.get(id)) {
+                    for t in move_intents(entry, last.id, &last.intents).1 {
+                        f[16 + intent_flag(t)] = 1.0;
+                    }
+                }
                 if let Some(MonsterState::Move(m)) = ai.states.get(ai.current_state_id()) {
                     let (_, types) = move_intents(entry, m.id, &m.intents);
                     let atk = attack_of(st, c);
@@ -875,8 +881,8 @@ impl<'a> Enc<'a> {
                         f[7 + other] = (*base as i32 - c.combat_var(sts2_core::cards::VarKey::Generic)) as f32;
                         other += 1;
                     }
-                    _ if other < 2 => {
-                        f[7 + other] = *base;
+                    _ if other < 4 => {
+                        f[[7, 8, 22, 23][other]] = *base;
                         other += 1;
                     }
                     _ => {}
@@ -1042,8 +1048,8 @@ impl<'a> Enc<'a> {
                 match name.as_str() {
                     "Damage" | "CalculatedDamage" => f[5] = *base,
                     "Block" | "CalculatedBlock" => f[6] = *base,
-                    _ if other < 2 => {
-                        f[7 + other] = *base;
+                    _ if other < 4 => {
+                        f[[7, 8, 22, 23][other]] = *base;
                         other += 1;
                     }
                     _ => {}
