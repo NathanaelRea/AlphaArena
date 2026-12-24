@@ -3522,9 +3522,10 @@ struct GpuEngine(Movable):
         rows: Int,
         cols: Int,
         batch: Int,
+        gelu_z: Int = -1,
     ) raises:
         """Gradients of the layer y = x W^T + b: its weight and bias, then its input into `dx`.
-        """
+        When `gelu_z >= 0` and `w` is packed BF16, fuses GELU backward with pre-activation `gelu_z`."""
         if self.bf16 and batch > 0 and rows % 128 == 0 and cols % 128 == 0:
             fused_grad(
                 self.ctx,
@@ -3558,17 +3559,18 @@ struct GpuEngine(Movable):
                 rows,
                 batch,
             )
+        var fuse = gelu_z >= 0 and self.packed(w)
         linear(
             self.ctx,
             self.fbuf[dx],
             self.fbuf[dy],
             self.backward_weight(w),
             self.fbuf[dy],
-            self.fbuf[dy],
+            self.fbuf[gelu_z if fuse else dy],
             cols,
             rows,
             batch,
-            1,
+            6 if fuse else 1,
             self.bf16,
             self.packed(w),
         )
@@ -3798,28 +3800,30 @@ struct GpuEngine(Movable):
                 store_tape,
             )
             self.mark(1)
+            var fuse_gelu = self.packed(p[8])
             linear(
                 self.ctx,
-                self.fbuf[base + L_Z],
+                self.fbuf[base + L_ACT if fuse_gelu else base + L_Z],
                 self.fbuf[base + L_H2],
                 self.transposed(p[8]),
                 self.weight(p[9]),
-                self.fbuf[res],
+                self.fbuf[base + L_Z],
                 ff,
                 d,
                 n,
-                0,
+                (5 if store_tape else 4) if fuse_gelu else 0,
                 self.bf16,
-                self.packed(p[8]),
+                fuse_gelu,
             )
             self.mark(2)
-            self.ctx.enqueue_function[k_gelu](
-                self.fbuf[base + L_ACT],
-                self.fbuf[base + L_Z],
-                Int32(n * ff),
-                grid_dim=grid(n * ff),
-                block_dim=BLOCK,
-            )
+            if not fuse_gelu:
+                self.ctx.enqueue_function[k_gelu](
+                    self.fbuf[base + L_ACT],
+                    self.fbuf[base + L_Z],
+                    Int32(n * ff),
+                    grid_dim=grid(n * ff),
+                    block_dim=BLOCK,
+                )
             self.mark(4)
             linear(
                 self.ctx,
@@ -3919,27 +3923,29 @@ struct GpuEngine(Movable):
                 grid_dim=grid(actions * 2 * d),
                 block_dim=BLOCK,
             )
+            var fuse_pol = self.packed(self.plan.hidden_w)
             linear(
                 self.ctx,
-                self.fbuf[F_ZH],
+                self.fbuf[F_AH if fuse_pol else F_ZH],
                 self.fbuf[F_XCAT],
                 self.transposed(self.plan.hidden_w),
                 self.weight(self.plan.hidden_b),
-                self.fbuf[F_XCAT],
+                self.fbuf[F_ZH],
                 hidden,
                 2 * d,
                 actions,
-                0,
+                (5 if store_tape else 4) if fuse_pol else 0,
                 self.bf16,
-                self.packed(self.plan.hidden_w),
+                fuse_pol,
             )
-            self.ctx.enqueue_function[k_gelu](
-                self.fbuf[F_AH],
-                self.fbuf[F_ZH],
-                Int32(actions * hidden),
-                grid_dim=grid(actions * hidden),
-                block_dim=BLOCK,
-            )
+            if not fuse_pol:
+                self.ctx.enqueue_function[k_gelu](
+                    self.fbuf[F_AH],
+                    self.fbuf[F_ZH],
+                    Int32(actions * hidden),
+                    grid_dim=grid(actions * hidden),
+                    block_dim=BLOCK,
+                )
             linear(
                 self.ctx,
                 self.fbuf[F_LOGITS],
@@ -4135,16 +4141,28 @@ struct GpuEngine(Movable):
             var base = F_LAYER + l * L_COUNT
             var ff = self.plan.sizes[p[9]]
             # Feed-forward block: x = res + ff2(gelu(ff1(norm2(res)))).
-            self.dense_backward(F_T1, F_G, base + L_ACT, p[10], p[11], d, ff, n)
-            self.mark(9)
-            self.ctx.enqueue_function[k_gelu_bwd](
-                self.fbuf[F_T1],
-                self.fbuf[F_T1],
-                self.fbuf[base + L_Z],
-                Int32(n * ff),
-                grid_dim=grid(n * ff),
-                block_dim=BLOCK,
+            var fuse_gelu_bwd = self.packed(p[10])
+            self.dense_backward(
+                F_T1,
+                F_G,
+                base + L_ACT,
+                p[10],
+                p[11],
+                d,
+                ff,
+                n,
+                base + L_Z if fuse_gelu_bwd else -1,
             )
+            self.mark(9)
+            if not fuse_gelu_bwd:
+                self.ctx.enqueue_function[k_gelu_bwd](
+                    self.fbuf[F_T1],
+                    self.fbuf[F_T1],
+                    self.fbuf[base + L_Z],
+                    Int32(n * ff),
+                    grid_dim=grid(n * ff),
+                    block_dim=BLOCK,
+                )
             self.mark(10)
             self.dense_backward(F_DH, F_T1, base + L_H2, p[8], p[9], ff, d, n)
             self.mark(9)

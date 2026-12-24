@@ -2308,7 +2308,7 @@ struct Net(Movable):
         engine.forward(device_loss, policy_only, record)
         if device_value:
             # The value head on the device, from the final tokens and pooled rows there.
-            device_head.forward(engine, device_loss)
+            device_head.forward(engine, device_loss, record)
         engine.seconds[2] += now() - tick
         if device_loss:
             return staged^

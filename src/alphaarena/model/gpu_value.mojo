@@ -688,7 +688,12 @@ struct GpuValue(Movable):
                         coef[unsafe_offset=base + 1 + j] = v * share
             row += n
 
-    def forward(self, mut engine: GpuEngine, device_loss: Bool = False) raises:
+    def forward(
+        self,
+        mut engine: GpuEngine,
+        device_loss: Bool = False,
+        record: Bool = True,
+    ) raises:
         """The value head of the batch `engine.forward` just ran, from its final tokens and
         pooled rows on the device. Afterwards `values` holds each frame's output. It waits
         for the device, so the engine's own outputs are ready too."""
@@ -790,27 +795,29 @@ struct GpuValue(Movable):
                 grid_dim=grid(frames * 2 * d),
                 block_dim=BLOCK,
             )
+        var fuse_val = engine.packed(self.plan.hidden_w)
         linear(
             engine.ctx,
-            self.fbuf[V_ZH],
+            self.fbuf[V_AH if fuse_val else V_ZH],
             self.fbuf[V_XCAT],
             engine.transposed(self.plan.hidden_w),
             engine.weight(self.plan.hidden_b),
-            self.fbuf[V_XCAT],
+            self.fbuf[V_ZH],
             hidden,
             2 * d,
             frames,
-            0,
+            (5 if record else 4) if fuse_val else 0,
             engine.bf16,
-            engine.packed(self.plan.hidden_w),
+            fuse_val,
         )
-        engine.ctx.enqueue_function[k_gelu](
-            self.fbuf[V_AH],
-            self.fbuf[V_ZH],
-            Int32(frames * hidden),
-            grid_dim=grid(frames * hidden),
-            block_dim=BLOCK,
-        )
+        if not fuse_val:
+            engine.ctx.enqueue_function[k_gelu](
+                self.fbuf[V_AH],
+                self.fbuf[V_ZH],
+                Int32(frames * hidden),
+                grid_dim=grid(frames * hidden),
+                block_dim=BLOCK,
+            )
         linear(
             engine.ctx,
             self.fbuf[V_OUT],

@@ -4,6 +4,7 @@ from max.gpu.host import DeviceContext, DeviceBuffer
 from std.sys.info import default_accelerator, is_amd_gpu, has_accelerator
 from std.sys.intrinsics import llvm_intrinsic
 from max.gpu.sync import barrier
+from std.math import erf, exp
 from std.memory import AddressSpace, bitcast, stack_allocation
 
 comptime F = SIMD[DType.float32, 8]
@@ -189,13 +190,13 @@ def inner[
 
 
 def product[
-    TM: Int, TN: Int, DW: Bool, PACKED: Bool = False
+    TM: Int, TN: Int, DW: Bool, PACKED: Bool = False, EPILOGUE: Int = 0
 ](
     y: Output,
     a: Input,
     b: Input,
     bias: Input,
-    res: Input,
+    res: Output,
     m: Int32,
     n: Int32,
     k: Int32,
@@ -234,7 +235,7 @@ def product[
     comptime for j in range(TN):
         var col = c0 + Int32(16 * j) + lo
         var base: Float32 = 0
-        comptime if not DW:
+        comptime if not DW and EPILOGUE != 3:
             if mode != 1:
                 base = bias[unsafe_offset=col]
         comptime for i in range(TM):
@@ -244,6 +245,42 @@ def product[
                 var x = acc[i * TN + j][h]
                 comptime if DW:
                     y[unsafe_offset=s * m * n + id] = x
+                elif EPILOGUE == 1:
+                    if row < m:
+                        var val = x + base
+                        y[unsafe_offset=id] = (
+                            val
+                            * Float32(0.5)
+                            * (
+                                Float32(1)
+                                + erf(val * Float32(0.7071067811865475))
+                            )
+                        )
+                elif EPILOGUE == 2:
+                    if row < m:
+                        var val = x + base
+                        res[unsafe_offset=id] = val
+                        y[unsafe_offset=id] = (
+                            val
+                            * Float32(0.5)
+                            * (
+                                Float32(1)
+                                + erf(val * Float32(0.7071067811865475))
+                            )
+                        )
+                elif EPILOGUE == 3:
+                    if row < m:
+                        var v = res[unsafe_offset=id]
+                        y[unsafe_offset=id] = x * (
+                            Float32(0.5)
+                            * (
+                                Float32(1)
+                                + erf(v * Float32(0.7071067811865475))
+                            )
+                            + v
+                            * exp(Float32(-0.5) * v * v)
+                            * Float32(0.3989422804014327)
+                        )
                 else:
                     if row < m:
                         var val = x + base
@@ -286,7 +323,56 @@ def launch[
         * (n // (16 * TN))
         * ((k + seg - 1) // seg)
     )
-    ctx.enqueue_function[product[TM, TN, DW, PACKED]](
+    comptime if PACKED and not DW:
+        if mode == 4:
+            ctx.enqueue_function[product[TM, TN, False, True, 1]](
+                y,
+                a,
+                b,
+                bias,
+                res,
+                Int32(m),
+                Int32(n),
+                Int32(k),
+                Int32(mode),
+                Int32(seg),
+                grid_dim=(waves + 3) // 4,
+                block_dim=128,
+            )
+            return
+        elif mode == 5:
+            ctx.enqueue_function[product[TM, TN, False, True, 2]](
+                y,
+                a,
+                b,
+                bias,
+                res,
+                Int32(m),
+                Int32(n),
+                Int32(k),
+                Int32(mode),
+                Int32(seg),
+                grid_dim=(waves + 3) // 4,
+                block_dim=128,
+            )
+            return
+        elif mode == 6:
+            ctx.enqueue_function[product[TM, TN, False, True, 3]](
+                y,
+                a,
+                b,
+                bias,
+                res,
+                Int32(m),
+                Int32(n),
+                Int32(k),
+                Int32(mode),
+                Int32(seg),
+                grid_dim=(waves + 3) // 4,
+                block_dim=128,
+            )
+            return
+    ctx.enqueue_function[product[TM, TN, DW, PACKED, 0]](
         y,
         a,
         b,
