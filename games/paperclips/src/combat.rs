@@ -3,9 +3,11 @@
 //! initial cosmetic battle is needed before the first real drifter encounter.
 use crate::space::Space;
 use aa_sim::Rng;
+use std::cell::RefCell;
 
 const COLS: usize = 31;
 const ROWS: usize = 15;
+const CELLS: usize = COLS * ROWS;
 const WIDTH: f64 = 310.;
 const HEIGHT: f64 = 150.;
 const SPEED: f64 = 2.;
@@ -17,26 +19,30 @@ fn draw(rng: &mut Rng) -> f64 {
 
 #[derive(Clone, Copy, Debug)]
 struct Ship {
-    team: usize,
     x: f64,
     y: f64,
     vx: f64,
     vy: f64,
-    cell: usize,
     next: u16,
+    team_next: u16,
+    team: u8,
+    row: u8,
+    col: u8,
     alive: bool,
 }
 
 impl Ship {
     fn new(team: usize, rng: &mut Rng) -> Self {
         Self {
-            team,
             x: (draw(rng) * 0.2 + if team == 0 { 0. } else { 0.8 }) * WIDTH,
             y: draw(rng) * HEIGHT,
             vx: draw(rng) * if team == 0 { SPEED } else { -SPEED },
             vy: draw(rng) - 0.5,
-            cell: 0,
             next: END,
+            team_next: END,
+            team: team as u8,
+            row: 0,
+            col: 0,
             alive: true,
         }
     }
@@ -45,9 +51,19 @@ impl Ship {
 #[derive(Clone, Copy)]
 struct Cell {
     head: u16,
+    team_head: [u16; 2],
     counts: [u16; 2],
 }
-type Grid = [Cell; COLS * ROWS];
+const EMPTY_CELL: Cell = Cell {
+    head: END,
+    team_head: [END; 2],
+    counts: [0; 2],
+};
+type Grid = [Cell; CELLS];
+
+thread_local! {
+    static SCRATCH_GRID: RefCell<Grid> = const { RefCell::new([EMPTY_CELL; CELLS]) };
+}
 
 #[derive(Clone, Default)]
 pub(super) struct Combat {
@@ -67,6 +83,9 @@ impl Combat {
     // callbacks in ((ticks-1)*10, ticks*10] before this tick's production.
     pub(super) fn due(ticks: u64) -> bool {
         (ticks * 10) % 16 < 10
+    }
+    pub(super) fn needs_frame(&self) -> bool {
+        self.active || (self.living[0] > 0 && self.living[1] > 0)
     }
     pub(super) fn check(&mut self, probes: f64, drifters: f64, named: bool, rng: &mut Rng) {
         if self.active || drifters <= 1e6 || probes <= 0. || draw(rng) < 0.5 {
@@ -98,61 +117,111 @@ impl Combat {
         }
     }
 
-    fn populate(&mut self, grid: &mut Grid) {
+    fn populate(
+        &mut self,
+        grid: &mut Grid,
+        occupied: &mut [u16; CELLS],
+        contested: &mut [u64; 8],
+    ) -> usize {
         // Linked indices avoid allocating 465 vectors per frame. Prepending
         // in reverse preserves the original array order for every grid cell.
+        let mut n_occ = 0usize;
         for (i, ship) in self.ships.iter_mut().enumerate().rev() {
             let col = ((ship.x * 0.1) as usize).min(COLS - 1);
             let row = ((ship.y * 0.1) as usize).min(ROWS - 1);
-            ship.cell = row * COLS + col;
-            let cell = &mut grid[ship.cell];
+            ship.row = row as u8;
+            ship.col = col as u8;
+            let idx = row * COLS + col;
+            let cell = &mut grid[idx];
+            if cell.head == END {
+                occupied[n_occ] = idx as u16;
+                n_occ += 1;
+            }
+            let team = ship.team as usize;
             ship.next = cell.head;
             cell.head = i as u16;
-            cell.counts[ship.team] += 1;
+            ship.team_next = cell.team_head[team];
+            cell.team_head[team] = i as u16;
+            cell.counts[team] += 1;
+            if cell.counts[1 - team] > 0 {
+                contested[idx >> 6] |= 1u64 << (idx & 63);
+            }
         }
+        n_occ
     }
 
     fn move_ships(&mut self, grid: &Grid) {
         let n = self.ships.len() as f64;
-        let cx = self.ships.iter().map(|p| p.x).sum::<f64>() / n * 0.8 + WIDTH / 2. * 0.2;
-        let cy = self.ships.iter().map(|p| p.y).sum::<f64>() / n * 0.8 + HEIGHT / 2. * 0.2;
+        let mut sx = 0.;
+        let mut sy = 0.;
+        for p in &self.ships {
+            sx += p.x;
+            sy += p.y;
+        }
+        let cx = sx / n * 0.8 + WIDTH / 2. * 0.2;
+        let cy = sy / n * 0.8 + HEIGHT / 2. * 0.2;
         for i in 0..self.ships.len() {
             let mut p = self.ships[i];
             p.vx += (cx - p.x) * 0.001;
             p.vy += (cy - p.y) * 0.001;
-            let mut allies = 0;
-            let row = p.cell / COLS;
-            let col = p.cell % COLS;
-            for y in row.saturating_sub(1)..(row + 2).min(ROWS) {
-                for x in col.saturating_sub(1)..(col + 2).min(COLS) {
-                    let cell = &grid[y * COLS + x];
+            let mut allies = 0u32;
+            let row = p.row as usize;
+            let col = p.col as usize;
+            let enemy = 1 - p.team as usize;
+            let y0 = row.saturating_sub(1);
+            let y1 = (row + 2).min(ROWS);
+            let x0 = col.saturating_sub(1);
+            let x1 = (col + 2).min(COLS);
+            for y in y0..y1 {
+                let row_off = y * COLS;
+                for x in x0..x1 {
+                    let cell = &grid[row_off + x];
                     if cell.counts[0] + cell.counts[1] < 2 {
                         continue;
                     }
-                    let mut index = cell.head;
-                    while index != END {
-                        // The JS loop sees earlier ships' updated positions and
-                        // includes p itself among the first three teammates.
-                        let other = if index as usize == i {
-                            p
-                        } else {
-                            self.ships[index as usize]
-                        };
-                        index = other.next;
-                        if other.team == p.team {
-                            allies += 1;
-                            if allies > 3 {
-                                continue;
-                            }
-                            p.vx += other.vx * 0.01;
-                            p.vy += other.vy * 0.01;
-                            p.vx -= (other.x - p.x) * 0.1;
-                            p.vy -= (other.y - p.y) * 0.1;
-                        } else {
+                    if allies >= 3 {
+                        let mut index = cell.team_head[enemy];
+                        while index != END {
+                            let other = self.ships[index as usize];
+                            index = other.team_next;
                             p.vx += other.vx * 0.2;
                             p.vy += other.vy * 0.2;
                             p.vx += (other.x - p.x) * 0.2;
                             p.vy += (other.y - p.y) * 0.2;
+                        }
+                    } else {
+                        let has_enemy = cell.counts[enemy] > 0;
+                        let mut index = cell.head;
+                        while index != END {
+                            // The JS loop sees earlier ships' updated positions and
+                            // includes p itself among the first three teammates.
+                            let other = if index as usize == i {
+                                p
+                            } else {
+                                self.ships[index as usize]
+                            };
+                            index = other.next;
+                            if other.team == p.team {
+                                allies += 1;
+                                if allies > 3 {
+                                    if !has_enemy {
+                                        break;
+                                    }
+                                    continue;
+                                }
+                                p.vx += other.vx * 0.01;
+                                p.vy += other.vy * 0.01;
+                                p.vx -= (other.x - p.x) * 0.1;
+                                p.vy -= (other.y - p.y) * 0.1;
+                                if allies == 3 && !has_enemy {
+                                    break;
+                                }
+                            } else {
+                                p.vx += other.vx * 0.2;
+                                p.vy += other.vy * 0.2;
+                                p.vx += (other.x - p.x) * 0.2;
+                                p.vy += (other.y - p.y) * 0.2;
+                            }
                         }
                     }
                 }
@@ -174,41 +243,48 @@ impl Combat {
         }
     }
 
-    fn resolve(&mut self, grid: &Grid, s: &mut Space, rng: &mut Rng) {
+    fn resolve(&mut self, grid: &Grid, contested: &[u64; 8], s: &mut Space, rng: &mut Rng) {
         let combat = s.design[7] as f64;
         let shield = if s.ooda { s.design[0] as f64 * 0.2 } else { 0. };
-        for cell in grid {
-            let [left, right] = cell.counts.map(f64::from);
-            if left == 0. || right == 0. {
-                continue;
-            }
-            // Odds use the initial occupancy for the whole volley.
-            let mut index = cell.head;
-            while index != END {
-                let p = &mut self.ships[index as usize];
-                index = p.next;
-                let killed = if p.team == 0 {
-                    draw(rng) * 1.75 * (right / left * 0.5) > 0.5 + shield
-                } else {
-                    (draw(rng) * (0.15 * combat) + combat * 0.1) * (left / right * 0.5) > 0.5
-                };
-                if killed {
-                    p.alive = false;
-                    self.living[p.team] -= 1;
-                    // The source reduces the shared unit size permanently
-                    // if either fleet falls below one combat unit.
-                    if p.team == 0 {
-                        self.unit = self.unit.min(s.probes);
-                        s.probes -= self.unit;
-                        s.lost_combat += self.unit;
+        let mut any_killed = false;
+        for (word_idx, &word) in contested.iter().enumerate() {
+            let mut bits = word;
+            while bits != 0 {
+                let bit = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                let cell = &grid[(word_idx << 6) + bit];
+                let [left, right] = cell.counts.map(f64::from);
+                // Odds use the initial occupancy for the whole volley.
+                let mut index = cell.head;
+                while index != END {
+                    let p = &mut self.ships[index as usize];
+                    index = p.next;
+                    let killed = if p.team == 0 {
+                        draw(rng) * 1.75 * (right / left * 0.5) > 0.5 + shield
                     } else {
-                        self.unit = self.unit.min(s.drifters);
-                        s.drifters -= self.unit;
+                        (draw(rng) * (0.15 * combat) + combat * 0.1) * (left / right * 0.5) > 0.5
+                    };
+                    if killed {
+                        any_killed = true;
+                        p.alive = false;
+                        self.living[p.team as usize] -= 1;
+                        // The source reduces the shared unit size permanently
+                        // if either fleet falls below one combat unit.
+                        if p.team == 0 {
+                            self.unit = self.unit.min(s.probes);
+                            s.probes -= self.unit;
+                            s.lost_combat += self.unit;
+                        } else {
+                            self.unit = self.unit.min(s.drifters);
+                            s.drifters -= self.unit;
+                        }
                     }
                 }
             }
         }
-        self.ships.retain(|p| p.alive);
+        if any_killed {
+            self.ships.retain(|p| p.alive);
+        }
     }
 
     fn check_end(&mut self, s: &mut Space) {
@@ -255,13 +331,16 @@ impl Combat {
         // A timed-out fight stays on the grid until a new battle overwrites
         // it, as in the source. No additional honor is paid while inactive.
         if self.living[0] > 0 && self.living[1] > 0 {
-            let mut grid = [Cell {
-                head: END,
-                counts: [0; 2],
-            }; COLS * ROWS];
-            self.populate(&mut grid);
-            self.move_ships(&grid);
-            self.resolve(&grid, s, rng);
+            SCRATCH_GRID.with_borrow_mut(|grid| {
+                let mut occupied = [0u16; CELLS];
+                let mut contested = [0u64; 8];
+                let n_occ = self.populate(grid, &mut occupied, &mut contested);
+                self.move_ships(grid);
+                self.resolve(grid, &contested, s, rng);
+                for &idx in &occupied[..n_occ] {
+                    grid[idx as usize] = EMPTY_CELL;
+                }
+            });
         }
         self.check_end(s);
     }

@@ -134,6 +134,19 @@ def k_value_concat(dst: FM, pooled: FP, q: FP, d: Int32, frames: Int32):
         dst[unsafe_offset=index] = q[unsafe_offset=f * d + c - d]
 
 
+def k_value_concat_bias(dst: FM, pooled: FP, bias: FP, d: Int32, frames: Int32):
+    """When there are no privileged fields, V_PRIV = 0 so q = out_b for every frame."""
+    var index = gid()
+    if index >= frames * 2 * d:
+        return
+    var f = index // (2 * d)
+    var c = index % (2 * d)
+    if c < d:
+        dst[unsafe_offset=index] = pooled[unsafe_offset=f * d + c]
+    else:
+        dst[unsafe_offset=index] = bias[unsafe_offset=c - d]
+
+
 def k_value_split(dpooled: FM, dq: FM, dx: FP, d: Int32, frames: Int32):
     """The backward pass of `k_value_concat`. Both halves are written, not added.
     """
@@ -596,8 +609,10 @@ struct GpuValue(Movable):
         for size in self.int_size:
             self.int_at.append(at)
             at += aligned(size)
-        var ip = self.host_ints[0].unsafe_ptr()
         var k = self.k
+        if k == 0:
+            return
+        var ip = self.host_ints[0].unsafe_ptr()
         for ty in self.plan.types:
             ip[unsafe_offset=self.int_at[VI_XOFF] + ty.first] = Int32(
                 engine.offsets[ty.bias]
@@ -646,6 +661,8 @@ struct GpuValue(Movable):
         """Write the coefficients of `frame`, whose first token is row `first` of the batch:
         per entity of a privileged type, 1 / n then each normalized field / n. Frames write
         disjoint rows, so threads can fill them at once."""
+        if self.k == 0:
+            return
         var coef = self.host(VH_COEF)
         var row = first
         var at = 0
@@ -722,42 +739,52 @@ struct GpuValue(Movable):
                 groups,
                 1,
             )
-        comptime for TW in [1, 4, 8]:
-            if td == TW:
-                engine.ctx.enqueue_function[k_value_priv[TW]](
-                    self.fbuf[V_PRIV],
-                    self.fbuf[V_PRE],
-                    self.fbuf[V_MASS],
-                    engine.weights,
-                    engine.weight(self.plan.gate_b),
-                    self.index(VI_XOFF),
-                    Int32(d),
-                    Int32(k),
-                    Int32(frames),
-                    grid_dim=grid(frames * (d // TW)),
-                    block_dim=BLOCK,
-                )
-        linear(
-            engine.ctx,
-            self.fbuf[V_Q],
-            self.fbuf[V_PRIV],
-            engine.transposed(self.plan.out_w),
-            engine.weight(self.plan.out_b),
-            self.fbuf[V_PRIV],
-            d,
-            d,
-            frames,
-            0,
-        )
-        engine.ctx.enqueue_function[k_value_concat](
-            self.fbuf[V_XCAT],
-            engine.fbuf[F_POOLED],
-            self.fbuf[V_Q],
-            Int32(d),
-            Int32(frames),
-            grid_dim=grid(frames * 2 * d),
-            block_dim=BLOCK,
-        )
+            comptime for TW in [1, 4, 8]:
+                if td == TW:
+                    engine.ctx.enqueue_function[k_value_priv[TW]](
+                        self.fbuf[V_PRIV],
+                        self.fbuf[V_PRE],
+                        self.fbuf[V_MASS],
+                        engine.weights,
+                        engine.weight(self.plan.gate_b),
+                        self.index(VI_XOFF),
+                        Int32(d),
+                        Int32(k),
+                        Int32(frames),
+                        grid_dim=grid(frames * (d // TW)),
+                        block_dim=BLOCK,
+                    )
+            linear(
+                engine.ctx,
+                self.fbuf[V_Q],
+                self.fbuf[V_PRIV],
+                engine.transposed(self.plan.out_w),
+                engine.weight(self.plan.out_b),
+                self.fbuf[V_PRIV],
+                d,
+                d,
+                frames,
+                0,
+            )
+            engine.ctx.enqueue_function[k_value_concat](
+                self.fbuf[V_XCAT],
+                engine.fbuf[F_POOLED],
+                self.fbuf[V_Q],
+                Int32(d),
+                Int32(frames),
+                grid_dim=grid(frames * 2 * d),
+                block_dim=BLOCK,
+            )
+        else:
+            engine.ctx.enqueue_function[k_value_concat_bias](
+                self.fbuf[V_XCAT],
+                engine.fbuf[F_POOLED],
+                engine.weight(self.plan.out_b),
+                Int32(d),
+                Int32(frames),
+                grid_dim=grid(frames * 2 * d),
+                block_dim=BLOCK,
+            )
         linear(
             engine.ctx,
             self.fbuf[V_ZH],
@@ -905,17 +932,17 @@ struct GpuValue(Movable):
             grid_dim=grid(frames * 2 * d),
             block_dim=BLOCK,
         )
-        self.dense_backward(
-            engine,
-            V_DPRIV,
-            V_DQ,
-            V_PRIV,
-            self.plan.out_w,
-            self.plan.out_b,
-            d,
-            d,
-        )
         if groups > 0:
+            self.dense_backward(
+                engine,
+                V_DPRIV,
+                V_DQ,
+                V_PRIV,
+                self.plan.out_w,
+                self.plan.out_b,
+                d,
+                d,
+            )
             var segs = (frames + SUM_SEG - 1) // SUM_SEG
             var group_segs = (groups + SUM_SEG - 1) // SUM_SEG
             engine.ctx.enqueue_function[k_value_dgate](
@@ -994,18 +1021,31 @@ struct GpuValue(Movable):
                 groups,
                 1,
             )
-        comptime for TW in [1, 4, 8]:
-            if td == TW:
-                engine.ctx.enqueue_function[k_value_rows[TW]](
-                    engine.fbuf[F_DROWS],
-                    self.fbuf[V_DS],
-                    self.fbuf[V_COEF],
-                    self.index(VI_TBASE),
-                    self.index(VI_TN),
-                    Int32(d),
-                    Int32(self.kw),
-                    Int32(tokens),
-                    grid_dim=grid(tokens * (d // TW)),
-                    block_dim=BLOCK,
-                )
+            comptime for TW in [1, 4, 8]:
+                if td == TW:
+                    engine.ctx.enqueue_function[k_value_rows[TW]](
+                        engine.fbuf[F_DROWS],
+                        self.fbuf[V_DS],
+                        self.fbuf[V_COEF],
+                        self.index(VI_TBASE),
+                        self.index(VI_TN),
+                        Int32(d),
+                        Int32(self.kw),
+                        Int32(tokens),
+                        grid_dim=grid(tokens * (d // TW)),
+                        block_dim=BLOCK,
+                    )
+        else:
+            # With no privileged fields, V_PRIV = 0 so d(out_w) = 0 and F_DROWS = 0.
+            bias_grad(
+                engine.ctx,
+                engine.grad(self.plan.out_b),
+                self.fbuf[V_PART2],
+                self.fbuf[V_DQ],
+                d,
+                frames,
+            )
+            engine.fbuf[F_DROWS].create_sub_buffer[DType.float32](
+                0, tokens * d
+            ).enqueue_fill(Float32(0))
         engine.mark(8)

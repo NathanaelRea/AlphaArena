@@ -24,6 +24,8 @@ pub struct Earth {
     // A project stays in the browser’s activeProjects list after a reboot.
     unlocked: u32,
     bills: [f64; 5],
+    cached_drones: f64,
+    cached_drones_ln: f64,
 }
 
 impl Default for Earth {
@@ -47,6 +49,8 @@ impl Default for Earth {
             projects: 0,
             unlocked: 0,
             bills: [0.; 5],
+            cached_drones: 0.,
+            cached_drones_ln: 0.,
         }
     }
 }
@@ -316,8 +320,14 @@ impl State {
     }
 
     pub fn earth_actions(&self) -> Vec<Choice> {
-        let e = &self.earth;
         let mut actions = Vec::with_capacity(48);
+        self.fill_earth_actions(&mut actions);
+        actions
+    }
+
+    pub(crate) fn fill_earth_actions(&self, actions: &mut Vec<Choice>) {
+        actions.clear();
+        let e = &self.earth;
         actions.push(Choice::new(0, "Wait"));
         for (id, label, ready, cost) in self.research() {
             if (ready || e.unlocked & (1 << (id - CONJECTURE)) != 0)
@@ -369,7 +379,6 @@ impl State {
             }
             id += ORDERS[kind].len();
         }
-        actions
     }
 
     fn recycle(&mut self, k: usize) {
@@ -479,14 +488,20 @@ impl State {
         } else if self.available_matter > 0. {
             e.boredom = e.boredom.saturating_sub(1);
         }
-        let ratio = (self.harvesters.max(self.wire_drones) + 1.)
-            / (self.harvesters.min(self.wire_drones) + 1.);
-        if ratio < 1.5 && e.disorganization > 1. {
-            e.disorganization -= 0.01;
-        } else if ratio > 1.5 {
-            e.disorganization += (ratio / 10000.).min(0.01);
-            if e.disorganization >= 100. {
-                e.disorganized = true;
+        if self.harvesters == self.wire_drones {
+            if e.disorganization > 1. {
+                e.disorganization -= 0.01;
+            }
+        } else {
+            let ratio = (self.harvesters.max(self.wire_drones) + 1.)
+                / (self.harvesters.min(self.wire_drones) + 1.);
+            if ratio < 1.5 && e.disorganization > 1. {
+                e.disorganization -= 0.01;
+            } else if ratio > 1.5 {
+                e.disorganization += (ratio / 10000.).min(0.01);
+                if e.disorganization >= 100. {
+                    e.disorganized = true;
+                }
             }
         }
         // updateSwarm settles a completed gift even when the new slider
@@ -495,7 +510,13 @@ impl State {
             self.gifts += (drones.max(1.).log10() * e.think / 100.).round().max(1.);
             e.gift_bits = 0.;
         }
-        self.earth.gift_bits += self.bits_per_tick(drones);
+        if e.swarm && e.power > 0. && !e.bored && !e.disorganized && drones >= 2. && e.think > 0. {
+            if drones != e.cached_drones {
+                e.cached_drones = drones;
+                e.cached_drones_ln = drones.ln();
+            }
+            e.gift_bits += e.cached_drones_ln * e.think / 100.;
+        }
     }
 
     fn bits_per_tick(&self, drones: f64) -> f64 {
@@ -529,18 +550,38 @@ impl State {
     }
 
     pub fn matter_tick(&mut self, power: f64) {
-        let [harvest, process, manufacture] = self.throughput(power);
+        let e = &self.earth;
+        let work = power * (200. - e.think) / 100.;
+        let boost_drones = self.drone_boost > 1.;
         if self.available_matter > 0. {
-            let harvested = harvest.min(self.available_matter);
+            let level = self.harvesters.floor();
+            let rate = if boost_drones {
+                self.drone_boost * level.powi(2)
+            } else {
+                level
+            };
+            let harvested = (work * rate * e.harvest_rate).min(self.available_matter);
             self.available_matter -= harvested;
             self.acquired_matter += harvested;
         }
         if self.acquired_matter > 0. {
-            let processed = process.min(self.acquired_matter);
+            let level = self.wire_drones.floor();
+            let rate = if boost_drones {
+                self.drone_boost * level.powi(2)
+            } else {
+                level
+            };
+            let processed = (work * rate * e.wire_rate).min(self.acquired_matter);
             self.acquired_matter -= processed;
             self.wire += processed;
         }
         if self.wire >= 1. {
+            let boost = if self.factory_boost > 1. {
+                self.factory_boost * self.factories
+            } else {
+                1.
+            };
+            let manufacture = power * boost * self.factories.floor() * e.factory_rate;
             let made = manufacture.min(self.wire);
             self.wire -= made;
             self.clips += made;
@@ -553,11 +594,27 @@ impl State {
     }
 
     pub fn earth_reference(&self) -> usize {
-        self.earth_policy(1.2, 67., 1_000_000.)
+        let actions = self.earth_actions();
+        self.earth_policy_in(&actions, 1.2, 67., 1_000_000.)
     }
 
+    pub(crate) fn earth_reference_in(&self, actions: &[Choice]) -> usize {
+        self.earth_policy_in(actions, 1.2, 67., 1_000_000.)
+    }
+
+    #[cfg(test)]
     fn earth_policy(&self, reserve: f64, supply_goal: f64, swarm_goal: f64) -> usize {
         let actions = self.earth_actions();
+        self.earth_policy_in(&actions, reserve, supply_goal, swarm_goal)
+    }
+
+    fn earth_policy_in(
+        &self,
+        actions: &[Choice],
+        reserve: f64,
+        supply_goal: f64,
+        swarm_goal: f64,
+    ) -> usize {
         let e = &self.earth;
         let select = |id| actions.iter().position(|a| a.id == id);
         // Take upgrades as their resource thresholds are crossed.

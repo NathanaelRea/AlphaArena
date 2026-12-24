@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # From the root after building AlphaArena. Pass a fresh output directory.
+# Set DEVICE=cpu or DEVICE=gpu to override automatic GPU detection.
 set -euo pipefail
 dir=${1:-runs/paperclips/final}
 stage=${2:-all}
@@ -9,6 +10,29 @@ case $stage in
   *) echo "Expected all, collect, forest, specialist, neural, or validate" >&2; exit 2 ;;
 esac
 mkdir -p "$dir"
+DEVICE=${DEVICE:-auto}
+device_flags=()
+train_gpu_flags=()
+if [[ $stage == all || $stage == neural ]]; then
+  gpu_probe=""
+  if [[ $DEVICE == auto ]]; then
+    gpu_probe=$(./alphaarena check-gpu --quick 2>/dev/null || true)
+    if [[ $gpu_probe == *'"ok":true'* ]]; then
+      DEVICE=gpu
+    else
+      DEVICE=cpu
+    fi
+  elif [[ $DEVICE != cpu ]]; then
+    gpu_probe=$(./alphaarena check-gpu --quick --device "$DEVICE" 2>/dev/null || true)
+  fi
+  if [[ $DEVICE != cpu ]]; then
+    device_flags=(--set "train.device=$DEVICE")
+    if [[ $gpu_probe == *'"bf16_supported":true'* ]]; then
+      device_flags+=(--set model.bf16=true)
+    fi
+    train_gpu_flags=(--set train.minibatch=2048)
+  fi
+fi
 if [[ $stage == all || $stage == collect ]]; then
   cargo build --release -p aa-paperclips --lib --example elite
   ./alphaarena teacher-collect "$config" --teacher reference --games 96 --out "$dir/routes.jsonl"
@@ -38,8 +62,8 @@ if [[ $stage == all || $stage == specialist ]]; then
     --trees 48 --phase-split --out "$dir/specialist.json"
 fi
 if [[ $stage == all || $stage == neural ]]; then
-  ./alphaarena clone "$config" --data "$dir/elite.jsonl" --run-dir "$dir/transformer" --epochs 40
-  ./alphaarena train "$config" --resume "$dir/transformer" --run-dir "$dir/ppo" \
+  ./alphaarena clone "$config" "${device_flags[@]}" --data "$dir/elite.jsonl" --run-dir "$dir/transformer" --epochs 40
+  ./alphaarena train "$config" "${device_flags[@]}" "${train_gpu_flags[@]}" --resume "$dir/transformer" --run-dir "$dir/ppo" \
     --set "distill.data=[\"$dir/elite.jsonl\"]" --set distill.weight=0.6 --set distill.weight_final=0.15 \
     --set distill.decay_updates=128 --set train.lr=0.00005 --set train.entropy_coef=0.002
 fi

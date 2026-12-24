@@ -1,5 +1,5 @@
 # Adapted from AlphaDefect (https://github.com/hmty-CHEN/AlphaDefect-Public, MIT, (c) 2026 Qiyue Chen), python/sts2rl/model.py at 51b6ccb.
-from std.sys import has_accelerator, stderr
+from std.sys import has_accelerator, stderr, simd_width_of
 from std.memory import bitcast
 from std.math import sqrt, log, exp, isfinite, round
 from alphaarena.data import Json, Frame, Entities, Rng, Args, now, write_text
@@ -25,7 +25,7 @@ from .gpu import (
     H_DLOG,
 )
 from .gpu_optimizer import GpuOptimizer, optimizer_floats
-from .gpu_embed import Embeddings, FM, put as put_field, CAT
+from .gpu_embed import Embeddings, FM, put as put_field
 from .gpu_value import VALUE_SHARE, GpuValue, ValuePlan, ValueType, ValueField
 from .checkpoint import Stream, temp_checkpoint, replace_checkpoint, remove_temp
 from .tape import Tape, Vec, Parameter, zeros, transpose_into, add_into
@@ -83,12 +83,13 @@ def device_embeddings(
     if name_projection >= 0:
         return Embeddings()
     var plan = Embeddings()
-    plan.configure(offsets)
+    plan.configure(offsets, cat_width)
     plan.include_param(step, offsets[step])
-    if not add_owners(plan, entities, offsets, cat_width) or not add_owners(
-        plan, actions, offsets, cat_width
+    if not add_owners(plan, entities, offsets, cat_width, True) or not add_owners(
+        plan, actions, offsets, cat_width, False
     ):
         return Embeddings()
+    plan.stride = max(plan.token_stride, plan.action_stride)
     return plan^
 
 
@@ -97,6 +98,7 @@ def add_owners(
     owners: List[Owner],
     offsets: List[Int],
     cat_width: Int,
+    is_entity: Bool,
 ) -> Bool:
     for owner in owners:
         plan.include_param(owner.tag, offsets[owner.tag])
@@ -109,7 +111,7 @@ def add_owners(
             if field.privileged or field.kind == "ref":
                 continue
             if field.kind == "cat":
-                if cat_width != CAT:
+                if cat_width <= 0:
                     return False
                 plan.category(field.projection.w, field.rows, offsets)
             else:
@@ -117,20 +119,23 @@ def add_owners(
                     field.projection.w, offsets[field.projection.w]
                 )
             terms += 1
-        plan.stride = max(plan.stride, 1 + 2 * terms)
+        var row_stride = 1 + 2 * terms
+        if is_entity:
+            plan.token_stride = max(plan.token_stride, row_stride)
+        else:
+            plan.action_stride = max(plan.action_stride, row_stride)
     return True
 
 
 def encode_row(
     mut plan: Embeddings,
     x: FM,
-    row: Int,
+    at: Int,
     owner: Owner,
     name: Int,
     raw: Vec,
     i: Int,
 ):
-    var at = plan.base() + plan.stride * row
     var count = 0
     plan.term(x, at, count, owner.tag, 1)
     if len(owner.names):
@@ -146,6 +151,65 @@ def encode_row(
                 plan.term(x, at, count, field.rows[id], 1)
         elif v != 0:
             plan.term(x, at, count, field.projection.w, field.normalized(v))
+    put_field(x, at, count)
+
+
+def encode_row_norecord(
+    plan: Embeddings,
+    x: FM,
+    at: Int,
+    owner: Owner,
+    name: Int,
+    raw: Vec,
+    i: Int,
+):
+    var count = 0
+    plan.term_norecord(x, at, count, owner.tag, 1)
+    if len(owner.names):
+        var id = min(max(0, name), len(owner.names) - 1)
+        plan.term_norecord(x, at, count, owner.names[id], 1)
+    for field in owner.fields:
+        if field.privileged or field.kind == "ref":
+            continue
+        var v = raw[i * owner.width + field.column]
+        if field.kind == "cat":
+            if len(field.rows):
+                var id = min(max(0, Int(round(v))), len(field.rows) - 1)
+                plan.term_norecord(x, at, count, field.rows[id], 1)
+        elif v != 0:
+            plan.term_norecord(
+                x, at, count, field.projection.w, field.normalized(v)
+            )
+    put_field(x, at, count)
+
+
+def encode_row_into(
+    plan: Embeddings,
+    x: FM,
+    at: Int,
+    owner: Owner,
+    name: Int,
+    raw: Vec,
+    i: Int,
+    mut local_edges: List[List[Int32]],
+):
+    var count = 0
+    plan.term_into(x, at, count, owner.tag, 1, local_edges)
+    if len(owner.names):
+        var id = min(max(0, name), len(owner.names) - 1)
+        plan.term_into(x, at, count, owner.names[id], 1, local_edges)
+    for field in owner.fields:
+        if field.privileged or field.kind == "ref":
+            continue
+        var v = raw[i * owner.width + field.column]
+        if field.kind == "cat":
+            if len(field.rows):
+                var id = min(max(0, Int(round(v))), len(field.rows) - 1)
+                plan.term_into(x, at, count, field.rows[id], 1, local_edges)
+        elif v != 0:
+            plan.term_into(
+                x, at, count, field.projection.w, field.normalized(v), local_edges
+            )
     put_field(x, at, count)
 
 
@@ -1043,9 +1107,14 @@ struct Net(Movable):
         frame: Frame,
         var token: Int,
         action: Int,
+        nt: Int,
     ) raises -> List[Int]:
         var starts = List[Int]()
         var first = token
+        var base = plan.base()
+        var ts = plan.token_stride
+        var as_ = plan.action_stride
+        var act_base = base + nt * ts
         for ty in range(len(frame.entities)):
             ref e = frame.entities[ty]
             ref owner = self.entities[ty]
@@ -1053,9 +1122,9 @@ struct Net(Movable):
                 raise Error("Frame entity fields do not match model schema")
             starts.append(token - first)
             for i in range(len(e.ids)):
-                encode_row(plan, x, token, owner, e.ids[i], e.fields, i)
+                encode_row(plan, x, base + token * ts, owner, e.ids[i], e.fields, i)
                 token += 1
-        var at = plan.base() + plan.stride * token
+        var at = base + token * ts
         var count = 0
         plan.term(x, at, count, self.step_token, 1)
         put_field(x, at, count)
@@ -1066,11 +1135,110 @@ struct Net(Movable):
             encode_row(
                 plan,
                 x,
-                action + i,
+                act_base + (action + i) * as_,
                 self.actions[ty],
                 frame.action_id[i],
                 frame.action_fields,
                 i,
+            )
+        return starts^
+
+    def embedding_inputs_norecord(
+        self,
+        plan: Embeddings,
+        x: FM,
+        frame: Frame,
+        var token: Int,
+        action: Int,
+        nt: Int,
+    ) raises -> List[Int]:
+        var starts = List[Int]()
+        var first = token
+        var base = plan.base()
+        var ts = plan.token_stride
+        var as_ = plan.action_stride
+        var act_base = base + nt * ts
+        for ty in range(len(frame.entities)):
+            ref e = frame.entities[ty]
+            ref owner = self.entities[ty]
+            if len(e.fields) != len(e.ids) * owner.width:
+                raise Error("Frame entity fields do not match model schema")
+            starts.append(token - first)
+            for i in range(len(e.ids)):
+                encode_row_norecord(
+                    plan, x, base + token * ts, owner, e.ids[i], e.fields, i
+                )
+                token += 1
+        var at = base + token * ts
+        var count = 0
+        plan.term_norecord(x, at, count, self.step_token, 1)
+        put_field(x, at, count)
+        for i in range(len(frame.action_type)):
+            var ty = frame.action_type[i]
+            if ty < 0 or ty >= len(self.actions):
+                raise Error("Invalid action type")
+            encode_row_norecord(
+                plan,
+                x,
+                act_base + (action + i) * as_,
+                self.actions[ty],
+                frame.action_id[i],
+                frame.action_fields,
+                i,
+            )
+        return starts^
+
+    def embedding_inputs_into(
+        self,
+        plan: Embeddings,
+        x: FM,
+        frame: Frame,
+        var token: Int,
+        action: Int,
+        nt: Int,
+        mut local_edges: List[List[Int32]],
+    ) raises -> List[Int]:
+        var starts = List[Int]()
+        var first = token
+        var base = plan.base()
+        var ts = plan.token_stride
+        var as_ = plan.action_stride
+        var act_base = base + nt * ts
+        for ty in range(len(frame.entities)):
+            ref e = frame.entities[ty]
+            ref owner = self.entities[ty]
+            if len(e.fields) != len(e.ids) * owner.width:
+                raise Error("Frame entity fields do not match model schema")
+            starts.append(token - first)
+            for i in range(len(e.ids)):
+                encode_row_into(
+                    plan,
+                    x,
+                    base + token * ts,
+                    owner,
+                    e.ids[i],
+                    e.fields,
+                    i,
+                    local_edges,
+                )
+                token += 1
+        var at = base + token * ts
+        var count = 0
+        plan.term_into(x, at, count, self.step_token, 1, local_edges)
+        put_field(x, at, count)
+        for i in range(len(frame.action_type)):
+            var ty = frame.action_type[i]
+            if ty < 0 or ty >= len(self.actions):
+                raise Error("Invalid action type")
+            encode_row_into(
+                plan,
+                x,
+                act_base + (action + i) * as_,
+                self.actions[ty],
+                frame.action_id[i],
+                frame.action_fields,
+                i,
+                local_edges,
             )
         return starts^
 
@@ -1630,59 +1798,68 @@ struct Net(Movable):
         var token_at = 0
         var trunk_at = 0
         var action_at = 0
+        var has_slots = len(engine.plan.slots) > 0
+        var has_links = len(engine.plan.links) > 0
         for i in range(count):
             ref frame = frames[i][]
             if len(frame.entities) != len(self.entities):
                 raise Error("Frame entity layout does not match model schema")
             self.check_actions(frame)
-            var starts = List[Int]()
             var total = 0
-            for e in frame.entities:
-                starts.append(total)
-                total += len(e.ids)
+            if has_slots or has_links:
+                var starts = List[Int]()
+                for e in frame.entities:
+                    starts.append(total)
+                    total += len(e.ids)
+                var actions = len(frame.action_type)
+                var slot = 0
+                if has_slots:
+                    for ty in range(len(self.actions)):
+                        ref owner = self.actions[ty]
+                        for j in range(len(owner.slots)):
+                            var target = owner.slots[j].target
+                            for a in range(actions):
+                                if frame.action_type[a] != ty:
+                                    continue
+                                var id = frame.action_slots[a * self.slots + j]
+                                if id < 0 or id >= len(frame.entities[target].ids):
+                                    continue
+                                layout.targets[slot].append(action_at + a)
+                                layout.sources[slot].append(
+                                    token_at + starts[target] + id
+                                )
+                            slot += 1
+                # Reference fields: the target's projection is added to the source, and the
+                # source's reverse projection to the target (`entity_rows`).
+                if has_links:
+                    for ty in range(len(self.entities)):
+                        ref e = frame.entities[ty]
+                        ref owner = self.entities[ty]
+                        for field in owner.fields:
+                            if field.kind != "ref" or field.privileged:
+                                continue
+                            if len(e.fields) != len(e.ids) * owner.width:
+                                raise Error(
+                                    "Frame entity fields do not match model schema"
+                                )
+                            for k in range(len(e.ids)):
+                                var id = Int(
+                                    round(e.fields[k * owner.width + field.column])
+                                )
+                                if id < 0 or id >= len(
+                                    frame.entities[field.target].ids
+                                ):
+                                    continue
+                                var source = token_at + starts[ty] + k
+                                var target = token_at + starts[field.target] + id
+                                layout.targets[slot].append(source)
+                                layout.sources[slot].append(target)
+                            # The reverse projection reads this same list with the sides swapped.
+                            slot += 1
+            else:
+                for e in frame.entities:
+                    total += len(e.ids)
             var actions = len(frame.action_type)
-            var slot = 0
-            for ty in range(len(self.actions)):
-                ref owner = self.actions[ty]
-                for j in range(len(owner.slots)):
-                    var target = owner.slots[j].target
-                    for a in range(actions):
-                        if frame.action_type[a] != ty:
-                            continue
-                        var id = frame.action_slots[a * self.slots + j]
-                        if id < 0 or id >= len(frame.entities[target].ids):
-                            continue
-                        layout.targets[slot].append(action_at + a)
-                        layout.sources[slot].append(
-                            token_at + starts[target] + id
-                        )
-                    slot += 1
-            # Reference fields: the target's projection is added to the source, and the
-            # source's reverse projection to the target (`entity_rows`).
-            for ty in range(len(self.entities)):
-                ref e = frame.entities[ty]
-                ref owner = self.entities[ty]
-                for field in owner.fields:
-                    if field.kind != "ref" or field.privileged:
-                        continue
-                    if len(e.fields) != len(e.ids) * owner.width:
-                        raise Error(
-                            "Frame entity fields do not match model schema"
-                        )
-                    for k in range(len(e.ids)):
-                        var id = Int(
-                            round(e.fields[k * owner.width + field.column])
-                        )
-                        if id < 0 or id >= len(
-                            frame.entities[field.target].ids
-                        ):
-                            continue
-                        var source = token_at + starts[ty] + k
-                        var target = token_at + starts[field.target] + id
-                        layout.targets[slot].append(source)
-                        layout.sources[slot].append(target)
-                    # The reverse projection reads this same list with the sides swapped.
-                    slot += 1
             if self.group_type >= 0:
                 var groups = self.token_groups(frame, layout.mapping, trunk_at)
                 layout.rows.append(groups)
@@ -1756,23 +1933,87 @@ struct Net(Movable):
 
         if engine.embedding.stride:
             var x = engine.host(H_FEATURES)
-            engine.embedding.begin(x, record)
-            for i in range(count):
-                ref frame = frames[i][]
-                var starts = self.embedding_inputs(
-                    engine.embedding,
-                    x,
-                    frame,
-                    engine.token_at[i],
-                    engine.tokens + engine.action_at[i],
+            var workers = min(threads, count // 32) if threads > 1 and count >= 64 else 1
+            if workers > 1:
+                engine.embedding.begin_parallel(x, record, workers)
+                var chunk = (count + workers - 1) // workers
+                var nt = engine.tokens
+
+                def embed_chunk(
+                    w: Int,
+                ) {
+                    ref self,
+                    ref frames,
+                    mut engine,
+                    ref device_head,
+                    mut staged,
+                    mut errors,
+                    var x,
+                    var record,
+                    var policy_only,
+                    var device_value,
+                    var device_loss,
+                    var chunk,
+                    var count,
+                    var nt,
+                }:
+                    var lo = w * chunk
+                    var hi = min(count, lo + chunk)
+                    for i in range(lo, hi):
+                        try:
+                            ref frame = frames[i][]
+                            var starts: List[Int]
+                            if record:
+                                starts = self.embedding_inputs_into(
+                                    engine.embedding,
+                                    x,
+                                    frame,
+                                    engine.token_at[i],
+                                    engine.action_at[i],
+                                    nt,
+                                    engine.embedding.chunk_edges[w],
+                                )
+                            else:
+                                starts = self.embedding_inputs_norecord(
+                                    engine.embedding,
+                                    x,
+                                    frame,
+                                    engine.token_at[i],
+                                    engine.action_at[i],
+                                    nt,
+                                )
+                            if device_value:
+                                device_head.fill(frame, engine.token_at[i])
+                            if not device_loss and not policy_only:
+                                staged.frames[i] = StagedFrame(
+                                    Tape(record), starts^, -1, -1, -1, 0, 0
+                                )
+                        except error:
+                            errors[i] = String(error)
+
+                parallelize(embed_chunk, workers, workers)
+                engine.embedding.finish_parallel(
+                    x, engine.tokens, engine.actions, workers
                 )
-                if device_value:
-                    device_head.fill(frame, engine.token_at[i])
-                if not device_loss and not policy_only:
-                    staged.frames[i] = StagedFrame(
-                        Tape(record), starts^, -1, -1, -1, 0, 0
+            else:
+                engine.embedding.begin(x, record)
+                for i in range(count):
+                    ref frame = frames[i][]
+                    var starts = self.embedding_inputs(
+                        engine.embedding,
+                        x,
+                        frame,
+                        engine.token_at[i],
+                        engine.action_at[i],
+                        engine.tokens,
                     )
-            engine.embedding.finish(x, engine.tokens + engine.actions)
+                    if device_value:
+                        device_head.fill(frame, engine.token_at[i])
+                    if not device_loss and not policy_only:
+                        staged.frames[i] = StagedFrame(
+                            Tape(record), starts^, -1, -1, -1, 0, 0
+                        )
+                engine.embedding.finish(x, engine.tokens, engine.actions)
         elif threads > 1 and count > 1:
             parallelize(embed, count, min(count, threads))
         else:
@@ -2054,9 +2295,17 @@ struct Net(Movable):
             self.gpu = engine^
 
     def zero_grad(mut self):
+        comptime W = simd_width_of[DType.float32]()
         for i in range(len(self.grads)):
-            for j in range(len(self.grads[i])):
-                self.grads[i][j] = 0
+            var ptr = self.grads[i].unsafe_ptr()
+            var n = len(self.grads[i])
+            var j = 0
+            while j + W <= n:
+                ptr.unsafe_store(j, SIMD[DType.float32, W](0))
+                j += W
+            while j < n:
+                ptr[unsafe_offset=j] = 0
+                j += 1
 
     def update(
         mut self, lr: Float64, max_grad_norm: Float64, threads: Int = 1
@@ -2240,12 +2489,26 @@ struct Net(Movable):
         var owned = self.optimizer.value().owned.copy()
         var sum: Float64 = 0
         var stray = False
+        comptime W = simd_width_of[DType.float32]()
         for i in range(len(self.grads)):
-            for j in range(len(self.grads[i])):
-                if owned[i]:
-                    stray = stray or self.grads[i][j] != 0
-                else:
-                    var g = Float64(self.grads[i][j])
+            var n = len(self.grads[i])
+            var ptr = self.grads[i].unsafe_ptr()
+            if owned[i]:
+                if not stray:
+                    var j = 0
+                    while j + W <= n:
+                        if ptr.unsafe_load[width=W](j).ne(0).reduce_or():
+                            stray = True
+                            break
+                        j += W
+                    while not stray and j < n:
+                        if ptr[unsafe_offset=j] != 0:
+                            stray = True
+                            break
+                        j += 1
+            else:
+                for j in range(n):
+                    var g = Float64(ptr[unsafe_offset=j])
                     sum += g * g
         if stray:
             # Host gradients of device parameters (a CPU pass added them): the device sums them.
@@ -2506,7 +2769,7 @@ def check_device(requested: String) raises:
 
 def prediction_device(requested: String) raises -> String:
     """The device for a network that only predicts one frame at a time (evaluation, planners,
-    teachers, cloning): always the CPU, since only batches run on a GPU. Asking for a
+    teachers): always the CPU, since only batches run on a GPU. Asking for a
     GPU says so on stderr instead of opening a device that would go unused."""
     if device_index(requested) >= 0:
         print(
@@ -2714,6 +2977,7 @@ def check_gpu(args: Args) raises -> Int:
         comptime if has_accelerator():
             report.set("device_name", Json(other.gpu.value().ctx.name()))
         report.set("gpu_available", Json(Bool(other.gpu)))
+        report.set("bf16_supported", Json(bf16_supported()))
         report.set("frames", Json(len(frames)))
         report.set("max_output_error", Json(result.output_error))
         report.set("max_gradient_error", Json(result.gradient_error))

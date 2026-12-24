@@ -75,6 +75,69 @@ def pack_weights(
     )
 
 
+def k_pack_weights_batch(
+    out_arena: Output,
+    w_arena: Input,
+    meta: Pointer[Int32, ImmutAnyOrigin],
+    n_mats: Int32,
+    total_threads: Int32,
+):
+    """Pack multiple 64-aligned BF16 matrices in one launch.
+    meta[4 * m .. 4 * m + 4] = [offset, rows, cols, thread_prefix_end]."""
+    var gi = Int32(block_idx.x) * 128 + Int32(thread_idx.x)
+    if gi >= total_threads:
+        return
+    var lo_m: Int32 = 0
+    var hi_m = n_mats - 1
+    while lo_m < hi_m:
+        var mid = (lo_m + hi_m) // 2
+        if gi < meta[unsafe_offset=4 * mid + 3]:
+            hi_m = mid
+        else:
+            lo_m = mid + 1
+    var start = meta[unsafe_offset=4 * (lo_m - 1) + 3] if lo_m > 0 else Int32(0)
+    var off = meta[unsafe_offset=4 * lo_m]
+    var rows = meta[unsafe_offset=4 * lo_m + 1]
+    var cols = meta[unsafe_offset=4 * lo_m + 2]
+    var i = gi - start
+    var tile = i // 32
+    var lo = i % 16
+    var hi = i % 32 // 16 * 8
+    var r = tile // (cols // 16) * 16
+    var c = tile % (cols // 16) * 16
+    var w = w_arena.unsafe_offset(off)
+    var dst = out_arena.unsafe_offset(off).unsafe_bitcast[Int16]()
+    dst.unsafe_store(
+        i * 8, pack(w.unsafe_load[width=8]((r + lo) * cols + c + hi))
+    )
+    var t = F(0)
+    comptime for h in range(8):
+        t[h] = w[unsafe_offset=(r + hi + Int32(h)) * cols + c + lo]
+    var tile_t = c // 16 * (rows // 16) + r // 16
+    dst.unsafe_store(rows * cols + tile_t * 256 + i % 32 * 8, pack(t))
+
+
+def pack_weights_batch(
+    ctx: DeviceContext,
+    out_arena: Buffer,
+    w_arena: Buffer,
+    meta: DeviceBuffer[DType.int32],
+    n_mats: Int,
+    total_threads: Int,
+) raises:
+    if n_mats == 0 or total_threads == 0:
+        return
+    ctx.enqueue_function[k_pack_weights_batch](
+        out_arena,
+        w_arena,
+        meta,
+        Int32(n_mats),
+        Int32(total_threads),
+        grid_dim=(total_threads + 127) // 128,
+        block_dim=128,
+    )
+
+
 @always_inline
 def inner[
     TM: Int, TN: Int, DW: Bool, TAIL: Bool, PACKED: Bool
