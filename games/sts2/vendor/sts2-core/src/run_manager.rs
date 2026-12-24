@@ -2933,7 +2933,11 @@ impl RunManager {
         // The potions and the card removal follow once any card selection a
         // taken relic opened (Gnarled Hammer, ...) has been answered.
         self.sls2_free_shop_removal = true;
-        self.drain_pending_rewards();
+        // A taken relic's card rewards (Orrery) are shown on a rewards
+        // screen first, as when the relic is bought.
+        if self.drain_pending_rewards() {
+            self.phase = Phase::CardReward;
+        }
     }
 
     /// Finishes Lord's Parasol once no relic's card selection is open: takes
