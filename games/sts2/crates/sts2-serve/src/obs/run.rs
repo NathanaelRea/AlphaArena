@@ -297,7 +297,7 @@ fn card_id_of(key: &str) -> sts2_core::cards::CardId {
 }
 
 /// Use the option's own localized template substitutions. Never execute a choice.
-fn option_vars(f: &mut [f32], opt: &sts2_core::EventOptionInfo) {
+fn option_vars(f: &mut [f32], rs: &RunState, opt: &sts2_core::EventOptionInfo) {
     use sts2_core::EventVar;
     for (j, (name, value)) in opt.vars.iter().take(10).enumerate() {
         match value {
@@ -314,6 +314,37 @@ fn option_vars(f: &mut [f32], opt: &sts2_core::EventOptionInfo) {
             }
         }
     }
+    // Some buttons print literal numbers instead of localized placeholders.
+    // Only use the page and the option already offered, never another page's prize.
+    let literals: &[f32] = match opt.loc_key {
+        "ROOM_FULL_OF_CHEESE.pages.INITIAL.options.GORGE" => &[2., 8.],
+        "LUMINOUS_CHOIR.pages.INITIAL.options.REACH_INTO_THE_FLESH" => &[2.],
+        "MORPHIC_GROVE.pages.INITIAL.options.GROUP" => &[rs.gold as f32, 2.],
+        "WATERLOGGED_SCRIPTORIUM.pages.INITIAL.options.BLOODY_INK" => &[6.],
+        "WAR_HISTORIAN_REPY.pages.INITIAL.options.UNLOCK_CHEST" => &[2., 2.],
+        "ABYSSAL_BATHS.pages.ALL.options.LINGER" => &[2., 3. + rs.event_state.page as f32],
+        "COLOSSAL_FLOWER.pages.INITIAL.options.REACH_DEEPER_1" => &[5.],
+        "COLOSSAL_FLOWER.pages.REACH_DEEPER_1.options.REACH_DEEPER_2" => &[6.],
+        "COLOSSAL_FLOWER.pages.REACH_DEEPER_1.options.EXTRACT_CURRENT_PRIZE_2" => &[75.],
+        "COLOSSAL_FLOWER.pages.REACH_DEEPER_2.options.EXTRACT_INSTEAD" => &[135.],
+        "COLOSSAL_FLOWER.pages.REACH_DEEPER_2.options.POLLINOUS_CORE" => &[7.],
+        "HUNGRY_FOR_MUSHROOMS.pages.INITIAL.options.FRAGRANT_MUSHROOM" => &[15.],
+        "REFLECTIONS.pages.INITIAL.options.TOUCH_A_MIRROR" => &[2., 4.],
+        "ROUND_TEA_PARTY.pages.PICK_FIGHT.options.CONTINUE_FIGHT" => &[11.],
+        "TRIAL.pages.NOBLE.options.GUILTY" => &[10.],
+        "TRIAL.pages.NOBLE.options.INNOCENT" => &[300.],
+        "TRIAL.pages.MERCHANT.options.GUILTY" | "TRIAL.pages.MERCHANT.options.INNOCENT"
+        | "TRIAL.pages.NONDESCRIPT.options.GUILTY" | "TRIAL.pages.NONDESCRIPT.options.INNOCENT" => &[2.],
+        "ENDLESS_CONVEYOR.pages.ALL.options.GOLDEN_FYSH" => &[75.],
+        "ENDLESS_CONVEYOR.pages.ALL.options.CLAM_ROLL" => &[40., 10.],
+        "ENDLESS_CONVEYOR.pages.ALL.options.CAVIAR" => &[40., 4.],
+        key if key.starts_with("ENDLESS_CONVEYOR.") && opt.option_id == "grab" => &[40., 1.],
+        "ENDLESS_CONVEYOR.pages.INITIAL.options.OBSERVE_CHEF" | "POTION_COURIER.pages.INITIAL.options.RANSACK"
+        | "SYMBIOTE.pages.INITIAL.options.KILL_WITH_FIRE" | "AROMA_OF_CHAOS.pages.INITIAL.options.LET_GO"
+        | "AROMA_OF_CHAOS.pages.INITIAL.options.MAINTAIN_CONTROL" | "DOORS_OF_LIGHT_AND_DARK.pages.INITIAL.options.DARK" => &[1.],
+        _ => &[],
+    };
+    f[2..2 + literals.len()].copy_from_slice(literals);
 }
 
 /// Represent the deck viewer as a multiset, without duplicating the combat
@@ -752,7 +783,7 @@ impl RunEnc<'_> {
                     }
                 }
                 if let Some(opt) = self.options.get(*idx).filter(|o| o.loc_key == k) {
-                    option_vars(&mut self.e.fr.f, opt);
+                    option_vars(&mut self.e.fr.f, rs, opt);
                 }
                 let id = relic.unwrap_or_else(|| vocab::id(&format!("EVENTOPT:{k}")));
                 let t = self.e.fr.emit(Tok::Option, id, Zone::Offer, -1, relic.unwrap_or(vocab::PAD));
