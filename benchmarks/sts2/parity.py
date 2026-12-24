@@ -34,6 +34,9 @@ LEVELS = list(range(11))
 SHARDS = 8
 ACT2_FLOOR, ACT3_FLOOR = 17, 34
 GAME_ALARM, WIN_ALARM, WIN_ALARM_MIN = 0.01, 0.05, 20
+# Evaluation seeds must stay below the training seeds, which start at 100000, and
+# `eval` checks a 500-seed window, so the cursor wraps before it gets there.
+SEED_START, SEED_END = 40000, 99500
 
 
 def reach(trace):
@@ -140,8 +143,11 @@ def main():
 
     args.parity_dir.mkdir(parents=True, exist_ok=True)
     state_path = args.parity_dir / "state.json"
-    state = json.loads(state_path.read_text()) if state_path.exists() else {"next_seed": 40000, "cycle": 0}
+    state = json.loads(state_path.read_text()) if state_path.exists() else {"next_seed": SEED_START, "cycle": 0}
     state["cycle"] += 1
+    expected = args.per_ascension * len(LEVELS)
+    if state["next_seed"] + expected > SEED_END:
+        state["next_seed"] = SEED_START
     tag = f"p{state['cycle']:03d}"
     out = args.parity_dir / tag
     out.mkdir(exist_ok=True)
@@ -159,23 +165,28 @@ def main():
     rest = [t for t in games if not (t["won"] or t["floor"] >= ACT3_FLOOR)]
     rng.shuffle(deep)
     rng.shuffle(rest)
-    selected = deep[:args.budget] + rest[:max(0, args.budget - len(deep))]
+    # Keep a tenth of the budget for the other games so their share of the estimate is measured.
+    kept = deep[:args.budget - min(len(rest), args.budget // 10)]
+    selected = kept + rest[:args.budget - len(kept)]
     totals, mismatches, unsupported, shards = verify(out, selected)
 
     by_seed = {t["seed"]: t for t in selected}
     bad = {m["seed"] for m in mismatches}
-    matched = [t for t in selected if t["seed"] not in bad and t["seed"] not in unsupported]
-    wins = [t for t in selected if t["won"]]
+    finished = shards == SHARDS and totals.get("cases", 0) >= len(selected)
+    # A shard that stopped early says nothing about the games it never reached.
+    matched = [t for t in selected if t["seed"] not in bad and t["seed"] not in unsupported] if finished else []
+    wins = [t for t in selected if t["won"] and t["seed"] not in unsupported]
     wins_bad = [t for t in wins if t["seed"] in bad]
     groups = collections.Counter()
     listed = []
     for m in mismatches:
-        field = re.sub(r"\.\d+\.", ".N.", str(m["difference"][0]))
+        diff = list(m["difference"]) + ["", ""]  # engine errors and step limits carry two fields
+        field = re.sub(r"\.\d+\.", ".N.", str(diff[0]))
         groups[field] += 1
         listed.append({"case": m["case"], "seed": m["seed"], "character": m.get("character", "IRONCLAD"),
                        "ascension": m["ascension"], "floor": m["floor"],
                        "step": m["step"], "field": field, "won": by_seed.get(m["seed"], {}).get("won", False),
-                       "game": str(m["difference"][1])[:160], "rust": str(m["difference"][2])[:160]})
+                       "game": str(diff[1])[:160], "rust": str(diff[2])[:160]})
 
     checked = len(selected) - len(unsupported)
     # Deep games are all verified and the others only sampled, so weight each
@@ -187,7 +198,9 @@ def main():
         if seen and games:
             rate += len(seeds & bad) / seen * len(group) / len(games)
     alarm = None
-    if shards < SHARDS or totals.get("cases", 0) < len(selected):
+    if len(games) < expected // 2:
+        alarm = f"only {len(games)} of {expected} games were recorded (see {tag}/eval.log)"
+    elif not finished:
         alarm = f"verification did not finish ({shards} of {SHARDS} shards reported)"
     elif rate > GAME_ALARM:
         alarm = f"an estimated {100 * rate:.1f}% of games differ from the game ({len(bad)} found)"
@@ -212,7 +225,7 @@ def main():
     shutil.rmtree(out / "traces", ignore_errors=True)
     print(json.dumps({k: summary[k] for k in ("tag", "version", "played", "verified", "matched", "mismatched",
                                               "unsupported", "wins_verified", "wins_mismatched", "alarm")}))
-    if alarm and args.pause and "did not finish" not in alarm:
+    if alarm and args.pause and "differ" in alarm:
         (args.run_dir / "STOP").write_text(f"parity alarm in {tag}: {alarm}\n")
     return 0
 

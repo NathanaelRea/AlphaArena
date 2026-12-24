@@ -107,7 +107,11 @@ def git(*args, cwd=ROOT):
 
 
 def verify(checkout, traces, out, cases=None):
-    """Replay `cases` (or every game) with the build in `checkout`; return the seeds that differ, or None."""
+    """Replay `cases` (or every game) with the build in `checkout`.
+
+    Returns the seeds that differ and the seeds whose replay did not reach the end
+    (unsupported decision or host crash), or None if a replay process did not report.
+    """
     out.mkdir(parents=True, exist_ok=True)
     base = [sys.executable, "verify.py", "--traces", str(traces), "--max-steps", "30000"]
     jobs = []
@@ -123,7 +127,7 @@ def verify(checkout, traces, out, cases=None):
                               stderr=subprocess.DEVNULL) for cmd, path in jobs]
     for p in procs:
         p.wait()
-    bad, reports = set(), 0
+    bad, incomplete, reports = set(), set(), 0
     for _, path in jobs:
         for line in open(path):
             try:
@@ -134,7 +138,11 @@ def verify(checkout, traces, out, cases=None):
                 bad.add(d["seed"])
             elif "matched" in d:
                 reports += 1
-    return bad if reports == len(jobs) else None
+            elif "unsupported" in d:
+                incomplete.add(d["unsupported"])
+            elif "host_crashed" in d and d.get("seed"):
+                incomplete.add(d["seed"])
+    return (bad, incomplete) if reports == len(jobs) else None
 
 
 def build(checkout, log):
@@ -202,20 +210,23 @@ def gate(item, gate_dir, traces, state, tag):
         return "the adapter tests fail"
     out = Path(item["dir"]) / "gate"
     mine = {m["seed"] for m in item["cases"]}
-    still = verify(gate_dir, traces, out, [m["case"] for m in item["cases"]])
-    if still is None:
+    result = verify(gate_dir, traces, out, [m["case"] for m in item["cases"]])
+    if result is None:
         return "verification of its cases did not finish"
-    item["fixed"] = sorted(mine - still)
+    item["fixed"] = sorted(mine - result[0] - result[1])  # a replay cut short is not a fix
     if not item["fixed"]:
         return "none of its assigned games match yet"
-    bad = verify(gate_dir, traces, out)
-    if bad is None:
+    result = verify(gate_dir, traces, out)
+    if result is None:
         return "the full replay did not finish"
+    bad = result[0]
     new = bad - set(state.data["baseline"][tag])
     if new:
         index = {json.loads(line)["seed"]: i for i, line in enumerate(open(traces))}
         again = verify(gate_dir, traces, out, [index[s] for s in new])
-        new = new & again if again is not None else new
+        confirmed = new & again[0] if again is not None else new
+        bad -= new - confirmed  # cleared on retry: keep them out of the next baseline
+        new = confirmed
     if new:
         return f"{len(new)} games that matched before now differ ({', '.join(sorted(new)[:5])})"
     item["bad_after"] = sorted(bad)
@@ -256,7 +267,7 @@ def run(args, af):
     if todo:
         still = verify(ROOT, traces, af / f"recheck-{tag}", [m["case"] for m in todo])
         if still is not None:
-            todo = [m for m in todo if m["seed"] in still]
+            todo = [m for m in todo if m["seed"] in still[0]]
     if not todo:
         print(f"{tag}: nothing new to fix")
         return 0
@@ -266,13 +277,13 @@ def run(args, af):
         groups[m["field"]].append(m)
     base = git("rev-parse", "HEAD").stdout.strip()
     items = []
-    for n, (kind, cases) in enumerate(sorted(groups.items(), key=lambda kv: -len(kv[1]))[:MAX_GROUPS]):
+    # Number on from earlier attempts at this cycle so their parked branches are kept.
+    first = sum(i["cycle"] == tag for i in state.data["items"])
+    for n, (kind, cases) in enumerate(sorted(groups.items(), key=lambda kv: -len(kv[1]))[:MAX_GROUPS], first):
         ident = f"{tag}-{n}"
         d = af / ident
         d.mkdir(exist_ok=True)
         work = af / f"wt-{ident}"
-        git("worktree", "remove", "--force", str(work))
-        git("branch", "-D", f"autofix/{ident}")
         if git("worktree", "add", "-b", f"autofix/{ident}", str(work), base).returncode:
             continue
         prepare(work)
@@ -297,7 +308,6 @@ def run(args, af):
     if not gate_dir.exists():
         git("worktree", "add", "--detach", str(gate_dir), base)
     prepare(gate_dir)
-    before = git("rev-parse", "HEAD").stdout.strip()
     merged = []
     for item in items:
         if not item["commits"]:
@@ -305,9 +315,12 @@ def run(args, af):
         item["status"] = "in the gate"
         state.save()
         reason = gate(item, gate_dir, traces, state, tag)
-        if reason is None and git("cherry-pick", *item["commits"]).returncode:
-            git("cherry-pick", "--abort")
-            reason = "its commits do not apply to the current branch"
+        if reason is None:
+            head = git("rev-parse", "HEAD").stdout.strip()
+            if git("cherry-pick", *item["commits"]).returncode:
+                git("cherry-pick", "--abort")
+                reason = "its commits do not apply to the current branch"
+            item["picked"] = git("rev-list", f"{head}..HEAD").stdout.split()  # newest first
         if reason is None:
             item["status"] = "merged"
             state.data["baseline"][tag] = item["bad_after"]
@@ -323,11 +336,16 @@ def run(args, af):
         ok = build(ROOT, log) and tests(ROOT, log) and sh(
             ["target/release/alphaarena", "check", "benchmarks/sts2/train.toml"], log=log, env=env) == 0
         if not ok:
-            head = git("rev-parse", "HEAD").stdout.strip()
-            git("revert", "--no-edit", f"{before}..{head}")
+            # Revert only what this run picked, newest first; other commits may have landed meanwhile.
+            picked = [sha for item in reversed(merged) for sha in item["picked"]]
+            reverted = git("revert", "--no-edit", *picked).returncode == 0
+            if not reverted:
+                git("revert", "--abort")
             build(ROOT, log)
             for item in merged:
-                item["status"], item["reason"] = "parked", "the build or check failed after merging; reverted"
+                item["status"] = "parked" if reverted else "merged, failing"
+                item["reason"] = "the build or check failed after merging; " + (
+                    "reverted" if reverted else "THE REVERT FAILED: the branch still holds these commits")
         else:
             subprocess.run(["pkill", "-INT", "-f", TRAIN])
         state.save()
