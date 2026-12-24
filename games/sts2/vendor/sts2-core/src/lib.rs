@@ -4831,7 +4831,11 @@ impl CombatState {
         // `from_hand_draw = true` (this is the canonical hand-draw site
         // — `try_add_to_hand` callers do NOT pass `from_hand_draw`).
         // Empty-bus early-out lives inside the dispatcher.
-        if moved > 0 {
+        // Under Confused the game handles the drawn cards one at a time:
+        // a Slither card takes its cost roll in its turn, between the
+        // Confused rolls of the cards drawn before and after it.
+        let enchant_per_card = self.player_power_amount(PowerKind::Confused) > 0;
+        if moved > 0 && !enchant_per_card {
             let drawn: smallvec::SmallVec<[crate::CardUid; 8]> = self.player.hand
                 [hand_len_before..]
                 .iter()
@@ -4849,7 +4853,7 @@ impl CombatState {
         // deferred under `sts2-rs-h9u-8` (placeholder context); this special
         // case restores Python parity in the meantime so MCTS can't exploit
         // a cost-free Void.
-        self.invoke_card_drawn_for_newly_drawn(hand_len_before, from_hand_draw);
+        self.invoke_card_drawn_inner(hand_len_before, from_hand_draw, enchant_per_card);
         moved
     }
 
@@ -5115,6 +5119,18 @@ impl CombatState {
         hand_len_before: usize,
         from_hand_draw: bool,
     ) {
+        self.invoke_card_drawn_inner(hand_len_before, from_hand_draw, false);
+    }
+
+    /// `enchant_per_card`: also run each card's enchantment on-draw effect
+    /// (Slither's cost roll) here, just before its Confused roll, instead of
+    /// the caller running them for the whole batch beforehand.
+    fn invoke_card_drawn_inner(
+        &mut self,
+        hand_len_before: usize,
+        from_hand_draw: bool,
+        enchant_per_card: bool,
+    ) {
         let hand_len_after = self.player.hand.len();
         if hand_len_after <= hand_len_before {
             return;
@@ -5243,6 +5259,17 @@ impl CombatState {
 
         for uid in drawn {
             let idx = (uid.get() as usize).saturating_sub(1);
+            // A Strike that Hellraiser may play takes the enchantment's
+            // effect only if it stays in hand (below).
+            let enchant_now = enchant_per_card
+                && !(has_hellraiser
+                    && self
+                        .cards
+                        .get(idx)
+                        .is_some_and(|c| c.has_tag(crate::cards::CardTag::Strike)));
+            if enchant_now {
+                crate::enchantment_hooks::dispatch_on_card_drawn(self, uid, from_hand_draw);
+            }
             let Some(card) = self.cards.get(idx) else {
                 continue;
             };
@@ -5366,6 +5393,9 @@ impl CombatState {
             } else {
                 if chains_after_play {
                     self.bind_drawn_card_with_chains(idx, chains_stacks);
+                }
+                if enchant_per_card && !enchant_now {
+                    crate::enchantment_hooks::dispatch_on_card_drawn(self, uid, from_hand_draw);
                 }
                 if let Some(pos) = confused_after_play.iter().position(|u| *u == uid) {
                     // Not played after all: Confused rolls its cost as for any draw.
