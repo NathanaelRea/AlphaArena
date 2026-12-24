@@ -12192,6 +12192,8 @@ mod tests {
         let mut state = CombatState::default();
         equip_relic(&mut state, RelicKind::Crossbow);
         state.player.character = Some(CharacterId::Ironclad);
+        let player = state.player.creature_uid.unwrap();
+        apply_power_to_creature(&mut state, player, PowerKind::Arsenal, 1);
 
         let hand_before = state.player.hand.len();
         let _ = dispatch_after_side_turn_start(&mut state, Side::Player);
@@ -12200,6 +12202,7 @@ mod tests {
             hand_before + 1,
             "Crossbow must add one free Attack to hand on the player turn"
         );
+        assert_eq!(state.player_power_amount(PowerKind::Strength), 1);
         let uid = *state.player.hand.last().unwrap();
         assert_eq!(
             state.cards[uid.0.get() as usize - 1].combat_var(VarKey::FreeThisTurn),

@@ -3567,20 +3567,8 @@ pub fn generate_free_attack_in_hand(state: &mut CombatState) {
     let Some(&new_uid) = sampled.first() else {
         return;
     };
-    // The sampler already pushed the card into `state.cards`. Flag it
-    // as free-this-turn and route through `spawn_card_into_hand` —
-    // which expects an owned `Card` POD, not a uid handle. Clone the
-    // arena entry and let `spawn_card_into_hand` allocate a fresh
-    // arena row + push to hand (the sampler's allocation stays
-    // unreachable but harmless — Python's reference impl follows the
-    // same "sample-then-clone-into-hand" pattern). We avoid the
-    // double-allocation by NOT calling spawn here and instead
-    // directly pushing the sampled uid to hand.
     set_card_var(state, new_uid, crate::cards::VarKey::FreeThisTurn, 1);
-    // The card counts as created this combat (Supermassive).
-    state.player.generated_cards_this_combat =
-        state.player.generated_cards_this_combat.saturating_add(1);
-    let _ = crate::cards::try_add_to_hand(&mut state.player, new_uid);
+    route_generated_into_hand(state, &sampled);
 }
 
 /// Content-side sampler signature for character-pool ethereal-only
