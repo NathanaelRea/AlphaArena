@@ -88,8 +88,13 @@ fn run_info(r: &RunSession) -> RunInfo {
 
 /// 整局层的遗物计数（Winged Boots 内核单独记已用次数）。
 fn run_counter(rs: &RunState, rid: sts2_core::RelicId) -> i32 {
-    if rid == sts2_core::RelicId::WingedBoots {
-        return rs.winged_boots_off_path_used as i32;
+    use sts2_core::RelicId;
+    match rid {
+        RelicId::WingedBoots => return rs.winged_boots_off_path_used as i32,
+        RelicId::PaelsWing => return rs.pael_sacrificed_count() as i32,
+        RelicId::PaelsTooth => return rs.paels_tooth_stored.len() as i32,
+        RelicId::ToyBox => return rs.wax_relics.difference(&rs.melted_relics).count() as i32,
+        _ => {}
     }
     // 整局里还没记过的倒计数遗物（Ember Tea、Bone Tea 等）取内核的初始值，与进战斗时的做法相同
     rs.relic_counters.get(&rid).copied().unwrap_or_else(|| rid.to_relic_kind().map_or(0, |k| k.initial_counter()))

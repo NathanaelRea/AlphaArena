@@ -178,7 +178,7 @@ pub fn encode_into(st: &CombatState, actions: &[Choice], picked: &[u8], info: &R
         let mut draw: Vec<(usize, CardUid)> = st.player.draw.iter().copied().enumerate().collect();
         draw.sort_by_cached_key(|&(_, u)| {
             let c = card(st, u);
-            (vocab::key(vocab::card(c.card_id)).to_owned(), i32::from(c.upgraded))
+            (vocab::key(vocab::card(c.card_id)), c.upgraded, u.0)
         });
         for (pos, u) in draw {
             let p0 = if n > 1 { pos as f32 / (n - 1) as f32 } else { 0.0 };
@@ -777,7 +777,14 @@ impl<'a> Enc<'a> {
             self.fr.f[0] = p.amount as f32;
             let pid = vocab::power(p.kind);
             self.fr.f[1] = f32::from(u8::from(is_debuff(p.kind)));
-            self.fr.f[2] = p.amount as f32;
+            use sts2_core::PowerKind;
+            self.fr.f[2] = match p.kind {
+                PowerKind::HardenedShell => (p.amount - p.counter).max(0) as f32,
+                PowerKind::Tender => p.counter as f32,
+                PowerKind::Sloth => st.count_player_cards_played_this_turn(None) as f32,
+                PowerKind::Slow => 10.0 * p.counter as f32,
+                _ => p.amount as f32,
+            };
             self.fr.f[7] = rank as f32;
             if p.kind == sts2_core::PowerKind::WitheringPresence {
                 self.fr.f[2] = (p.amount - p.counter) as f32;
