@@ -1230,12 +1230,43 @@ fn roll_reward_options_base_odds_in(
     chosen
 }
 
+/// The curses a transformed curse can become, in the game's pool order.
+pub(crate) const TRANSFORM_CURSE_POOL: [CardId; 18] = [
+    CardId::AscendersBane,
+    CardId::BadLuck,
+    CardId::Clumsy,
+    CardId::CurseOfTheBell,
+    CardId::Debt,
+    CardId::Decay,
+    CardId::Doubt,
+    CardId::Enthralled,
+    CardId::Folly,
+    CardId::Greed,
+    CardId::Guilty,
+    CardId::Injury,
+    CardId::Normality,
+    CardId::PoorSleep,
+    CardId::Regret,
+    CardId::Shame,
+    CardId::SporeMind,
+    CardId::Writhe,
+];
+
 fn transform_replacement_pool(
     _character: CharacterId,
     original_id: CardId,
     version: sts2_core::GameVersion,
 ) -> Vec<CardId> {
     let original_rarity = rarity_for_card_id_in(original_id, version);
+    // A curse transforms into another curse, in or out of combat.
+    if matches!(original_rarity, Some(CardRarity::Curse)) {
+        let v111 = version >= sts2_core::GameVersion::V0_111_0;
+        return TRANSFORM_CURSE_POOL
+            .iter()
+            .copied()
+            .filter(|&id| id != original_id && !(v111 && id == CardId::AscendersBane))
+            .collect();
+    }
     let forces_colorless = matches!(
         original_rarity,
         Some(CardRarity::Event | CardRarity::Ancient | CardRarity::Token | CardRarity::Quest)

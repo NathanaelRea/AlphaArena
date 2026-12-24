@@ -664,28 +664,8 @@ pub fn transform_card_to_random_for_hook(
     let original_id = state.cards.iter().find(|c| c.uid == card_uid)?.card_id;
     let rarity = crate::cards::spec_index::rarity_for_card_id_in(original_id, state.game_version);
     if matches!(rarity, Some(CardRarity::Curse)) {
-        const CURSE_POOL: [CardId; 18] = [
-            CardId::AscendersBane,
-            CardId::BadLuck,
-            CardId::Clumsy,
-            CardId::CurseOfTheBell,
-            CardId::Debt,
-            CardId::Decay,
-            CardId::Doubt,
-            CardId::Enthralled,
-            CardId::Folly,
-            CardId::Greed,
-            CardId::Guilty,
-            CardId::Injury,
-            CardId::Normality,
-            CardId::PoorSleep,
-            CardId::Regret,
-            CardId::Shame,
-            CardId::SporeMind,
-            CardId::Writhe,
-        ];
         let v111 = state.game_version >= sts2_core::GameVersion::V0_111_0;
-        let pool: SmallVec<[CardId; 18]> = CURSE_POOL
+        let pool: SmallVec<[CardId; 18]> = crate::cards::spec_index::TRANSFORM_CURSE_POOL
             .iter()
             .copied()
             .filter(|&id| id != original_id && !(v111 && id == CardId::AscendersBane))
