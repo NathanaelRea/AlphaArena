@@ -207,3 +207,14 @@ previews. Use fresh weights with this backend. The format-28 Python configuratio
 remains available. The run comparison checks normalized out-of-combat choices
 and player state. It does not establish exhaustive campaign parity or cover newer
 game versions.
+
+### Parity checks, automatic fixes and the dashboard
+
+`parity_loop.sh RUN_DIR PARITY_DIR [HOURS] [AUTOFIX_DIR]` runs `parity.py` on a schedule: it records games
+with the run's latest checkpoint at every ascension, replays them on the real game with `verify.py`
+(every game that reached Act 3 or won, plus a sample of the rest), and writes a summary per cycle.
+With an `AUTOFIX_DIR` it then runs `autofix.py`, which starts one headless agent per kind of difference in
+its own worktree and cherry-picks a fix onto the current branch only if it builds, passes the adapter
+tests, fixes its game and leaves no other game of the cycle newly different; rejected fixes stay on their
+`autofix/...` branch. `dashboard.py RUN_DIR --parity PARITY_DIR --autofix AUTOFIX_DIR` serves one page
+with the run's progress and all of the above.
