@@ -139,7 +139,7 @@ pub fn encode_into(r: &RunSession, out: &mut super::Frame) {
         out.header[17] = b2;
         return;
     }
-    let mut o = RunEnc { e: Enc::new(empty_combat(), out), rs, deck: HashMap::new(), relic_tok: HashMap::new(), potion_tok: HashMap::new(), map_tok: HashMap::new(), route_tok: HashMap::new(), bundle_first: Vec::new(), shelf: HashMap::new(), options: Vec::new() };
+    let mut o = RunEnc { e: Enc::new(empty_combat(), out), rs, deck: HashMap::new(), relic_tok: HashMap::new(), potion_tok: HashMap::new(), potion_offers: Vec::new(), map_tok: HashMap::new(), route_tok: HashMap::new(), bundle_first: Vec::new(), shelf: HashMap::new(), options: Vec::new() };
     let kind = match r.kind.as_str() {
         "Map" => Kind::Map,
         "Event" => Kind::Event,
@@ -225,6 +225,13 @@ pub fn encode_into(r: &RunSession, out: &mut super::Frame) {
                     }
                 }
             }
+        }
+    }
+    // A full belt hides the claim action, but the reward remains visible.
+    if kind == Kind::Rewards {
+        for &potion in &rs.sls2_staged_potions {
+            let tok = o.potion(potion, Zone::Offer, -1, 0.0);
+            o.potion_offers.push(tok);
         }
     }
     if kind == Kind::Shop {
@@ -432,6 +439,7 @@ struct RunEnc<'a> {
     relic_tok: HashMap<usize, i32>,
     /// 药水栏下标（内核 potions 的下标）→ 记录
     potion_tok: HashMap<usize, i32>,
+    potion_offers: Vec<i32>,
     /// 地图坐标 (行, 列) → 记录
     map_tok: HashMap<(i32, i32), i32>,
     /// 现在可前往的节点 (行, 列) → 它的路线摘要记录
@@ -825,10 +833,7 @@ impl RunEnc<'_> {
                 };
                 (12, t, b)
             }
-            RunChoice::RewardPotion(i) => {
-                let t = self.potion(rs.sls2_staged_potions[*i], Zone::Offer, -1, 0.0);
-                (10, t, -1)
-            }
+            RunChoice::RewardPotion(i) => (10, self.potion_offers[*i], -1),
             RunChoice::RewardRelic(j) => {
                 let t = self.relic(rs.relic_rewards[*j].relic_id, Zone::Offer);
                 (10, t, -1)

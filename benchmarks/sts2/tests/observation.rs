@@ -146,3 +146,34 @@ fn necrobinder_osty_is_an_ally() {
         assert_eq!(tokens[target].0[4], slot + 1);
     }
 }
+
+#[test]
+fn potion_reward_visible_with_full_belt() {
+    let mut game = Sts2::run("AA52", 10, "IRONCLAD").unwrap();
+    for action in [
+        0, 0, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ] {
+        game.advance(action).unwrap();
+    }
+    for full in [true, false] {
+        let data = game.probe().unwrap();
+        assert_eq!(data["header"][1], obs::Kind::Rewards as i32);
+        let offers: Vec<_> = rows(&data)
+            .enumerate()
+            .filter(|(_, (t, _))| t[0] == Tok::Potion as i32 && t[2] == Zone::Offer as i32)
+            .collect();
+        assert_eq!(offers.len(), 1);
+        let (offer, (t, _)) = offers[0];
+        assert_eq!(t[1], vocab::id("POTION.FRUIT_JUICE"));
+        let claim = data["ci"]
+            .as_array()
+            .unwrap()
+            .chunks_exact(obs::CAND_INTS)
+            .any(|a| a[0] == 10 && a[1] == offer);
+        assert_eq!(claim, !full);
+        if full {
+            assert_eq!(data["actions"][1][0], "discard_potion");
+            game.advance(1).unwrap();
+        }
+    }
+}
