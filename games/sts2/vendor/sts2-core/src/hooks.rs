@@ -4177,7 +4177,11 @@ pub fn modify_card_cost(
             }
             let cuid = ctx.card_uid?;
             let card = state.cards.iter().find(|c| c.uid == cuid)?;
-            if crate::card_effects::card_ethereal_inst(card) {
+            // A this-combat Ethereal grant (Ghost Seed's Strikes and
+            // Defends) counts like the card's own keyword.
+            if crate::card_effects::card_ethereal_inst(card)
+                || card.combat_var(crate::cards::VarKey::EtherealThisCombat) != 0
+            {
                 Some(CardCostMod::Override(0))
             } else {
                 None
