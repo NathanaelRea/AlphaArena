@@ -3702,6 +3702,8 @@ pub fn apply_damage_to_player(
         );
     }
     if actual_hp_lost > 0 {
+        state.combat_log.hp_lost_this_combat = state.combat_log.hp_lost_this_combat
+            .saturating_add(actual_hp_lost as u32);
         state.combat_log.hp_lost_this_turn = state.combat_log.hp_lost_this_turn.saturating_add(1);
         state.combat_log.unblocked_damage_received_this_combat = state
             .combat_log

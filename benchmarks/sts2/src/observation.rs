@@ -261,6 +261,7 @@ fn add_stats(frame: &mut Frame, st: &CombatState) {
                 frame.f[j + 2] = st.player.cards_played_this_turn[j] as f32;
             }
             frame.f[5] = log.energy_spent_this_turn as f32;
+            frame.f[14] = log.hp_lost_this_combat as f32;
             frame.f[6] = log.unblocked_damage_received_this_combat as f32;
             frame.f[7] = log.hp_lost_this_turn as f32;
             frame.f[8] = st.player.hand.len() as f32;

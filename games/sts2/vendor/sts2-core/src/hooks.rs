@@ -1637,11 +1637,14 @@ fn apply_dealhploss(
             } else {
                 0
             };
+            let hp_before = state.player.current_hp;
             state.player.current_hp -= modified;
             if state.player.current_hp < 0 {
                 state.player.current_hp = 0;
             }
             if modified > 0 {
+                state.combat_log.hp_lost_this_combat = state.combat_log.hp_lost_this_combat
+                    .saturating_add((hp_before - state.player.current_hp).max(0) as u32);
                 state.combat_log.hp_lost_this_turn =
                     state.combat_log.hp_lost_this_turn.saturating_add(1);
                 state.combat_log.unblocked_damage_received_this_combat = state

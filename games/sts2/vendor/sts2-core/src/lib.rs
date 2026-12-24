@@ -2276,6 +2276,8 @@ pub struct TurnEvents {
     pub cards_exhausted_this_turn: u32,
     pub hp_lost_this_turn: u32,
     pub unblocked_damage_received_this_combat: u32,
+    /// Observation only. The existing counter above counts hits, not HP.
+    pub hp_lost_this_combat: u32,
     pub energy_spent_this_turn: i32,
     /// Zero-cost attacks before Feral plus its redirects this turn. Playing another
     /// zero-cost attack after the last charge leaves future stacks available.
