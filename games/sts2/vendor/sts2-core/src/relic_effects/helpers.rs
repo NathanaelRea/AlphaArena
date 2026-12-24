@@ -471,6 +471,12 @@ pub(crate) fn red_skull_relic_mut(state: &mut CombatState) -> Option<&mut crate:
 pub(crate) fn red_skull_check_hp(state: &mut CombatState) {
     let cur = state.player.current_hp;
     let max = state.player.max_hp;
+    // A player at 0 HP cannot take the Strength, so marking it applied here
+    // would lose it for good: a lethal hit from above the threshold that
+    // Lizard Tail or Fairy in a Bottle undoes re-checks after the revive.
+    if cur <= 0 {
+        return;
+    }
     // Python uses `max_hp * 50 // 100` — integer division.
     let threshold = max.saturating_mul(RED_SKULL_HP_THRESHOLD_PCT) / 100;
     let low_hp = cur <= threshold;

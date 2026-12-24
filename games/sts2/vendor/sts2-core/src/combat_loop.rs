@@ -3394,6 +3394,9 @@ pub(crate) fn try_fairy_in_a_bottle_prevent_death(state: &mut CombatState) -> bo
     let revive = (max_hp.saturating_mul(30) / 100).max(1).min(max_hp);
     state.creatures[idx].current_hp = revive;
     state.player.current_hp = revive;
+    if crate::relic_effects::helpers::player_owns_relic(state, crate::RelicKind::RedSkull) {
+        crate::relic_effects::helpers::red_skull_check_hp(state);
+    }
     let _ = crate::relic_effects::dispatch_after_potion_used(
         state,
         crate::potions::PotionKind::FairyInABottle,
