@@ -2859,6 +2859,12 @@ impl CombatState {
             {
                 crate::relic_effects::helpers::red_skull_check_hp(self);
             }
+            // Current HP pushed down by the shrinking maximum is HP lost this
+            // turn (Spite hits twice after Brightest Flame at full health).
+            if is_player && clamped_current_hp < before_current_hp {
+                self.combat_log.hp_lost_this_turn =
+                    self.combat_log.hp_lost_this_turn.saturating_add(1);
+            }
             // Current HP pushed down by the shrinking maximum (Paper Cuts at
             // full health) is an HP loss for Self-Forming Clay.
             if is_player
