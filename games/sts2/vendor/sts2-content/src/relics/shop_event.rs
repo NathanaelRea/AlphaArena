@@ -3436,11 +3436,9 @@ fn listener_paels_growth_rest_site_options(
     if !rs.sls2_real_mode || !rs.owns_active_relic(RelicId::PaelsGrowth) {
         return EffectResult::NotImplemented;
     }
-    let has_clone_card = rs
-        .master_deck
-        .iter()
-        .any(|c| c.has_enchantment(sts2_core::cards::EnchantmentId::Clone));
-    if !has_clone_card || options.iter().any(|opt| opt.option_id() == "CLONE") {
+    // The option stays even when no card in the deck carries Clone any more
+    // (the enchanted card was removed or combined away).
+    if options.iter().any(|opt| opt.option_id() == "CLONE") {
         return EffectResult::NotImplemented;
     }
     options.push(RestSiteOption::Clone);
