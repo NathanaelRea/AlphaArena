@@ -139,7 +139,7 @@ class Run:
             if not rows:
                 return {"empty": True}
             bins = []
-            for i in range(0, len(rows), BIN):
+            for i in range(0, len(rows) - BIN + 1, BIN):  # full bins only: a partial one is mostly noise
                 chunk = rows[i:i + BIN]
                 games = sum(r[5] for r in chunk) or 1
                 bins.append({
