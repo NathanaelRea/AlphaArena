@@ -60,6 +60,14 @@ target/release/alphaarena train benchmarks/speed/sts2.toml \
   --set model.d_model=32 --set model.head_hidden=32 --set model.n_layers=1
 ```
 
+For the long run over all ascensions, `train_loop.sh RUN_DIR` (from the repository
+root) trains [train.toml](train.toml) and keeps it running. It takes the ascension
+mix from `curriculum.py`, which reads the run's own win rates: most games go to the
+highest ascension won at least 20% of the time and the two above it, and every other
+ascension keeps 2.5%. The loop checks every 10 minutes and restarts the trainer from
+its checkpoint when the mix changes. `python3 curriculum.py RUN_DIR --report` shows
+the win rates and shares; `touch RUN_DIR/STOP` ends the loop.
+
 For practice, set `AA_STS2_PRACTICE` to an absolute path to a training JSON file
 and add `--set settings.train.mode=practice`. The file has the shape
 `{"items":[{"spec":{...}}]}` with AlphaDefect combat specs. Each reset selects the
