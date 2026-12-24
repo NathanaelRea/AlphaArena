@@ -45,15 +45,15 @@ learner_threads = 1
 actor_threads = 1
 device_memory_mb = 1792
 actor_device_memory_mb = 640
-steps_per_update = 32768
-minibatch = 4096
-epochs = 1
-lr = 0.00015
+steps_per_update = 65536
+minibatch = 8192
+epochs = 2
+lr = 0.000075
 gamma = 1.0
 ema_decay = 0.999
 total_updates = 0
 time_limit_minutes = 0
-checkpoint_every = 100
+checkpoint_every = 50
 
 [eval]
 background = false

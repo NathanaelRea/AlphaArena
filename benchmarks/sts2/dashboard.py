@@ -17,7 +17,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-BIN = 200  # updates per plotted point
+BIN = 100  # updates per plotted point
 WINDOW = 1000  # updates behind the "current" win rates, as in curriculum.py
 LEVELS = list(range(11))
 

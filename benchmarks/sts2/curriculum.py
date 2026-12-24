@@ -15,7 +15,7 @@ import json
 from pathlib import Path
 
 LEVELS = range(11)
-WINDOW = 1000  # most recent updates the win rates are measured over
+WINDOW = 500  # most recent updates the win rates are measured over
 MIN_GAMES = 2000  # games an ascension needs in the window before it is judged
 THRESHOLD = 0.20  # win rate at which the frontier moves onto an ascension
 FOCUS = 3  # ascensions sharing the bulk of the games
