@@ -61,6 +61,7 @@ fn chained_victory_preserves_state_and_all_three_forms() {
                 if row[0] == 15. && row[1] == 2. {
                     form = Some(row[5] as i32);
                     assert_eq!(row[5] + row[6], 2.);
+                    assert_eq!(&row[7..9], &[0., 0.]); // Future HP is critic-only.
                 }
             }
             if let Some(f) = form {

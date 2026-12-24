@@ -1,0 +1,101 @@
+//! Policy regressions from the AA45593 ascension 7 trace.
+use aa_sts2::Sts2;
+use serde_json::Value;
+use sts2_serve::obs::{self, Tok, Zone, vocab};
+
+fn rows(data: &Value) -> impl Iterator<Item = (&[Value], &[Value])> {
+    data["ti"]
+        .as_array()
+        .unwrap()
+        .chunks_exact(obs::TOK_INTS)
+        .zip(data["tf"].as_array().unwrap().chunks_exact(obs::TOK_FEATS))
+}
+
+fn named<'a>(data: &'a Value, name: &str) -> &'a [Value] {
+    rows(data)
+        .find(|(t, _)| t[1] == vocab::id(name) && t[2] == Zone::Offer as i32)
+        .unwrap_or_else(|| panic!("missing offer {name}"))
+        .1
+}
+
+#[test]
+fn public_run_frames() {
+    let actions = [
+        2, 1, 1, 2, 0, 3, 3, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 0, 0, 2, 0, 2, 0,
+        0, 9, 8, 5, 0, 0, 0, 0, 2, 0, 1, 0, 0, 2, 0, 2, 0, 0, 0, 2, 1, 1, 0, 0, 0, 1, 0, 2, 2, 1,
+        0, 3,
+    ];
+    let mut game = Sts2::run("AA45593", 7).unwrap();
+    for step in 0..=actions.len() {
+        let data = game.probe().unwrap();
+        let h = &data["header"];
+        assert_eq!(h[0], obs::FORMAT_VERSION);
+        assert!(rows(&data).all(|(t, _)| t[0] != 10));
+        let (global, f) = rows(&data).next().unwrap();
+        assert_eq!(global[1], vocab::id("CHARACTER.IRONCLAD"));
+        assert!(f[16..20].iter().all(|v| v == 0.0));
+        if h[1] != obs::Kind::Shop as i32 {
+            assert_eq!(h[29], 0);
+        }
+        if h[1] != obs::Kind::Map as i32 {
+            assert!(rows(&data).any(|(t, _)| t[0] == Tok::MapRow as i32));
+        }
+        for p in data["cf"].as_array().unwrap().chunks_exact(obs::CAND_FEATS) {
+            assert_eq!(p[7], 0.0);
+            assert_eq!(p[4].as_f64().unwrap().fract(), 0.);
+            assert_eq!(
+                p[6].as_f64().unwrap(),
+                p[4].as_f64().unwrap() * p[5].as_f64().unwrap()
+            );
+        }
+        if h[11] == 1 {
+            let deck = rows(&data)
+                .filter(|(t, f)| {
+                    t[0] == Tok::Card as i32
+                        && (t[2] == Zone::Deck as i32
+                            || ((3..=6).contains(&t[2].as_i64().unwrap()) && f[24] == 1.0))
+                })
+                .count();
+            assert_eq!(deck, f[12].as_f64().unwrap() as usize);
+        }
+        match step {
+            0 => assert_eq!(named(&data, "RELIC.CURSED_PEARL")[2], 333.0),
+            34 => {
+                assert_eq!(h[29], 100);
+                assert_eq!(&named(&data, "CARD.FEED")[24..], &[156., 0.]);
+                assert_eq!(&named(&data, "CARD.ARMAMENTS")[24..], &[26., 1.]);
+                assert_eq!(named(&data, "POTION.BLOCK_POTION")[3], 12.);
+                assert_eq!(named(&data, "POTION.SWIFT_POTION")[3], 3.);
+            }
+            37 => {
+                assert_eq!(
+                    &named(
+                        &data,
+                        "EVENTOPT:BRAIN_LEECH.pages.INITIAL.options.SHARE_KNOWLEDGE"
+                    )[2..4],
+                    &[1., 5.]
+                );
+                assert_eq!(
+                    named(&data, "EVENTOPT:BRAIN_LEECH.pages.INITIAL.options.RIP")[2],
+                    5.
+                );
+            }
+            62 => {
+                let (_, stats) = rows(&data)
+                    .find(|(t, _)| t[0] == Tok::CombatStat as i32 && t[2] == Zone::Ally as i32)
+                    .unwrap();
+                assert_eq!(&stats[8..12], &[4., 6., 7., 1.]);
+                assert_eq!(&stats[13..15], &[7., 9.]);
+                let (_, foe) = rows(&data)
+                    .find(|(t, _)| t[2] == Zone::Enemy as i32 && t[0] == Tok::Creature as i32)
+                    .unwrap();
+                assert_eq!(foe[16], 1.);
+                assert_eq!(foe[18], 1.);
+            }
+            _ => {}
+        }
+        if let Some(&action) = actions.get(step) {
+            game.advance(action).unwrap();
+        }
+    }
+}

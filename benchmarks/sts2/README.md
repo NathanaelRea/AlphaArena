@@ -203,7 +203,7 @@ turn-start effects.
 
 The comparison excludes exact move names, non-attack intent labels, complete relic
 and RNG internals, and most numerical policy previews. The Rust projection has
-its own schema `sts2_rust/0.111-aa1` with 20 public and two critic-only token
+its own schema `sts2_rust/0.111-aa2` with 26 public and two critic-only token
 features plus eight action previews. Format 28 has 22 public features and 14
 previews. Use fresh weights with this backend. The format-28 Python configuration
 remains available. The run comparison checks normalized out-of-combat choices

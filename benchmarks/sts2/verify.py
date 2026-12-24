@@ -153,9 +153,12 @@ def replay_specs(cs, directory):
 
 
 def forms(ti, tf, width, private=None):
-    # The first five fields of an enemy CombatStat encode Test Subject's remaining forms.
+    # Format 11 moved the last two Test Subject values into critic-only fields.
+    split = private is not None and width == 26
     return [
-        list(tf[i * width : i * width + 5]) if private is None or width == 20 else (list(tf[i * width : i * width + 3]) + private[2*i:2*i+2])
+        list(tf[i * width : i * width + 3]) + private[2 * i : 2 * i + 2]
+        if split
+        else list(tf[i * width : i * width + 5])
         for i in range(len(ti) // 5)
         if ti[5 * i] == 15 and ti[5 * i + 2] == 2 and tf[i * width] == 1
     ]
@@ -267,7 +270,8 @@ def compare(cs, rust, spec, limit, controlled, first, rng, totals, running=False
         ti = struct.unpack_from(f"<{n * 5}i", data, HEADER.size)
         tf = struct.unpack_from(f"<{n * 22}f", data, HEADER.size + 20 * n)
         expected = forms(ti, tf, 22)
-        actual = forms(result["ti"], result["tf"], len(result["tf"]) // max(1, len(result["ti"]) // 5), result["tp"])
+        width = 26 if result["header"][0] == 11 else 20
+        actual = forms(result["ti"], result["tf"], width, result["tp"])
         if expected != actual:
             return step, ("forms", expected, actual)
         if h[4]:
