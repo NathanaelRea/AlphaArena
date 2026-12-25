@@ -4797,26 +4797,14 @@ pub fn after_turn_end(
                 return None;
             }
             let owner = owner_of_listener(state, listener)?;
-            let CreatureRef::Enemy(owner_uid) = owner else {
-                return None;
-            };
-            let owner_has_intangible = state
-                .creatures
-                .iter()
-                .find(|c| c.id == owner_uid.0)
-                .is_some_and(|c| {
-                    c.powers.iter().any(|pu| {
-                        state
-                            .powers
-                            .get_by_id(pu.0)
-                            .is_some_and(|p| p.kind == PowerKind::Intangible)
-                    })
-                });
-            if owner_has_intangible {
+            if !matches!(owner, CreatureRef::Enemy(_)) {
                 return None;
             }
+            // Nemesis toggles Intangible at its own position in the turn-end
+            // order. Later powers such as Demise see both transitions.
+            let intangible = creature_power_amount(state, owner, PowerKind::Intangible).is_some();
             let mut effects = SmallVec::new();
-            if crate::event_log::armed(state) {
+            if !intangible && crate::event_log::armed(state) {
                 effects.push(Effect::FlashPower {
                     creature: owner,
                     power: PowerKind::Nemesis,
@@ -4825,7 +4813,7 @@ pub fn after_turn_end(
             effects.push(Effect::ApplyPower {
                 target: owner,
                 kind: PowerKind::Intangible,
-                amount: 1,
+                amount: if intangible { -1 } else { 1 },
                 applier: None,
             });
             Some(effects)
@@ -4833,6 +4821,13 @@ pub fn after_turn_end(
         PowerKind::Intangible => {
             if ctx.side != Side::Enemy {
                 return None;
+            }
+            // Ordinary Intangible expires in insertion order. Nemesis
+            // already handles the tick for its owner.
+            if let Some(owner @ CreatureRef::Enemy(_)) = owner_of_listener(state, listener) {
+                if creature_power_amount(state, owner, PowerKind::Nemesis).is_some() {
+                    return None;
+                }
             }
             let mut effects = SmallVec::new();
             if power.amount <= 1 {
@@ -18112,8 +18107,7 @@ mod tests {
             "1st enemy-turn-end: Nemesis applies Intangible(1)"
         );
 
-        // 2nd enemy-turn-end: Intangible arm removes it; Nemesis declines to
-        // re-apply (owner still Intangible in the snapshot).
+        // 2nd enemy-turn-end: Nemesis removes Intangible.
         dispatch_after_turn_end(&mut state, &TurnSideCtx { side: Side::Enemy });
         assert!(
             !has_intangible(&state),
@@ -18126,6 +18120,33 @@ mod tests {
             has_intangible(&state),
             "3rd enemy-turn-end: Nemesis re-applies Intangible(1)"
         );
+    }
+
+    #[test]
+    fn demise_uses_intangible_after_the_nemesis_toggle() {
+        let mut state = CombatState::default();
+        state.game_version = crate::GameVersion::V0_111_0;
+        let enemy = state.spawn_enemy(MonsterKind::Nibbit);
+        crate::card_effects::apply_power_to_creature(&mut state, enemy, PowerKind::Nemesis, 1);
+        crate::card_effects::apply_power_to_creature(&mut state, enemy, PowerKind::Demise, 9);
+        let hp = |s: &CombatState| crate::creature_by_id(&s.creatures, enemy.0).unwrap().current_hp;
+        for loss in [1, 9, 1] {
+            let before = hp(&state);
+            dispatch_after_turn_end(&mut state, &TurnSideCtx { side: Side::Enemy });
+            assert_eq!(before - hp(&state), loss);
+        }
+    }
+
+    #[test]
+    fn demise_before_ordinary_intangible_is_capped_on_its_last_turn() {
+        let mut state = CombatState::default();
+        let enemy = state.spawn_enemy(MonsterKind::Nibbit);
+        crate::card_effects::apply_power_to_creature(&mut state, enemy, PowerKind::Demise, 9);
+        crate::card_effects::apply_power_to_creature(&mut state, enemy, PowerKind::Intangible, 1);
+        let before = crate::creature_by_id(&state.creatures, enemy.0).unwrap().current_hp;
+        dispatch_after_turn_end(&mut state, &TurnSideCtx { side: Side::Enemy });
+        let after = crate::creature_by_id(&state.creatures, enemy.0).unwrap().current_hp;
+        assert_eq!(before - after, 1);
     }
 
     #[test]
