@@ -6770,6 +6770,8 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
                 top_card_tags,
                 top_card_type,
             );
+        } else if top_card_id == cards::CardId::ParticleWall {
+            state.move_card_to_hand(top_uid);
         } else if top_card_id == cards::CardId::ShiningStrike {
             if let Some(pos) = state.player.play.iter().position(|&u| u == top_uid) {
                 state.player.play.remove(pos);

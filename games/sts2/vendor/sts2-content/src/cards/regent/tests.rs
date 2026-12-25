@@ -1449,6 +1449,21 @@ fn parry_card_applies_power() {
 }
 
 #[test]
+fn auto_played_particle_wall_returns_to_hand() {
+    install_pool();
+    let (mut state, _) = fresh_state_with_enemy(200);
+    let uid = push_hand_skill(&mut state, CardId::ParticleWall);
+    state.player.hand.clear();
+    state.player.draw.push(uid);
+
+    let played = sts2_core::combat_loop::auto_play_card_from_draw_top(&mut state, false);
+    assert!(played);
+    assert_eq!(state.player.block, 9);
+    assert_eq!(state.player.hand.as_slice(), &[uid]);
+    assert!(state.player.discard.is_empty());
+}
+
+#[test]
 fn particle_wall_grants_block() {
     install_pool();
     let (mut state, _e) = fresh_state_with_enemy(200);
