@@ -6534,6 +6534,30 @@ fn unsettling_lamp_ignores_a_potions_debuff_and_keeps_its_trigger() {
     );
 }
 
+#[test]
+#[serial_test::serial(global_registry)]
+fn unsettling_lamp_doubles_only_the_cards_own_doom_with_reaper_form() {
+    use crate::card_effects::deal_damage_player_to_enemy;
+
+    ensure_installed();
+    super::unsettling_lamp::install();
+    let mut state = fresh_state_with_player(80, 80);
+    let player = state.player.creature_uid.unwrap();
+    let enemy = push_enemy(&mut state, 2, 50);
+    give_player_relic(&mut state, RelicKind::UnsettlingLamp);
+    apply_power_to_creature(&mut state, player, PowerKind::ReaperForm, 1);
+
+    push_resolving_card(&mut state);
+    deal_damage_player_to_enemy(&mut state, enemy, 9);
+    assert_eq!(enemy_power_amount(&state, enemy, PowerKind::Doom), 9);
+    assert_eq!(unsettling_lamp_state(&state), Some(UNSETTLING_LAMP_ARMED));
+
+    // The same attack applies its own Doom after the damage hook returns.
+    apply_power_to_enemy(&mut state, enemy, PowerKind::Doom, 9);
+    assert_eq!(enemy_power_amount(&state, enemy, PowerKind::Doom), 27);
+    assert_eq!(unsettling_lamp_state(&state), Some(UNSETTLING_LAMP_CAPTURED));
+}
+
 fn push_resolving_card(state: &mut CombatState) -> crate::CardUid {
     let raw = u32::try_from(state.cards.len() + 1).expect("u32");
     let uid = crate::CardUid::new(raw).expect("nz");

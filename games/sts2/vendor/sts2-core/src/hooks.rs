@@ -6700,9 +6700,15 @@ fn after_block_broken_hand_drill_v0111(state: &mut CombatState, ctx: &AfterBlock
     }
     // The Vulnerable comes from the relic, not from the card whose hit broke
     // the block: Unsettling Lamp neither doubles it nor is spent by it.
-    let prev = std::mem::replace(&mut state.combat_log.relic_power_application, true);
-    crate::card_effects::apply_power_to_creature(state, ctx.broken, PowerKind::Vulnerable, 2);
-    state.combat_log.relic_power_application = prev;
+    without_card_source(state, |state| {
+        crate::card_effects::apply_power_to_creature(state, ctx.broken, PowerKind::Vulnerable, 2);
+    });
+}
+
+fn without_card_source(state: &mut CombatState, react: impl FnOnce(&mut CombatState)) {
+    let prev = std::mem::replace(&mut state.combat_log.non_card_power_application, true);
+    react(state);
+    state.combat_log.non_card_power_application = prev;
 }
 
 // ── Creature lifecycle ────────────────────────────────────────────────
@@ -7650,6 +7656,19 @@ fn dispatch_after_damage_given_body(
         }
     }
 
+    // Damage-triggered powers supply their own debuffs. Restore the card
+    // source before the attack continues (e.g. Blight Strike's own Doom).
+    without_card_source(state, |state| {
+        after_damage_given_powers(state, ctx, unblocked_damage, total_damage);
+    });
+}
+
+fn after_damage_given_powers(
+    state: &mut CombatState,
+    ctx: &DamageCtx,
+    unblocked_damage: i32,
+    total_damage: i32,
+) {
     if ctx.props.is_powered() && total_damage > 0 && power_kind_live(state, PowerKind::ReaperForm) {
         let dealer_is_owner_or_pet = match ctx.dealer {
             CreatureRef::Player => true,

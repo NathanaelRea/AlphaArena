@@ -2375,10 +2375,10 @@ pub struct TurnEvents {
     /// per combat, exactly like `record_card_play_log`.
     pub event_log: crate::event_log::EventLog,
     pub resolving_auto_play: bool,
-    /// Set while a relic applies a power in the middle of a card play, so the
+    /// Set while a relic or power reacts during a card play, so its
     /// application is not attributed to that card (Unsettling Lamp only
     /// doubles debuffs the card itself applies).
-    pub relic_power_application: bool,
+    pub non_card_power_application: bool,
 }
 
 impl TurnEvents {
