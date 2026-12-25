@@ -3871,13 +3871,8 @@ fn listener_nutritious_soup(rs: &mut RunState) -> EffectResult {
     EffectResult::Resolved
 }
 
-/// `Glitter::modify_card_reward_options_late` — add `Glam = 1` to
-/// every option in the card-reward list as it's generated (Python
-/// `shop_event.py::Glitter.modify_card_reward_options_late`, lines
-/// 1605-1621 at pin `01c094d`). Same channel + idiom as FresnelLens
-/// (`Nimble`) and the rare-tier eggs (rarity-specific upgrades).
-/// Listener iterates `cards: &mut Vec<Card>` and calls
-/// `add_enchantment(Glam, 1)` per option. Bead `sts2-rs-5xg1w`.
+/// Glitter grants Glam only to unenchanted rewards. An earlier enchantment
+/// such as Wing Charm's Swift keeps its slot and the card does not replay.
 fn listener_glitter_card_reward(
     rs: &mut RunState,
     cards: &mut Vec<sts2_core::cards::Card>,
@@ -3890,7 +3885,9 @@ fn listener_glitter_card_reward(
         return EffectResult::NotImplemented;
     }
     for card in cards {
-        card.add_enchantment(EnchantmentId::Glam, 1);
+        if card.enchantments.is_empty() {
+            card.add_enchantment(EnchantmentId::Glam, 1);
+        }
     }
     EffectResult::Resolved
 }
@@ -8793,6 +8790,28 @@ mod tests {
         assert!(cards
             .iter()
             .all(|c| c.enchantment(EnchantmentId::Glam) == 1));
+    }
+
+    #[test]
+    fn glitter_skips_the_reward_enchanted_by_wing_charm() {
+        use sts2_core::cards::{Card, EnchantmentId};
+        crate::relics::dispatch::ensure_installed();
+        let mut rs = RunState::new();
+        rs.relics.extend([RelicId::WingCharm, RelicId::Glitter]);
+        let mut cards = vec![Card::pod_defaults(); 3];
+
+        let _ =
+            sts2_core::run_effects::dispatch_modify_card_reward_options_late(&mut rs, &mut cards);
+
+        let swift_count = cards
+            .iter()
+            .filter(|c| c.has_enchantment(EnchantmentId::Swift))
+            .count();
+        assert_eq!(swift_count, 1);
+        for card in cards {
+            let swift = card.has_enchantment(EnchantmentId::Swift);
+            assert_eq!(card.has_enchantment(EnchantmentId::Glam), !swift);
+        }
     }
 
     /// Bead `sts2-rs-5xg1w`: Glitter listener is noop without
