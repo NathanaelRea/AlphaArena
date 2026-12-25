@@ -149,6 +149,18 @@ pub fn deal_damage_to_all_alive_enemies_counting_kills(
     props: ValueProps,
     card: Option<CardId>,
 ) -> (i32, usize) {
+    deal_area_damage(state, CreatureRef::Player, base, props, card)
+}
+
+// Resolve the whole hit before death reactions such as Crab Rage can shield
+// another target, whether the attack comes from the player or Osty.
+fn deal_area_damage(
+    state: &mut CombatState,
+    dealer: CreatureRef,
+    base: i32,
+    props: ValueProps,
+    card: Option<CardId>,
+) -> (i32, usize) {
     // Snapshot the iteration set up-front. Subsequent listener fan-out
     // (e.g. on_damage_received → Thorns reflection → Combust) can mutate
     // `state.enemy_uids` between iterations; the Python pin reads
@@ -169,7 +181,7 @@ pub fn deal_damage_to_all_alive_enemies_counting_kills(
     for uid in targets {
         let dmg = damage::compute_modified_damage_flashing(
             state,
-            CreatureRef::Player,
+            dealer,
             uid,
             base,
             props,
@@ -195,7 +207,7 @@ pub fn deal_damage_to_all_alive_enemies_counting_kills(
         }
         let outcome = damage::apply_damage_with_final(
             state,
-            CreatureRef::Player,
+            dealer,
             target_uid,
             final_damage,
             props,
@@ -238,18 +250,19 @@ pub fn deal_damage_from_osty_to_enemy(
 }
 
 pub fn deal_damage_from_osty_to_all_alive_enemies(state: &mut CombatState, base: i32) -> i32 {
-    let targets: smallvec::SmallVec<[CreatureUid; 8]> = state
-        .enemy_uids
-        .iter()
-        .copied()
-        .filter(|uid| {
-            state
-                .creatures
-                .iter()
-                .any(|c| c.id == uid.0 && c.current_hp > 0)
-        })
-        .collect();
-    resolve_osty_attack(state, &targets, base, 1)
+    let Some(dealer) = osty_dealer_ref(state) else {
+        return 0;
+    };
+    let card = originating_card_id(state);
+    let (total, _) = deal_area_damage(state, dealer, base, ValueProps::MOVE, card);
+    finish_osty_attack(state);
+    total
+}
+
+fn finish_osty_attack(state: &mut CombatState) {
+    state.combat_log.osty_attacks_this_turn =
+        state.combat_log.osty_attacks_this_turn.saturating_add(1);
+    crate::relic_effects::bone_flute::after_osty_attack(state);
 }
 
 /// Rattle and Bone Flute count attacks, while damage effects count individual hits.
@@ -282,9 +295,7 @@ pub fn resolve_osty_attack(
         }
     }
     if attacked {
-        state.combat_log.osty_attacks_this_turn =
-            state.combat_log.osty_attacks_this_turn.saturating_add(1);
-        crate::relic_effects::bone_flute::after_osty_attack(state);
+        finish_osty_attack(state);
     }
     total
 }
@@ -4917,6 +4928,25 @@ mod tests {
         assert_eq!(state.creatures[2].current_hp, 15);
         // Dead enemy unchanged.
         assert_eq!(state.creatures[3].current_hp, 0);
+    }
+
+    #[test]
+    fn osty_area_attack_hits_rocket_before_crab_rage_grants_block() {
+        let mut state = CombatState::default();
+        state.player.current_hp = 80;
+        state.player.max_hp = 80;
+        state.init_player_creature();
+        state.summon_osty(5).unwrap();
+        let crusher = state.spawn_enemy(MonsterKind::Crusher);
+        let rocket = state.spawn_enemy(MonsterKind::Rocket);
+        state.creatures.iter_mut().find(|c| c.id == crusher.0).unwrap().current_hp = 1;
+        let hp = state.creatures.iter().find(|c| c.id == rocket.0).unwrap().current_hp;
+
+        deal_damage_from_osty_to_all_alive_enemies(&mut state, 11);
+
+        let survivor = state.creatures.iter().find(|c| c.id == rocket.0).unwrap();
+        assert_eq!(survivor.current_hp, hp - 11);
+        assert_eq!(survivor.block, 99);
     }
 
     /// Osty-as-dealer attack path (`FromOsty`): a summoned Osty deals
