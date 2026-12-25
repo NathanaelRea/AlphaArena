@@ -653,6 +653,9 @@ fn apply_damage_with_final_impl(
             },
         );
     }
+    if hits_osty && hp_loss > 0 {
+        hooks::dispatch_after_current_hp_changed(state, target, -hp_loss);
+    }
     if just_died
         && state.player.creature_uid != Some(target)
         && !state.combat_log.newly_dead_this_turn.contains(&target)
@@ -1657,7 +1660,7 @@ mod tests {
     }
 
     #[test]
-    fn thorns_on_osty_spends_player_block_before_osty_hp() {
+    fn thorns_on_osty_spends_player_block_and_reflects_only_hp_lost() {
         for (block, remaining_block, osty_hp) in [(8, 3, 2), (5, 0, 2), (4, 0, 1), (0, 0, 0)] {
             let mut state = CombatState::default();
             state.player.current_hp = 50;
@@ -1668,8 +1671,20 @@ mod tests {
             let enemy = state.spawn_enemy(MonsterKind::Nibbit);
             crate::card_effects::apply_power_to_creature(&mut state, enemy, PowerKind::Thorns, 5);
 
+            crate::card_effects::apply_power_to_creature(
+                &mut state,
+                player,
+                PowerKind::NecroMastery,
+                1,
+            );
+            let before = state.creatures[creature_index_for(&state, enemy)].current_hp;
+
             crate::card_effects::deal_damage_from_osty_to_enemy(&mut state, enemy, 8);
 
+            assert_eq!(
+                state.creatures[creature_index_for(&state, enemy)].current_hp,
+                before - 8 - (2 - osty_hp)
+            );
             assert_eq!(state.player.block, remaining_block);
             assert_eq!(
                 state.creatures[creature_index_for(&state, player)].block,
