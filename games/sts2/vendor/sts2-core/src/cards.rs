@@ -933,7 +933,14 @@ impl Card {
             // cost_delta >= 0: the absolute modifier still owns the
             // evaluated cost — leave `self.cost` untouched.
         } else {
-            self.cost = self.cost.saturating_add(cost_delta);
+            // Combat discounts can leave less than the upgrade would
+            // subtract. Negative costs are reserved for special cards.
+            let cost = self.cost.saturating_add(cost_delta);
+            self.cost = if self.cost >= 0 && upgraded.cost >= 0 {
+                cost.max(0)
+            } else {
+                cost
+            };
         }
         self.base_damage = self
             .base_damage
@@ -3344,6 +3351,19 @@ mod tests {
         c.add_enchantment(EnchantmentId::Nimble, 1);
         assert_eq!(c.enchantment(EnchantmentId::Sharp), 3);
         assert_eq!(c.enchantment(EnchantmentId::Nimble), 1);
+    }
+
+    #[test]
+    fn upgrade_cannot_make_a_discounted_card_cost_negative() {
+        let mut base = sample_card(1);
+        base.card_id = CardId::BansheesCry;
+        base.cost = 9;
+        let upgraded = Card { cost: 7, ..base };
+        for (cost, expected) in [(0, 0), (1, 0), (3, 1)] {
+            let mut discounted = Card { cost, ..base };
+            discounted.apply_upgrade_delta(&base, &upgraded);
+            assert_eq!(discounted.cost, expected);
+        }
     }
 
     #[test]
