@@ -4437,6 +4437,36 @@ fn play_enlightenment_caps_high_cost_hand_cards_at_one() {
     }
 }
 
+#[test]
+fn enlightenment_caps_rocket_punch_after_existing_discounts() {
+    use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+    use sts2_core::hooks::effective_card_cost;
+
+    for upgraded in [false, true] {
+        for statuses in 0..=2 {
+            let (mut state, _) = fresh_state(CardId::Enlightenment, 0, 0);
+            state.game_version = sts2_core::GameVersion::V0_111_0;
+            state.cards[0].upgraded = upgraded;
+            let rocket = card_from_spec(&crate::cards::defect::rocket_punch::spec());
+            let uid = spawn_card_into_pile(&mut state, rocket, PileKind::Hand);
+            for _ in 0..statuses {
+                let _ = crate::cards::status::spawn_dazed(&mut state, PileKind::Discard);
+            }
+            let _ = play_enlightenment(&mut state, None);
+            assert_eq!(effective_card_cost(&state, uid), (2 - statuses).min(1));
+
+            let _ = crate::cards::status::spawn_dazed(&mut state, PileKind::Discard);
+            assert_eq!(effective_card_cost(&state, uid), 0);
+            state.restore_wire_cost_expiring_on_play(uid);
+            state.restore_wire_transient_costs_for_turn_start();
+            assert_eq!(
+                effective_card_cost(&state, uid),
+                if upgraded { 1 } else { 2 }
+            );
+        }
+    }
+}
+
 /// Enlightenment skips X-cost (`cost == -1`) cards per the Python
 /// pin's `if not has_energy_cost_x` guard.
 #[test]
