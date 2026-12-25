@@ -7504,28 +7504,13 @@ fn after_damage_received_lanes(
     if amount <= 0 {
         return;
     }
-    // Snapshot enemy uids first (deal_damage may mutate the arena).
-    let targets: SmallVec<[CreatureUid; 4]> = state
-        .enemy_uids
-        .iter()
-        .copied()
-        .filter(|uid| {
-            state
-                .creatures
-                .iter()
-                .any(|c| c.id == uid.0 && c.current_hp > 0)
-        })
-        .collect();
-    for enemy_uid in targets {
-        crate::damage::apply_damage(
-            state,
-            CreatureRef::Player,
-            enemy_uid,
-            amount,
-            ValueProps::UNPOWERED,
-            None,
-        );
-    }
+    // Inferno hits all enemies before any death reactions grant block.
+    let _ = crate::card_effects::deal_damage_to_all_alive_enemies(
+        state,
+        amount,
+        ValueProps::UNPOWERED,
+        None,
+    );
 }
 
 /// [`PowerKind`]s with a non-default arm in [`after_damage_received`] (only
@@ -22531,6 +22516,32 @@ mod tests {
             6,
             "Inferno counterattack must deal `amount` damage to each enemy",
         );
+    }
+
+    #[test]
+    fn inferno_hits_rocket_before_crab_rage_grants_block() {
+        let mut state = kaiser_crab_scenario();
+        state.side = Side::Player;
+        let player = state.player.creature_uid.unwrap();
+        crate::card_effects::apply_power_to_creature(&mut state, player, PowerKind::Inferno, 9);
+        let crusher = state.enemy_uids[0];
+        let rocket = state.enemy_uids[1];
+        crate::creature_by_id_mut(&mut state.creatures, crusher.0)
+            .unwrap()
+            .current_hp = 3;
+
+        apply_effect(
+            &mut state,
+            Effect::DealHpLoss {
+                dealer: CreatureRef::Player,
+                target: CreatureRef::Player,
+                amount: 1,
+                props: ValueProps::UNBLOCKABLE.union(ValueProps::UNPOWERED),
+            },
+        );
+
+        let survivor = crate::creature_by_id(&state.creatures, rocket.0).unwrap();
+        assert_eq!((survivor.current_hp, survivor.block), (91, 99));
     }
 
     /// **Inferno mirror-power regression (q6bix card:INFERNO_CARD)** — the
