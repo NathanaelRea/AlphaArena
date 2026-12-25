@@ -178,7 +178,11 @@ def connect_socket(
 
 
 def open_pipe(
-    command: Json, socket_path: String = "", config_path: String = ""
+    command: Json,
+    socket_path: String = "",
+    config_path: String = "",
+    *,
+    reply_socket: Bool = False,
 ) raises -> Stream:
     ignore_sigpipe()
     if command.kind() != "array" or len(command) == 0:
@@ -203,7 +207,14 @@ def open_pipe(
     var output = List[Int32](length=2, fill=-1)
     if external_call["pipe2", Int32](input.unsafe_ptr(), CLOSE_ON_EXEC) != 0:
         raise Error("Could not open simulator request pipe")
-    if external_call["pipe2", Int32](output.unsafe_ptr(), CLOSE_ON_EXEC) != 0:
+    # A background reader needs a reply channel it can shut down locally
+    # even when the child or a descendant still has a writer open.
+    var result = external_call["socketpair", Int32](
+        Int32(1), Int32(1) | CLOSE_ON_EXEC, Int32(0), output.unsafe_ptr()
+    ) if reply_socket else external_call["pipe2", Int32](
+        output.unsafe_ptr(), CLOSE_ON_EXEC
+    )
+    if result != 0:
         fd_close(input[0])
         fd_close(input[1])
         raise Error("Could not open simulator response pipe")

@@ -1,5 +1,6 @@
 """Long-lived local workers and a low-priority evaluator, using the CLI executable."""
 from std.ffi import external_call
+from std.memory import OwnedPointer
 from alphaarena.data import Json, append_text
 from alphaarena.frames import text_bytes, bytes_text
 from alphaarena.sim.transport import Stream, open_pipe
@@ -11,11 +12,11 @@ from .rollout import Batch
 from .bridge import Bridge
 
 
-def child(mode: String) raises -> Stream:
+def child(mode: String, *, reply_socket: Bool = False) raises -> Stream:
     var args = Json.array()
     args.push(Json("/proc/self/exe"))
     args.push(Json(mode))
-    return open_pipe(args)
+    return open_pipe(args, reply_socket=reply_socket)
 
 
 def _reply(stream: Stream) raises -> List[UInt8]:
@@ -52,8 +53,91 @@ def child_main(evaluate: Bool) raises -> Int:
         return 1
 
 
+struct Inbox(Movable):
+    var stream: Stream
+    var schema: Json
+    var batches: List[Batch]
+    var error: String
+
+    def __init__(out self, var stream: Stream, schema: Json):
+        self.stream = stream^
+        self.schema = schema.copy()
+        self.batches = []
+        self.error = ""
+
+
+def read_pair(ptr: Pointer[Inbox, MutAnyOrigin]) -> Int:
+    # Read both ordered messages even if PPO hasn't finished yet. Each reader
+    # owns its inbox exclusively until joined, including the two new batches.
+    try:
+        for _ in range(2):
+            var data = ptr[].stream.read_reply()
+            ptr[].batches.append(decode_batch(ptr[].schema, data, False))
+    except e:
+        ptr[].error = String(e)
+    return 0
+
+
+struct LocalActor(Movable):
+    # The inbox stays at a fixed address even if Workers is moved.
+    var state: OwnedPointer[Inbox]
+    var reply_fd: Int32
+    var thread: UInt
+
+    def __init__(out self, payload: List[UInt8], schema: Json, paired: Bool) raises:
+        var stream = child("_worker", reply_socket=paired)
+        stream.message(0, payload)
+        self.reply_fd = stream.input if paired else -1
+        self.state = OwnedPointer(Inbox(stream^, schema))
+        self.thread = 0
+
+    def __deinit__(deinit self):
+        if self.thread:
+            # Wake a blocked read on an abandoned job. Only after the reader
+            # exits can Stream close the descriptors and reap its child.
+            _ = external_call["shutdown", Int32](self.reply_fd, Int32(0))
+            _ = external_call["pthread_join", Int32](self.thread, Int(0))
+        _ = self.state^
+
+    def stop(self) raises:
+        if not self.thread:
+            self.state[].stream.message(1, [])
+
+    def submit(mut self, job: Json) raises:
+        if self.thread:
+            raise Error("an actor read is already in flight")
+        self.state[].stream.message(0, text_bytes(job.dump()))
+        if self.reply_fd < 0:
+            return
+        # The thread only borrows the inbox between submit and join. Reading
+        # can overlap PPO, but only receive hands the result to the learner.
+        var handle: UInt = 0
+        if external_call["pthread_create", Int32](
+            Pointer(to=handle), Int(0), read_pair, self.state.ptr()
+        ) == 0:
+            self.thread = handle
+
+    def receive(mut self, mut batch: Batch, count: Int) raises:
+        if self.thread:
+            _ = external_call["pthread_join", Int32](self.thread, Int(0))
+            self.thread = 0
+            ref inbox = self.state[]
+            if inbox.error:
+                raise Error(inbox.error)
+            if len(inbox.batches) != count:
+                raise Error("incomplete actor reply")
+            inbox.batches.reverse()
+            while len(inbox.batches):
+                batch.add(inbox.batches.pop())
+        else:
+            # If no reader was started we can still drain the same channel here.
+            for _ in range(count):
+                var data = self.state[].stream.read_reply()
+                batch.add(decode_batch(self.state[].schema, data, False))
+
+
 struct Workers(Movable):
-    var local: List[Stream]
+    var local: List[LocalActor]
     var per_process: Int
     var remote: Bridge
     var schema: Json
@@ -87,9 +171,7 @@ struct Workers(Movable):
         self.remote = Bridge(cfg, schema)
         var payload = text_bytes(cfg.dump())
         for _ in range(count // self.per_process):
-            var worker = child("_worker")
-            worker.message(0, payload)
-            self.local.append(worker^)
+            self.local.append(LocalActor(payload, schema, self.per_process == 2))
 
     def collect(
         mut self,
@@ -152,25 +234,23 @@ struct Workers(Movable):
                 job.set("snapshot", chosen["path"])
                 job.set("opponent", opponent)
             if i < nlocal:
-                self.local[i // self.per_process].message(0, text_bytes(job.dump()))
+                self.local[i // self.per_process].submit(job)
             else:
                 self.remote.submit(i - nlocal, job)
             # Counted as it goes: after a failed send, the jobs already handed out are in flight.
             self.pending = i + self.per_process
 
     def receive(mut self, mut stats: Json) raises -> Batch:
-        """Block for the batch of the job in flight, in worker order. A worker that finished
-        early waits in its write, so nothing collects beyond the one job."""
+        """Join the batch in worker order. Prefetch cannot issue another job."""
         var workers = self.pending
         if not workers:
             raise Error("no actor job is in flight")
         var nlocal = min(workers, len(self.local) * self.per_process)
         var batch = Batch()
-        for i in range(workers):
-            var data = _reply(
-                self.local[i // self.per_process]
-            ) if i < nlocal else self.remote.receive(i - nlocal)
-            batch.add(decode_batch(self.schema, data, i >= nlocal))
+        for i in range(nlocal // self.per_process):
+            self.local[i].receive(batch, self.per_process)
+        for i in range(workers - nlocal):
+            batch.add(decode_batch(self.schema, self.remote.receive(i), True))
         self.pending = 0
         stats.set("messages", Json(workers))
         stats.set("remote_messages", Json(workers - nlocal))
@@ -183,7 +263,7 @@ struct Workers(Movable):
         self.remote.close()
         for i in range(len(self.local)):
             try:
-                self.local[i].message(1, [])
+                self.local[i].stop()
             except:
                 pass
         self.local.clear()
