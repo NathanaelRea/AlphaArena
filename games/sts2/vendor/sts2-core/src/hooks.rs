@@ -10901,8 +10901,13 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
         }
     }
 
-    // Player powers such as Serpent Form pick their targets before Kusarigama.
-    // Resolve them first so the relic sees both the next roll and the survivors.
+    // Resolve power hits first. Serpent Form rolls against the enemies
+    // alive before Letter Opener or Kusarigama deals damage.
+    if ctx.card_type == Some(crate::cards::CardType::Skill)
+        && state.relics.owns(crate::RelicKind::LetterOpener)
+    {
+        crate::relic_effects::letter_opener::on_skill_played(state);
+    }
     if is_attack && state.relics.owns(crate::RelicKind::Kusarigama) {
         crate::relic_effects::kusarigama::on_attack_played(state);
     }

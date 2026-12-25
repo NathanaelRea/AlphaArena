@@ -3891,15 +3891,49 @@ fn letter_opener_after_side_turn_start_resets_counter() {
 
 #[test]
 #[serial_test::serial(global_registry)]
+fn serpent_form_rolls_before_letter_opener_can_kill_its_target() {
+    ensure_installed();
+    for with_survivor in [false, true] {
+        let mut state = fresh_state_with_player(70, 70);
+        give_player_relic(&mut state, RelicKind::LetterOpener);
+        set_letter_opener_counter(&mut state, 2);
+        let player = state.player.creature_uid.unwrap();
+        crate::card_effects::apply_power_to_creature(
+            &mut state,
+            player,
+            crate::PowerKind::SerpentForm,
+            4,
+        );
+        let survivor = with_survivor.then(|| push_enemy(&mut state, 2, 30));
+        let fragile = push_enemy(&mut state, 3, 4);
+        state.run_rng.combat_targets = crate::dotnet_rng::Rng::new(0);
+        assert_eq!(state.clone().get_random_enemy(), Some(fragile));
+
+        let uid = push_card(&mut state, 1, crate::cards::CardType::Skill);
+        state.cards[0].card_id = crate::cards::CardId::Deflect;
+        state.cards[0].target_type = crate::cards::TargetType::Self_;
+        state.cards[0].cost = 0;
+        state.player.hand.push(uid);
+        state.phase = crate::CombatPhase::PlayerPlayPhase;
+        let _ = crate::combat_loop::play_card(&mut state, 0, None);
+
+        assert_eq!(state.run_rng.combat_targets.counter(), 1);
+        if let Some(uid) = survivor {
+            let enemy = crate::creature_by_id(&state.creatures, uid.0).unwrap();
+            assert_eq!(enemy.current_hp, 25, "only Letter Opener hits the survivor");
+        }
+    }
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
 fn letter_opener_aoe_on_third_skill() {
     ensure_installed();
     let mut state = fresh_state_with_player(70, 70);
     give_player_relic(&mut state, RelicKind::LetterOpener);
     let enemy = push_enemy(&mut state, 20, 30);
     set_letter_opener_counter(&mut state, 2);
-    let uid = push_card(&mut state, 50, crate::cards::CardType::Skill);
-    let ctx = make_card_ctx(uid);
-    let _ = dispatch_after_card_played(&mut state, &ctx);
+    finish_card_of_type(&mut state, crate::cards::CardType::Skill);
     assert_eq!(letter_opener_counter(&state), 3);
     let hp = state
         .creatures
@@ -3917,9 +3951,7 @@ fn letter_opener_no_aoe_on_first_skill() {
     let mut state = fresh_state_with_player(70, 70);
     give_player_relic(&mut state, RelicKind::LetterOpener);
     let enemy = push_enemy(&mut state, 21, 30);
-    let uid = push_card(&mut state, 51, crate::cards::CardType::Skill);
-    let ctx = make_card_ctx(uid);
-    let _ = dispatch_after_card_played(&mut state, &ctx);
+    finish_card_of_type(&mut state, crate::cards::CardType::Skill);
     assert_eq!(letter_opener_counter(&state), 1);
     let hp = state
         .creatures
@@ -3937,9 +3969,7 @@ fn letter_opener_inert_on_attack_card() {
     let mut state = fresh_state_with_player(70, 70);
     give_player_relic(&mut state, RelicKind::LetterOpener);
     let _ = push_enemy(&mut state, 22, 30);
-    let uid = push_card(&mut state, 52, crate::cards::CardType::Attack);
-    let ctx = make_card_ctx(uid);
-    let _ = dispatch_after_card_played(&mut state, &ctx);
+    finish_card_of_type(&mut state, crate::cards::CardType::Attack);
     assert_eq!(
         letter_opener_counter(&state),
         0,

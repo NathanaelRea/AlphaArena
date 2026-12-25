@@ -20,31 +20,12 @@ pub(crate) fn on_after_side_turn_start_letter_opener(
     EffectResult::Resolved
 }
 
-/// `LetterOpener.after_card_played` — `if card.card_type == SKILL:
-/// _skills_this_turn += 1; if _skills_this_turn % 3 == 0: deal 5 AoE`
-/// (`uncommon.py::LetterOpener`, line 354). Bead `sts2-rs-7po6`.
-pub(crate) fn on_after_card_played_letter_opener(
-    state: &mut CombatState,
-    ctx: &CardEventCtx,
-) -> EffectResult {
-    if !player_owns_relic(state, crate::RelicKind::LetterOpener) {
-        return EffectResult::NotImplemented;
-    }
-    let Some(uid) = ctx.card_uid else {
-        return EffectResult::NotImplemented;
+pub(crate) fn on_skill_played(state: &mut CombatState) {
+    let Some(relic) = letter_opener_relic_mut(state) else {
+        return;
     };
-    let is_skill = crate::card_by_uid(&state.cards, uid)
-        .is_some_and(|c| c.card_type == crate::cards::CardType::Skill);
-    if !is_skill {
-        return EffectResult::NotImplemented;
-    }
-    let new_count = if let Some(r) = letter_opener_relic_mut(state) {
-        r.counter = r.counter.saturating_add(1);
-        r.counter
-    } else {
-        return EffectResult::NotImplemented;
-    };
-    if new_count % LETTER_OPENER_SKILL_THRESHOLD == 0 {
+    relic.counter = relic.counter.saturating_add(1);
+    if relic.counter % LETTER_OPENER_SKILL_THRESHOLD == 0 {
         let _ = deal_damage_to_all_alive_enemies(
             state,
             LETTER_OPENER_DAMAGE,
@@ -52,7 +33,6 @@ pub(crate) fn on_after_card_played_letter_opener(
             None,
         );
     }
-    EffectResult::Resolved
 }
 
 /// `LetterOpener.after_combat_end` — `_skills_this_turn = 0`
@@ -69,10 +49,6 @@ pub(crate) fn install() {
     register_after_side_turn_start(
         RelicId::LetterOpener,
         on_after_side_turn_start_letter_opener as AfterSideTurnStartFn,
-    );
-    register_after_card_played(
-        RelicId::LetterOpener,
-        on_after_card_played_letter_opener as AfterCardPlayedFn,
     );
     register_owned_after_combat_end(
         RelicId::LetterOpener,
