@@ -1825,11 +1825,11 @@ def linear(
     if batch == 0:
         return
     if bf16_act and (
-        not packed or batch <= 32 or rows % 32 or cols % 32 or mode < 3 or mode > 5
+        not packed or batch <= 32 or rows % 32 or cols % 64 or mode < 3 or mode > 5
     ):
         raise Error("BF16 activations require packed LDS feed-forward projections")
     if packed:
-        if cols % 32 == 0 and batch > 32:
+        if cols % 64 == 0 and batch > 32:
             if (
                 rows % 128 == 0
                 and ((batch + 63) // 64) * (rows // 128) >= 96
