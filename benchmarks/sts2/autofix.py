@@ -1,27 +1,35 @@
 #!/usr/bin/env python3
-"""Fix the differences a parity cycle found, unattended, behind a gate.
+"""Fix the differences parity cycles find, unattended, behind a gate.
 
-    python3 benchmarks/sts2/autofix.py PARITY_DIR AUTOFIX_DIR [--tools DIR] [--agents N] [--agent codex|claude]
+    python3 benchmarks/sts2/autofix.py PARITY_DIR AUTOFIX_DIR [--once] [--agents N] [--agent codex|claude]
 
-Run from the repository root with AA_STS2_ROOT set, after parity.py. For the
-latest cycle it:
+Run from the repository root with AA_STS2_ROOT set. It keeps running until
+AUTOFIX_DIR/STOP exists (with --once, until nothing is left to do) and tracks
+every difference and every fix attempt in AUTOFIX_DIR/issues.db:
 
-1. re-checks every difference on the current build and drops the ones that are
-   already fixed or were already handed to an agent once;
-2. groups the rest by kind and starts one headless agent per group, each in its
-   own git worktree, at most `--agents` at a time;
-3. gates each agent's commits, one branch at a time, on a checkout of the
+1. it records the differences of each new parity cycle; the two latest cycles
+   are worked on, newest first;
+2. it groups untried differences by cycle and kind and keeps up to `--agents`
+   headless agents busy, one group each (at most 5 games), each in its own git
+   worktree. A kind that an agent is already fixing, for any cycle, is held
+   back until that fix has landed or been parked; the held games are then
+   replayed on the current build and only those that still differ are handed
+   out, so the same bug is not fixed twice;
+3. it gates each agent's commits, one branch at a time, on a checkout of the
    current HEAD: they must apply, build, pass the adapter tests, fix at least
    one assigned game, and leave no game of the cycle newly different;
-4. cherry-picks what passes onto the current branch, rebuilds, runs
-   `alphaarena check`, and interrupts the trainer so train_loop.sh restarts it
-   on the new build. A failed final check reverts the picks.
-
-Each run takes up to 10 kinds of difference, 5 games each; run it again for the rest of the
-cycle. It exits 3 when the cycle has nothing left that has not been tried.
+4. it fast-forwards the current branch to what passed, rebuilds, runs
+   `alphaarena check` (a failure reverts the fix), and interrupts the trainer
+   so train_loop.sh restarts it on the new build: once no other fix is on its
+   way, or half an hour after the merge at the latest.
 
 Fixes that fail the gate stay on their `autofix/...` branch and are listed as
-parked in AUTOFIX_DIR/state.json. Nothing is pushed.
+parked in the database. Nothing is pushed.
+
+Tables: `differences` (one row per cycle and game: open, assigned, fixed,
+resolved = already matching when rechecked, tried = an agent failed on it,
+expired = its cycle is no longer worked on), `issues` (one row per fix
+attempt), `baselines` (the games of a cycle known to differ).
 """
 
 import argparse
@@ -30,6 +38,7 @@ import concurrent.futures
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -37,7 +46,12 @@ from pathlib import Path
 
 ROOT = Path.cwd()
 SHARDS = 8
-MAX_GROUPS, MAX_CASES, AGENT_MINUTES = 10, 5, 55
+MAX_CASES, AGENT_MINUTES = 5, 55
+LIVE_CYCLES = 2      # cycles whose differences are still handed out
+RECHECK = 15         # games of one group replayed before handing it out
+RESTART_WITHIN = 30 * 60  # longest a merged fix waits for the trainer restart
+FLIGHT = ("agent working", "waiting for the gate", "in the gate")
+MOVED = "the branch changed while the gate ran"
 LIBS = ["games/sts2/vendor/sts2-core/src/lib.rs", "games/sts2/vendor/sts2-content/src/lib.rs",
         "games/sts2/crates/sts2-serve/src/lib.rs"]
 MANIFEST = "benchmarks/sts2/Cargo.toml"
@@ -167,18 +181,97 @@ def prepare(checkout):
         (runs / "sts2-pilot").symlink_to(ROOT / "runs/sts2-pilot")
 
 
-class State:
+class Store:
+    """The issue database. Only the main thread writes to it."""
+
     def __init__(self, path):
-        self.path = path
-        self.data = json.loads(path.read_text()) if path.exists() else {"attempted": {}, "items": [], "baseline": {}}
+        self.db = sqlite3.connect(path, isolation_level=None)
+        self.db.executescript("""
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE IF NOT EXISTS differences(
+                cycle TEXT, seed TEXT, case_no INTEGER, character TEXT, ascension INTEGER, floor INTEGER,
+                step INTEGER, field TEXT, game TEXT, rust TEXT, won INTEGER, status TEXT, issue TEXT,
+                updated REAL, PRIMARY KEY(cycle, seed));
+            CREATE TABLE IF NOT EXISTS issues(
+                id TEXT PRIMARY KEY, cycle TEXT, kind TEXT, status TEXT, reason TEXT, started REAL,
+                finished REAL, games INTEGER, fixed INTEGER, data TEXT);
+            CREATE TABLE IF NOT EXISTS baselines(cycle TEXT PRIMARY KEY, seeds TEXT);
+        """)
 
-    def save(self):
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.data, indent=1))
-        tmp.replace(self.path)
+    def cycles(self):
+        return [r[0] for r in self.db.execute("SELECT cycle FROM baselines")]
+
+    def baseline(self, cycle):
+        return set(json.loads(self.db.execute("SELECT seeds FROM baselines WHERE cycle=?", (cycle,)).fetchone()[0]))
+
+    def set_baseline(self, cycle, seeds):
+        self.db.execute("INSERT OR REPLACE INTO baselines VALUES(?,?)", (cycle, json.dumps(sorted(seeds))))
+
+    def add_cycle(self, cycle, found):
+        with self.db:
+            for m in found:
+                self.db.execute(
+                    "INSERT OR IGNORE INTO differences VALUES(?,?,?,?,?,?,?,?,?,?,?,'open',NULL,?)",
+                    (cycle, m["seed"], m["case"], m.get("character"), m.get("ascension"), m.get("floor"),
+                     m.get("step"), m["field"], str(m.get("game")), str(m.get("rust")), int(bool(m.get("won"))),
+                     time.time()))
+            self.set_baseline(cycle, {m["seed"] for m in found})
+
+    def mark(self, cycle, seeds, status, issue=None):
+        self.db.executemany("UPDATE differences SET status=?, issue=COALESCE(?, issue), updated=? WHERE cycle=? AND seed=?",
+                            [(status, issue, time.time(), cycle, s) for s in seeds])
+
+    def expire(self, live):
+        marks = ",".join("?" * len(live))
+        self.db.execute(f"UPDATE differences SET status='expired', updated=? WHERE status='open' AND cycle NOT IN ({marks})",
+                        (time.time(), *live))
+
+    def open_groups(self, live):
+        """Untried differences of the live cycles as {(cycle, kind): [case dicts]}, newest cycle first."""
+        groups = collections.OrderedDict()
+        for cycle in reversed(live):
+            rows = self.db.execute(
+                "SELECT field, case_no, seed, ascension, step, game, rust FROM differences "
+                "WHERE cycle=? AND status='open' ORDER BY case_no", (cycle,)).fetchall()
+            found = collections.defaultdict(list)
+            for field, case, seed, ascension, step, game, rust in rows:
+                found[field].append({"case": case, "seed": seed, "ascension": ascension, "step": step,
+                                     "field": field, "game": game, "rust": rust})
+            for kind, cases in sorted(found.items(), key=lambda kv: -len(kv[1])):
+                groups[(cycle, kind)] = cases
+        return groups
+
+    def save(self, item):
+        self.db.execute("INSERT OR REPLACE INTO issues VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        (item["id"], item["cycle"], item["kind"], item["status"], item.get("reason"),
+                         item.get("started"), item.get("finished"), len(item["cases"]),
+                         len(item.get("fixed", [])), json.dumps(item)))
+
+    def items(self, where="1", args=()):
+        return [json.loads(r[0]) for r in self.db.execute(f"SELECT data FROM issues WHERE {where} ORDER BY started", args)]
+
+    def count(self, cycle):
+        return self.db.execute("SELECT COUNT(*) FROM issues WHERE cycle=?", (cycle,)).fetchone()[0]
+
+    def import_state(self, path, parity_dir):
+        """Carry over the records of the JSON file this database replaced."""
+        if not path.exists() or self.db.execute("SELECT COUNT(*) FROM issues").fetchone()[0]:
+            return
+        old = json.loads(path.read_text())
+        for cycle, seeds in old["baseline"].items():
+            summary = parity_dir / cycle / "summary.json"
+            if summary.exists():
+                self.add_cycle(cycle, json.loads(summary.read_text())["mismatches"])
+            self.set_baseline(cycle, seeds)
+        for item in old["items"]:
+            self.save(item)
+            fixed = set(item.get("fixed", [])) if item["status"] == "merged" else set()
+            seeds = {m["seed"] for m in item["cases"]}
+            self.mark(item["cycle"], fixed, "fixed", item["id"])
+            self.mark(item["cycle"], seeds - fixed, "tried", item["id"])
 
 
-def run_agent(item, args, traces, summary, state):
+def run_agent(item, args, traces, summary):
     work = Path(item["worktree"])
     lines = [f"- case {m['case']} (seed {m['seed']}, ascension {m['ascension']}, step {m['step']}): field "
              f"`{m['field']}`; game {m['game']} ; rust {m['rust']}" for m in item["cases"]]
@@ -198,7 +291,7 @@ def run_agent(item, args, traces, summary, state):
     item["commits"] = git("rev-list", "--reverse", f"{item['base']}..HEAD", cwd=work).stdout.split()
 
 
-def gate(item, gate_dir, traces, state, tag):
+def gate(item, gate_dir, traces, baseline):
     log = Path(item["dir"]) / "gate.log"
     head = git("rev-parse", "HEAD").stdout.strip()
     git("cherry-pick", "--abort", cwd=gate_dir)
@@ -225,7 +318,7 @@ def gate(item, gate_dir, traces, state, tag):
     if result is None:
         return "the full replay did not finish"
     bad = result[0]
-    new = bad - set(state.data["baseline"][tag])
+    new = bad - baseline
     if new:
         index = {json.loads(line)["seed"]: i for i, line in enumerate(open(traces))}
         again = verify(gate_dir, traces, out, [index[s] for s in new])
@@ -247,6 +340,14 @@ def gate(item, gate_dir, traces, state, tag):
     return None
 
 
+def alive(lock):
+    try:
+        pid = int(lock.read_text())
+        return "autofix.py" in Path(f"/proc/{pid}/cmdline").read_text()
+    except (OSError, ValueError):
+        return False
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("parity_dir", type=Path)
@@ -255,133 +356,209 @@ def main():
     ap.add_argument("--agents", type=int, default=5)
     ap.add_argument("--agent", choices=["codex", "claude"], default="codex", help="headless CLI that runs the fix")
     ap.add_argument("--model", default="gpt-6.3-astra", help="model for the codex agent")
-    ap.add_argument("--regate", metavar="TAG", help="gate cycle TAG's parked fixes again instead of starting agents")
+    ap.add_argument("--once", action="store_true", help="exit when nothing is left to fix or gate")
+    ap.add_argument("--regate", metavar="TAG", help="gate cycle TAG's parked fixes again, start no agents, and exit")
     args = ap.parse_args()
+    args.parity_dir = args.parity_dir.resolve()
     af = args.autofix_dir.resolve()
     af.mkdir(parents=True, exist_ok=True)
     lock = af / "lock"
-    if lock.exists() and time.time() - lock.stat().st_mtime < 6 * 3600:
+    if alive(lock):
         print("autofix is already running")
         return 0
     lock.write_text(str(os.getpid()))
     try:
-        return run(args, af)
+        return Fixer(args, af).run()
     finally:
         lock.unlink(missing_ok=True)
 
 
-def run(args, af):
-    state = State(af / "state.json")
-    history = [json.loads(line) for line in open(args.parity_dir / "history.jsonl") if line.strip()]
-    tag = args.regate or history[-1]["tag"]
-    cycle = (args.parity_dir / tag).resolve()
-    traces, summary = cycle / "selected.jsonl", cycle / "summary.json"
-    found = json.loads(summary.read_text())["mismatches"]
-    state.data["baseline"].setdefault(tag, sorted({m["seed"] for m in found}))
-    # Seeds come round again in later cycles, so an earlier cycle's attempt does not count.
-    todo = [m for m in found if not state.data["attempted"].get(m["seed"], "").startswith(tag + "-")]
-    if args.regate:
-        todo = []
-        items = [i for i in state.data["items"] if i["cycle"] == tag and i["status"] == "parked" and i["commits"]]
-        base = git("rev-parse", "HEAD").stdout.strip()
-    elif todo:
-        still = verify(ROOT, traces, af / f"recheck-{tag}", [m["case"] for m in todo])
-        if still is not None:
-            todo = [m for m in todo if m["seed"] in still[0]]
-    if not todo and not args.regate:
-        print(f"{tag}: nothing new to fix")
-        return 3
-    if not args.regate:
-        items, base = start_agents(args, af, state, tag, todo, traces, summary)
-    return land(af, state, tag, items, base, traces)
+class Fixer:
+    def __init__(self, args, af):
+        self.args, self.af = args, af
+        self.store = Store(af / "issues.db")
+        self.store.import_state(af / "state.json", args.parity_dir)
+        self.pool = concurrent.futures.ThreadPoolExecutor(args.agents)
+        self.running = {}                 # issue id -> (item, future)
+        self.queue = collections.deque()  # issues waiting for the gate
+        self.unreleased = None            # when the oldest fix the trainer has not picked up was merged
+        self.skipped = {}                 # (cycle, seed) -> when its recheck last did not finish
+        self.live = []
 
+    def traces(self, cycle):
+        return self.args.parity_dir / cycle / "selected.jsonl"
 
-def start_agents(args, af, state, tag, todo, traces, summary):
-    groups = collections.defaultdict(list)
-    for m in todo:
-        groups[m["field"]].append(m)
-    base = git("rev-parse", "HEAD").stdout.strip()
-    items = []
-    # Number on from earlier attempts at this cycle so their parked branches are kept.
-    first = sum(i["cycle"] == tag for i in state.data["items"])
-    for n, (kind, cases) in enumerate(sorted(groups.items(), key=lambda kv: -len(kv[1]))[:MAX_GROUPS], first):
-        ident = f"{tag}-{n}"
-        d = af / ident
-        d.mkdir(exist_ok=True)
-        work = af / f"wt-{ident}"
-        if git("worktree", "add", "-b", f"autofix/{ident}", str(work), base).returncode:
-            continue
-        prepare(work)
-        item = {"id": ident, "cycle": tag, "kind": kind, "cases": cases[:MAX_CASES], "base": base, "dir": str(d),
-                "worktree": str(work), "branch": f"autofix/{ident}", "status": "agent working",
-                "started": time.time(), "reason": None, "commits": []}
-        for m in item["cases"]:
-            state.data["attempted"][m["seed"]] = ident
-        items.append(item)
-        state.data["items"].append(item)
-    state.save()
+    def log(self, item):
+        print(json.dumps({k: item.get(k) for k in ("id", "kind", "status", "reason", "fixed")}), flush=True)
 
-    with concurrent.futures.ThreadPoolExecutor(args.agents) as pool:
-        list(pool.map(lambda it: run_agent(it, args, traces, summary, state), items))
-    for item in items:
-        item["status"] = "waiting for the gate" if item["commits"] else "parked"
-        if not item["commits"]:
-            item["reason"] = "the agent made no commit" + (" (timed out)" if item["agent_exit"] == 124 else "")
-    state.save()
-    return items, base
+    def run(self):
+        self.recover()
+        if self.args.regate:
+            for item in self.store.items("cycle=? AND status='parked'", (self.args.regate,)):
+                if item["commits"]:
+                    self.enqueue(item)
+        while True:
+            stopping = (self.af / "STOP").exists()
+            self.ingest()
+            self.collect()
+            started = 0 if stopping or self.args.regate else self.start()
+            self.release()
+            if self.queue:
+                self.land(self.queue.popleft())
+                continue
+            if not self.running and (stopping or ((self.args.once or self.args.regate) and not started)):
+                return 0
+            time.sleep(20)
 
-
-def land(af, state, tag, items, base, traces):
-    gate_dir = af / "gate"
-    if not gate_dir.exists():
-        git("worktree", "add", "--detach", str(gate_dir), base)
-    prepare(gate_dir)
-    merged = []
-    baseline = list(state.data["baseline"][tag])
-    for item in items:
-        if not item["commits"]:
-            continue
-        item["status"] = "in the gate"
-        state.save()
-        reason = gate(item, gate_dir, traces, state, tag)
-        # Move the branch to exactly the commits the gate tested; refuse if it moved meanwhile.
-        if reason is None and git("merge", "--ff-only", item["tip"]).returncode:
-            reason = "the branch changed while the gate ran"
-        if reason is None:
-            item["status"], item["reason"] = "merged", None
-            state.data["baseline"][tag] = item["bad_after"]
-            merged.append(item)
-        else:
-            item["status"], item["reason"] = "parked", reason
-        item["finished"] = time.time()
-        state.save()
-
-    if merged:
-        log = af / f"final-{tag}.log"
-        env = dict(os.environ, PATH=f"{ROOT / '.venv/bin'}:{os.environ['PATH']}")
-        ok = build(ROOT, log) and tests(ROOT, log) and sh(
-            ["target/release/alphaarena", "check", "benchmarks/sts2/train.toml"], log=log, env=env) == 0
-        if not ok:
-            # Revert only what this run picked, newest first; other commits may have landed meanwhile.
-            picked = [sha for item in reversed(merged) for sha in item["picked"]]
-            reverted = git("revert", "--no-edit", *picked).returncode == 0
-            if reverted:
-                state.data["baseline"][tag] = baseline
+    def recover(self):
+        """Pick up what an earlier process left in flight, and fixes the gate refused only because the branch moved."""
+        for item in self.store.items(f"status IN ({','.join('?' * len(FLIGHT))})", FLIGHT):
+            work = Path(item["worktree"])
+            if work.exists():
+                item["commits"] = git("rev-list", "--reverse", f"{item['base']}..HEAD", cwd=work).stdout.split()
+            if item["commits"]:
+                self.enqueue(item)
             else:
-                git("revert", "--abort")
-            build(ROOT, log)
-            for item in merged:
-                item["status"] = "parked" if reverted else "merged, failing"
-                item["reason"] = "the build or check failed after merging; " + (
-                    "reverted" if reverted else "THE REVERT FAILED: the branch still holds these commits")
-        else:
-            subprocess.run(["pkill", "-INT", "-f", TRAIN])
-        state.save()
-    for item in items:
+                self.park(item, "interrupted before the agent committed", retry=True)
+        for item in self.store.items("status='parked' AND reason=?", (MOVED,)):
+            if item["commits"] and self.traces(item["cycle"]).exists():
+                item["regates"] = 0
+                self.enqueue(item)
+
+    def ingest(self):
+        history = [json.loads(line) for line in open(self.args.parity_dir / "history.jsonl") if line.strip()]
+        tags = [h["tag"] for h in history]
+        known = set(self.store.cycles())
+        for tag in tags[-LIVE_CYCLES:]:
+            summary = self.args.parity_dir / tag / "summary.json"
+            if tag not in known and summary.exists():
+                self.store.add_cycle(tag, json.loads(summary.read_text())["mismatches"])
+        self.live = [t for t in tags[-LIVE_CYCLES:] if self.traces(t).exists()]
+        if self.live:
+            self.store.expire(self.live)
+
+    def enqueue(self, item):
+        item["status"], item["reason"] = "waiting for the gate", None
+        self.store.save(item)
+        self.queue.append(item)
+
+    def park(self, item, reason, retry=False):
+        """Park an attempt. Its games count as tried, unless the agent never got a fair go at them."""
+        item["status"], item["reason"], item["finished"] = "parked", reason, time.time()
+        self.store.save(item)
+        self.store.mark(item["cycle"], [m["seed"] for m in item["cases"]], "open" if retry else "tried", item["id"])
         git("worktree", "remove", "--force", item["worktree"])
-    print(json.dumps({"cycle": tag, "items": [{k: i.get(k) for k in ("id", "kind", "status", "reason", "fixed")}
-                                             for i in items]}))
-    return 0
+        self.log(item)
+
+    def collect(self):
+        for ident, (item, future) in list(self.running.items()):
+            if not future.done():
+                continue
+            del self.running[ident]
+            if future.exception():
+                self.park(item, f"the agent could not be run ({future.exception()})", retry=True)
+            elif item["commits"]:
+                self.enqueue(item)
+            else:
+                self.park(item, "the agent made no commit" + (" (timed out)" if item["agent_exit"] == 124 else ""))
+
+    def start(self):
+        """Hand untried groups to free agents; returns how many were started."""
+        started = 0
+        busy = {item["kind"] for item in self.store.items(f"status IN ({','.join('?' * len(FLIGHT))})", FLIGHT)}
+        for (cycle, kind), cases in self.store.open_groups(self.live).items():
+            if len(self.running) >= self.args.agents:
+                break
+            if kind in busy:
+                continue
+            # Replay before handing out: a fix that landed since may already cover these games.
+            now = time.time()
+            cases = [m for m in cases if now - self.skipped.get((cycle, m["seed"]), 0) > 1800][:RECHECK]
+            if not cases:
+                continue
+            result = verify(ROOT, self.traces(cycle), self.af / f"recheck-{cycle}", [m["case"] for m in cases])
+            if result is None:
+                for m in cases:
+                    self.skipped[(cycle, m["seed"])] = now
+                continue
+            bad, incomplete = result
+            self.store.mark(cycle, [m["seed"] for m in cases if m["seed"] not in bad | incomplete], "resolved")
+            for m in cases:
+                if m["seed"] in incomplete:
+                    self.skipped[(cycle, m["seed"])] = now
+            cases = [m for m in cases if m["seed"] in bad][:MAX_CASES]
+            if not cases:
+                continue
+            base = git("rev-parse", "HEAD").stdout.strip()
+            ident = f"{cycle}-{self.store.count(cycle)}"  # numbered on, so parked branches are kept
+            d, work = self.af / ident, self.af / f"wt-{ident}"
+            d.mkdir(exist_ok=True)
+            if git("worktree", "add", "-b", f"autofix/{ident}", str(work), base).returncode:
+                print(f"{ident}: could not create its worktree", flush=True)
+                continue
+            prepare(work)
+            item = {"id": ident, "cycle": cycle, "kind": kind, "cases": cases, "base": base, "dir": str(d),
+                    "worktree": str(work), "branch": f"autofix/{ident}", "status": "agent working",
+                    "started": time.time(), "reason": None, "commits": []}
+            self.store.save(item)
+            self.store.mark(cycle, [m["seed"] for m in cases], "assigned", ident)
+            summary = self.args.parity_dir / cycle / "summary.json"
+            self.running[ident] = (item, self.pool.submit(run_agent, item, self.args, self.traces(cycle), summary))
+            busy.add(kind)
+            started += 1
+        return started
+
+    def land(self, item):
+        gate_dir = self.af / "gate"
+        if not gate_dir.exists():
+            git("worktree", "add", "--detach", str(gate_dir), "HEAD")
+        prepare(gate_dir)
+        item["status"] = "in the gate"
+        self.store.save(item)
+        cycle = item["cycle"]
+        baseline = self.store.baseline(cycle)
+        reason = gate(item, gate_dir, self.traces(cycle), baseline)
+        # Move the branch to exactly the commits the gate tested; if it moved meanwhile, gate again.
+        if reason is None and git("merge", "--ff-only", item["tip"]).returncode:
+            if item.get("regates", 0) < 3:
+                item["regates"] = item.get("regates", 0) + 1
+                return self.enqueue(item)
+            reason = MOVED
+        if reason is None:
+            reason = self.build_here(item)
+        if reason is not None:
+            return self.park(item, reason)
+        item["status"], item["reason"], item["finished"] = "merged", None, time.time()
+        self.store.save(item)
+        self.store.set_baseline(cycle, item["bad_after"])
+        seeds = {m["seed"] for m in item["cases"]}
+        self.store.mark(cycle, item["fixed"], "fixed", item["id"])
+        self.store.mark(cycle, seeds - set(item["fixed"]), "tried", item["id"])
+        self.unreleased = self.unreleased or time.time()
+        git("worktree", "remove", "--force", item["worktree"])
+        self.log(item)
+
+    def build_here(self, item):
+        """Rebuild and check the checkout the trainer runs from; a failure reverts the fix."""
+        log = self.af / f"final-{item['id']}.log"
+        env = dict(os.environ, PATH=f"{ROOT / '.venv/bin'}:{os.environ['PATH']}")
+        if build(ROOT, log) and tests(ROOT, log) and sh(
+                ["target/release/alphaarena", "check", "benchmarks/sts2/train.toml"], log=log, env=env) == 0:
+            return None
+        # Revert only this fix's commits, newest first; other commits may have landed meanwhile.
+        reverted = git("revert", "--no-edit", *item["picked"]).returncode == 0
+        if not reverted:
+            git("revert", "--abort")
+        build(ROOT, log)
+        return "the build or check failed after merging; " + (
+            "reverted" if reverted else "THE REVERT FAILED: the branch still holds these commits")
+
+    def release(self):
+        """Restart the trainer on the new build once no fix is on its way, or after RESTART_WITHIN at the latest."""
+        idle = not self.queue and not self.running
+        if self.unreleased and (idle or time.time() - self.unreleased > RESTART_WITHIN):
+            subprocess.run(["pkill", "-INT", "-f", TRAIN])
+            self.unreleased = None
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@ RUN_DIR/curriculum.json and RUN_DIR.log, and only ever reads them.
 import argparse
 import json
 import os
+import sqlite3
 import re
 import subprocess
 import threading
@@ -128,12 +129,13 @@ class Run:
         fixes = []
         if self.autofix_dir:
             try:
-                with open(os.path.join(self.autofix_dir, "state.json")) as f:
-                    for it in json.load(f)["items"][-30:]:
-                        fixes.append({"id": it["id"], "kind": it["kind"], "status": it["status"],
-                                      "reason": it.get("reason"), "games": len(it["cases"]),
-                                      "fixed": len(it.get("fixed", [])), "started": it.get("started")})
-            except (OSError, ValueError, KeyError):
+                db = sqlite3.connect("file:" + os.path.join(self.autofix_dir, "issues.db") + "?mode=ro", uri=True)
+                rows = db.execute("SELECT id, kind, status, reason, games, fixed, started FROM issues "
+                                  "ORDER BY started DESC LIMIT 30").fetchall()
+                db.close()
+                keys = ("id", "kind", "status", "reason", "games", "fixed", "started")
+                fixes = [dict(zip(keys, r)) for r in reversed(rows)]
+            except sqlite3.Error:
                 pass
         return {"latest": latest, "running": running, "coverage": total, "fixes": fixes,
                 "history": [{k: h.get(k) for k in keep} for h in history[-12:]]}
