@@ -8,7 +8,8 @@ pub(crate) fn play_enlightenment(state: &mut CombatState, _t: Option<CreatureUid
     for uid in hand_uids {
         let idx = uid.0.get() as usize - 1;
         if let Some(card) = state.cards.get_mut(idx) {
-            if card.is_x_cost() || card.cost < ENLIGHTENMENT_COST_CAP {
+            let stable = card.cost_before_play_discounts();
+            if card.is_x_cost() || stable < i32::from(ENLIGHTENMENT_COST_CAP) {
                 continue;
             }
             let excess = i32::from(card.cost - ENLIGHTENMENT_COST_CAP);
@@ -19,7 +20,7 @@ pub(crate) fn play_enlightenment(state: &mut CombatState, _t: Option<CreatureUid
                 if delta > 0 {
                     // Both expiry paths restore the same discount. The stable
                     // cost prevents the second path from restoring it twice.
-                    card.set_combat_var(VarKey::WireCostStable, i32::from(card.cost));
+                    card.set_combat_var(VarKey::WireCostStable, stable);
                     card.set_combat_var(VarKey::WireTransientCostThisTurn, delta);
                     card.set_combat_var(VarKey::WireCostExpiringOnPlay, delta);
                     card.cost -= delta as i8;
@@ -30,8 +31,18 @@ pub(crate) fn play_enlightenment(state: &mut CombatState, _t: Option<CreatureUid
                 card.combat_vars.zero(VarKey::WireTransientCostThisTurn);
                 card.combat_vars.zero(VarKey::WireCostExpiringOnPlay);
                 card.combat_vars.zero(VarKey::WireCostStable);
-                card.cost = ENLIGHTENMENT_COST_CAP;
-                if discount > 0 {
+                // The combat cap also applies after earlier attack/skill
+                // discounts expire. A card already at zero stays free this turn.
+                for key in [
+                    VarKey::StompCostReductionThisTurn,
+                    VarKey::PinpointCostReductionThisTurn,
+                ] {
+                    if card.combat_var(key) > 0 {
+                        card.set_combat_var(key, (-excess).max(0));
+                    }
+                }
+                card.cost = card.cost.min(ENLIGHTENMENT_COST_CAP);
+                if discount > 0 && excess > 0 {
                     card.set_combat_var(
                         VarKey::CostReductionUntilPlayed,
                         (discount - excess).max(0),

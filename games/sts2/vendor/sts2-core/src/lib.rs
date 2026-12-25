@@ -6237,7 +6237,7 @@ fn rebank_wire_cost_after_edge(c: &mut crate::cards::Card, other: crate::cards::
         return;
     }
     let stable = c.combat_var(crate::cards::VarKey::WireCostStable);
-    c.set_combat_var(other, stable - i32::from(c.cost));
+    c.set_combat_var(other, stable - c.cost_before_play_discounts());
 }
 
 // ---------------------------------------------------------------------------

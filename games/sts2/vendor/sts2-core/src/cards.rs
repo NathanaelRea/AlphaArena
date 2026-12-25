@@ -728,6 +728,15 @@ impl Card {
         self.combat_vars.set(key, value);
     }
 
+    /// Stomp and Pinpoint restore their own discounts at turn end. Exclude
+    /// them on both sides of the comparison when expiring another modifier.
+    #[must_use]
+    pub fn cost_before_play_discounts(&self) -> i32 {
+        i32::from(self.cost)
+            + self.combat_var(VarKey::StompCostReductionThisTurn)
+            + self.combat_var(VarKey::PinpointCostReductionThisTurn)
+    }
+
     /// Slither and Confused replace the cost on draw. Only reductions
     /// earned after this roll can lower the new cost.
     pub(crate) fn set_random_cost(&mut self, rolled: i8, osty_attacks: i32) {

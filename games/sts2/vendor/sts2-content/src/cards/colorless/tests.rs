@@ -4512,6 +4512,55 @@ fn enlightenment_expires_once_on_play_or_turn_end() {
 }
 
 #[test]
+fn enlightenment_and_stomp_discounts_expire_independently() {
+    use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+    use sts2_core::hooks::effective_card_cost;
+
+    for prior_attack in [false, true] {
+        for played in [true, false] {
+            let (mut state, _) = fresh_state(CardId::Enlightenment, 0, 0);
+            let stomp = card_from_spec(&crate::cards::ironclad::stomp::spec());
+            let uid = spawn_card_into_pile(&mut state, stomp, PileKind::Hand);
+            if prior_attack {
+                state.discount_stomp_on_attack_played();
+            }
+            let _ = play_enlightenment(&mut state, None);
+            assert_eq!(effective_card_cost(&state, uid), 1);
+            if played {
+                // Stomp itself triggers the attack discount before its cap expires.
+                state.discount_stomp_on_attack_played();
+                state.restore_wire_cost_expiring_on_play(uid);
+            }
+            state.restore_stomp_costs_for_turn_start();
+            state.restore_wire_transient_costs_for_turn_start();
+            assert_eq!(effective_card_cost(&state, uid), 3);
+            state.restore_wire_cost_expiring_on_play(uid);
+            assert_eq!(effective_card_cost(&state, uid), 3);
+        }
+    }
+}
+
+#[test]
+fn upgraded_enlightenment_caps_stomp_after_attack_discounts_expire() {
+    use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+    use sts2_core::hooks::effective_card_cost;
+
+    for attacks in 1..=3 {
+        let (mut state, _) = fresh_state(CardId::Enlightenment, 0, 0);
+        state.cards[0].upgraded = true;
+        let stomp = card_from_spec(&crate::cards::ironclad::stomp::spec());
+        let uid = spawn_card_into_pile(&mut state, stomp, PileKind::Hand);
+        for _ in 0..attacks {
+            state.discount_stomp_on_attack_played();
+        }
+        let _ = play_enlightenment(&mut state, None);
+        assert_eq!(effective_card_cost(&state, uid), (3 - attacks).min(1));
+        state.restore_stomp_costs_for_turn_start();
+        assert_eq!(effective_card_cost(&state, uid), 1);
+    }
+}
+
+#[test]
 fn upgraded_enlightenment_makes_an_existing_temporary_cap_permanent() {
     use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
     use sts2_core::hooks::effective_card_cost;
