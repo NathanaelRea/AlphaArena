@@ -5,9 +5,9 @@ token and pooled row and uploads their gradients. Here the head reads the engine
 and pooled rows where they are and writes their gradients where the engine's backward pass
 expects them; only each frame's value comes back, and only its gradient goes up.
 
-It covers networks whose privileged fields are all numeric (no privileged categorical or
-reference field); `Net` keeps the CPU head for any other. For those the privileged input is
-affine in the final tokens, so it is pooled before the gate instead of gated per entity. With
+For numeric and categorical fields the privileged input can be pooled before the gate.
+A categorical field contributes one column per label. Its coefficient is the indicator for
+that label and its weight is the projected category embedding. With
 c[i, k] the k-th coefficient of entity i (1 for the type's bias, then its normalized privileged
 fields), x[k] the matching weight (the type's private bias, then each field's projection), n the
 entities of i's type in the frame, G and b the gate:
@@ -21,7 +21,8 @@ The CPU uploads c / n per token; everything else is on the device.
 Like the engine, every sum runs in a fixed order with no atomics.
 """
 from max.gpu.host import HostBuffer
-from std.math import log
+from std.math import log, round
+from .gpu_embed import project_categories, category_grads, put
 from alphaarena.data import Frame
 from .bf16 import fused_grad
 from .gpu import (
@@ -49,6 +50,11 @@ from .gpu import (
     k_gelu_bwd,
     k_reduce,
 )
+
+# Each additional label costs a gate row per frame and a coefficient
+# per token. Limit dense expansion for schemas with large vocabularies.
+comptime MAX_VALUE_CATEGORIES = 64
+
 
 # ---- Kernels. A group is (frame, coefficient column): g = frame * columns + column. ----
 
@@ -97,14 +103,16 @@ def k_value_priv[
     pre: FP,
     mass: FP,
     weights: FP,
+    projected: FP,
     gate: FP,
     xoff: IP,
     d: Int32,
     k: Int32,
     frames: Int32,
 ):
-    """priv[f] = the sum over the frame's groups g (column j) of weights[xoff[j]] * (pre[g] +
-    mass[g] * (1 + gate))."""
+    """Sum x[j] * (pre[g] + mass[g] * (1 + gate)) over the frame's groups.
+    A negative xoff encodes -1 minus the offset into the projected table.
+    """
     comptime V = SIMD[DType.float32, TW]
     var index = gid()
     var cg = d // Int32(TW)
@@ -116,7 +124,12 @@ def k_value_priv[
     var acc = V(0)
     for j in range(k):
         var g = f * k + j
-        acc += weights.unsafe_load[width=TW](xoff[unsafe_offset=j] + c) * (
+        var off = xoff[unsafe_offset=j]
+        var x = (
+            weights.unsafe_load[width=TW](off + c) if off >= 0
+            else projected.unsafe_load[width=TW](-1 - off + c)
+        )
+        acc += x * (
             pre.unsafe_load[width=TW](g * d + c) + mass[unsafe_offset=g] * open
         )
     priv.unsafe_store(f * d + c, acc)
@@ -163,18 +176,20 @@ def k_value_split(dpooled: FM, dq: FM, dx: FP, d: Int32, frames: Int32):
 
 
 def k_value_dgate(
-    dg: FM, dpriv: FP, weights: FP, xoff: IP, d: Int32, k: Int32, groups: Int32
+    dg: FM, dpriv: FP, weights: FP, projected: FP, xoff: IP, d: Int32, k: Int32, groups: Int32
 ):
-    """dg[g] = dpriv[frame of g] * weights[xoff[column of g]]."""
+    """Multiply the frame gradient by the same vector as in k_value_priv."""
     var index = gid()
     if index >= groups * d:
         return
     var g = index // d
     var c = index % d
-    dg[unsafe_offset=index] = (
-        dpriv[unsafe_offset=(g // k) * d + c]
-        * weights[unsafe_offset=xoff[unsafe_offset=g % k] + c]
+    var off = xoff[unsafe_offset=g % k]
+    var x = (
+        weights[unsafe_offset=off + c] if off >= 0
+        else projected[unsafe_offset=-1 - off + c]
     )
+    dg[unsafe_offset=index] = dpriv[unsafe_offset=(g // k) * d + c] * x
 
 
 def k_value_xgrad_seg[
@@ -214,9 +229,9 @@ def k_value_xgrad_seg[
 
 
 def k_value_xgrad_reduce(
-    grads: FM, part: FP, xoff: IP, d: Int32, k: Int32, segs: Int32
+    grads: FM, projected: FM, part: FP, xoff: IP, d: Int32, k: Int32, segs: Int32
 ):
-    """grads[xoff[j] + c] += the sum over segments s of part[s, j, c], in `k_reduce`'s order.
+    """Reduce segments in `k_reduce` order into parameter or projected-row gradients.
     """
     var e = gid()
     var size = k * d
@@ -239,9 +254,14 @@ def k_value_xgrad_reduce(
         a1 += part[unsafe_offset=(s + 1) * size + e]
     if s + 2 < segs:
         a2 += part[unsafe_offset=(s + 2) * size + e]
-    grads[unsafe_offset=xoff[unsafe_offset=e // d] + e % d] += (a0 + a1) + (
-        a2 + a3
-    )
+    var off = xoff[unsafe_offset=e // d]
+    var grad = (a0 + a1) + (a2 + a3)
+    if off >= 0:
+        grads[unsafe_offset=off + e % d] += grad
+    else:
+        # dgate has already read the projected table. Each row belongs
+        # to one column, so its gradient can overwrite it without atomics.
+        projected[unsafe_offset=-1 - off + e % d] = grad
 
 
 def k_value_bgrad_seg[
@@ -296,27 +316,28 @@ def k_value_rows[
 
 @fieldwise_init
 struct ValueField(Copyable, Movable):
-    """One numeric privileged field: where it is in an entity's raw fields, how it is
-    normalized (as `Net.features` does) and its projection's weight (d values).
-    """
+    """One privileged field. Numeric fields have a single weight vector.
+    Categorical fields have a projection matrix and one parameter per label."""
 
     var column: Int
     var scaled: Bool
     var logarithm: Bool
     var scale: Float32
     var weight: Int
+    var rows: List[Int]
 
 
 @fieldwise_init
 struct ValueType(Copyable, Movable):
-    """One entity type with privileged fields. Its coefficient columns are the bias, then
-    each field; `first` is its first column among all types'."""
+    """One type's bias column followed by one column per numeric field
+    and per category label. `first` indexes the bias across all types."""
 
     var entity: Int
     var width: Int
     var bias: Int
     var fields: List[ValueField]
     var first: Int
+    var columns: Int
 
 
 @fieldwise_init
@@ -327,6 +348,7 @@ struct ValuePlan(Copyable, Movable):
 
     var on: Bool
     var types: List[ValueType]
+    var cat_width: Int
     var gate_w: Int
     var gate_b: Int
     var out_w: Int
@@ -357,6 +379,7 @@ struct ValuePlan(Copyable, Movable):
             out.append(ty.bias)
             for field in ty.fields:
                 out.append(field.weight)
+                out.extend(field.rows[:])
         return out^
 
 
@@ -407,6 +430,10 @@ struct GpuValue(Movable):
     var hidden: Int
     var k: Int
     """Coefficient columns over all types: the groups of one frame."""
+    var nc: Int
+    """Number of projected category rows."""
+    var np: Int
+    """Number of private categorical projection matrices."""
     var kw: Int
     """Coefficients stored per token: the most columns of any one type."""
     var capacity: Int
@@ -429,9 +456,15 @@ struct GpuValue(Movable):
         self.hidden = hidden
         self.k = 0
         self.kw = 0
+        self.nc = 0
+        self.np = 0
         for ty in plan.types:
-            self.k += len(ty.fields) + 1
-            self.kw = max(self.kw, len(ty.fields) + 1)
+            self.k += ty.columns
+            self.kw = max(self.kw, ty.columns)
+            for field in ty.fields:
+                if len(field.rows):
+                    self.nc += len(field.rows)
+                    self.np += 1
         self.capacity = 0
         self.arena = []
         self.host_arena = []
@@ -447,13 +480,31 @@ struct GpuValue(Movable):
     def on(self) -> Bool:
         return self.plan.on
 
+    def input_size(self, tokens: Int) -> Int:
+        # Upload the category offsets with the coefficients in one copy.
+        return tokens * self.kw + 2 * (self.nc + self.np)
+
+    def category_meta(self) raises -> FBuf:
+        return self.fbuf[V_COEF].create_sub_buffer[DType.float32](
+            self.tokens * self.kw, 2 * (self.nc + self.np)
+        )
+
+    def projected(self) raises -> FBuf:
+        # Use the unused end of the coefficient buffer for the device-only
+        # table. For numeric-only plans the extra argument is never read.
+        if not self.nc:
+            return self.fbuf[V_COEF].create_sub_buffer[DType.float32](0, 16)
+        return self.fbuf[V_COEF].create_sub_buffer[DType.float32](
+            aligned(self.input_size(self.tokens)), self.nc * self.d
+        )
+
     def sizes(self, frames: Int, tokens: Int) -> List[Int]:
         """The length of every device buffer (V_*) for a batch of this shape."""
         var d = self.d
         var hidden = self.hidden
         var groups = frames * self.k
         var out = List[Int](length=V_COUNT, fill=0)
-        out[V_COEF] = tokens * self.kw
+        out[V_COEF] = aligned(self.input_size(tokens)) + self.nc * d
         for slot in [V_S, V_PRE, V_DG, V_DS]:
             out[slot] = groups * d
         out[V_MASS] = groups
@@ -479,7 +530,7 @@ struct GpuValue(Movable):
         return out^
 
     def host_sizes(self, frames: Int, tokens: Int) -> List[Int]:
-        return [max(tokens * self.kw, 16), max(frames, 16), max(frames, 16)]
+        return [max(self.input_size(tokens), 16), max(frames, 16), max(frames, 16)]
 
     def int_sizes(self, frames: Int, tokens: Int) -> List[Int]:
         var groups = max(frames * self.k, 16)
@@ -614,18 +665,31 @@ struct GpuValue(Movable):
         if k == 0:
             return 0
         var ip = self.host_ints[0].unsafe_ptr()
+        var meta = self.host(VH_COEF).unsafe_offset(tokens * self.kw)
+        var cat = 0
+        var proj = 2 * self.nc
         for ty in self.plan.types:
-            ip[unsafe_offset=self.int_at[VI_XOFF] + ty.first] = Int32(
-                engine.offsets[ty.bias]
-            )
-            ip[unsafe_offset=self.int_at[VI_KCOL] + ty.first] = 0
-            for j in range(len(ty.fields)):
-                ip[
-                    unsafe_offset=self.int_at[VI_XOFF] + ty.first + 1 + j
-                ] = Int32(engine.offsets[ty.fields[j].weight])
-                ip[
-                    unsafe_offset=self.int_at[VI_KCOL] + ty.first + 1 + j
-                ] = Int32(j + 1)
+            var xoff = self.int_at[VI_XOFF] + ty.first
+            ip[unsafe_offset=xoff] = Int32(engine.offsets[ty.bias])
+            for j in range(ty.columns):
+                ip[unsafe_offset=self.int_at[VI_KCOL] + ty.first + j] = Int32(j)
+            var col = 1
+            for field in ty.fields:
+                var w = engine.offsets[field.weight]
+                if not len(field.rows):
+                    ip[unsafe_offset=xoff + col] = Int32(w)
+                    col += 1
+                    continue
+                put(meta, proj, cat)
+                for row in field.rows:
+                    put(meta, 2 * cat, engine.offsets[row])
+                    put(meta, 2 * cat + 1, w)
+                    # Negative offsets select the private projection table.
+                    ip[unsafe_offset=xoff + col] = Int32(-1 - cat * self.d)
+                    cat += 1
+                    col += 1
+                put(meta, proj + 1, cat)
+                proj += 2
         for i in range(tokens):
             ip[unsafe_offset=self.int_at[VI_TBASE] + i] = 0
             ip[unsafe_offset=self.int_at[VI_TN] + i] = 0
@@ -641,7 +705,7 @@ struct GpuValue(Movable):
                 if len(frame.entities[ty.entity].fields) != n * ty.width:
                     raise Error("Frame entity fields do not match model schema")
                 var first = starts[ty.entity]
-                var columns = len(ty.fields) + 1
+                var columns = ty.columns
                 for j in range(columns):
                     var g = f * k + ty.first + j
                     ip[unsafe_offset=self.int_at[VI_GSTART] + g] = Int32(first)
@@ -680,15 +744,25 @@ struct GpuValue(Movable):
                 for i in range(n):
                     var base = (row + i) * self.kw
                     coef[unsafe_offset=base] = share
-                    for j in range(len(owner.fields)):
-                        ref field = owner.fields[j]
+                    var col = base + 1
+                    for field in owner.fields:
                         var v = e.fields[i * owner.width + field.column]
+                        var labels = len(field.rows)
+                        if labels:
+                            var id = min(max(0, Int(round(v))), labels - 1)
+                            for j in range(labels):
+                                coef[unsafe_offset=col + j] = (
+                                    share if j == id else Float32(0)
+                                )
+                            col += labels
+                            continue
                         if field.scaled:
                             v /= field.scale
                         if field.logarithm:
                             var sign: Float32 = -1 if v < 0 else 1
                             v = sign * log(1 + abs(v))
-                        coef[unsafe_offset=base + 1 + j] = v * share
+                        coef[unsafe_offset=col] = v * share
+                        col += 1
             row += n
 
     def forward(
@@ -713,12 +787,18 @@ struct GpuValue(Movable):
         if groups > 0:
             engine.ctx.enqueue_copy(
                 self.fbuf[V_COEF].create_sub_buffer[DType.float32](
-                    0, tokens * self.kw
+                    0, self.input_size(tokens)
                 ),
                 self.host_arena[0].create_sub_buffer[DType.float32](
-                    self.host_at[VH_COEF], tokens * self.kw
+                    self.host_at[VH_COEF], self.input_size(tokens)
                 ),
             )
+            var projected = self.projected()
+            if self.nc:
+                project_categories(
+                    engine.ctx, projected, self.category_meta(), engine.weights,
+                    self.nc, d, self.plan.cat_width,
+                )
             comptime for TW in [1, 4, 8]:
                 if td == TW:
                     engine.ctx.enqueue_function[k_value_sums[TW]](
@@ -757,6 +837,7 @@ struct GpuValue(Movable):
                         self.fbuf[V_PRE],
                         self.fbuf[V_MASS],
                         engine.weights,
+                        projected,
                         engine.weight(self.plan.gate_b),
                         self.index(VI_XOFF),
                         Int32(d),
@@ -984,10 +1065,12 @@ struct GpuValue(Movable):
             )
             var segs = (frames + SUM_SEG - 1) // SUM_SEG
             var group_segs = (groups + SUM_SEG - 1) // SUM_SEG
+            var projected = self.projected()
             engine.ctx.enqueue_function[k_value_dgate](
                 self.fbuf[V_DG],
                 self.fbuf[V_DPRIV],
                 engine.weights,
+                projected,
                 self.index(VI_XOFF),
                 Int32(d),
                 Int32(k),
@@ -1011,6 +1094,7 @@ struct GpuValue(Movable):
                     )
             engine.ctx.enqueue_function[k_value_xgrad_reduce](
                 engine.grads,
+                projected,
                 self.fbuf[V_PART],
                 self.index(VI_XOFF),
                 Int32(d),
@@ -1019,6 +1103,11 @@ struct GpuValue(Movable):
                 grid_dim=grid(k * d),
                 block_dim=BLOCK,
             )
+            if self.nc:
+                category_grads(
+                    engine.ctx, engine.grads, projected, self.category_meta(),
+                    engine.weights, self.nc, self.np, d, self.plan.cat_width,
+                )
             comptime for TW in [1, 4, 8]:
                 if td == TW:
                     engine.ctx.enqueue_function[k_value_bgrad_seg[TW]](
