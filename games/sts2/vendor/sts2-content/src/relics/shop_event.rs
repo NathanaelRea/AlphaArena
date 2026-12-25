@@ -696,7 +696,7 @@ pub fn install_pool() {
     //     functionally equivalent `after_card_played` because the
     //     relic-side bus exposes it as `&mut state` and there is no
     //     `before_card_played` relic channel at this pin).
-    //   - `before_side_turn_start` (PLAYER) → clear bit 1.
+    //   - `before_side_turn_start` (PLAYER) → reset bit 1 for the turn.
     //   - `before_turn_end` (PLAYER) → exhaust the entire hand when
     //     extra-turn conditions hold.
     register_after_card_played(
@@ -1922,20 +1922,22 @@ fn listener_paels_eye_card_played(state: &mut CombatState, _ctx: &CardEventCtx) 
     EffectResult::NotImplemented
 }
 
-/// `PaelsEye::before_side_turn_start` — `if side == PLAYER:
-/// self._any_cards_played = False` (Python pin same class). Clears
-/// bit 1 of `Relic.counter` on every player side-turn-start. Bead
-/// `sts2-rs-vfzgs`.
+/// Whispering Earring controls the opening turn even with no playable cards.
+/// Block both the hand exhaust and extra turn without consuming Pael's Eye.
 fn listener_paels_eye_side_turn_start(state: &mut CombatState, side: Side) -> EffectResult {
     if side != Side::Player {
         return EffectResult::NotImplemented;
     }
+    let earring_turn = state.turn_number() == 1 && state.relics.owns(RelicKind::WhisperingEarring);
     for relic in &mut state.relics {
         if relic.is_melted {
             continue;
         }
         if relic.kind == RelicKind::PaelsEye {
             relic.counter &= !0b10;
+            if earring_turn {
+                relic.counter |= 0b10;
+            }
             return EffectResult::Resolved;
         }
     }
@@ -11956,6 +11958,32 @@ mod tests {
             0b01,
             "player side-turn-start clears bit 1, preserves bit 0"
         );
+    }
+
+    #[test]
+    fn whispering_earring_blocks_paels_eye_only_on_the_opening_turn() {
+        use crate::cards::{status::card_from_spec, status_specs_generated::wound};
+        use sts2_core::hooks::{dispatch_should_take_extra_turn, CombatLifecycleCtx};
+        use sts2_core::relic_effects::{dispatch_before_side_turn_start, dispatch_before_turn_end};
+        crate::relics::dispatch::ensure_installed();
+        let mut state = CombatState::default();
+        equip_relic(&mut state, RelicKind::PaelsEye);
+        state.relics.push(sts2_core::Relic::new(
+            std::num::NonZeroU32::new(2).unwrap(),
+            RelicKind::WhisperingEarring,
+        ));
+        let wound = state.add_card_to_draw_pile(card_from_spec(&wound()));
+        state.player.draw.clear();
+        state.player.hand.push(wound);
+
+        let ctx = CombatLifecycleCtx::default();
+        for round in [1, 2] {
+            state.round = round;
+            let _ = dispatch_before_side_turn_start(&mut state, Side::Player);
+            let _ = dispatch_before_turn_end(&mut state, Side::Player);
+            assert_eq!(state.player.exhaust.contains(&wound), round == 2);
+            assert_eq!(dispatch_should_take_extra_turn(&state, &ctx), round == 2);
+        }
     }
 
     /// `PaelsEye::before_turn_end` exhausts the hand iff both bits are
