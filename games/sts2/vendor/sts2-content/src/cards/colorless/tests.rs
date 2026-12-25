@@ -440,6 +440,29 @@ fn catastrophe_auto_plays_picked_cards_to_discard() {
 }
 
 #[test]
+fn catastrophe_keeps_shuffling_the_remaining_pool_after_lethal() {
+    install_pool();
+    let (mut state, _) = fresh_state(CardId::Catastrophe, 0, 0);
+    add_player_creature(&mut state);
+    state.cards[0].upgraded = true;
+    state.creatures[0].current_hp = 1;
+    for _ in 0..5 {
+        let uid = push_draw_card_id(&mut state, CardId::DramaticEntrance);
+        let card = &mut state.cards[uid.0.get() as usize - 1];
+        card.card_type = CardType::Attack;
+        card.target_type = TargetType::AllEnemies;
+        card.base_damage = 11;
+    }
+
+    let before = state.run_rng.shuffle.counter();
+    let _ = play_catastrophe(&mut state, None);
+    assert_eq!(state.creatures[0].current_hp, 0);
+    // Five choices for the lethal play, then four for both skipped plays.
+    assert_eq!(state.run_rng.shuffle.counter() - before, 4 + 3 + 3);
+    assert_eq!(state.player.draw.len(), 4);
+}
+
+#[test]
 fn catastrophe_any_ally_card_in_draw_moves_to_discard_without_effect() {
     install_pool();
     let (mut state, _euid) = fresh_state(CardId::Catastrophe, 0, 0);
