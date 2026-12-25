@@ -14,7 +14,7 @@
 //!      Buffer / `HardenedShell` / `TungstenRod` arms slot in without
 //!      breaking byte-equality.
 //!   5. HP loss on the target.
-//!   6. `after_damage_received` + `after_damage_given` event hooks.
+//!   6. `after_damage_given` + `after_damage_received` event hooks.
 //!
 //! Bead sts2-rs-5if (VTHIN-2) shipped this primitive with the
 //! `modify_damage` pipeline + block + HP write but NO HP-loss chain; bead
@@ -780,6 +780,15 @@ fn apply_damage_with_final_impl(
         .iter()
         .find(|c| c.id == target.0)
         .is_some_and(|c| c.current_hp <= 0);
+    // Resolve the dealer's powers first. Plow clears the Strength loss
+    // from Monarch's Gaze on the stunning hit, even mid-attack.
+    hooks::dispatch_after_damage_given_enemy_target(
+        state,
+        &ctx,
+        unblocked,
+        blocked.saturating_add(hp_loss),
+        was_fully_blocked,
+    );
     if !(just_died && target_still_dead) {
         hooks::dispatch_after_damage_received_enemy_target(state, &ctx, hp_loss);
     } else if hp_loss > 0
@@ -789,13 +798,6 @@ fn apply_damage_with_final_impl(
         // HP change, which Red Skull re-checks on.
         crate::relic_effects::helpers::red_skull_check_hp(state);
     }
-    hooks::dispatch_after_damage_given_enemy_target(
-        state,
-        &ctx,
-        unblocked,
-        blocked.saturating_add(hp_loss),
-        was_fully_blocked,
-    );
 
     // Bead `sts2-rs-6jk` (j87-a): parallel relic_effects channel. The
     // `DamageGivenCtx` payload uses non-optional `CreatureUid` for both
