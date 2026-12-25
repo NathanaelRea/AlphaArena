@@ -229,6 +229,33 @@ pin_registered!(pin_thunder, ThunderCard);
 pin_registered!(pin_white_noise, WhiteNoise);
 pin_registered!(pin_adaptive_strike, AdaptiveStrike);
 pin_registered!(pin_all_for_one, AllForOne);
+
+#[test]
+fn all_for_one_returns_effectively_free_cards_in_discard_order() {
+    use sts2_core::card_effects::spawn_card_into_pile;
+
+    let (mut state, enemy) = fresh_state(CardId::AllForOne, 10, 0);
+    apply_power_to_player(&mut state, PowerKind::Corruption, 1);
+    apply_power_to_player(&mut state, PowerKind::FreePower, 1);
+    let mut rocket = card_from_spec(&rocket_punch::spec());
+    rocket.set_combat_var(VarKey::CostReductionUntilPlayed, 2);
+    let mut partial = rocket;
+    partial.set_combat_var(VarKey::CostReductionUntilPlayed, 1);
+    let [claw, discounted, paid, skill, x, power] = [
+        card_from_spec(&claw::spec()),
+        rocket,
+        partial,
+        card_from_spec(&defend_defect::spec()),
+        card_from_spec(&tempest::spec()),
+        card_from_spec(&creative_ai::spec()),
+    ]
+    .map(|card| spawn_card_into_pile(&mut state, card, PileKind::Discard));
+
+    let _ = play_all_for_one(&mut state, Some(enemy));
+    assert_eq!(state.player.hand.as_slice(), &[claw, discounted, skill]);
+    assert_eq!(state.player.discard.as_slice(), &[paid, x, power]);
+}
+
 pin_registered!(pin_buffer, BufferCard);
 pin_registered!(pin_consuming_shadow, ConsumingShadow);
 pin_registered!(pin_coolant, Coolant);
