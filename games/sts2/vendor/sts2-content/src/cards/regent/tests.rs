@@ -2914,14 +2914,24 @@ fn tyranny_card_applies_power() {
     assert_eq!(player_has_power(&state, PowerKind::Tyranny), Some(1));
 }
 
-/// `VoidForm`: 2 `VoidForm` on player (end-turn rider TODO).
 #[test]
-fn void_form_applies_power() {
+fn void_form_discounts_start_on_the_next_player_turn() {
     install_pool();
     let (mut state, _e) = fresh_state_with_enemy(200);
-    let _ = push_play_card(&mut state, CardId::VoidForm, 0, 0);
-    let _ = dispatch(&mut state, CardId::VoidForm, None);
-    assert_eq!(player_has_power(&state, PowerKind::VoidForm), Some(2));
+    let player = state.init_player_creature();
+    let _ = combat_forge(&mut state, player, 7, None);
+    let blade = state.player.hand[0];
+    for amount in [2, 4] {
+        let _ = push_play_card(&mut state, CardId::VoidForm, 0, 0);
+        let _ = dispatch(&mut state, CardId::VoidForm, None);
+        assert_eq!(player_has_power(&state, PowerKind::VoidForm), Some(amount));
+        assert!(state.player.request_end_turn_after_play);
+        assert_eq!(sts2_core::hooks::effective_card_cost(&state, blade), 2);
+
+        state.phase = sts2_core::CombatPhase::PlayerTurnStart;
+        let _ = sts2_core::combat_loop::start_player_turn(&mut state);
+        assert_eq!(sts2_core::hooks::effective_card_cost(&state, blade), 0);
+    }
 }
 
 // -----------------------------------------------------------------
