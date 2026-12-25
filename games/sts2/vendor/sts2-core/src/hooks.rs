@@ -9831,13 +9831,34 @@ fn dispatch_before_card_played_powers_body(
     let mut total_stars: i32 = 0;
     let mut flash_sealed_throne = false;
     let mut flash_danse_macabre = false;
+    let mut current_cost = resolved_cost;
     for uid in player_power_uids.iter().copied() {
         if let Some(power) = state.powers.get_by_id(uid.0) {
             if power.amount <= 0 {
                 continue;
             }
             match power.kind {
-                PowerKind::DanseMacabre if resolved_cost >= 2 => {
+                PowerKind::Veilpiercer if card_is_ethereal => {
+                    // Danse Macabre checks the cost when its turn comes in power order.
+                    // Removing the discount here does not change the energy already paid.
+                    apply_effect(
+                        state,
+                        Effect::DecrementPowerAmount {
+                            listener: ListenerRef::Power(uid),
+                            delta: -1,
+                        },
+                    );
+                    if let Some(card) = state
+                        .player
+                        .play
+                        .last()
+                        .and_then(|&id| crate::card_by_uid(&state.cards, id))
+                        .filter(|card| !card.is_x_cost())
+                    {
+                        current_cost = effective_card_cost_inst(state, card, card.uid);
+                    }
+                }
+                PowerKind::DanseMacabre if current_cost >= 2 => {
                     flash_danse_macabre = true;
                     total_block = total_block.saturating_add(power.amount);
                 }
@@ -9868,35 +9889,6 @@ fn dispatch_before_card_played_powers_body(
     }
     if total_block > 0 {
         crate::card_effects::gain_block_player_unpowered(state, total_block);
-    }
-
-    if card_is_ethereal {
-        let veil_uids: SmallVec<[PowerUid; 2]> = player_power_uids
-            .iter()
-            .copied()
-            .filter(|uid| {
-                state
-                    .powers
-                    .iter()
-                    .any(|p| p.id == uid.0 && p.kind == PowerKind::Veilpiercer && p.amount > 0)
-            })
-            .collect();
-        for vuid in veil_uids {
-            let mut remove_pid = None;
-            if let Some(p) = state.powers.get_mut_by_id(vuid.0) {
-                p.amount = p.amount.saturating_sub(1);
-                if p.amount <= 0 {
-                    remove_pid = Some(vuid.0);
-                }
-            }
-            if let Some(pid) = remove_pid {
-                state.powers.retain(|p| p.id != pid);
-                state.player.powers.retain(|u| u.0 != pid);
-                for c in &mut state.creatures {
-                    c.powers.retain(|u| u.0 != pid);
-                }
-            }
-        }
     }
 
     let foreign: SmallVec<[std::num::NonZeroU32; 2]> = if crate::coop::has_seats(state) {
@@ -18970,6 +18962,33 @@ mod tests {
             !state.powers.iter().any(|p| p.id == pid),
             "Debilitate removed at 0 stacks"
         );
+    }
+
+    #[test]
+    fn danse_macabre_checks_cost_in_power_order_with_veilpiercer() {
+        for (veil_first, charges, block) in [(true, 1, 4), (false, 1, 0), (true, 2, 0)] {
+            let mut state = CombatState::default();
+            let veil = (PowerKind::Veilpiercer, charges);
+            let danse = (PowerKind::DanseMacabre, 4);
+            let powers = if veil_first {
+                [veil, danse]
+            } else {
+                [danse, veil]
+            };
+            for (kind, amount) in powers {
+                crate::apply_player_power_legacy(&mut state, kind, amount);
+            }
+            let uid = push_test_card(&mut state, 1, CardId::EndOfDays);
+            state.cards[0].card_type = crate::cards::CardType::Skill;
+            state.cards[0].cost = 3;
+            state.cards[0].set_combat_var(crate::cards::VarKey::EtherealThisCombat, 1);
+            state.player.play.push(uid);
+            let cost = effective_card_cost(&state, uid);
+            assert_eq!(cost, 0);
+            dispatch_before_card_played_powers(&mut state, cost, true);
+            assert_eq!(state.player.block, block);
+            assert_eq!(state.player_power_amount(PowerKind::Veilpiercer), charges - 1);
+        }
     }
 
     #[test]
