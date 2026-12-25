@@ -3,6 +3,31 @@
 Record experiments that changed a performance decision, including approaches
 that regressed, broke correctness or showed too little benefit to keep.
 
+## 2026-12-25 · GPU critic and FP32 training
+
+The [measurements and reproduction instructions](../benchmarks/speed/results/2026-12-25-mojo-training/README.md)
+compare `e7b90d2` with the GPU value head and matrix kernels in this change
+on the Ryzen 7 9800X3D and Radeon RX 9070 XT.
+
+- **Private categories.** Projecting each label once per device batch kept
+  the critic and PPO loss on the GPU. End-to-end throughput rose
+  7.06× on Deckbuilder and 8.52× on Solitaire. The path requires
+  `model.gpu_value` and supports up to 64 labels across private fields.
+  The CPU path remains available. GPU pooling changes floating-point
+  rounding on the newly supported schemas.
+- **FP32 projections.** Prefetching inputs and choosing tiles by output
+  volume improved fixed-rollout PPO throughput by about 15% at widths
+  64 and 128. All four replay workloads preserved checkpoint bytes.
+- **Resumed BF16 training.** Both candidate runs and both controls
+  matched checkpoint 10,510. Throughput changed from 19,056 to 19,491
+  decisions/s (+2.3%). Load varied enough to make that gain uncertain.
+- **Deferred.** Tiled attention sped up isolated actor inference, but
+  two of three integrated trials diverged and the first pair gave no
+  end-to-end gain. The cause remains unresolved. The final build keeps
+  the existing attention kernel. Grouping four actors also increased
+  collection wait. See the [experiment notes](../benchmarks/speed/results/2026-12-25-mojo-training/README.md#alternatives-tested)
+  for the remaining BF16 and actor tests.
+
 ## 2026-12-25 · STS2 training on the Radeon RX 9070 XT
 
 The [all-character recipe](../benchmarks/sts2/train.toml) ran on a Ryzen 7
