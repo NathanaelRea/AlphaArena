@@ -71,6 +71,12 @@ ascension keeps 2.5%. The loop checks every 10 minutes and restarts the trainer 
 its checkpoint when the mix changes. `python3 curriculum.py RUN_DIR --report` shows
 the win rates and shares; `touch RUN_DIR/STOP` ends the loop.
 
+The long-run recipe uses four logical actors in two processes. Each process
+shares inference across two sets of 32 games. Keep `n_actors` even, or set
+`train.pair_actors=false` to run one process per actor. See the
+[throughput and checkpoint comparison](../speed/results/2026-12-25-sts2-training/README.md)
+for the measured effect of the actor and learner changes.
+
 For practice, set `AA_STS2_PRACTICE` to an absolute path to a training JSON file
 and add `--set settings.train.mode=practice`. The file has the shape
 `{"items":[{"spec":{...}}]}` with AlphaDefect combat specs. Each reset selects the
