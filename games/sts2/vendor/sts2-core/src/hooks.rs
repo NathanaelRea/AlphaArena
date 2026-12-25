@@ -11857,11 +11857,13 @@ fn dispatch_after_turn_end_body(state: &mut CombatState, ctx: &TurnSideCtx) {
             }
         }
     }
-    // Powers act at turn end in the order they were gained, so a Dark Embrace
-    // gained before No Draw tries its Ethereal draws while No Draw still
-    // stands, and draws nothing.
+    let ordered_player_end =
+        ctx.side == Side::Player && state.game_version >= crate::GameVersion::V0_111_0;
+    // Older versions resolve Dark Embrace after the walk, so remember if
+    // No Draw was still active at the time of the deferred draw.
     let mut no_draw_blocked_embraces: SmallVec<[std::num::NonZeroU32; 2]> = SmallVec::new();
     if ctx.side == Side::Player
+        && !ordered_player_end
         && power_kind_live(state, PowerKind::DarkEmbrace)
         && power_kind_live(state, PowerKind::NoDraw)
     {
@@ -11890,12 +11892,16 @@ fn dispatch_after_turn_end_body(state: &mut CombatState, ctx: &TurnSideCtx) {
         .powers
         .present_kinds()
         .intersects(&AFTER_TURN_END_ARMS)
+        || (ordered_player_end && power_kind_live(state, PowerKind::DarkEmbrace))
     {
-        if ctx.side == Side::Player && state.game_version >= crate::GameVersion::V0_111_0 {
+        if ordered_player_end {
             let mut player_uids = state.player_power_uids();
             player_uids.sort_unstable_by_key(|u| u.0);
-            let rest = iter_power_listeners(state)
-                .filter(|l| !matches!(l, ListenerRef::Power(u) if player_uids.contains(u)));
+            // Snapshot listener IDs so powers created by an autoplay wait
+            // until next turn. Existing powers can still gain stacks.
+            let rest: SmallVec<[_; 8]> = iter_power_listeners(state)
+                .filter(|l| !matches!(l, ListenerRef::Power(u) if player_uids.contains(u)))
+                .collect();
             let mut late: SmallVec<[Effect; 2]> = SmallVec::new();
             for listener in player_uids
                 .iter()
@@ -11903,6 +11909,22 @@ fn dispatch_after_turn_end_body(state: &mut CombatState, ctx: &TurnSideCtx) {
                 .map(ListenerRef::Power)
                 .chain(rest)
             {
+                if let ListenerRef::Power(uid) = listener {
+                    if let Some(power) = state.powers.get_mut_by_id(uid.0).filter(|p| {
+                        p.kind == PowerKind::DarkEmbrace
+                            && p.counter > 0
+                            && player_uids.contains(&uid)
+                    }) {
+                        // Hellraiser can play a Strike during this draw. Resolve
+                        // earlier expirations first, then read later powers anew.
+                        let count = power.amount.saturating_mul(power.counter);
+                        power.counter = 0;
+                        apply_effects(state, &effects);
+                        effects.clear();
+                        let _ = state.draw_into_hand_card_effect(count);
+                        continue;
+                    }
+                }
                 if let Some(listener_effects) = after_turn_end(state, listener, ctx) {
                     let is_late = matches!(listener, ListenerRef::Power(u)
                         if state.powers.get_by_id(u.0).is_some_and(|p| p.kind == PowerKind::Disintegration));
@@ -11950,7 +11972,10 @@ fn dispatch_after_turn_end_body(state: &mut CombatState, ctx: &TurnSideCtx) {
         state.combat_log.block_before_late_turn_end = state.player.block;
     }
 
-    if ctx.side == Side::Player && power_kind_live(state, PowerKind::DarkEmbrace) {
+    if !ordered_player_end
+        && ctx.side == Side::Player
+        && power_kind_live(state, PowerKind::DarkEmbrace)
+    {
         let mut pending_de_draws: SmallVec<[(std::num::NonZeroU32, i32); 2]> = SmallVec::new();
         for uid in state.player_power_uids() {
             if let Some(power) = state.powers.get_by_id(uid.0) {
