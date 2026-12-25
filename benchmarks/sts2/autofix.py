@@ -17,6 +17,9 @@ latest cycle it:
    `alphaarena check`, and interrupts the trainer so train_loop.sh restarts it
    on the new build. A failed final check reverts the picks.
 
+Each run takes up to 10 kinds of difference, 5 games each; run it again for the rest of the
+cycle. It exits 3 when the cycle has nothing left that has not been tried.
+
 Fixes that fail the gate stay on their `autofix/...` branch and are listed as
 parked in AUTOFIX_DIR/state.json. Nothing is pushed.
 """
@@ -34,7 +37,7 @@ from pathlib import Path
 
 ROOT = Path.cwd()
 SHARDS = 8
-MAX_GROUPS, MAX_CASES, AGENT_MINUTES = 6, 5, 55
+MAX_GROUPS, MAX_CASES, AGENT_MINUTES = 10, 5, 55
 LIBS = ["games/sts2/vendor/sts2-core/src/lib.rs", "games/sts2/vendor/sts2-content/src/lib.rs",
         "games/sts2/crates/sts2-serve/src/lib.rs"]
 MANIFEST = "benchmarks/sts2/Cargo.toml"
@@ -204,6 +207,8 @@ def gate(item, gate_dir, traces, state, tag):
     if git("cherry-pick", *item["commits"], cwd=gate_dir).returncode:
         git("cherry-pick", "--abort", cwd=gate_dir)
         return "its commits do not apply to the current branch"
+    item["tip"] = git("rev-parse", "HEAD", cwd=gate_dir).stdout.strip()
+    item["picked"] = git("rev-list", f"{head}..HEAD", cwd=gate_dir).stdout.split()  # newest first
     if not build(gate_dir, log):
         return "it does not build"
     if not tests(gate_dir, log):
@@ -229,10 +234,16 @@ def gate(item, gate_dir, traces, state, tag):
         bad -= new - confirmed  # cleared on retry: keep them out of the next baseline
         new = confirmed
     if new:
+        # The cycle may have recorded these games as unsupported, so they are missing from the
+        # baseline without ever having matched. Replay them without the fix before blaming it.
+        if git("checkout", "--detach", "--force", head, cwd=gate_dir).returncode or not build(gate_dir, log):
+            return "the gate checkout could not be reset"
+        without = verify(gate_dir, traces, out, [index[s] for s in new])
+        if without is not None:
+            new -= without[0]
+    if new:
         return f"{len(new)} games that matched before now differ ({', '.join(sorted(new)[:5])})"
     item["bad_after"] = sorted(bad)
-    item["tip"] = git("rev-parse", "HEAD", cwd=gate_dir).stdout.strip()
-    item["picked"] = git("rev-list", f"{head}..HEAD", cwd=gate_dir).stdout.split()  # newest first
     return None
 
 
@@ -241,9 +252,10 @@ def main():
     ap.add_argument("parity_dir", type=Path)
     ap.add_argument("autofix_dir", type=Path)
     ap.add_argument("--tools", default=str(ROOT / "runs/sts2-train/tools"))
-    ap.add_argument("--agents", type=int, default=4)
+    ap.add_argument("--agents", type=int, default=5)
     ap.add_argument("--agent", choices=["codex", "claude"], default="codex", help="headless CLI that runs the fix")
     ap.add_argument("--model", default="gpt-6.3-astra", help="model for the codex agent")
+    ap.add_argument("--regate", metavar="TAG", help="gate cycle TAG's parked fixes again instead of starting agents")
     args = ap.parse_args()
     af = args.autofix_dir.resolve()
     af.mkdir(parents=True, exist_ok=True)
@@ -261,21 +273,30 @@ def main():
 def run(args, af):
     state = State(af / "state.json")
     history = [json.loads(line) for line in open(args.parity_dir / "history.jsonl") if line.strip()]
-    tag = history[-1]["tag"]
+    tag = args.regate or history[-1]["tag"]
     cycle = (args.parity_dir / tag).resolve()
     traces, summary = cycle / "selected.jsonl", cycle / "summary.json"
     found = json.loads(summary.read_text())["mismatches"]
     state.data["baseline"].setdefault(tag, sorted({m["seed"] for m in found}))
     # Seeds come round again in later cycles, so an earlier cycle's attempt does not count.
     todo = [m for m in found if not state.data["attempted"].get(m["seed"], "").startswith(tag + "-")]
-    if todo:
+    if args.regate:
+        todo = []
+        items = [i for i in state.data["items"] if i["cycle"] == tag and i["status"] == "parked" and i["commits"]]
+        base = git("rev-parse", "HEAD").stdout.strip()
+    elif todo:
         still = verify(ROOT, traces, af / f"recheck-{tag}", [m["case"] for m in todo])
         if still is not None:
             todo = [m for m in todo if m["seed"] in still[0]]
-    if not todo:
+    if not todo and not args.regate:
         print(f"{tag}: nothing new to fix")
-        return 0
+        return 3
+    if not args.regate:
+        items, base = start_agents(args, af, state, tag, todo, traces, summary)
+    return land(af, state, tag, items, base, traces)
 
+
+def start_agents(args, af, state, tag, todo, traces, summary):
     groups = collections.defaultdict(list)
     for m in todo:
         groups[m["field"]].append(m)
@@ -307,7 +328,10 @@ def run(args, af):
         if not item["commits"]:
             item["reason"] = "the agent made no commit" + (" (timed out)" if item["agent_exit"] == 124 else "")
     state.save()
+    return items, base
 
+
+def land(af, state, tag, items, base, traces):
     gate_dir = af / "gate"
     if not gate_dir.exists():
         git("worktree", "add", "--detach", str(gate_dir), base)
@@ -324,7 +348,7 @@ def run(args, af):
         if reason is None and git("merge", "--ff-only", item["tip"]).returncode:
             reason = "the branch changed while the gate ran"
         if reason is None:
-            item["status"] = "merged"
+            item["status"], item["reason"] = "merged", None
             state.data["baseline"][tag] = item["bad_after"]
             merged.append(item)
         else:
