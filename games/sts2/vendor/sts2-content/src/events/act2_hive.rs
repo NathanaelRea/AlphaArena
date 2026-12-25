@@ -623,6 +623,9 @@ pub fn stage_fake_merchant_combat(state: &mut RunState) {
     victory_rewards.extend(
         fake_merchant_stock(state)
             .into_iter()
+            // Only unsold relics drop. These fakes are unique to this shop,
+            // and purchases remain owned even if the shelf was closed.
+            .filter(|id| !state.relics.contains(id))
             .map(|id| Reward::Relic(RelicReward::new(id))),
     );
     state.event_combat = Some(EventCombatRequest::no_resume(
@@ -1873,6 +1876,29 @@ mod tests {
             req.encounter,
             sts2_core::events::EventEncounter::FakeMerchant
         );
+    }
+
+    #[test]
+    fn fake_merchant_victory_offers_rug_then_unsold_relics_in_shelf_order() {
+        use sts2_core::shop::{buy_relic, generate_fake_merchant_inventory, ShopPurchaseOutcome};
+
+        let mut rs = rs_with_gold(200);
+        rs.enter_event_room(EventId::FakeMerchant);
+        let mut shelf = generate_fake_merchant_inventory(&mut rs);
+        for slot in [5, 2] {
+            assert_eq!(
+                buy_relic(&mut rs, &mut shelf, slot),
+                ShopPurchaseOutcome::Bought
+            );
+        }
+
+        stage_fake_merchant_combat(&mut rs);
+        let mut expected = vec![Reward::Relic(RelicReward::new(RelicId::FakeMerchantsRug))];
+        for slot in [0, 1, 3, 4] {
+            let id = shelf.relics[slot].relic_id.unwrap();
+            expected.push(Reward::Relic(RelicReward::new(id)));
+        }
+        assert_eq!(rs.event_combat.unwrap().victory_rewards, expected);
     }
 
     // ── JungleMazeAdventure gold (mutant coverage) ───────────────────
