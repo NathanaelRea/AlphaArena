@@ -11,9 +11,8 @@ pub(crate) fn play_capture_spirit(
     let t = target.expect("CaptureSpirit: AnyEnemy-targeted");
 
     let dmg = current_damage(state);
-    let props = ValueProps::MOVE
-        .union(ValueProps::UNBLOCKABLE)
-        .union(ValueProps::UNPOWERED);
+    // Direct HP loss bypasses block without triggering attack reactions like Skittish.
+    let props = ValueProps::UNBLOCKABLE.union(ValueProps::UNPOWERED);
     let _ = apply_damage(
         state,
         CreatureRef::Player,
