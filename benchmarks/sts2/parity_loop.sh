@@ -10,14 +10,17 @@ mkdir -p "$dir"
 wait_s=$(python3 -c "print(int($hours * 3600))")
 last=$(stat -c %Y "$dir/history.jsonl" 2>/dev/null || echo 0)
 fixer=
+keep_fixing() {  # autofix.py runs across cycles; start it again if it has gone
+  if [ -n "$autofix" ] && [ ! -e "$autofix/STOP" ] && { [ -z "$fixer" ] || ! kill -0 "$fixer" 2>/dev/null; }; then
+    python3 benchmarks/sts2/autofix.py "$dir" "$autofix" >> "$dir/loop.log" 2>&1 &
+    fixer=$!
+  fi
+}
 while [ ! -e "$dir/STOP" ]; do
+  keep_fixing
   end=$(( last + wait_s ))
   while [ "$(date +%s)" -lt "$end" ] && [ ! -e "$dir/STOP" ] && [ ! -e "$dir/NOW" ]; do
-    # autofix.py runs across cycles; start it again if it has gone.
-    if [ -n "$autofix" ] && [ ! -e "$autofix/STOP" ] && { [ -z "$fixer" ] || ! kill -0 "$fixer" 2>/dev/null; }; then
-      python3 benchmarks/sts2/autofix.py "$dir" "$autofix" >> "$dir/loop.log" 2>&1 &
-      fixer=$!
-    fi
+    keep_fixing
     sleep 20
   done
   [ -e "$dir/STOP" ] && break
