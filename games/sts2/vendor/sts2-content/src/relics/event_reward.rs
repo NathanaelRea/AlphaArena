@@ -366,12 +366,6 @@ fn install_listeners() {
     // RunState through MCTS hot path); the integration test in
     // bead `sts2-rs-y8zi4` exercises both dispatchers in sequence
     // to validate the end-to-end transform path.
-    //
-    // FragrantMushroom fires on `after_obtained` (RunState-arg);
-    // `rs.take_damage(15)` lands fully, and the deck random-upgrade
-    // clause routes through `rs.upgrade_random_cards` (real impl
-    // since bead `sts2-rs-7krx0` — partial Fisher-Yates on
-    // master_deck, gated only by deck size).
     register_owned_after_combat_victory(
         RelicId::SwordOfStone,
         RelicKind::SwordOfStone,
@@ -1828,29 +1822,17 @@ fn listener_war_hammer_run(rs: &mut RunState, ctx: &CombatVictoryRunCtx) -> Effe
     EffectResult::Resolved
 }
 
-/// `FragrantMushroom::after_obtained` — Python
-/// `shop_event.py::FragrantMushroom` (`DAMAGE=15`, `CARDS=3`):
-/// `owner.take_damage(15)` plus `owner.upgrade_random_cards(None, 3)`
-/// (when the run's deferred-followup-rewards path is off; the
-/// alternative `offer_upgrade_cards_reward` path is queued via the
-/// reward system and is part of the deferred-rewards-queue plumbing
-/// not landed at this pin).
-///
-/// Both legs land at this pin: the take-damage leg routes through
-/// [`RunState::take_damage`], and the upgrade leg routes through the
-/// real-body [`RunState::upgrade_random_cards`] (bead
-/// `sts2-rs-7krx0`). The reward-queue alternative path
-/// (Python `defer_followup_rewards`) is intentionally skipped — no
-/// such flag exists on Rust [`RunState`] yet.
-///
-/// Bead `sts2-rs-jvk3` (initial surface) + `sts2-rs-7krx0` (body) +
-/// `sts2-rs-ombcw` (integration test).
+/// In v0.111 the event pays the 15 HP cost before granting the relic.
 fn listener_fragrant_mushroom(rs: &mut RunState) -> EffectResult {
     if rs.last_obtained_relic != Some(RelicId::FragrantMushroom) {
         return EffectResult::NotImplemented;
     }
-    rs.take_damage(15);
-    let _ = rs.upgrade_random_cards_stable(3);
+    if rs.game_version >= sts2_core::GameVersion::V0_111_0 {
+        rs.upgrade_random_cards_stable(2);
+    } else {
+        rs.take_damage(15);
+        rs.upgrade_random_cards_stable(3);
+    }
     EffectResult::Resolved
 }
 
@@ -3994,6 +3976,21 @@ mod tests {
         assert_eq!(acquired, Some(RelicId::FragrantMushroom));
         // Default HP is 80; expect 80 - 15 = 65.
         assert_eq!(rs.current_hp, 65);
+    }
+
+    #[test]
+    fn fragrant_mushroom_event_v111_costs_fifteen_hp_and_upgrades_two_cards() {
+        crate::relics::dispatch::ensure_installed();
+        let mut rs = RunState::new();
+        rs.game_version = sts2_core::GameVersion::V0_111_0;
+        rs.direct_event_relic_grant = true;
+        push_unupgraded_anger(&mut rs, 5);
+        let hp = rs.current_hp;
+
+        (crate::events::shared::HUNGRY_FOR_MUSHROOMS.options[1].handler)(&mut rs);
+
+        assert_eq!(rs.current_hp, hp - 15);
+        assert_eq!(rs.master_deck.iter().filter(|c| c.upgraded).count(), 2);
     }
 
     /// FragrantMushroom's upgrade-leg integration test (bead
