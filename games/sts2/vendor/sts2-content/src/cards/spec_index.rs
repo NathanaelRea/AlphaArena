@@ -1258,13 +1258,12 @@ fn transform_replacement_pool(
     version: sts2_core::GameVersion,
 ) -> Vec<CardId> {
     let original_rarity = rarity_for_card_id_in(original_id, version);
-    // A curse transforms into another curse, in or out of combat.
+    // Deck transforms can roll Ascender's Bane. Only combat filters it out in v0.111.
     if matches!(original_rarity, Some(CardRarity::Curse)) {
-        let v111 = version >= sts2_core::GameVersion::V0_111_0;
         return TRANSFORM_CURSE_POOL
             .iter()
             .copied()
-            .filter(|&id| id != original_id && !(v111 && id == CardId::AscendersBane))
+            .filter(|&id| id != original_id)
             .collect();
     }
     let forces_colorless = matches!(
@@ -3446,6 +3445,27 @@ mod tests {
     // ── mutation-coverage tests for the card-pool / transform / sampling
     //    helpers (cargo-mutants survivors on this file). Each pins a
     //    function's observable contract under a known input. ──
+
+    #[test]
+    fn event_curse_transforms_can_roll_ascenders_bane() {
+        let version = sts2_core::GameVersion::V0_111_0;
+        let mut rs = RunState::new();
+        rs.game_version = version;
+        for (seed, event, skip, expected) in [
+            ("AA55670", "MORPHIC_GROVE", 0, CardId::AscendersBane),
+            ("AA56250", "ENDLESS_CONVEYOR", 4, CardId::Clumsy),
+        ] {
+            rs.rng = sts2_core::RunRngSet::new_for(version, version.run_seed_hash(seed));
+            let replacement = roll_transform_replacement_event_stream(
+                &rs,
+                CharacterId::Silent,
+                CardId::Guilty,
+                event,
+                skip,
+            );
+            assert_eq!(replacement, Some(expected));
+        }
+    }
 
     /// `transform_replacement_pool` keeps only {Common, Uncommon, Rare}, drops
     /// `MultiplayerOnly` cards, and excludes the original. Kills the
