@@ -5326,7 +5326,7 @@ impl CombatState {
                 let rolled = self.run_rng.combat_energy_costs.next_int(0, 3) as i8;
                 if let Some(c) = self.cards.get_mut(idx) {
                     if !is_x_cost_card {
-                        c.cost = rolled;
+                        c.set_drawn_cost(rolled);
                         c.set_combat_var(crate::cards::VarKey::StompCostReductionThisTurn, 0);
                         c.set_combat_var(crate::cards::VarKey::CostAbsolutelySet, 1);
                     }
@@ -5423,7 +5423,7 @@ impl CombatState {
                     confused_after_play.remove(pos);
                     let rolled = self.run_rng.combat_energy_costs.next_int(0, 3) as i8;
                     if let Some(c) = self.cards.get_mut(idx) {
-                        c.cost = rolled;
+                        c.set_drawn_cost(rolled);
                         c.set_combat_var(crate::cards::VarKey::StompCostReductionThisTurn, 0);
                         c.set_combat_var(crate::cards::VarKey::CostAbsolutelySet, 1);
                     }
@@ -5511,7 +5511,7 @@ impl CombatState {
             if roll_after && !(played && crate::combat_loop::combat_is_ending(self)) {
                 let rolled = self.run_rng.combat_energy_costs.next_int(0, 3) as i8;
                 if let Some(c) = self.cards.get_mut(idx) {
-                    c.cost = rolled;
+                    c.set_drawn_cost(rolled);
                     c.set_combat_var(crate::cards::VarKey::StompCostReductionThisTurn, 0);
                     c.set_combat_var(crate::cards::VarKey::CostAbsolutelySet, 1);
                 }
@@ -15828,6 +15828,32 @@ mod tests {
     }
 
     // ---- exhaust_from_draw_pile (bead sts2-rs-6ynt.6.8.1) ------------
+
+    #[test]
+    fn confused_and_slither_replace_prior_rocket_punch_reductions() {
+        use crate::cards::{CardId, EnchantmentId, VarKey};
+        for slither in [false, true] {
+            let mut state = CombatState::default();
+            state.player.current_hp = 30;
+            let uid = push_draw_test_card(&mut state);
+            state.cards[0].card_id = CardId::RocketPunch;
+            state.cards[0].cost = 2;
+            state.cards[0].set_combat_var(VarKey::CostReductionUntilPlayed, 1);
+            if slither {
+                state.cards[0].set_enchantment(EnchantmentId::Slither, 1);
+            } else {
+                let player = state.init_player_creature();
+                give_power(&mut state, player, PowerKind::Confused, 1);
+            }
+
+            let before = state.run_rng.combat_energy_costs.counter();
+            assert_eq!(cards::draw_via_state(&mut state, 1), 1);
+            assert_eq!(state.run_rng.combat_energy_costs.counter(), before + 1);
+            assert_eq!(state.cards[0].combat_var(VarKey::CostReductionUntilPlayed), 0);
+            let rolled = i32::from(state.cards[0].cost);
+            assert_eq!(hooks::effective_card_cost(&state, uid), rolled);
+        }
+    }
 
     /// Test helper: push a Strike-Ironclad-shaped [`Card`] onto the
     /// draw pile and return its uid. Mirrors the construction in the

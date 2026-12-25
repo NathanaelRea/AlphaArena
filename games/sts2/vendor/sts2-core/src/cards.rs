@@ -726,6 +726,13 @@ impl Card {
         self.combat_vars.set(key, value);
     }
 
+    /// Slither and Confused replace the cost on draw. Only reductions
+    /// earned after this roll can lower the new cost.
+    pub(crate) fn set_drawn_cost(&mut self, rolled: i8) {
+        self.cost = rolled;
+        self.combat_vars.zero(VarKey::CostReductionUntilPlayed);
+    }
+
     pub fn expire_snecko_roll(&mut self) {
         let live = self.combat_var(VarKey::SneckoRollLive);
         let banked = self.combat_var(VarKey::SneckoCostDeltaThisTurn);
