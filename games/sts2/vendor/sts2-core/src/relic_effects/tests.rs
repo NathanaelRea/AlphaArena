@@ -160,6 +160,7 @@ fn before_combat_start_register_and_dispatch_roundtrip() {
         h_before_combat_start as BeforeCombatStartFn,
     );
     let mut state = CombatState::default();
+    give_player_relic(&mut state, RelicKind::EmberTea);
     let result = dispatch_before_combat_start(&mut state);
     assert_eq!(result, EffectResult::Resolved);
     assert!(C_BEFORE_COMBAT_START.load(Ordering::SeqCst) >= 1);
@@ -5220,6 +5221,25 @@ fn red_skull_counter(state: &CombatState) -> i32 {
         .find(|r| r.kind == RelicKind::RedSkull)
         .map(|r| r.counter)
         .unwrap()
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
+fn ruined_helmet_doubles_first_combat_start_strength_in_relic_order() {
+    ensure_installed();
+    // Other registry tests replace and remove the helmet's power hooks.
+    super::ruined_helmet::install();
+    for (first, second, expected) in [
+        (RelicKind::Vajra, RelicKind::RedSkull, 2 + 3),
+        (RelicKind::RedSkull, RelicKind::Vajra, 6 + 1),
+    ] {
+        let mut state = fresh_state_with_player(80, 36);
+        give_player_relic(&mut state, first);
+        give_player_relic(&mut state, second);
+        give_player_relic(&mut state, RelicKind::RuinedHelmet);
+        let _ = dispatch_before_combat_start(&mut state);
+        assert_eq!(red_skull_player_strength(&state), expected, "{first:?} first");
+    }
 }
 
 #[test]

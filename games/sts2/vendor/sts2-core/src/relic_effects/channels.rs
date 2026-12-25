@@ -2328,21 +2328,23 @@ fn shadow_skipped_steps<F: Copy, A: Copy + PartialEq + std::fmt::Debug>(
     }
 }
 
-/// Dispatch `before_combat_start` to every registered listener.
+/// Dispatch combat-start effects in acquisition order. Ruined Helmet doubles
+/// the first Strength gain, so the order of relics like Vajra and Red Skull matters.
 pub fn dispatch_before_combat_start(state: &mut CombatState) -> EffectResult {
     if is_empty_before_combat_start() {
         return EffectResult::NotImplemented;
     }
-    let listeners = listeners_before_combat_start();
+    let mut listeners = collect_equip_order_listeners(registry_before_combat_start(), state);
+    // Delicate Frond fills the belt first, then Petrified Toad gets a spare
+    // slot. Both precede Belt Buckle's empty-belt check regardless of order.
+    listeners.sort_by_key(|&(_, id, _)| match id {
+        RelicId::DelicateFrond => 0,
+        RelicId::PetrifiedToad => 1,
+        _ => 2,
+    });
     let mut any_resolved = false;
-    // Delicate Frond fills the belt before any other relic acts, whenever it
-    // was picked up: Petrified Toad's rock only gets a slot the Frond left.
-    for first in [true, false] {
-        for &(id, f) in listeners.iter() {
-            if (id == RelicId::DelicateFrond) == first && f(state) == EffectResult::Resolved {
-                any_resolved = true;
-            }
-        }
+    for (_, _, f) in listeners {
+        any_resolved |= f(state) == EffectResult::Resolved;
     }
     if any_resolved {
         EffectResult::Resolved

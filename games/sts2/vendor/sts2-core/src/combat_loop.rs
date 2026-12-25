@@ -13520,6 +13520,10 @@ mod tests {
             j87_h_before_combat_start as BeforeCombatStartFn,
         );
         let mut state = state_with_cultists(1);
+        state.relics.push(crate::Relic::new(
+            NonZeroU32::new(1).unwrap(),
+            crate::RelicKind::BurningBlood,
+        ));
         let _ = start_combat(&mut state);
         assert!(
             J87_BEFORE_COMBAT_START.load(Ordering::SeqCst) >= 1,
