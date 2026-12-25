@@ -176,19 +176,22 @@ def main() raises:
         check(ctx, 129, 256, 1024)
         check(ctx, 127, 512, 256)
         var schema = Json.parse(PARITY_SCHEMA)
-        for d in [64, 20, 128]:
+        for shape in [(64, 4), (20, 4), (128, 4), (256, 4), (128, 1)]:
+            var d = shape[0]
             var cfg = Json.parse(
                 String(
                     '{"model":{"bf16":true,"d_model":',
                     d,
-                    ',"n_heads":4,"n_layers":2,"head_hidden":64}}',
+                    ',"n_heads":',
+                    shape[1],
+                    ',"n_layers":2,"head_hidden":64}}',
                 )
             )
             var cpu = Net(schema, cfg, "cpu")
             var gpu = Net(schema, cfg, "gpu")
             if not gpu.gpu.value().bf16:
                 raise Error("model.bf16 was not applied")
-            var frames = parity_frames([13, 1, 37, 9, 4, 1])
+            var frames = parity_frames([13, 1, 37, 9, 4, 1, 2, 3, 5, 6, 7, 8])
             var result = parity(cpu, gpu, frames, 3)
             print(
                 "model width",
