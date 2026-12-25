@@ -398,7 +398,9 @@ pub fn exit_combat(rs: &mut RunState, combat: &CombatState) {
 
     rs.gold = combat.gold;
 
-    if combat.player_won {
+    // Royalties is a room reward. Act 3 bosses skip it, including the
+    // first fight of a double boss, so there is no reward draw to queue.
+    if combat.player_won && !(combat.is_boss && rs.act_index >= 3) {
         let royalties_stacks = combat.player_power_amount(sts2_core::PowerKind::Royalties);
         if royalties_stacks > 0 {
             rs.gain_gold(sts2_core::powers::regent::royalties_gold_on_victory(
@@ -1748,6 +1750,33 @@ mod tests {
             gold_before + 30,
             "Royalties(30) on victory grants 30 gold"
         );
+        assert_eq!(rs.sls2_extra_gold_reward_draws, 1);
+    }
+
+    #[test]
+    fn exit_combat_skips_royalties_only_for_act_three_bosses() {
+        use sts2_core::runstate::RoomType::{Boss, Monster};
+
+        for (act, room, payout) in [(2, Boss, 40), (3, Monster, 40), (3, Boss, 0)] {
+            let mut rs = fresh_run();
+            rs.act_index = act;
+            let gold_before = rs.gold;
+            let roster = [(MonsterKind::Nibbit, MonsterSpawnArgs::None, 45)];
+            let mut combat = enter_combat_from_roster(&rs, &roster, room);
+            combat.player_won = true;
+            let player_uid = combat.player.creature_uid.unwrap();
+            sts2_core::card_effects::apply_power_to_creature(
+                &mut combat,
+                player_uid,
+                sts2_core::PowerKind::Royalties,
+                40,
+            );
+
+            exit_combat(&mut rs, &combat);
+
+            assert_eq!(rs.gold, gold_before + payout, "act {act} {room:?}");
+            assert_eq!(rs.sls2_extra_gold_reward_draws, u8::from(payout > 0));
+        }
     }
 
     #[test]
