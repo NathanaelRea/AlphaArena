@@ -1431,10 +1431,33 @@ pub fn discard_and_draw_with_hooks(
     uids: &[CardUid],
     draw_count: i32,
 ) -> i32 {
+    discard_and_draw_inner(state, uids, draw_count, |state, uid| {
+        crate::cards::discard(&mut state.player, uid).is_ok()
+    })
+}
+
+/// Scrape discards in draw order, including cards already played on draw.
+/// Each draw counts, even if a reshuffle let it draw the same card again.
+pub fn discard_drawn_cards_with_hooks(state: &mut CombatState, uids: &[CardUid]) {
+    discard_and_draw_inner(state, uids, 0, |state, uid| {
+        let source = move_card_to_pile(state, uid, PileKind::Discard, false);
+        if source == Some(PileKind::Draw) {
+            crate::cards::unpin(&mut state.player, uid);
+        }
+        source.is_some()
+    });
+}
+
+fn discard_and_draw_inner(
+    state: &mut CombatState,
+    uids: &[CardUid],
+    draw_count: i32,
+    move_to_discard: impl Fn(&mut CombatState, CardUid) -> bool,
+) -> i32 {
     let mut sly: smallvec::SmallVec<[CardUid; 8]> = smallvec::SmallVec::new();
     let mut discarded: i32 = 0;
     for &uid in uids {
-        if !state.player.hand.contains(&uid) {
+        if !move_to_discard(state, uid) {
             continue;
         }
         let idx = uid.0.get() as usize - 1;
@@ -1445,7 +1468,6 @@ pub fn discard_and_draw_with_hooks(
         if card_is_sly(state, uid) {
             sly.push(uid);
         }
-        let _ = crate::cards::discard(&mut state.player, uid);
         discarded += 1;
         let hook_ctx = crate::hooks::CardCtx {
             card_id,

@@ -187,6 +187,34 @@ pin_registered!(pin_refract, Refract);
 pin_registered!(pin_rocket_punch, RocketPunch);
 pin_registered!(pin_scavenge, Scavenge);
 pin_registered!(pin_scrape, Scrape);
+
+#[test]
+fn scrape_discards_hellraiser_strike_in_draw_order_but_keeps_its_nested_draw() {
+    use crate::cards::ironclad;
+    use sts2_core::card_effects::spawn_card_into_pile;
+
+    install_pool();
+    ironclad::install_pool();
+    let (mut state, enemy) = fresh_state(CardId::Scrape, 7, 0);
+    state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+    apply_power_to_player(&mut state, PowerKind::Hellraiser, 1);
+
+    let defend = card_from_spec(&defend_defect::spec());
+    let pommel = card_from_spec(&ironclad::pommel_strike::spec());
+    // Each spawn pushes onto the top of the draw pile.
+    let [last, third, nested, strike, first] = [defend, defend, defend, pommel, defend]
+        .map(|card| spawn_card_into_pile(&mut state, card, PileKind::Draw));
+
+    let _ = play_scrape(&mut state, Some(enemy));
+    assert_eq!(state.player.hand.as_slice(), &[nested]);
+    assert_eq!(
+        state.player.discard.as_slice(),
+        &[first, strike, third, last]
+    );
+    assert_eq!(state.combat_log.cards_discarded_this_turn, 4);
+    assert_eq!(state.run_rng.combat_targets.counter(), 1);
+}
+
 pin_registered!(pin_shadow_shield, ShadowShield);
 pin_registered!(pin_skim, Skim);
 pin_registered!(pin_smokestack, Smokestack);
