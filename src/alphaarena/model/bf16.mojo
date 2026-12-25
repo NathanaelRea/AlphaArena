@@ -25,7 +25,8 @@ def supported() -> Bool:
 
 
 @always_inline
-def pack(x: F) -> H:
+def pack[dtype: DType](x: SIMD[dtype, 8]) -> H:
+    # The cast is a no-op for activations already stored as BF16.
     return bitcast[DType.int16](x.cast[DType.bfloat16]())
 
 
@@ -389,7 +390,7 @@ def launch[
 
 
 def k_gemm_lds[
-    BM: Int, BN: Int, WM: Int, WN: Int, EPILOGUE: Int = 0
+    BM: Int, BN: Int, WM: Int, WN: Int, EPILOGUE: Int = 0, BF16_ACT: Bool = False
 ](
     y: Output,
     a: Input,
@@ -403,6 +404,10 @@ def k_gemm_lds[
 ):
     """LDS-tiled BF16 WMMA GEMM for packed weights (BK=32, zero LDS bank conflicts).
     Executes k=0,16,32,... in the exact same order as `product` for bit-identical outputs."""
+    # FF1 writes the post-GELU activation. FF2 reads it as its left operand.
+    comptime A_TYPE = DType.bfloat16 if BF16_ACT and EPILOGUE == 0 else DType.float32
+    comptime A_VEC = SIMD[A_TYPE, 8]
+    var lhs = a.unsafe_bitcast[Scalar[A_TYPE]]()
     comptime N_WAVES = WM * WN
     comptime THREADS = N_WAVES * 32
     comptime TM = (BM // WM) // 16
@@ -459,7 +464,7 @@ def k_gemm_lds[
         var lr = a_row0 + Int32(ai * A_ROWS_PER_ITER)
         lds_a.unsafe_store(
             lr * Int32(A_STRIDE) + a_col,
-            pack(a.unsafe_load[width=8](a_base[ai])),
+            pack(lhs.unsafe_load[width=8](a_base[ai])),
         )
     comptime for bi in range(B_ITERS):
         var t_id = Int32(bi * N_WAVES) + wave
@@ -473,10 +478,10 @@ def k_gemm_lds[
     var off: Int32 = Int32(BK_G)
     while off < k:
         # Software-pipelined prefetch of next K=32 tile into registers (overlaps with WMMAs).
-        var a_raw = Array[F, A_ITERS](fill=F(0))
+        var a_raw = Array[A_VEC, A_ITERS](fill=A_VEC(0))
         var b_next = Array[H, B_ITERS](fill=H(0))
         comptime for ai in range(A_ITERS):
-            a_raw[ai] = a.unsafe_load[width=8](a_base[ai] + off)
+            a_raw[ai] = lhs.unsafe_load[width=8](a_base[ai] + off)
         var b_step = off * 16
         comptime for bi in range(B_ITERS):
             b_next[bi] = b_i16.unsafe_load[width=8](b_base[bi] + b_step)
@@ -538,9 +543,11 @@ def k_gemm_lds[
                 if row < m:
                     var id = row * n + col
                     var x = acc[i * TN + j][h]
-                    comptime if EPILOGUE == 1:
+                    comptime if EPILOGUE == 1 or EPILOGUE == 2:
                         var val = x + base
-                        y[unsafe_offset=id] = (
+                        comptime if EPILOGUE == 2:
+                            res[unsafe_offset=id] = val
+                        var act = (
                             val
                             * Float32(0.5)
                             * (
@@ -548,17 +555,10 @@ def k_gemm_lds[
                                 + erf(val * Float32(0.7071067811865475))
                             )
                         )
-                    elif EPILOGUE == 2:
-                        var val = x + base
-                        res[unsafe_offset=id] = val
-                        y[unsafe_offset=id] = (
-                            val
-                            * Float32(0.5)
-                            * (
-                                Float32(1)
-                                + erf(val * Float32(0.7071067811865475))
-                            )
-                        )
+                        comptime if BF16_ACT:
+                            y.unsafe_bitcast[BFloat16]()[unsafe_offset=id] = BFloat16(act)
+                        else:
+                            y[unsafe_offset=id] = act
                     elif EPILOGUE == 3:
                         var v = res[unsafe_offset=id]
                         y[unsafe_offset=id] = x * (
@@ -591,6 +591,7 @@ def launch_lds[
     n: Int,
     k: Int,
     mode: Int,
+    bf16_act: Bool = False,
 ) raises:
     comptime if not supported():
         raise Error("BF16 matrix kernels require gfx1200 or gfx1201")
@@ -598,26 +599,22 @@ def launch_lds[
         raise Error("invalid LDS BF16 GEMM dimensions")
     var blocks = ((m + BM - 1) // BM) * (n // BN)
     comptime threads = WM * WN * 32
-    if mode == 4:
-        ctx.enqueue_function[k_gemm_lds[BM, BN, WM, WN, 1]](
-            y, a, b, bias, res, Int32(m), Int32(n), Int32(k), Int32(mode),
-            grid_dim=blocks, block_dim=threads,
-        )
-    elif mode == 5:
-        ctx.enqueue_function[k_gemm_lds[BM, BN, WM, WN, 2]](
-            y, a, b, bias, res, Int32(m), Int32(n), Int32(k), Int32(mode),
-            grid_dim=blocks, block_dim=threads,
-        )
-    elif mode == 6:
-        ctx.enqueue_function[k_gemm_lds[BM, BN, WM, WN, 3]](
-            y, a, b, bias, res, Int32(m), Int32(n), Int32(k), Int32(mode),
-            grid_dim=blocks, block_dim=threads,
-        )
-    else:
-        ctx.enqueue_function[k_gemm_lds[BM, BN, WM, WN, 0]](
-            y, a, b, bias, res, Int32(m), Int32(n), Int32(k), Int32(mode),
-            grid_dim=blocks, block_dim=threads,
-        )
+    # Mode 4/5 produces GELU (with optional FP32 tape), mode 6 is its
+    # derivative, and mode 3 consumes the activation with a residual.
+    var epilogue = mode - 3 if 4 <= mode <= 6 else 0
+    comptime for variant in [
+        (0, False), (1, False), (2, False), (3, False),
+        (0, True), (1, True), (2, True),
+    ]:
+        comptime E = variant[0]
+        comptime A = variant[1]
+        if epilogue == E and bf16_act == A:
+            ctx.enqueue_function[k_gemm_lds[BM, BN, WM, WN, E, A]](
+                y, a, b, bias, res, Int32(m), Int32(n), Int32(k), Int32(mode),
+                grid_dim=blocks, block_dim=threads,
+            )
+            return
+    raise Error("invalid BF16 activation mode")
 
 
 # Weight and bias gradients for wide projections. A block of eight waves
@@ -631,7 +628,7 @@ comptime F4 = SIMD[DType.float32, 4]
 
 @always_inline
 def step_lds[
-    TAIL: Bool, o: Origin[mut=True]
+    TAIL: Bool, BF16_ACT: Bool, o: Origin[mut=True]
 ](
     mut acc: Array[F, 8],
     mut bacc: F,
@@ -660,8 +657,10 @@ def step_lds[
     var gb = c0 + c_loc
     var u0 = F(0)
     var u1 = F(0)
-    var v0 = F(0)
-    var v1 = F(0)
+    comptime X_TYPE = DType.bfloat16 if BF16_ACT else DType.float32
+    var src = x.unsafe_bitcast[Scalar[X_TYPE]]()
+    var v0 = SIMD[X_TYPE, 8](0)
+    var v1 = SIMD[X_TYPE, 8](0)
     var z0 = off + k_half
     # Base each column once. The specialized strides fold into immediate
     # load offsets instead of rebuilding a 64-bit address for every scalar.
@@ -670,10 +669,10 @@ def step_lds[
     comptime for h in range(8):
         if not TAIL or z0 + Int32(h) < end:
             u0[h] = dy[unsafe_offset=ay + h * Int(rows)]
-            v0[h] = x[unsafe_offset=bx + h * Int(cols)]
+            v0[h] = src[unsafe_offset=bx + h * Int(cols)]
         if not TAIL or z0 + Int32(h + 8) < end:
             u1[h] = dy[unsafe_offset=ay + (h + 8) * Int(rows)]
-            v1[h] = x[unsafe_offset=bx + (h + 8) * Int(cols)]
+            v1[h] = src[unsafe_offset=bx + (h + 8) * Int(cols)]
     if bn == 0:
         bacc += u0 + u1
     var lds_off = c_loc * Int32(LDS_STRIDE) + k_half
@@ -700,7 +699,7 @@ def step_lds[
     barrier()
 
 
-def k_wgrad_lds[R: Int, C: Int](
+def k_wgrad_lds[R: Int, C: Int, BF16_ACT: Bool](
     part: Output,
     part_b: Output,
     dy: Input,
@@ -756,7 +755,7 @@ def k_wgrad_lds[R: Int, C: Int](
     var end = min(batch, off + seg)
     # Hot loop has zero tail predicates; single partial BK<32 tail is hoisted outside.
     while off + Int32(BK) <= end:
-        step_lds[False](
+        step_lds[False, BF16_ACT](
             acc,
             bacc,
             lds_a,
@@ -779,7 +778,7 @@ def k_wgrad_lds[R: Int, C: Int](
         )
         off += Int32(BK)
     if off < end:
-        step_lds[True](
+        step_lds[True, BF16_ACT](
             acc,
             bacc,
             lds_a,
@@ -872,6 +871,7 @@ def fused_grad(
     rows: Int,
     cols: Int,
     batch: Int,
+    bf16_act: Bool = False,
 ) raises:
     """Accumulate BF16 matrix gradients and FP32 bias gradients together."""
     if batch <= 0 or rows <= 0 or cols <= 0 or rows % BM or cols % BN:
@@ -882,15 +882,18 @@ def fused_grad(
         raise Error("Insufficient scratch for fused BF16 gradients")
     var wgs = (rows // BM) * (cols // BN) * segs
     # Common width-256 attention, feed-forward and head projections.
-    # The last variant accepts every other complete tile shape.
+    # Each activation type has a fallback for other complete tile shapes.
     var launched = False
     comptime for shape in [
-        (256, 256), (768, 256), (1024, 256), (256, 1024), (256, 512), (0, 0)
+        (256, 256, False), (768, 256, False), (1024, 256, False),
+        (256, 1024, False), (256, 512, False), (0, 0, False),
+        (256, 1024, True), (0, 0, True),
     ]:
         comptime R = shape[0]
         comptime C = shape[1]
-        if not launched and (R == 0 or (rows == R and cols == C)):
-            ctx.enqueue_function[k_wgrad_lds[R, C]](
+        comptime A = shape[2]
+        if not launched and bf16_act == A and (R == 0 or (rows == R and cols == C)):
+            ctx.enqueue_function[k_wgrad_lds[R, C, A]](
                 part,
                 part_b,
                 dy,

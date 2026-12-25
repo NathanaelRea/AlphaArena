@@ -87,6 +87,47 @@ def check(ctx: DeviceContext, m: Int, n: Int, k: Int) raises:
             for h in range(m):
                 acc += hx.unsafe_ptr()[unsafe_offset=h * k + i]
             near(hdb.unsafe_ptr()[unsafe_offset=i], 0.25 + 2 * acc)
+        if m > 32:
+            # Model the FF1 -> FF2 path and compare both consumers of the
+            # post-GELU activation to the original FP32 tape, element for element.
+            var act = ctx.enqueue_create_buffer[DType.float32](m * n)
+            var pre = ctx.enqueue_create_buffer[DType.float32](m * n)
+            var result = ctx.enqueue_create_buffer[DType.float32](m * k)
+            var hout = ctx.enqueue_create_host_buffer[DType.float32](m * k)
+            var ref_out = ctx.enqueue_create_host_buffer[DType.float32](m * k)
+            var ref_dw = ctx.enqueue_create_host_buffer[DType.float32](k * n)
+            var tiles = ctx.enqueue_create_buffer[DType.float32](k * n)
+            pack_weights(ctx, tiles, w, k, n)
+            var wt = tiles.create_sub_buffer[DType.float32](k * n // 2, k * n // 2)
+            var grad = ctx.enqueue_create_buffer[DType.float32](k * n)
+            for narrow in [False, True]:
+                # FF1 keeps its pre-activation on training passes only.
+                var mode = 4 if m <= 128 else 5
+                linear(ctx, act, x, wt, w, pre, n, k, m, mode, True, True, narrow)
+                linear(ctx, result, act, tiles, w, x, k, n, m, 3, True, True, narrow)
+                grad.enqueue_fill(0)
+                fused_grad(
+                    ctx, grad, db, partial, bias_parts, x, act, k, n, m, narrow
+                )
+                if narrow:
+                    ctx.enqueue_copy(hout, result)
+                    ctx.enqueue_copy(hdw, grad)
+                else:
+                    ctx.enqueue_copy(ref_out, result)
+                    ctx.enqueue_copy(ref_dw, grad)
+            ctx.synchronize()
+            for i in range(m * k):
+                if (
+                    hout.unsafe_ptr()[unsafe_offset=i]
+                    != ref_out.unsafe_ptr()[unsafe_offset=i]
+                ):
+                    raise Error("BF16 activation changed FF2 output")
+            for i in range(k * n):
+                if (
+                    hdw.unsafe_ptr()[unsafe_offset=i]
+                    != ref_dw.unsafe_ptr()[unsafe_offset=i]
+                ):
+                    raise Error("BF16 activation changed FF2 weight gradient")
     else:
         for _ in range(2):
             weight_grad(ctx, dw, partial, x, dy, k, n, m, True)

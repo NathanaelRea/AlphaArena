@@ -475,7 +475,11 @@ Mixed precision rounds matrix inputs to bfloat16 for projections with both width
 weights in its existing transpose buffer. Accumulation, master weights, Adam state, the value head,
 attention probabilities and checkpoint tensors remain float32. On projections with both widths
 divisible by 128, a single GPU kernel shares input tiles across waves to accumulate both the
-matrix gradient and the FP32 bias gradient. The reduction order can differ from FP32 training.
+matrix gradient and the FP32 bias gradient. For these feed-forward layers with more
+than 32 rows, both the second projection and its weight gradient read the same bfloat16
+GELU output. The pre-activation stays float32 for the derivative. This saves transfers
+without changing how the memory budget splits a minibatch. The reduction order can
+differ from FP32 training.
 CPU devices ignore `bf16`. GPU devices on unsupported targets reject it. Expect rounding differences
 and potentially different sampled games. The flags leave the policy's access to private fields
 unchanged. [The STS2 timing pilot](../benchmarks/speed/sts2.md) exercises these options together.
