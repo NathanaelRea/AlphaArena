@@ -120,6 +120,26 @@ fn j0wn5_momentum_strike_sets_own_cost_to_zero() {
         "MomentumStrike sets its own cost to 0 for this combat"
     );
 }
+
+#[test]
+fn momentum_strike_stays_free_after_snecko_oil_expires() {
+    install_pool();
+    for seed in 0..8 {
+        let (mut state, _) = fresh_state(CardId::MomentumStrike, 10, 0);
+        state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+        state.player.energy = 3;
+        let uid = state.player.play.pop().unwrap();
+        state.player.hand.push(uid);
+        state.run_rng.combat_energy_costs = sts2_core::DotNetRng::new(seed);
+        state.snecko_randomize_hand_costs();
+        let rolled = state.cards[0].cost;
+
+        let _ = sts2_core::combat_loop::play_card(&mut state, 0, Some(0));
+        assert!(state.player.discard.contains(&uid));
+        assert_eq!(state.cards[0].cost, 0, "Snecko Oil rolled {rolled}");
+    }
+}
+
 pin_registered!(pin_sweeping_beam, SweepingBeam);
 pin_registered!(pin_turbo, Turbo);
 pin_registered!(pin_uproar, Uproar);
