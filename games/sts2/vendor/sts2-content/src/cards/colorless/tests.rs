@@ -2619,6 +2619,25 @@ fn play_mind_blast_damage_scales_with_draw_pile() {
 }
 
 #[test]
+fn volley_stops_rolling_targets_when_only_minions_remain() {
+    install_pool();
+    let (mut state, leader) = fresh_state(CardId::Volley, 10, 0);
+    state.cards[0].energy_spent = 3;
+    state.creatures[0].current_hp = 10;
+    let minion = state.spawn_enemy(MonsterKind::Noisebot);
+    apply_power_to_creature(&mut state, minion, PowerKind::Minion, 1);
+    let hp_before = enemy_hp(&state, minion);
+    // The first roll targets the leader.
+    state.run_rng.combat_targets = sts2_core::dotnet_rng::Rng::new(42);
+
+    play_volley(&mut state, None);
+
+    assert_eq!(enemy_hp(&state, leader), 0);
+    assert_eq!(enemy_hp(&state, minion), hp_before);
+    assert_eq!(state.run_rng.combat_targets.counter(), 1);
+}
+
+#[test]
 fn omnislice_splash_triggers_thorns_without_reapplying_vulnerable() {
     install_pool();
     let (mut state, primary) = fresh_state(CardId::Omnislice, 8, 0);
