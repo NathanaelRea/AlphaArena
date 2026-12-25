@@ -9941,27 +9941,13 @@ pub fn arm_storm_snapshot(state: &mut CombatState) {
 }
 
 pub fn dispatch_before_hand_draw_powers(state: &mut CombatState) {
-    // Sum each power's amount across the player's mirror+legacy power union
-    // (Counter stack type — normally one instance, but summing is robust). Built
-    // without a character guard up front: SentryMode generates a fixed token and
-    // does not need the character pool (only CallOfTheVoid does).
-    let mut cotv_total: i32 = 0;
-    let mut sentry_total: i32 = 0;
-    let mut infinite_blades_total: i32 = 0;
+    // Keep first-application order. Generators share the card RNG and the
+    // hand limit, so their effects must run in order, even before the draw.
+    let mut generators: SmallVec<[(PowerKind, i32); 4]> = SmallVec::new();
     let mut foregone_total: i32 = 0;
-    let mut spectrum_total: i32 = 0;
-    let mut creative_ai_total: i32 = 0;
-    let mut hello_world_total: i32 = 0;
     let mut foregone_uids: SmallVec<[PowerUid; 2]> = SmallVec::new();
     let mut nightmare_jobs: SmallVec<[(PowerUid, Option<CardUid>, i32); 2]> = SmallVec::new();
-    // Sum the five relevant power kinds over the player's mirror+legacy
-    // power union WITHOUT materializing it. The prior code cloned the
-    // mirror power list and dedup-pushed the legacy list into a second
-    // SmallVec on every hand draw — the single hottest dispatch leaf in
-    // the 2026-06-13 rollout profile. Iterate `mirror ++ (legacy \ mirror)`
-    // directly: same sequence, zero allocation. All borrows here are
-    // immutable reads of disjoint `state` fields, dropped before the
-    // mutating card-generation passes below.
+    // Walk the mirror and legacy power lists once, skipping shared entries.
     {
         let mirror: &[PowerUid] = state
             .player
@@ -9979,27 +9965,23 @@ pub fn dispatch_before_hand_draw_powers(state: &mut CombatState) {
         for uid in union {
             if let Some(power) = state.powers.get_by_id(uid.0) {
                 match power.kind {
-                    PowerKind::CallOfTheVoid => {
-                        cotv_total = cotv_total.saturating_add(power.amount);
-                    }
-                    PowerKind::SentryMode => {
-                        sentry_total = sentry_total.saturating_add(power.amount);
-                    }
-                    PowerKind::InfiniteBlades => {
-                        infinite_blades_total = infinite_blades_total.saturating_add(power.amount);
+                    PowerKind::CallOfTheVoid
+                    | PowerKind::SentryMode
+                    | PowerKind::InfiniteBlades
+                    | PowerKind::SpectrumShift
+                    | PowerKind::CreativeAi
+                    | PowerKind::HelloWorld => {
+                        if let Some((_, amount)) =
+                            generators.iter_mut().find(|(kind, _)| *kind == power.kind)
+                        {
+                            *amount = amount.saturating_add(power.amount);
+                        } else {
+                            generators.push((power.kind, power.amount));
+                        }
                     }
                     PowerKind::ForegoneConclusion => {
                         foregone_total = foregone_total.saturating_add(power.amount);
                         foregone_uids.push(uid);
-                    }
-                    PowerKind::SpectrumShift => {
-                        spectrum_total = spectrum_total.saturating_add(power.amount);
-                    }
-                    PowerKind::CreativeAi => {
-                        creative_ai_total = creative_ai_total.saturating_add(power.amount);
-                    }
-                    PowerKind::HelloWorld => {
-                        hello_world_total = hello_world_total.saturating_add(power.amount);
                     }
                     PowerKind::Nightmare => {
                         // counter == 0 ⇒ "not set" (either never stashed, or
@@ -10017,81 +9999,76 @@ pub fn dispatch_before_hand_draw_powers(state: &mut CombatState) {
         }
     }
 
-    if spectrum_total > 0 {
-        let uids = crate::card_effects::sample_distinct_colorless_cards(
-            state,
-            spectrum_total.max(0) as usize,
-        );
-        crate::card_effects::route_generated_into_hand(state, &uids);
-        crate::event_log::flash_player_power(state, PowerKind::SpectrumShift);
-    }
-
-    if infinite_blades_total > 0 {
-        crate::event_log::flash_player_power(state, PowerKind::InfiniteBlades);
-    }
-    for _ in 0..infinite_blades_total {
-        if let Some(card) = crate::lookup_card_factory().and_then(|f| f(CardId::Shiv, false)) {
-            let _ = crate::card_effects::spawn_card_into_pile_with_origin(
-                state,
-                card,
-                crate::card_effects::PileKind::Hand,
-                true,
-            );
+    for (kind, amount) in generators {
+        if amount <= 0 {
+            continue;
         }
-    }
-
-    for _ in 0..sentry_total {
-        if let Some(card) =
-            crate::lookup_card_factory().and_then(|f| f(CardId::SweepingGaze, false))
-        {
-            let _ = crate::card_effects::spawn_card_into_pile_with_origin(
-                state,
-                card,
-                crate::card_effects::PileKind::Hand,
-                true,
-            );
-        }
-    }
-
-    if cotv_total > 0 {
-        let Some(character) = state.player.character else {
-            return;
-        };
-        crate::event_log::flash_player_power(state, PowerKind::CallOfTheVoid);
-        for _ in 0..cotv_total {
-            let uids = crate::card_effects::sample_character_cards(state, character, 1, None);
-            for &uid in &uids {
-                if let Some(card) = state.cards.iter_mut().find(|c| c.uid == uid) {
-                    crate::card_effects::apply_ethereal_keyword(card);
+        match kind {
+            PowerKind::SpectrumShift => {
+                let uids =
+                    crate::card_effects::sample_distinct_colorless_cards(state, amount as usize);
+                crate::card_effects::route_generated_into_hand(state, &uids);
+                crate::event_log::flash_player_power(state, kind);
+            }
+            PowerKind::InfiniteBlades | PowerKind::SentryMode => {
+                let id = if kind == PowerKind::InfiniteBlades {
+                    crate::event_log::flash_player_power(state, kind);
+                    CardId::Shiv
+                } else {
+                    CardId::SweepingGaze
+                };
+                for _ in 0..amount {
+                    if let Some(card) = crate::lookup_card_factory().and_then(|f| f(id, false)) {
+                        let _ = crate::card_effects::spawn_card_into_pile_with_origin(
+                            state,
+                            card,
+                            crate::card_effects::PileKind::Hand,
+                            true,
+                        );
+                    }
                 }
             }
-            crate::card_effects::route_generated_into_hand(state, &uids);
-        }
-    }
-
-    if hello_world_total >= 1 {
-        crate::event_log::flash_player_power(state, PowerKind::HelloWorld);
-        if let Some(character) = state.player.character {
-            let uids = crate::card_effects::sample_character_common_cards(
-                state,
-                character,
-                hello_world_total.max(0) as usize,
-            );
-            crate::card_effects::route_generated_into_hand(state, &uids);
-        }
-    }
-
-    if creative_ai_total > 0 {
-        if let Some(character) = state.player.character {
-            for _ in 0..creative_ai_total {
-                let uids = crate::card_effects::sample_character_cards(
-                    state,
-                    character,
-                    1,
-                    Some(crate::cards::CardType::Power),
-                );
-                crate::card_effects::route_generated_into_hand(state, &uids);
+            PowerKind::CallOfTheVoid => {
+                let Some(character) = state.player.character else {
+                    return;
+                };
+                crate::event_log::flash_player_power(state, kind);
+                for _ in 0..amount {
+                    let uids =
+                        crate::card_effects::sample_character_cards(state, character, 1, None);
+                    for &uid in &uids {
+                        if let Some(card) = state.cards.iter_mut().find(|c| c.uid == uid) {
+                            crate::card_effects::apply_ethereal_keyword(card);
+                        }
+                    }
+                    crate::card_effects::route_generated_into_hand(state, &uids);
+                }
             }
+            PowerKind::HelloWorld => {
+                crate::event_log::flash_player_power(state, kind);
+                if let Some(character) = state.player.character {
+                    let uids = crate::card_effects::sample_character_common_cards(
+                        state,
+                        character,
+                        amount as usize,
+                    );
+                    crate::card_effects::route_generated_into_hand(state, &uids);
+                }
+            }
+            PowerKind::CreativeAi => {
+                if let Some(character) = state.player.character {
+                    for _ in 0..amount {
+                        let uids = crate::card_effects::sample_character_cards(
+                            state,
+                            character,
+                            1,
+                            Some(crate::cards::CardType::Power),
+                        );
+                        crate::card_effects::route_generated_into_hand(state, &uids);
+                    }
+                }
+            }
+            _ => unreachable!(),
         }
     }
 

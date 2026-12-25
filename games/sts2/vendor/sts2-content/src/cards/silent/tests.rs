@@ -1727,6 +1727,28 @@ fn play_infinite_blades_stacks_1_infinite_blades() {
 }
 
 #[test]
+fn infinite_blades_and_hello_world_generate_in_application_order() {
+    sts2_core::register_card_factory(crate::cards::spec_index::card_pod_from_id);
+    sts2_core::card_effects::register_character_common_card_sampler(
+        crate::cards::colorless::sample_character_common_cards_for_hook,
+    );
+    for shiv_index in [0, 1] {
+        let (mut state, _) = fresh_state(CardId::InfiniteBladesCard, 0, 0);
+        state.player.character = Some(sts2_core::CharacterId::Silent);
+        let mut powers = [PowerKind::InfiniteBlades, PowerKind::HelloWorld];
+        powers.swap(0, shiv_index);
+        for kind in powers {
+            apply_power_to_player(&mut state, kind, 1);
+        }
+
+        sts2_core::hooks::dispatch_before_hand_draw_powers(&mut state);
+        assert_eq!(state.player.hand.len(), 2);
+        let shiv = state.player.hand[shiv_index];
+        assert_eq!(state.cards[shiv.0.get() as usize - 1].card_id, CardId::Shiv);
+    }
+}
+
+#[test]
 fn play_noxious_fumes_stacks_2_noxious_fumes() {
     install_pool();
     let (mut state, _) = fresh_state(CardId::NoxiousFumesCard, 0, 0);
