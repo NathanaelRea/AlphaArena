@@ -4502,15 +4502,19 @@ fn kusarigama_skill_and_power_do_not_increment() {
 
 #[test]
 #[serial_test::serial(global_registry)]
-fn kusarigama_before_side_turn_start_resets_counter() {
+fn kusarigama_resets_at_player_turn_end_even_before_an_extra_turn() {
     ensure_installed();
     let mut state = fresh_state_with_player(70, 70);
     give_player_relic(&mut state, RelicKind::Kusarigama);
     set_kusarigama_counter(&mut state, 2);
-    let _ = dispatch_before_side_turn_start(&mut state, Side::Player);
-    assert_eq!(kusarigama_counter(&state), 2);
-    let _ = dispatch_before_side_turn_start(&mut state, Side::Enemy);
+    let _ = dispatch_after_turn_end(&mut state, Side::Player);
     assert_eq!(kusarigama_counter(&state), 0);
+
+    // Attacks auto-played during the enemy turn count toward the next turn.
+    set_kusarigama_counter(&mut state, 1);
+    let _ = dispatch_after_turn_end(&mut state, Side::Enemy);
+    let _ = dispatch_before_side_turn_start(&mut state, Side::Player);
+    assert_eq!(kusarigama_counter(&state), 1);
 }
 
 #[test]
