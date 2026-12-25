@@ -2036,6 +2036,16 @@ pub fn spawn_card_into_hand(state: &mut CombatState, card: crate::cards::Card) -
     spawn_card_into_hand_with_origin(state, card, added_by_player)
 }
 
+/// Dual Wield is still in play while its hand selection resolves.
+pub fn copy_for_dual_wield(state: &mut CombatState, uid: CardUid) {
+    if let Some(template) = state.cards.get(uid.0.get() as usize - 1).copied() {
+        let copies = if resolving_card_upgraded(state) { 2 } else { 1 };
+        for _ in 0..copies {
+            let _ = spawn_card_into_hand(state, template);
+        }
+    }
+}
+
 pub fn spawn_card_into_hand_with_origin(
     state: &mut CombatState,
     card: crate::cards::Card,

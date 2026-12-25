@@ -2,7 +2,7 @@
 use super::prelude::*;
 
 /// Dual Wield (colorless Skill, Cost 1, Self). Add a copy of an Attack
-/// or Power card in hand to the hand. With two or more qualifying cards
+/// or Power card in hand (two copies when upgraded). With two or more qualifying cards
 /// the game asks which one; a single qualifying card is copied directly.
 /// The copy goes to the discard pile if the hand is full.
 pub(crate) fn play_dual_wield(state: &mut CombatState, _t: Option<CreatureUid>) -> EffectResult {
@@ -34,8 +34,7 @@ pub(crate) fn play_dual_wield(state: &mut CombatState, _t: Option<CreatureUid>) 
             .collect();
         state.request_card_choice(sts2_core::ChoiceKind::CopyInHand, options, 1, 1, false);
     } else if let Some(uid) = candidates.first() {
-        let template = state.cards[uid.0.get() as usize - 1];
-        let _ = sts2_core::card_effects::spawn_card_into_hand(state, template);
+        sts2_core::card_effects::copy_for_dual_wield(state, *uid);
     }
     EffectResult::Resolved
 }

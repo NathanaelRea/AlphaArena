@@ -6643,10 +6643,7 @@ fn resolve_choice_atomic(
                 }
                 ChoiceKind::CopyInHand => {
                     if let Some(uid) = selected_card_uid(&pc, selection) {
-                        let idx = uid.0.get() as usize - 1;
-                        if let Some(template) = state.cards.get(idx).copied() {
-                            let _ = crate::card_effects::spawn_card_into_hand(state, template);
-                        }
+                        crate::card_effects::copy_for_dual_wield(state, uid);
                     }
                 }
                 ChoiceKind::CardSelect

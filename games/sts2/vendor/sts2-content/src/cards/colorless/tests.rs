@@ -2335,6 +2335,21 @@ fn play_dual_wield_asks_which_attack_or_power_to_copy() {
 }
 
 #[test]
+fn upgraded_dual_wield_makes_two_copies_with_or_without_a_choice() {
+    install_pool();
+    for n in [1, 2] {
+        let (mut state, _) = fresh_state(CardId::DualWield, 0, 0);
+        state.cards[0].upgraded = true;
+        push_hand_strikes(&mut state, n);
+        play_dual_wield(&mut state, None);
+        if n == 2 {
+            let _ = sts2_core::resolve_choice_atomic_apply(&mut state, &[1]);
+        }
+        assert_eq!(state.player.hand.len(), n + 2);
+    }
+}
+
+#[test]
 fn play_dual_wield_with_no_attack_or_power_is_noop() {
     use sts2_core::cards::{Card, CardType, TargetType};
     use sts2_core::CardUid;
