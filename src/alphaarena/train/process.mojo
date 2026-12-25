@@ -4,6 +4,7 @@ from alphaarena.data import Json, append_text
 from alphaarena.frames import text_bytes, bytes_text
 from alphaarena.sim.transport import Stream, open_pipe
 from alphaarena.eval.background import background_eval, publish_checkpoint
+from alphaarena.hints import lookahead_on
 from .actor import Worker
 from .wire import encode_batch, decode_batch
 from .rollout import Batch
@@ -35,13 +36,16 @@ def child_main(evaluate: Bool) raises -> Int:
             )
             stream.message(0, text_bytes(status))
         else:
-            var worker = Worker(cfg)
+            var worker = Worker(cfg, paired=cfg.path("train.pair_actors").b())
             while True:
                 var request = stream.read_message()
                 if request[0] != 0:
                     break
-                var batch = worker.collect(Json.parse(bytes_text(request[1])))
-                stream.message(0, encode_batch(worker.schema, batch))
+                var job = Json.parse(bytes_text(request[1]))
+                var batches = worker.collect_jobs(job, job["second_target"].i())
+                # Keep a separate bounded wire message for each logical actor.
+                for batch in batches:
+                    stream.message(0, encode_batch(worker.schema, batch))
         return 0
     except e:
         stream.message(1, text_bytes(String(e)))
@@ -50,21 +54,39 @@ def child_main(evaluate: Bool) raises -> Int:
 
 struct Workers(Movable):
     var local: List[Stream]
+    var per_process: Int
     var remote: Bridge
     var schema: Json
     var pending: Int
-    """Workers holding the one job in flight, the first `len(local)` of them local. 0 when idle."""
+    """Logical actors holding the one job in flight. Zero when idle."""
 
     def __init__(out self, cfg: Json, schema: Json) raises:
         self.pending = 0
         self.local = []
-        self.remote = Bridge(cfg, schema)
         self.schema = schema.copy()
         var count = cfg.path("train.n_actors").i()
+        self.per_process = 1
+        if cfg.path("train.pair_actors").b():
+            if (
+                count < 2 or count % 2
+                or cfg.path("train.bridge.enabled").b()
+                or schema.path("players.max").i(1) != 1
+                or cfg.path("simulator.kind").s() != "capi"
+                or not cfg.path("train.batch_games").b()
+                or cfg.path("train.reset_overlap").i()
+                or lookahead_on(cfg)
+            ):
+                raise Error(
+                    "train.pair_actors requires an even number of local actors"
+                    " and single-player batched C API games without a bridge,"
+                    " delayed resets or lookahead"
+                )
+            self.per_process = 2
         if count == 0 and not cfg.path("train.bridge.enabled").b():
             raise Error("training needs at least one actor or a remote bridge")
+        self.remote = Bridge(cfg, schema)
         var payload = text_bytes(cfg.dump())
-        for _ in range(count):
+        for _ in range(count // self.per_process):
             var worker = child("_worker")
             worker.message(0, payload)
             self.local.append(worker^)
@@ -97,12 +119,14 @@ struct Workers(Movable):
         contents until then; a remote worker is sent their bytes here."""
         if self.pending:
             raise Error("an actor job is already in flight")
-        var nlocal = len(self.local)
+        if self.per_process > 1 and len(opponents):
+            raise Error("paired actors cannot share checkpoint opponents")
+        var nlocal = len(self.local) * self.per_process
         var remote = self.remote.accept_pending(nlocal == 0)
         var workers = nlocal + remote
         if not workers:
             raise Error("no actors connected")
-        for i in range(workers):
+        for i in range(0, workers, self.per_process):
             var job = Json.obj()
             job.set("start", Json(start + i))
             job.set("stride", Json(workers))
@@ -111,6 +135,11 @@ struct Workers(Movable):
             job.set(
                 "target", Json(max(1, (target + workers - 1 - i) // workers))
             )
+            if self.per_process == 2:
+                job.set(
+                    "second_target",
+                    Json(max(1, (target + workers - 2 - i) // workers)),
+                )
             # Self-play: the stage's weights and settings, and this worker's one checkpoint opponent.
             job.set("mix", plan["mix"])
             job.set("settings", plan["settings"])
@@ -123,11 +152,11 @@ struct Workers(Movable):
                 job.set("snapshot", chosen["path"])
                 job.set("opponent", opponent)
             if i < nlocal:
-                self.local[i].message(0, text_bytes(job.dump()))
+                self.local[i // self.per_process].message(0, text_bytes(job.dump()))
             else:
                 self.remote.submit(i - nlocal, job)
             # Counted as it goes: after a failed send, the jobs already handed out are in flight.
-            self.pending = i + 1
+            self.pending = i + self.per_process
 
     def receive(mut self, mut stats: Json) raises -> Batch:
         """Block for the batch of the job in flight, in worker order. A worker that finished
@@ -135,11 +164,11 @@ struct Workers(Movable):
         var workers = self.pending
         if not workers:
             raise Error("no actor job is in flight")
-        var nlocal = min(workers, len(self.local))
+        var nlocal = min(workers, len(self.local) * self.per_process)
         var batch = Batch()
         for i in range(workers):
             var data = _reply(
-                self.local[i]
+                self.local[i // self.per_process]
             ) if i < nlocal else self.remote.receive(i - nlocal)
             batch.add(decode_batch(self.schema, data, i >= nlocal))
         self.pending = 0

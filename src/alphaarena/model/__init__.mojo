@@ -2128,10 +2128,11 @@ struct Net(Movable):
             layout.actions.append(actions)
             token_at += total + 1
             action_at += actions
-        engine.begin(layout, policy_only)
+        var indices = engine.begin(layout, policy_only)
+        var value_indices = 0
         var device_value = device_head.on() and not policy_only
         if device_value:
-            device_head.begin(engine, frames)
+            value_indices = device_head.begin(engine, frames)
         engine.seconds[0] += now() - tick
         tick = now()
         var keep_frames = not device_loss and not policy_only and (
@@ -2305,6 +2306,13 @@ struct Net(Movable):
                 raise Error(error)
         engine.seconds[1] += now() - tick
         tick = now()
+        # The preceding batch may still read these device arenas. Finish
+        # all CPU staging before waiting to reuse their indices and features.
+        if device_loss:
+            engine.ctx.synchronize()
+        engine.upload_indices(indices)
+        if value_indices:
+            device_head.upload_indices(engine, value_indices)
         engine.forward(device_loss, policy_only, record)
         if device_value:
             # The value head on the device, from the final tokens and pooled rows there.

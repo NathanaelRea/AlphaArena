@@ -1820,9 +1820,14 @@ def linear(
     mode: Int,
     bf16: Bool = False,
     packed: Bool = False,
+    bf16_act: Bool = False,
 ) raises:
     if batch == 0:
         return
+    if bf16_act and (
+        not packed or batch <= 32 or rows % 32 or cols % 32 or mode < 3 or mode > 5
+    ):
+        raise Error("BF16 activations require packed LDS feed-forward projections")
     if packed:
         if cols % 32 == 0 and batch > 32:
             if (
@@ -1830,17 +1835,17 @@ def linear(
                 and ((batch + 63) // 64) * (rows // 128) >= 96
             ):
                 launch_bf16_lds[64, 128, 2, 4](
-                    ctx, y, x, wt, bias, res, batch, rows, cols, mode
+                    ctx, y, x, wt, bias, res, batch, rows, cols, mode, bf16_act
                 )
                 return
             if rows % 64 == 0 and ((batch + 63) // 64) * (rows // 64) >= 64:
                 launch_bf16_lds[64, 64, 2, 2](
-                    ctx, y, x, wt, bias, res, batch, rows, cols, mode
+                    ctx, y, x, wt, bias, res, batch, rows, cols, mode, bf16_act
                 )
                 return
             if rows % 32 == 0:
                 launch_bf16_lds[32, 32, 2, 2](
-                    ctx, y, x, wt, bias, res, batch, rows, cols, mode
+                    ctx, y, x, wt, bias, res, batch, rows, cols, mode, bf16_act
                 )
                 return
         # Tiny batches (<= 32) fall back to wave-level packed WMMA.
@@ -2718,8 +2723,8 @@ struct GpuEngine(Movable):
             for i in range(len(grads[p])):
                 dst[unsafe_offset=i] += src[unsafe_offset=i]
 
-    def begin(mut self, layout: GpuLayout, policy_only: Bool) raises:
-        """Lay out a batch: size the buffers and upload its index arrays. The caller then fills
+    def begin(mut self, layout: GpuLayout, policy_only: Bool) raises -> Int:
+        """Lay out a batch: size the buffers and return the number of indices to upload. The caller then fills
         H_X0 (each frame's input tokens at `token_at`) and H_ACT (action rows at `action_at`).
         """
         var d = self.plan.d
@@ -3023,6 +3028,9 @@ struct GpuEngine(Movable):
                 bounds[g] += 1
             for r in rows:
                 group_of[r] = -1
+        return count
+
+    def upload_indices(self, count: Int) raises:
         if count > 0:
             self.ctx.enqueue_copy(
                 self.ints[0].create_sub_buffer[DType.int32](0, count),
@@ -3522,6 +3530,15 @@ struct GpuEngine(Movable):
             block_dim=BLOCK,
         )
 
+    def bf16_activation(self, w1: Int, w2: Int, batch: Int) -> Bool:
+        # Both consumers of the post-GELU tape (FF2 and its weight gradient)
+        # round it to BF16. Store this result once when both can read it.
+        # Keep the original arena reservation so device batch splits stay fixed.
+        return (
+            batch > 32 and self.packed(w1) and self.packed(w2)
+            and self.tile_cols[w1] % 128 == 0 and self.tile_cols[w2] % 128 == 0
+        )
+
     def dense_backward(
         self,
         dx: Int,
@@ -3533,6 +3550,7 @@ struct GpuEngine(Movable):
         cols: Int,
         batch: Int,
         gelu_z: Int = -1,
+        bf16_act: Bool = False,
     ) raises:
         """Gradients of the layer y = x W^T + b: its weight and bias, then its input into `dx`.
         When `gelu_z >= 0` and `w` is packed BF16, fuses GELU backward with pre-activation `gelu_z`."""
@@ -3548,8 +3566,11 @@ struct GpuEngine(Movable):
                 rows,
                 cols,
                 batch,
+                bf16_act,
             )
         else:
+            if bf16_act:
+                raise Error("BF16 activations require fused weight gradients")
             weight_grad(
                 self.ctx,
                 self.grad(w),
@@ -3811,6 +3832,7 @@ struct GpuEngine(Movable):
             )
             self.mark(1)
             var fuse_gelu = self.packed(p[8])
+            var bf16_act = self.bf16_activation(p[8], p[10], n)
             linear(
                 self.ctx,
                 self.fbuf[base + L_ACT if fuse_gelu else base + L_Z],
@@ -3824,6 +3846,7 @@ struct GpuEngine(Movable):
                 (5 if store_tape else 4) if fuse_gelu else 0,
                 self.bf16,
                 fuse_gelu,
+                bf16_act,
             )
             self.mark(2)
             if not fuse_gelu:
@@ -3848,6 +3871,7 @@ struct GpuEngine(Movable):
                 3,
                 self.bf16,
                 self.packed(p[10]),
+                bf16_act,
             )
             self.mark(2)
             var spare = cur
@@ -3986,6 +4010,12 @@ struct GpuEngine(Movable):
         H_DROWS, H_DPOOLED and H_DLOG. Weight gradients are added to the device's accumulators;
         afterwards H_X0 holds the gradient of the input tokens and H_ACT that of the action
         rows."""
+        self.enqueue_backward(device_loss)
+        self.ctx.synchronize()
+
+    def enqueue_backward(mut self, device_loss: Bool) raises:
+        """Queue backpropagation. Only a fully device-resident loss can reuse
+        the host staging buffers before the backward pass finishes."""
         var d = self.plan.d
         var heads = self.plan.heads
         var hidden = self.plan.hidden
@@ -4162,6 +4192,7 @@ struct GpuEngine(Movable):
                 ff,
                 n,
                 base + L_Z if fuse_gelu_bwd else -1,
+                self.bf16_activation(p[8], p[10], n),
             )
             self.mark(9)
             if not fuse_gelu_bwd:
@@ -4334,5 +4365,4 @@ struct GpuEngine(Movable):
             )
         else:
             self.download(dx, H_X0, n * d)
-        self.ctx.synchronize()
         self.mark(13)

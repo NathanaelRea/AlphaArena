@@ -13,6 +13,30 @@ stable='del(.time, .elapsed_s, .steps_per_s, .trained_steps_per_s, .t_collect, .
 rows() { jq -c "$stable" "$1/metrics.jsonl"; }
 same() { diff <(rows "$1") <(rows "$2") >/dev/null || { echo "metrics differ: $1 $2" >&2; exit 1; }; }
 
+# Pairing must preserve logical replies, uneven quotas, and the pending job on resume.
+paired=(--set train.n_actors=4 --set train.envs_per_actor=6 --set train.batch_games=true
+    --set train.actor_threads=1 --set train.learner_threads=1 --set train.epochs=1
+    --set train.steps_per_update=301 --set train.minibatch=64 --set train.overlap=true
+    --set model.d_model=16 --set model.head_hidden=16 --set model.n_layers=1
+    --set model.n_heads=2 --set eval.background=false)
+for pair in false true; do
+    "$aa" train configs/deckbuilder.toml --run-dir "$dir/pair-$pair" "${paired[@]}" \
+        --set train.pair_actors=$pair --set train.total_updates=2 >/dev/null
+done
+same "$dir/pair-false" "$dir/pair-true"
+for pair in false true; do
+    "$aa" train configs/deckbuilder.toml --resume "$dir/pair-$pair" "${paired[@]}" \
+        --set train.pair_actors=true --set train.total_updates=3 >/dev/null
+done
+same "$dir/pair-false" "$dir/pair-true"
+if "$aa" train configs/deckbuilder.toml --run-dir "$dir/odd" "${paired[@]}" \
+    --set train.pair_actors=true --set train.n_actors=3 --set train.total_updates=1 \
+    >"$dir/odd.log" 2>&1; then
+    echo "pairing accepted an odd actor count" >&2
+    exit 1
+fi
+grep -q train.pair_actors "$dir/odd.log"
+
 for envs in 12 24; do
     one=(--set train.n_actors=1 --set train.envs_per_actor=$envs --set train.epochs=2
         --set train.steps_per_update=256 --set train.minibatch=64 --set train.checkpoint_every=1

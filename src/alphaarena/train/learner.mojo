@@ -245,8 +245,8 @@ def device_minibatch(
         var staged = net.forward_batch(part, True, len(local), resident)
         var mid = now()
         clock[0] += mid - tick
-        # Net.unstage records cumulative times. Sample around this call to
-        # exclude imitation and keep the existing synchronization boundaries.
+        # Sample cumulative times around this call to exclude imitation.
+        # With device loss, waits can include the preceding batch's backward.
         var head = net.gpu.value().seconds[4]
         var device = net.gpu.value().seconds[5]
         var embed = net.gpu.value().seconds[6]
@@ -267,6 +267,7 @@ def device_minibatch(
                     value_coef,
                     value_scale,
                     acc,
+                    end < size,
                 ):
                     return False
                 phases.loss += max(

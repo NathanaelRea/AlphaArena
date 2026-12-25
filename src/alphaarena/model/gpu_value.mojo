@@ -568,9 +568,9 @@ struct GpuValue(Movable):
         mut self,
         engine: GpuEngine,
         frames: List[Pointer[Frame, ImmutAnyOrigin]],
-    ) raises:
-        """Lay out the batch `engine.begin` just laid out: size the buffers and upload the
-        index arrays. The caller then fills each frame's coefficients (`fill`). It raises
+    ) raises -> Int:
+        """Lay out the batch `engine.begin` just laid out: size the buffers and return
+        the number of indices to upload. The caller then fills each frame's coefficients (`fill`). It raises
         for a frame whose privileged entity types do not have the schema's fields.
         """
         var count = len(frames)
@@ -612,7 +612,7 @@ struct GpuValue(Movable):
             at += aligned(size)
         var k = self.k
         if k == 0:
-            return
+            return 0
         var ip = self.host_ints[0].unsafe_ptr()
         for ty in self.plan.types:
             ip[unsafe_offset=self.int_at[VI_XOFF] + ty.first] = Int32(
@@ -653,6 +653,9 @@ struct GpuValue(Movable):
                     ip[unsafe_offset=self.int_at[VI_TN] + first + i] = Int32(
                         columns
                     )
+        return at
+
+    def upload_indices(self, engine: GpuEngine, at: Int) raises:
         engine.ctx.enqueue_copy(
             self.ints[0].create_sub_buffer[DType.int32](0, at),
             self.host_ints[0].create_sub_buffer[DType.int32](0, at),
