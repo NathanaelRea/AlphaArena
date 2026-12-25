@@ -1809,8 +1809,8 @@ fn speedster_damages_enemies_on_card_effect_draw_not_hand_draw() {
     });
     state.enemy_uids.push(CreatureUid(e2));
     apply_power_to_player(&mut state, PowerKind::Speedster, 2);
-    // Two drawable cards in the draw pile.
-    for _ in 0..2_u32 {
+    // One draw of each kind.
+    for _ in 0..3_u32 {
         let raw = u32::try_from(state.cards.len() + 1).expect("fits");
         let uid = sts2_core::CardUid::new(raw).expect("non-zero");
         state.cards.push(Card {
@@ -1836,6 +1836,12 @@ fn speedster_damages_enemies_on_card_effect_draw_not_hand_draw() {
         state.creatures[1].current_hp, 98,
         "enemy1 took 2 from Speedster"
     );
+    // An enemy attack can trigger a draw via Centennial Puzzle.
+    state.side = sts2_core::Side::Enemy;
+    let _ = sts2_core::cards::draw_via_state(&mut state, 1);
+    assert_eq!(state.creatures[0].current_hp, 98);
+    assert_eq!(state.creatures[1].current_hp, 98);
+    state.side = sts2_core::Side::Player;
     // Turn-start hand draw of the remaining card → NO Speedster damage.
     let _ = state.draw_into_hand(1);
     assert_eq!(

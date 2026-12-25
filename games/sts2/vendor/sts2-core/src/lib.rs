@@ -5180,7 +5180,7 @@ impl CombatState {
             }
         }
 
-        let speedster_amount = if from_hand_draw {
+        let speedster_amount = if from_hand_draw || self.side != Side::Player {
             0
         } else {
             self.player_power_amount(PowerKind::Speedster).max(0)
