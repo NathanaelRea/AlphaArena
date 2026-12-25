@@ -18,7 +18,7 @@ pub(crate) fn play_stardust(state: &mut CombatState, _t: Option<CreatureUid>) ->
         .last()
         .and_then(|&uid| state.cards.get(uid.0.get() as usize - 1))
         .map_or(0, |c| c.combat_var(sts2_core::cards::VarKey::AutoPlayStarX));
-    let hits = if auto_star_x > 0 {
+    let base_x = if auto_star_x > 0 {
         if let Some(idx) =
             sts2_core::card_effects::resolving_card_uid(state).map(|u| u.0.get() as usize - 1)
         {
@@ -30,9 +30,8 @@ pub(crate) fn play_stardust(state: &mut CombatState, _t: Option<CreatureUid>) ->
     } else {
         state.spend_stars_for_card(i32::from(state.player.stars))
     };
-    if hits <= 0 {
-        return EffectResult::Resolved;
-    }
+    // Chemical X adds hits even at zero stars, without increasing the spend.
+    let hits = sts2_core::relic_effects::dispatch_modify_x_value(state, base_x);
     let dmg = current_damage(state);
     for _ in 0..hits {
         let Some(uid) = card_effects::pick_random_alive_enemy(state) else {
@@ -41,7 +40,7 @@ pub(crate) fn play_stardust(state: &mut CombatState, _t: Option<CreatureUid>) ->
         let _ = deal_damage_player_to_enemy(state, uid, dmg);
     }
     if auto_star_x == 0 {
-        state.apply_black_hole_on_stars_event(hits);
+        state.apply_black_hole_on_stars_event(base_x);
     }
     EffectResult::Resolved
 }

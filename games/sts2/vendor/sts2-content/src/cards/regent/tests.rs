@@ -1698,6 +1698,30 @@ fn stardust_consumes_stars_and_hits() {
 }
 
 #[test]
+fn stardust_chemical_x_adds_hits_without_spending_extra_stars() {
+    install_pool();
+    crate::relics::dispatch::ensure_installed();
+    let (mut state, _) = fresh_state_with_enemy(200);
+    state.relics.push(sts2_core::Relic {
+        id: NonZeroU32::new(1).unwrap(),
+        kind: sts2_core::RelicKind::ChemicalX,
+        counter: 0,
+        is_wax: false,
+        is_melted: false,
+    });
+    state.player.stars = 3;
+    apply_power_to_player(&mut state, PowerKind::ChildOfTheStars, 2);
+    apply_power_to_player(&mut state, PowerKind::BlackHole, 5);
+    for expected_hp in [170, 160] {
+        let _ = push_play_card(&mut state, CardId::Stardust, 5, 0);
+        let _ = dispatch(&mut state, CardId::Stardust, None);
+        assert_eq!(state.player.stars, 0);
+        assert_eq!(state.player.block, 6);
+        assert_eq!(state.creatures[0].current_hp, expected_hp);
+    }
+}
+
+#[test]
 fn stardust_fires_child_of_the_stars_block_on_spend() {
     install_pool();
     let (mut state, _enemy) = fresh_state_with_enemy(200);
