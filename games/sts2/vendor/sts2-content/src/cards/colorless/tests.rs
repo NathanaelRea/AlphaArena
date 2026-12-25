@@ -2274,7 +2274,15 @@ fn orange_dough_generates_two_distinct_colorless_into_hand_via_card_generation()
     );
     let new_ids: Vec<CardId> = state.player.hand[hand_before..]
         .iter()
-        .map(|uid| state.cards[uid.0.get() as usize - 1].card_id)
+        .map(|uid| {
+            let card = &state.cards[uid.get() as usize - 1];
+            assert_eq!(
+                card.combat_var(sts2_core::cards::VarKey::GeneratedInCombat),
+                1,
+                "Thieving Hopper must skip Orange Dough cards"
+            );
+            card.card_id
+        })
         .collect();
     assert_ne!(
         new_ids[0], new_ids[1],
