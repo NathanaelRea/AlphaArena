@@ -111,6 +111,8 @@ pub enum VarKey {
     SneckoRollLive,
     CostReductionUntilPlayed,
     BansheesCryCostReduction,
+    /// Flatten is free if Osty attacked after the last cost roll this turn.
+    OstyAttacksAtCostRoll,
 }
 
 /// [`VarKey::SneckoRollLive`]: the Snecko roll raised `CostAbsolutelySet`, so
@@ -728,8 +730,15 @@ impl Card {
 
     /// Slither and Confused replace the cost on draw. Only reductions
     /// earned after this roll can lower the new cost.
-    pub(crate) fn set_drawn_cost(&mut self, rolled: i8) {
+    pub(crate) fn set_random_cost(&mut self, rolled: i8, osty_attacks: i32) {
         self.cost = rolled;
+        if self.card_id == CardId::Flatten && osty_attacks > 0 {
+            self.set_combat_var(VarKey::OstyAttacksAtCostRoll, osty_attacks);
+        }
+    }
+
+    pub(crate) fn set_drawn_cost(&mut self, rolled: i8, osty_attacks: i32) {
+        self.set_random_cost(rolled, osty_attacks);
         self.combat_vars.zero(VarKey::CostReductionUntilPlayed);
     }
 

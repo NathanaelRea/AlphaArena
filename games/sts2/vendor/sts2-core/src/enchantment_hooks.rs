@@ -171,7 +171,7 @@ fn on_card_drawn_stub(state: &mut CombatState, card_uid: CardUid, _from_hand_dra
     }
     let new_cost: i8 = state.run_rng.combat_energy_costs.next_int(0, 3) as i8;
     if let Some(card) = state.cards.get_mut(idx) {
-        card.set_drawn_cost(new_cost);
+        card.set_drawn_cost(new_cost, state.combat_log.osty_attacks_this_turn);
     }
 }
 

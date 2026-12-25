@@ -9482,7 +9482,9 @@ const MODIFY_CARD_COST_KINDS: crate::PowerKindSet = crate::PowerKindSet::from_ki
 /// then rejects the 3-cost play for lack of energy (GH bug report).
 #[must_use]
 pub fn card_cost_locally_zeroed(state: &CombatState, card: &crate::cards::Card) -> bool {
-    (card.card_id == crate::cards::CardId::Flatten && state.combat_log.osty_attacks_this_turn > 0)
+    (card.card_id == crate::cards::CardId::Flatten
+        && state.combat_log.osty_attacks_this_turn
+            > card.combat_var(crate::cards::VarKey::OstyAttacksAtCostRoll))
         || card.combat_var(crate::cards::VarKey::FreeThisTurn) != 0
         || card.combat_var(crate::cards::VarKey::FreeUntilPlayed) != 0
 }
@@ -14583,12 +14585,21 @@ mod tests {
         // No Osty attack yet this turn → full base cost.
         assert_eq!(state.combat_log.osty_attacks_this_turn, 0);
         assert_eq!(effective_card_cost(&state, uid), 2);
-        // Osty has attacked → FLATTEN is free for the rest of the turn.
+        // Flatten is free until a later cost roll replaces that discount.
         state.combat_log.osty_attacks_this_turn = 1;
         assert_eq!(effective_card_cost(&state, uid), 0);
-        // Turn-start reset of the counter restores the base cost.
+        state.player.hand.push(uid);
+        state.snecko_randomize_hand_costs();
+        assert_eq!(effective_card_cost(&state, uid), i32::from(state.cards[0].cost));
+        state.combat_log.osty_attacks_this_turn = 2;
+        assert_eq!(effective_card_cost(&state, uid), 0);
+        state.cards[0].set_drawn_cost(3, 2);
+        assert_eq!(effective_card_cost(&state, uid), 3);
+        state.combat_log.osty_attacks_this_turn = 3;
+        assert_eq!(effective_card_cost(&state, uid), 0);
+        // Turn-start reset of the counter restores the underlying cost.
         state.combat_log.osty_attacks_this_turn = 0;
-        assert_eq!(effective_card_cost(&state, uid), 2);
+        assert_eq!(effective_card_cost(&state, uid), 3);
     }
 
     #[test]

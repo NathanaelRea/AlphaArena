@@ -6863,6 +6863,9 @@ fn clear_per_turn_card_vars(state: &mut CombatState) {
         // walking the slots once instead of twice. A card whose
         // "may be nonzero" bit is clear holds 0 in every FreeThisTurn slot,
         // so the write would be a no-op and the card is skipped (J02).
+        if card.card_id == cards::CardId::Flatten {
+            card.combat_vars.zero(VarKey::OstyAttacksAtCostRoll);
+        }
         if card.combat_vars.maybe_nonzero(VarKey::FreeThisTurn) {
             card.combat_vars.zero(VarKey::FreeThisTurn);
         }
