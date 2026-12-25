@@ -3324,6 +3324,22 @@ impl RunState {
         crate::boss_ancient_offers::roll_offers_for(self.game_version, ancient, &mut rng, &cond)
     }
 
+    /// Deck index and replacement shared by Orobas's offer and Archaic Tooth's effect.
+    #[must_use]
+    pub fn archaic_tooth_target(&self) -> Option<(usize, CardId)> {
+        self.master_deck.iter().enumerate().find_map(|(i, card)| {
+            let replacement = match card.card_id {
+                CardId::Bash => CardId::Break,
+                CardId::Neutralize => CardId::Suppress,
+                CardId::Unleash => CardId::Protector,
+                CardId::FallingStar => CardId::MeteorShower,
+                CardId::Dualcast => CardId::Quadcast,
+                _ => return None,
+            };
+            Some((i, replacement))
+        })
+    }
+
     /// Deck/run predicates the Ancient `GenerateInitialOptions` methods read.
     /// `act_index_0based` is the next act's `CurrentActIndex` (Darv gate).
     fn compute_ancient_conditions(
@@ -3358,6 +3374,10 @@ impl RunState {
             c.tags.contains(CardTag::Strike)
                 && rank.is_none_or(|f| f(c.card_id, self.game_version) == 1)
         });
+        let mut orobas_pool3 = vec![RelicId::TouchOfOrobas];
+        if self.archaic_tooth_target().is_some() {
+            orobas_pool3.push(RelicId::ArchaicTooth);
+        }
         crate::boss_ancient_offers::AncientConditions {
             act_index: act_index_0based,
             goopy_eligible_count: goopy,
@@ -3374,7 +3394,7 @@ impl RunState {
             // Headless `UnlockState.all` exposes all 5 characters; the
             // SeaGlass pick draws from the 4 that aren't the player's.
             num_other_characters: 4,
-            orobas_pool3: vec![RelicId::TouchOfOrobas, RelicId::ArchaicTooth],
+            orobas_pool3,
             // Standard runs carry no deck-clearing modifier.
             pandoras_allowed: true,
             tezcatara_basic_strike,
@@ -6796,6 +6816,22 @@ mod tests {
         c.card_id = card_id;
         c.upgraded = upgraded;
         c
+    }
+
+    #[test]
+    fn orobas_only_offers_archaic_tooth_with_a_transformable_starter() {
+        let mut rs = RunState::new();
+        rs.relics.push(RelicId::BoundPhylactery);
+        rs.master_deck.push(mk_deck_card(CardId::Bodyguard, false));
+        assert_eq!(
+            rs.compute_ancient_conditions(1).orobas_pool3,
+            vec![RelicId::TouchOfOrobas]
+        );
+        rs.master_deck.push(mk_deck_card(CardId::Unleash, true));
+        assert_eq!(
+            rs.compute_ancient_conditions(1).orobas_pool3,
+            vec![RelicId::TouchOfOrobas, RelicId::ArchaicTooth]
+        );
     }
 
     /// `upgrade_random_cards` with a 5-card master deck of

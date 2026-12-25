@@ -3733,60 +3733,17 @@ fn listener_preserved_fog(rs: &mut RunState) -> EffectResult {
     EffectResult::Resolved
 }
 
-/// `ArchaicTooth::after_obtained` — find the first card in
-/// `rs.master_deck` whose `card_id` matches a starter→ancient mapping
-/// entry and rewrite its `card_id` to the ancient version, preserving
-/// upgrade + enchantment state (Python
-/// `shop_event.py::ArchaicTooth.after_obtained`, lines 682-746 at pin
-/// `01c094d`).
-///
-/// Mapping:
-/// * `Bash` → `Break`
-/// * `Neutralize` → `Suppress`
-/// * `Unleash` → `Protector`
-/// * `FallingStar` → `MeteorShower`
-/// * `Dualcast` → `Quadcast`
-///
-/// Python's two-phase design (`setup_for_player` picks the starter
-/// type at character creation; `after_obtained` consults that
-/// recorded type first) is collapsed to a single pass here. The
-/// recorded-starter-id path only differs from the fallback if the
-/// deck has been mutated to hold multiple starter types between
-/// character creation and relic obtain — that's not a path the
-/// engine takes at the current pin. The fallback's "find first
-/// matching card in deck order" gives the same result for normal
-/// runs.
-///
-/// `preserve_upgrades=True` + `preserve_enchantments=True` in Python
-/// are honored automatically by mutating `card.card_id` in place
-/// without touching `card.upgraded` or `card.enchantments`.
-/// Bead `sts2-rs-rvwas`.
+/// Transform the first eligible starter, preserving upgrades and enchantments.
 fn listener_archaic_tooth(rs: &mut RunState) -> EffectResult {
-    use sts2_core::cards::CardId;
     if rs.last_obtained_relic != Some(RelicId::ArchaicTooth) {
         return EffectResult::NotImplemented;
     }
-    let mapping = |id: CardId| -> Option<CardId> {
-        match id {
-            CardId::Bash => Some(CardId::Break),
-            CardId::Neutralize => Some(CardId::Suppress),
-            CardId::Unleash => Some(CardId::Protector),
-            CardId::FallingStar => Some(CardId::MeteorShower),
-            CardId::Dualcast => Some(CardId::Quadcast),
-            _ => None,
-        }
-    };
     // The game takes the starter card out and adds its replacement as a new
     // card, so the replacement sits at the end of the deck. Rebuild it from
     // its own spec (a bare id flip would keep the starter's cost and damage),
     // carrying over the upgrade and enchantments.
-    let found = rs
-        .master_deck
-        .iter()
-        .position(|card| mapping(card.card_id).is_some());
-    if let Some(idx) = found {
+    if let Some((idx, target)) = rs.archaic_tooth_target() {
         let old = rs.master_deck[idx];
-        let target = mapping(old.card_id).expect("position matched the mapping");
         let mut new = crate::cards::spec_index::card_pod_from_id(target, old.upgraded)
             .unwrap_or_else(|| {
                 let mut c = old;
