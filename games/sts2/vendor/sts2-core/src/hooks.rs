@@ -1727,9 +1727,32 @@ fn creature_ref_current_hp(state: &CombatState, target: CreatureRef) -> i32 {
 }
 
 pub fn doom_kill(state: &mut CombatState, target: CreatureRef) {
+    apply_doom_batch(state, &[Effect::DoomKill { target }]);
+}
+
+/// Resolve effects in order, then notify relics of every Doom kill. Fatal
+/// eligibility for Reattach depends on which siblings survived the whole batch.
+pub(crate) fn apply_doom_batch(state: &mut CombatState, effects: &[Effect]) {
+    let mut victims = SmallVec::<[CreatureUid; 4]>::new();
+    for &effect in effects {
+        if let Effect::DoomKill { target } = effect {
+            if let Some(victim) = resolve_doom_kill(state, target) {
+                victims.push(victim);
+            }
+        } else {
+            apply_effect(state, effect);
+        }
+    }
+    for victim in victims {
+        let ctx = crate::relic_effects::DiedToDoomCtx { victim };
+        let _ = crate::relic_effects::dispatch_after_died_to_doom(state, &ctx);
+    }
+}
+
+fn resolve_doom_kill(state: &mut CombatState, target: CreatureRef) -> Option<CreatureUid> {
     let current_hp = creature_ref_current_hp(state, target);
     if current_hp <= 0 {
-        return;
+        return None;
     }
     let props = ValueProps::UNBLOCKABLE.union(ValueProps::UNPOWERED);
     match target {
@@ -1743,10 +1766,9 @@ pub fn doom_kill(state: &mut CombatState, target: CreatureRef) {
         CreatureRef::Nobody => {}
     }
     if creature_ref_current_hp(state, target) <= 0 {
-        if let Some(victim) = target.to_creature_uid(state) {
-            let ctx = crate::relic_effects::DiedToDoomCtx { victim };
-            let _ = crate::relic_effects::dispatch_after_died_to_doom(state, &ctx);
-        }
+        target.to_creature_uid(state)
+    } else {
+        None
     }
 }
 
@@ -11367,7 +11389,7 @@ pub fn dispatch_before_turn_end(state: &mut CombatState, ctx: &TurnSideCtx) {
 fn dispatch_before_turn_end_seated(state: &mut CombatState, ctx: &TurnSideCtx) {
     power_hook_dispatch(state, PowerHook::BeforeTurnEnd, |state| {
         let effects = collect_before_turn_end(state, ctx);
-        apply_effects(state, &effects);
+        apply_doom_batch(state, &effects);
     });
 }
 

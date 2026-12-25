@@ -3915,7 +3915,7 @@ impl CombatState {
     }
 
     pub fn doom_kill_doomed_enemies(&mut self) {
-        let victims: Vec<CreatureUid> = self
+        let effects: SmallVec<[hooks::Effect; 4]> = self
             .enemy_uids
             .iter()
             .copied()
@@ -3940,10 +3940,11 @@ impl CombatState {
                         doom > 0 && c.current_hp <= doom
                     })
             })
+            .map(|uid| hooks::Effect::DoomKill {
+                target: hooks::CreatureRef::Enemy(uid),
+            })
             .collect();
-        for uid in victims {
-            crate::hooks::doom_kill(self, crate::hooks::CreatureRef::Enemy(uid));
-        }
+        hooks::apply_doom_batch(self, &effects);
     }
 
     pub fn summon_pet(&mut self, species: MonsterKind, hp: i32) -> CreatureUid {

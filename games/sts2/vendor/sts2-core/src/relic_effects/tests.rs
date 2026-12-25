@@ -2937,8 +2937,7 @@ fn bone_flute_does_not_fire_when_dealer_is_not_osty() {
 }
 
 // -----------------------------------------------------------------
-// vd0qn — BookRepairKnife: heal +3 per non-player creature killed by a
-// Doom tick, consumed off the faithful `after_died_to_doom` bus.
+// BookRepairKnife: heal +3 for each Doom kill eligible for Fatal.
 // -----------------------------------------------------------------
 
 #[test]
@@ -2955,6 +2954,58 @@ fn book_repair_knife_heals_on_enemy_doom_death() {
         state.player.current_hp, 53,
         "enemy doom-death heals the player +3"
     );
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
+fn book_repair_knife_skips_nonfatal_doom_kills() {
+    use crate::MonsterKind;
+
+    ensure_installed();
+    let mut state = fresh_state_with_player(70, 50);
+    give_player_relic(&mut state, RelicKind::BookRepairKnife);
+    let minion = state.spawn_enemy(MonsterKind::KinFollower);
+    let front = state.spawn_enemy(MonsterKind::DecimillipedeSegmentFront);
+    let back = state.spawn_enemy(MonsterKind::DecimillipedeSegmentBack);
+    for victim in [minion, front] {
+        crate::card_effects::apply_power_to_enemy(&mut state, victim, crate::PowerKind::Doom, 100);
+        state.doom_kill_doomed_enemies();
+        assert_eq!(state.player.current_hp, 50);
+    }
+    crate::card_effects::apply_power_to_enemy(&mut state, back, crate::PowerKind::Doom, 100);
+    state.doom_kill_doomed_enemies();
+    assert_eq!(state.player.current_hp, 53, "only the last segment is fatal");
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
+fn book_repair_knife_counts_all_segments_doomed_together() {
+    use crate::MonsterKind;
+
+    ensure_installed();
+    for end_turn in [false, true] {
+        let mut state = fresh_state_with_player(70, 50);
+        give_player_relic(&mut state, RelicKind::BookRepairKnife);
+        for kind in [
+            MonsterKind::DecimillipedeSegmentFront,
+            MonsterKind::DecimillipedeSegmentMiddle,
+            MonsterKind::DecimillipedeSegmentBack,
+        ] {
+            let uid = state.spawn_enemy(kind);
+            crate::card_effects::apply_power_to_enemy(&mut state, uid, crate::PowerKind::Doom, 100);
+        }
+        if end_turn {
+            crate::hooks::dispatch_before_turn_end(
+                &mut state,
+                &crate::hooks::TurnSideCtx {
+                    side: crate::Side::Enemy,
+                },
+            );
+        } else {
+            state.doom_kill_doomed_enemies();
+        }
+        assert_eq!(state.player.current_hp, 59);
+    }
 }
 
 #[test]
