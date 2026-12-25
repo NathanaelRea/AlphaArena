@@ -234,18 +234,10 @@ pub fn deal_damage_from_osty_to_enemy(
     target_uid: CreatureUid,
     base: i32,
 ) -> i32 {
-    let Some(dealer) = osty_dealer_ref(state) else {
-        return 0;
-    };
-    let card = originating_card_id(state);
-    damage::apply_damage(state, dealer, target_uid, base, ValueProps::MOVE, card)
+    resolve_osty_attack(state, &[target_uid], base, 1)
 }
 
 pub fn deal_damage_from_osty_to_all_alive_enemies(state: &mut CombatState, base: i32) -> i32 {
-    let Some(dealer) = osty_dealer_ref(state) else {
-        return 0;
-    };
-    let card = originating_card_id(state);
     let targets: smallvec::SmallVec<[CreatureUid; 8]> = state
         .enemy_uids
         .iter()
@@ -257,23 +249,41 @@ pub fn deal_damage_from_osty_to_all_alive_enemies(state: &mut CombatState, base:
                 .any(|c| c.id == uid.0 && c.current_hp > 0)
         })
         .collect();
+    resolve_osty_attack(state, &targets, base, 1)
+}
+
+/// Rattle and Bone Flute count attacks, while damage effects count individual hits.
+pub fn resolve_osty_attack(
+    state: &mut CombatState,
+    targets: &[CreatureUid],
+    base: i32,
+    hits: i32,
+) -> i32 {
+    let card = originating_card_id(state);
     let mut total = 0_i32;
-    for target_uid in targets {
-        let alive = state
-            .creatures
-            .iter()
-            .any(|c| c.id == target_uid.0 && c.current_hp > 0);
-        if !alive {
-            continue;
+    let mut attacked = false;
+    for _ in 0..hits {
+        let Some(dealer) = osty_dealer_ref(state) else {
+            break;
+        };
+        for &target in targets {
+            if !state
+                .creatures
+                .iter()
+                .any(|c| c.id == target.0 && c.current_hp > 0)
+            {
+                continue;
+            }
+            attacked = true;
+            total = total.saturating_add(damage::apply_damage(
+                state, dealer, target, base, ValueProps::MOVE, card,
+            ));
         }
-        total = total.saturating_add(damage::apply_damage(
-            state,
-            dealer,
-            target_uid,
-            base,
-            ValueProps::MOVE,
-            card,
-        ));
+    }
+    if attacked {
+        state.combat_log.osty_attacks_this_turn =
+            state.combat_log.osty_attacks_this_turn.saturating_add(1);
+        crate::relic_effects::bone_flute::after_osty_attack(state);
     }
     total
 }

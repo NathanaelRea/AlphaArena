@@ -761,16 +761,12 @@ fn apply_damage_with_final_impl(
     }
 
     if let (CreatureRef::Enemy(dealer_uid), Some(pet_uid)) = (dealer, state.player.pet_uid) {
-        if dealer_uid == pet_uid {
-            state.combat_log.osty_attacks_this_turn =
-                state.combat_log.osty_attacks_this_turn.saturating_add(1);
-            if props.is_powered() {
-                let tally = &mut state.combat_log.osty_powered_hits_by_target_this_turn;
-                if let Some(entry) = tally.iter_mut().find(|(uid, _)| *uid == target) {
-                    entry.1 = entry.1.saturating_add(1);
-                } else {
-                    tally.push((target, 1));
-                }
+        if dealer_uid == pet_uid && props.is_powered() {
+            let tally = &mut state.combat_log.osty_powered_hits_by_target_this_turn;
+            if let Some(entry) = tally.iter_mut().find(|(uid, _)| *uid == target) {
+                entry.1 = entry.1.saturating_add(1);
+            } else {
+                tally.push((target, 1));
             }
         }
     }
@@ -3438,25 +3434,20 @@ mod tests {
         );
     }
 
-    /// An Osty-as-dealer attack bumps `osty_attacks_this_turn` (Necrobinder
-    /// Rattle scaling). Pins the `dealer_uid == pet_uid` equality.
     #[test]
-    fn osty_attack_increments_counter_when_pet_is_dealer() {
+    fn osty_multi_hit_attack_counts_each_powered_hit_but_only_one_attack() {
         let mut state = enemy_target_state(50, 0, SmallVec::new());
-        state.player.pet_uid = Some(cuid(2));
-        assert_eq!(state.combat_log.osty_attacks_this_turn, 0);
+        state.summon_osty(10).unwrap();
 
-        let _ = apply_damage_with_final(
-            &mut state,
-            CreatureRef::Enemy(cuid(2)),
-            cuid(1),
-            6,
-            ValueProps::MOVE,
-        );
+        crate::card_effects::resolve_osty_attack(&mut state, &[cuid(1)], 6, 2);
 
+        assert_eq!(state.combat_log.osty_attacks_this_turn, 1);
         assert_eq!(
-            state.combat_log.osty_attacks_this_turn, 1,
-            "a pet-dealer attack increments the Osty attack counter"
+            state
+                .combat_log
+                .osty_powered_hits_by_target_this_turn
+                .as_slice(),
+            &[(cuid(1), 2)]
         );
     }
 

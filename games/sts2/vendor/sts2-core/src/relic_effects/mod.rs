@@ -190,7 +190,6 @@ pub fn install_default_registry() {
         chandelier::install();
         big_hat::install();
         happy_flower::install();
-        bone_flute::install();
         book_repair_knife::install();
         phylactery_unbound::install();
         charons_ashes::install();

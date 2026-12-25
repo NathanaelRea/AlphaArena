@@ -5,7 +5,7 @@ use super::helpers::*;
 use super::prelude::*;
 use super::{
     akabeko::*, anchor::*, art_of_war::*, bag_of_marbles::*, bag_of_preparation::*,
-    beating_remnant::*, big_hat::*, big_mushroom::*, black_blood::*, blood_vial::*, bone_flute::*,
+    beating_remnant::*, big_hat::*, big_mushroom::*, black_blood::*, blood_vial::*,
     book_repair_knife::*, bookmark::*, booming_conch::*, bound_phylactery::*, brimstone::*,
     bronze_scales::*, burning_blood::*, candelabra::*, captains_wheel::*, centennial_puzzle::*,
     chandelier::*, charons_ashes::*, cloak_clasp::*, cracked_core::*, data_disk::*,
@@ -2870,35 +2870,23 @@ fn bound_phylactery_after_energy_reset_fires_round_2_plus() {
 }
 
 // -----------------------------------------------------------------
-// P10/nax2l — BoneFlute: Osty-dealt damage → +2 player block.
+// Bone Flute grants block once per Osty attack.
 // -----------------------------------------------------------------
 
 #[test]
 #[serial_test::serial(global_registry)]
-fn bone_flute_fires_when_dealer_is_osty() {
+fn bone_flute_fires_once_for_an_osty_attack_against_multiple_enemies() {
     ensure_installed();
     let mut state = fresh_state_with_player(70, 70);
     give_player_relic(&mut state, RelicKind::BoneFlute);
-    // Summon an Osty so we have an Osty UID to fire from.
-    let _ = state.summon_osty(1);
-    let osty_uid = state
-        .creatures
-        .iter()
-        .find(|c| c.species == Some(crate::MonsterKind::Osty))
-        .expect("Osty present")
-        .id;
-    let player_uid = state.player.creature_uid.unwrap();
-    let ctx = DamageGivenCtx {
-        dealer: crate::CreatureUid(osty_uid),
-        target: player_uid,
-        damage: 5,
-        props: crate::hooks::ValueProps::NONE,
-        was_block_broken: false,
-    };
-    let result = on_after_damage_given_bone_flute(&mut state, &ctx);
-    assert_eq!(result, EffectResult::Resolved);
-    // Block gained on the player (BONE_FLUTE_BLOCK=2).
+    state.summon_osty(10).unwrap();
+    state.spawn_enemy(crate::MonsterKind::Nibbit);
+    state.spawn_enemy(crate::MonsterKind::Nibbit);
+
+    let damage = crate::card_effects::deal_damage_from_osty_to_all_alive_enemies(&mut state, 5);
+    assert_eq!(damage, 10);
     assert_eq!(state.player.block, 2);
+    assert_eq!(state.combat_log.osty_attacks_this_turn, 1);
 }
 
 #[test]
@@ -2907,17 +2895,8 @@ fn bone_flute_does_not_fire_when_dealer_is_not_osty() {
     ensure_installed();
     let mut state = fresh_state_with_player(70, 70);
     give_player_relic(&mut state, RelicKind::BoneFlute);
-    let player_uid = state.player.creature_uid.unwrap();
-    // Dealer is the player (no Osty species).
-    let ctx = DamageGivenCtx {
-        dealer: player_uid,
-        target: player_uid,
-        damage: 5,
-        props: crate::hooks::ValueProps::NONE,
-        was_block_broken: false,
-    };
-    let result = on_after_damage_given_bone_flute(&mut state, &ctx);
-    assert_eq!(result, EffectResult::NotImplemented);
+    let enemy = state.spawn_enemy(crate::MonsterKind::Nibbit);
+    crate::card_effects::deal_damage_player_to_enemy(&mut state, enemy, 5);
     assert_eq!(state.player.block, 0);
 }
 
