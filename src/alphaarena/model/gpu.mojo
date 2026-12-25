@@ -546,10 +546,21 @@ def k_normgrad_seg[
     var i = (index % cg) * Int32(TW)
     var gw = V(0)
     var gb = V(0)
-    for r in range(s * seg, min(count, (s + 1) * seg)):
+    # Keep multiple row loads in flight without reassociating the sums.
+    var r = s * seg
+    var end = min(r + seg, count)
+    while r + 8 <= end:
+        comptime for k in range(8):
+            var off = (r + Int32(k)) * width + i
+            var g = dy.unsafe_load[width=TW](off)
+            gw += g * hat.unsafe_load[width=TW](off)
+            gb += g
+        r += 8
+    while r < end:
         var g = dy.unsafe_load[width=TW](r * width + i)
         gw += g * hat.unsafe_load[width=TW](r * width + i)
         gb += g
+        r += 1
     pw.unsafe_store(s * width + i, gw)
     pb.unsafe_store(s * width + i, gb)
 
@@ -2407,7 +2418,9 @@ struct GpuEngine(Movable):
         var warp_attn = (
             head_w == 16 or head_w == 32 or head_w == 64 or head_w == 128
         )
-        var warp_norm = d % 32 == 0 and d <= 512
+        # Widths through 256 have a fused fallback. Above that, only
+        # 512 has a warp specialization in both normalization passes.
+        var needs_stats = d > 256 and d != 512
         var nd = tokens * d
         var rd = rows * d
         var out = List[Int](length=F_LAYER + L_COUNT * layers, fill=0)
@@ -2420,7 +2433,7 @@ struct GpuEngine(Movable):
         out[F_SCRATCH] = self.embedding.scratch(tokens, actions, d)
         out[F_X0] = linked * d
         out[F_INVF] = rows
-        out[F_MEAN] = 0 if (warp_norm or d <= 256) else rows
+        out[F_MEAN] = rows if needs_stats else 0
         out[F_KT] = 0 if warp_attn else (rows + 7 * frames) * d
         out[F_POOLED] = frames * d
         out[F_TMAX] = 0 if warp_attn else probs // 8
@@ -2455,8 +2468,8 @@ struct GpuEngine(Movable):
             10 * frames if self.embedding.stride and not self.host_value else 0
         )
         out[F_DX0] = linked * d
-        out[F_S1] = 0 if (warp_norm or d <= 256) else rows
-        out[F_S2] = 0 if (warp_norm or d <= 256) else rows
+        out[F_S1] = rows if needs_stats else 0
+        out[F_S2] = rows if needs_stats else 0
         out[F_DPOOLED] = frames * d
         out[F_T1] = rows * ff
         out[F_T2] = 0

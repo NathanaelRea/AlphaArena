@@ -433,6 +433,15 @@ def main() raises:
         test_parity(
             "fallback", PARITY_SCHEMA, small, parity_frames(counts), False
         )
+        # A multiple of 32 without a specialized normalization kernel.
+        test_parity(
+            "wide",
+            SCHEMA,
+            '{"d_model":384,"n_heads":6,"n_layers":1,"ff_mult":1,"head_hidden":32}',
+            value_frames([2, 5, 1]),
+            True,
+            8000000,
+        )
         test_training()
         test_training(True)
         test_training(True, True)
