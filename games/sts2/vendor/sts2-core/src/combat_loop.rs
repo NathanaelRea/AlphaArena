@@ -4685,15 +4685,7 @@ pub fn play_card(state: &mut CombatState, hand_index: u8, target: Option<u8>) ->
     cards::move_card(&mut state.player, card_uid, PileKind::Hand, PileKind::Play)
         .expect("hand_index validated above");
 
-    if matches!(
-        card.affliction,
-        Some(crate::card_afflictions::CardAffliction {
-            kind: crate::card_afflictions::CardAfflictionKind::Bound,
-            ..
-        })
-    ) {
-        state.combat_log.chains_bound_card_played_this_turn = true;
-    }
+    record_bound_play(state, card_idx);
 
     let weighted_drain: i8 = if let Some(crate::card_afflictions::CardAffliction {
         kind: crate::card_afflictions::CardAfflictionKind::Weighted,
@@ -5839,6 +5831,17 @@ pub fn auto_play_n_from_draw_top(state: &mut CombatState, count: i32, force_exha
     }
 }
 
+// A Bound card uses the turn's allowance as soon as its play starts,
+// including when another effect plays it automatically.
+fn record_bound_play(state: &mut CombatState, card_idx: usize) {
+    if state.cards[card_idx]
+        .affliction
+        .is_some_and(|a| a.kind == crate::card_afflictions::CardAfflictionKind::Bound)
+    {
+        state.combat_log.chains_bound_card_played_this_turn = true;
+    }
+}
+
 pub fn player_should_play_blocked(state: &CombatState, card: &crate::cards::Card) -> bool {
     if hooks::relic_should_play_blocked(state) {
         return true;
@@ -6216,6 +6219,8 @@ pub(crate) fn resolve_auto_played_card_with(
         }
         return;
     }
+
+    record_bound_play(state, top_idx);
 
     // An unplayable card discarded by Mayhem does not consume Echo Form.
     state.player.cards_first_in_series_this_turn = state

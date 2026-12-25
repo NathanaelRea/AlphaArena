@@ -5483,20 +5483,10 @@ impl CombatState {
             if let Some(pos) = self.player.hand.iter().position(|u| *u == uid) {
                 self.player.hand.remove(pos);
                 self.player.play.push(uid);
-                // A Strike bound earlier this turn (shuffled back and drawn
-                // again) counts as the turn's Bound play.
-                let was_bound = self.cards.get(idx).is_some_and(|c| {
-                    c.affliction.is_some_and(|a| {
-                        a.kind == crate::card_afflictions::CardAfflictionKind::Bound
-                    })
-                });
                 let plays_started = self.player.card_plays_started_this_turn;
                 crate::combat_loop::resolve_auto_played_card(
                     self, uid, /*force_exhaust=*/ false,
                 );
-                if was_bound {
-                    self.combat_log.chains_bound_card_played_this_turn = true;
-                }
                 played = true;
                 // A Strike that fizzled into its pile (no enemy to hit while
                 // Test Subject is down between phases) was not played.

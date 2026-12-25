@@ -21677,6 +21677,34 @@ mod tests {
     }
 
     #[test]
+    fn stampede_only_plays_one_bound_attack_per_turn() {
+        use crate::card_afflictions::{CardAffliction, CardAfflictionKind};
+        let mut state = stampede_arena(0);
+        state.spawn_enemy(MonsterKind::Nibbit);
+        state.powers.get_mut_by_id(power_uid(1).0).unwrap().amount = 2;
+        let chains = power_uid(2);
+        state.powers.push(Power::new(chains.0, PowerKind::ChainsOfBinding, 3));
+        state.player.powers.push(chains);
+        for _ in 0..2 {
+            let strike = crate::Card {
+                card_id: CardId::StrikeIronclad,
+                card_type: crate::cards::CardType::Attack,
+                target_type: crate::cards::TargetType::Enemy,
+                base_damage: 6,
+                affliction: Some(CardAffliction::new(CardAfflictionKind::Bound, 1)),
+                ..crate::Card::pod_defaults()
+            };
+            crate::card_effects::spawn_card_into_hand(&mut state, strike);
+        }
+        let targets = state.run_rng.combat_targets.counter();
+        let shuffle = state.run_rng.shuffle.counter();
+        assert!(crate::combat_loop::run_stampede_auto_post_play(&mut state));
+        assert_eq!(state.player.card_plays_started_this_turn, 1);
+        assert_eq!(state.run_rng.combat_targets.counter(), targets + 1);
+        assert_eq!(state.run_rng.shuffle.counter(), shuffle + 2);
+    }
+
+    #[test]
     fn stampede_auto_play_enemy_attack_hits_and_reads_combat_targets() {
         crate::card_effects::ensure_installed();
         let mut state = CombatState::default();
