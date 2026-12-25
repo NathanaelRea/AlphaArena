@@ -1749,6 +1749,21 @@ pub(crate) fn apply_doom_batch(state: &mut CombatState, effects: &[Effect]) {
     }
 }
 
+/// Direct kills bypass damage modifiers and hit counters, but still allow revival.
+fn kill_player_directly(state: &mut CombatState) {
+    state.player.current_hp = 0;
+    state.sync_creature_current_hp_from_player();
+    let mut prevented = crate::combat_loop::try_fairy_in_a_bottle_prevent_death(state);
+    if !prevented || state.player.current_hp <= 0 {
+        prevented = crate::relic_effects::dispatch_should_die_late(state) || prevented;
+    }
+    if !prevented || state.player.current_hp <= 0 {
+        state.is_over = true;
+        state.player_won = false;
+        crate::combat_loop::clear_player_powers_on_death(state);
+    }
+}
+
 fn resolve_doom_kill(state: &mut CombatState, target: CreatureRef) -> Option<CreatureUid> {
     let current_hp = creature_ref_current_hp(state, target);
     if current_hp <= 0 {
@@ -1761,7 +1776,11 @@ fn resolve_doom_kill(state: &mut CombatState, target: CreatureRef) -> Option<Cre
             crate::damage::apply_damage_direct_kill(state, target, uid, current_hp, props)
                 .was_target_killed
         }
-        CreatureRef::Player | CreatureRef::Ally(_) => {
+        CreatureRef::Player => {
+            kill_player_directly(state);
+            state.player.current_hp <= 0
+        }
+        CreatureRef::Ally(_) => {
             apply_dealhploss(state, target, target, current_hp, props);
             creature_ref_current_hp(state, target) <= 0
         }
@@ -7472,17 +7491,7 @@ fn after_damage_received_lanes(
                 );
             }
             crate::event_log::flash_player_power(state, PowerKind::TheGambit);
-            state.player.current_hp = 0;
-            state.sync_creature_current_hp_from_player();
-            let mut prevented = crate::combat_loop::try_fairy_in_a_bottle_prevent_death(state);
-            if !prevented || state.player.current_hp <= 0 {
-                prevented = crate::relic_effects::dispatch_should_die_late(state) || prevented;
-            }
-            if !prevented || state.player.current_hp <= 0 {
-                state.is_over = true;
-                state.player_won = false;
-                crate::combat_loop::clear_player_powers_on_death(state);
-            }
+            kill_player_directly(state);
             return;
         }
     }

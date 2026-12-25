@@ -4674,6 +4674,29 @@ fn br_ctx(target: CreatureUid) -> ModifyHpLostCtx {
 
 #[test]
 #[serial_test::serial(global_registry)]
+fn beating_remnant_does_not_prevent_doom_from_triggering_the_fairy() {
+    ensure_installed();
+    let mut state = fresh_state_with_player(66, 21);
+    state.game_version = crate::GameVersion::V0_111_0;
+    give_player_relic(&mut state, RelicKind::BeatingRemnant);
+    state
+        .player
+        .potions
+        .push(crate::potions::PotionKind::FairyInABottle);
+    let player = state.player.creature_uid.unwrap();
+    crate::card_effects::apply_power_to_creature(&mut state, player, crate::PowerKind::Doom, 21);
+
+    let ctx = crate::hooks::TurnSideCtx { side: Side::Player };
+    crate::hooks::dispatch_after_turn_end(&mut state, &ctx);
+
+    assert!(state.player.potions.is_empty());
+    assert_eq!(state.player.current_hp, 19);
+    assert_eq!(state.combat_log.unblocked_damage_received_this_combat, 0);
+    assert!(!state.is_over);
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
 fn beating_remnant_caps_first_hit_to_20() {
     ensure_installed();
     let mut state = fresh_state_with_player(100, 100);
