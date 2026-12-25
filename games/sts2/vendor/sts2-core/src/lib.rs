@@ -3426,12 +3426,16 @@ impl CombatState {
     /// bodies can scale follow-on effects (e.g. `cards/regent.py:548`
     /// `spend_stars(owner, hits)`).
     ///
-    /// Bead `sts2-rs-nrjb` (1h8q-tail ch.6). No card/relic callers
-    /// are wired at this pin — the function lands as the central
-    /// dispatch site so follow-up bodies (`ChildOfTheStars`,
-    /// `BlackHole`, `MiniRegent`, `GalacticDust`) can route through
-    /// it without re-shaping the call chain.
+    /// Card costs use [`Self::spend_stars_for_card`] to defer Black Hole.
     pub fn spend_stars(&mut self, amount: i32) -> i32 {
+        let spent = self.spend_stars_for_card(amount);
+        self.apply_black_hole_on_stars_event(spent);
+        spent
+    }
+
+    /// Pay immediately, including Child of the Stars block. The caller fires
+    /// Black Hole with the returned amount once the card finishes resolving.
+    pub fn spend_stars_for_card(&mut self, amount: i32) -> i32 {
         if amount <= 0 {
             return 0;
         }
@@ -3447,7 +3451,6 @@ impl CombatState {
         let ctx = crate::hooks::StarsSpentCtx { amount: spent };
         crate::hooks::dispatch_on_stars_spent(self, &ctx);
         let _ = crate::relic_effects::dispatch_on_stars_spent(self, &ctx);
-        self.apply_black_hole_on_stars_event(spent);
         self.apply_child_of_the_stars_on_stars_spent(spent);
         spent
     }
@@ -3473,6 +3476,8 @@ impl CombatState {
         if amount <= 0 {
             return;
         }
+        // Attacks that grant stars (e.g. Solar Strike) have already landed.
+        crate::hooks::grant_latched_skittish(self);
         crate::event_log::flash_player_power(self, PowerKind::BlackHole);
         self.deal_unpowered_damage_to_all_enemies(amount);
     }

@@ -874,6 +874,52 @@ fn black_hole_stacks_player() {
     assert_eq!(player_has_power(&state, PowerKind::BlackHole), Some(3));
 }
 
+#[test]
+fn black_hole_hits_skittish_block_after_spending_or_gaining_stars() {
+    install_pool();
+    crate::monsters::act1_underdocks::install_skittish_handlers();
+    for (id, damage, stars_left) in [
+        (CardId::FallingStar, 8, 1),
+        (CardId::SolarStrike, 9, 4),
+        (CardId::Stardust, 15, 0),
+    ] {
+        let (mut state, enemy) = fresh_state_with_enemy(30);
+        state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+        state.player.energy = 3;
+        state.player.stars = 3;
+        apply_power_to_player(&mut state, PowerKind::BlackHole, 3);
+        apply_power_to_enemy(&mut state, enemy, PowerKind::Skittish, 7);
+        push_hand_skill(&mut state, id);
+        let _ = sts2_core::combat_loop::play_card(&mut state, 0, Some(0));
+        assert_eq!(state.player.stars, stars_left, "{id:?}");
+        assert_eq!(state.creatures[0].current_hp, 30 - damage, "{id:?}");
+        assert_eq!(state.creatures[0].block, 4, "{id:?}");
+    }
+}
+
+#[test]
+fn black_hole_waits_for_both_quasar_choices_but_child_of_the_stars_is_immediate() {
+    install_pool();
+    let (mut state, _) = fresh_state_with_enemy(30);
+    state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+    state.player.stars = 3;
+    apply_power_to_player(&mut state, PowerKind::BlackHole, 3);
+    apply_power_to_player(&mut state, PowerKind::ChildOfTheStars, 2);
+    let uid = push_hand_skill(&mut state, CardId::Quasar);
+    state.cards[uid.0.get() as usize - 1].base_replay_count = 1;
+
+    let _ = sts2_core::combat_loop::play_card(&mut state, 0, None);
+    for _ in 0..2 {
+        assert!(state.pending_choice.is_some());
+        assert_eq!(state.player.stars, 1);
+        assert_eq!(state.player.block, 4);
+        assert_eq!(state.creatures[0].current_hp, 30);
+        let _ = sts2_core::resolve_choice_atomic_apply(&mut state, &[]);
+    }
+    assert!(state.pending_choice.is_none());
+    assert_eq!(state.creatures[0].current_hp, 27);
+}
+
 /// Bulwark: block portion only — the forge rider is asserted by
 /// [`bulwark_blocks_and_forges_ten`] (sts2-rs-5o9w).
 #[test]

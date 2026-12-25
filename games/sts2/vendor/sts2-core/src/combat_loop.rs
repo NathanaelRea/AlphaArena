@@ -1378,9 +1378,7 @@ fn whispering_earring_auto_play(state: &mut CombatState) -> bool {
             let cost = crate::hooks::effective_card_cost(state, uid);
             let _ = spend_card_energy(state, idx, cost);
             let star_cost = crate::effective_star_cost_in_combat(state, &state.cards[idx]);
-            if star_cost > 0 {
-                let _ = state.spend_stars(star_cost);
-            }
+            let stars_spent = state.spend_stars_for_card(star_cost);
             if combat_is_ending(state) {
                 continue;
             }
@@ -1396,6 +1394,7 @@ fn whispering_earring_auto_play(state: &mut CombatState) -> bool {
             if state.pending_choice.is_some() {
                 resolve_inline_auto_play_choices(state);
             }
+            state.apply_black_hole_on_stars_event(stars_spent);
             if state.pending_choice.is_none() && !state.is_over {
                 check_for_empty_hand(state);
             }
@@ -4455,6 +4454,7 @@ fn stamp_last_attack_skill_played(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CardPlayFinish {
     card: crate::cards::Card,
+    stars_spent: i32,
     card_idx: usize,
     card_uid: crate::CardUid,
     target_uid: Option<CreatureUid>,
@@ -4693,15 +4693,13 @@ pub fn play_card(state: &mut CombatState, hand_index: u8, target: Option<u8>) ->
     }
 
     let star_cost = crate::effective_star_cost_in_combat(state, &card);
-    if star_cost > 0 {
-        state.spend_stars(star_cost);
-        if state.is_over {
-            return if state.player_won {
-                StepResult::CombatWon
-            } else {
-                StepResult::CombatLost
-            };
-        }
+    let stars_spent = state.spend_stars_for_card(star_cost);
+    if stars_spent > 0 && state.is_over {
+        return if state.player_won {
+            StepResult::CombatWon
+        } else {
+            StepResult::CombatLost
+        };
     }
 
     cards::move_card(&mut state.player, card_uid, PileKind::Hand, PileKind::Play)
@@ -4835,6 +4833,7 @@ pub fn play_card(state: &mut CombatState, hand_index: u8, target: Option<u8>) ->
 
     let fin = CardPlayFinish {
         card,
+        stars_spent,
         card_idx,
         card_uid,
         target_uid,
@@ -5034,6 +5033,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
     let fin_copy = fin.clone();
     let CardPlayFinish {
         card,
+        stars_spent,
         card_idx,
         card_uid,
         target_uid,
@@ -5355,6 +5355,8 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
         }
     }
 
+    // One payment per card, even across replays and suspended choices.
+    state.apply_black_hole_on_stars_event(stars_spent);
     bump_void_form_play_tally(state);
 
     let corruption_exhausts_skill =

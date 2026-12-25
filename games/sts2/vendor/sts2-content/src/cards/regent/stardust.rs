@@ -28,7 +28,7 @@ pub(crate) fn play_stardust(state: &mut CombatState, _t: Option<CreatureUid>) ->
         }
         auto_star_x - 1
     } else {
-        state.spend_stars(i32::from(state.player.stars))
+        state.spend_stars_for_card(i32::from(state.player.stars))
     };
     if hits <= 0 {
         return EffectResult::Resolved;
@@ -39,6 +39,9 @@ pub(crate) fn play_stardust(state: &mut CombatState, _t: Option<CreatureUid>) ->
             break;
         };
         let _ = deal_damage_player_to_enemy(state, uid, dmg);
+    }
+    if auto_star_x == 0 {
+        state.apply_black_hole_on_stars_event(hits);
     }
     EffectResult::Resolved
 }
