@@ -5025,6 +5025,19 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
         card_tags: card.tags,
         card_type: Some(card.card_type),
     };
+    let echo_this_card =
+        i64::from(first_in_series_before) < i64::from(echo_form_amount_at_play_start);
+    let after_play = |state: &mut CombatState, last_play: bool| {
+        if relic_channel_live(state, PlannedChannel::AfterCardPlayed) {
+            let _ = crate::relic_effects::dispatch_after_card_played(state, &played_ctx);
+        }
+        // One star payment per card. Black Hole lands after the final attack
+        // (including Skittish block), before Curl Up reacts to that play.
+        if last_play {
+            state.apply_black_hole_on_stars_event(stars_spent);
+        }
+        hooks::dispatch_after_card_played(state, &hook_played_ctx);
+    };
     // sls2：从重放的选牌续行时，第一次出牌的收尾已经做过，跳过
     if resume_stage == 0 {
 
@@ -5074,24 +5087,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
         }
     }
 
-    // Bead `sts2-rs-j87`: fire `after_card_played` on the
-    // relic-effects bus. This is a fresh runtime site — the legacy
-    // hooks-family equivalent of after-card-played is not wired in
-    // `play_card` today (the channel was defined by bead `sts2-rs-2ax`
-    // but never wired). DaughterOfTheWind / LostWisp / FakeStrikeDummy
-    // listeners (filed under bead `sts2-rs-01o`) will register
-    // on this channel.
-    if relic_channel_live(state, PlannedChannel::AfterCardPlayed) {
-        let _ = crate::relic_effects::dispatch_after_card_played(state, &played_ctx);
-    }
-
-    // Bead `sts2-rs-zlx.3`: also fire the hooks-family
-    // `after_card_played` bus so player-side power listeners
-    // (RagePower / AfterimagePower / PhantomBladesPower) get their
-    // bodies applied after the read-only walk. The `relic_effects`
-    // bus above handles relic listeners; the two buses are siblings,
-    // not alternatives.
-    hooks::dispatch_after_card_played(state, &hook_played_ctx);
+    after_play(state, extra_plays <= 0 && !echo_this_card);
 
     // Bead `sts2-rs-22ttw`: apply RupturePower's deferred Strength now that
     // the card has fully resolved. See [`flush_rupture_deferred_strength`].
@@ -5185,10 +5181,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
         // The card's enchantment acts on every play of the card, replays included
         // (an Adroit card played twice gains its Block twice).
         crate::enchantment_hooks::dispatch_on_card_played(state, card_uid);
-        if relic_channel_live(state, PlannedChannel::AfterCardPlayed) {
-            let _ = crate::relic_effects::dispatch_after_card_played(state, &played_ctx);
-        }
-        hooks::dispatch_after_card_played(state, &hook_played_ctx);
+        after_play(state, replay_i + 1 == replay_count && !echo_this_card);
         state.combat_log.player_card_plays_this_combat = state
             .combat_log
             .player_card_plays_this_combat
@@ -5222,8 +5215,6 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
         }
     }
 
-    let echo_this_card =
-        i64::from(first_in_series_before) < i64::from(echo_form_amount_at_play_start);
     // sls2：resume_stage == 2 表示 Echo 重放的 OnPlay 已做完、选牌已交给玩家，续行只做收尾
     if echo_this_card {
         let echo_resumed = resume_stage == 2;
@@ -5271,13 +5262,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
             // The card's enchantment acts on every play of the card, replays included
             // (an Adroit card played twice gains its Block twice).
             crate::enchantment_hooks::dispatch_on_card_played(state, card_uid);
-            // Re-fire both after_card_played buses so Rage / Afterimage /
-            // PhantomBlades / Storm / SerpentForm (hooks) and event-reward
-            // relics (relic_effects) tick once per replay.
-            if relic_channel_live(state, PlannedChannel::AfterCardPlayed) {
-                let _ = crate::relic_effects::dispatch_after_card_played(state, &played_ctx);
-            }
-            hooks::dispatch_after_card_played(state, &hook_played_ctx);
+            after_play(state, true);
             flush_rupture_deferred_strength(state);
             // Bead `sts2-rs-r6l9`: count each Echo replay in the
             // per-turn play buckets (matches Python's per-iteration
@@ -5316,8 +5301,6 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
         }
     }
 
-    // One payment per card, even across replays and suspended choices.
-    state.apply_black_hole_on_stars_event(stars_spent);
     bump_void_form_play_tally(state);
 
     let corruption_exhausts_skill =

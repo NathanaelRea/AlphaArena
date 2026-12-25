@@ -898,6 +898,29 @@ fn black_hole_hits_skittish_block_after_spending_or_gaining_stars() {
 }
 
 #[test]
+fn black_hole_hits_before_curl_up_on_the_final_play() {
+    install_pool();
+    crate::monsters::act2_hive::install_curl_up_handlers();
+    // A replay hits the block granted after the first play. Only the
+    // final play triggers Black Hole for the stars spent on the card.
+    for (replays, hp, block) in [(0, 19, 18), (1, 22, 3)] {
+        let (mut state, enemy) = fresh_state_with_enemy(30);
+        state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+        state.player.stars = 3;
+        apply_power_to_player(&mut state, PowerKind::BlackHole, 3);
+        apply_power_to_enemy(&mut state, enemy, PowerKind::CurlUp, 18);
+        let uid = push_hand_skill(&mut state, CardId::FallingStar);
+        state.cards[uid.0.get() as usize - 1].base_replay_count = replays;
+
+        let _ = sts2_core::combat_loop::play_card(&mut state, 0, Some(0));
+
+        assert_eq!(state.player.stars, 1);
+        assert_eq!(state.creatures[0].current_hp, hp);
+        assert_eq!(state.creatures[0].block, block);
+    }
+}
+
+#[test]
 fn black_hole_waits_for_both_quasar_choices_but_child_of_the_stars_is_immediate() {
     install_pool();
     let (mut state, _) = fresh_state_with_enemy(30);
