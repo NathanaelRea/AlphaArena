@@ -537,8 +537,7 @@ pub const STONE_OF_ALL_TIME: EventSpec = EventSpec {
 const SYMBIOTE_STREAM: &str = "SYMBIOTE";
 
 fn symbiote_can_enchant(c: &sts2_core::cards::Card) -> bool {
-    use sts2_core::cards::CardType;
-    !matches!(c.card_type, CardType::Status | CardType::Curse)
+    c.card_type == CardType::Attack
         && c.enchantments.is_empty()
         && (c.cost >= 0 || c.is_x_cost())
 }
@@ -556,7 +555,7 @@ fn symbiote_approach(state: &mut RunState) -> EventOutcome {
             .push(sts2_core::PendingDeckEnchant {
                 enchantment: EnchantmentId::Corrupted,
                 amount: 1,
-                type_restriction: None,
+                type_restriction: Some(CardType::Attack),
                 secondary_type: None,
             });
         EventOutcome::finished("Pick a card to enchant with Corrupted.")
@@ -1544,6 +1543,10 @@ mod tests {
             rs.pending_deck_enchants[0].enchantment,
             EnchantmentId::Corrupted
         );
+        assert_eq!(
+            rs.pending_deck_enchants[0].type_restriction,
+            Some(CardType::Attack)
+        );
         run(&SYMBIOTE, "kill_fire", &mut rs);
         assert_eq!(rs.pending_deck_transforms.len(), 1);
         assert_eq!(
@@ -1552,6 +1555,22 @@ mod tests {
         );
         // No reward-queue placeholder — these are deck card_selects, not rewards.
         assert!(rs.pending_rewards.is_empty());
+    }
+
+    #[test]
+    fn symbiote_auto_enchants_the_only_attack_even_with_skills() {
+        use crate::cards::spec_index::card_pod_from_id;
+        use sts2_core::cards::EnchantmentId;
+        crate::cards::dispatch::ensure_installed();
+        let mut rs = fresh();
+        rs.interactive_card_transform = true;
+        for id in [CardId::DefendIronclad, CardId::StrikeIronclad] {
+            rs.master_deck.push(card_pod_from_id(id, false).unwrap());
+        }
+        run(&SYMBIOTE, "approach", &mut rs);
+        assert!(rs.pending_deck_enchants.is_empty());
+        assert!(rs.master_deck[0].enchantments.is_empty());
+        assert!(rs.master_deck[1].has_enchantment(EnchantmentId::Corrupted));
     }
 
     /// The machine EATS the potion and pays in upgraded cards of one matched
