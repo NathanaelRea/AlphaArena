@@ -609,6 +609,16 @@ fn fake_merchant_throw_foul(state: &mut RunState) -> EventOutcome {
     {
         let _ = state.remove_potion_from_belt(pos);
     }
+    stage_fake_merchant_combat(state);
+    EventOutcome {
+        finished: false,
+        description: "You hurl the foul potion. The merchant drops the act — fight!".to_string(),
+        effects: Vec::new(),
+    }
+}
+
+/// Both the event option and the shop action have already consumed the potion.
+pub fn stage_fake_merchant_combat(state: &mut RunState) {
     let mut victory_rewards = vec![Reward::Relic(RelicReward::new(RelicId::FakeMerchantsRug))];
     victory_rewards.extend(
         fake_merchant_stock(state)
@@ -620,11 +630,6 @@ fn fake_merchant_throw_foul(state: &mut RunState) -> EventOutcome {
         EventId::FakeMerchant,
         victory_rewards,
     ));
-    EventOutcome {
-        finished: false,
-        description: "You hurl the foul potion. The merchant drops the act — fight!".to_string(),
-        effects: Vec::new(),
-    }
 }
 
 fn fake_merchant_generate_options(state: &RunState, spec: &EventSpec) -> Vec<EventOptionInfo> {

@@ -539,10 +539,12 @@ impl RunSession {
         use sts2_core::potions::PotionKind as P;
         // Foul Potion can be thrown at the merchant for as long as the player
         // stands in the shop room, including on the map after leaving the shop.
-        let room = self.rm.run_state.current_room.map(|r| r.room_type);
+        let rs = &self.rm.run_state;
+        let merchant = rs.current_room.is_some_and(|r| r.room_type == sts2_core::runstate::RoomType::Shop)
+            || rs.current_event == Some(sts2_core::EventId::FakeMerchant);
         let shop = self.rm.phase() == Phase::Shop
-            || (self.rm.phase() == Phase::MapChoice && room == Some(sts2_core::runstate::RoomType::Shop));
-        for (i, k) in self.rm.run_state.potions.iter().enumerate() {
+            || (self.rm.phase() == Phase::MapChoice && merchant);
+        for (i, k) in rs.potions.iter().enumerate() {
             if matches!(k, P::Ambergris | P::FruitJuice | P::EntropicBrew | P::BloodPotion) || (shop && *k == P::FoulPotion) {
                 self.choices.push(RunChoice::UsePotion(i));
             }
@@ -614,7 +616,11 @@ impl RunSession {
                 rs.heal(amt);
             }
             P::FruitJuice => rs.gain_max_hp(5),
-            // Thrown at the merchant: gain 100 gold.
+            P::FoulPotion if rs.current_event == Some(sts2_core::EventId::FakeMerchant) => {
+                sts2_content::events::act2_hive::stage_fake_merchant_combat(rs);
+                self.rm.start_pending_event_combat().expect("event combat builder installed");
+                self.obs_event_combat = self.rm.run_state.event_combat.is_some();
+            }
             P::FoulPotion => rs.gain_gold(100),
             P::EntropicBrew => {
                 // 栏有空就用 CombatPotionGeneration 流生成战斗外随机药水，直到满或放不进
@@ -1367,4 +1373,39 @@ fn potions_by_slot(rs: &sts2_core::runstate::RunState) -> Vec<&'static str> {
         rs.potions.iter().enumerate().map(|(i, p)| (rs.potion_slot_indices.get(i).copied().unwrap_or(i as u8), p.python_name())).collect();
     v.sort_by_key(|x| x.0);
     v.into_iter().map(|x| x.1).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sts2_core::events::{EventEncounter, EventId};
+    use sts2_core::potions::PotionKind;
+
+    #[test]
+    fn foul_potion_can_start_the_fake_merchant_fight_until_the_next_move() {
+        let mut run = RunSession::start(&json!({"seed": "MERCHANT"})).unwrap();
+        run.neow_pending = false;
+        run.rm.run_state.enter_event_room(EventId::FakeMerchant);
+        run.rm.run_state.add_potion_to_belt(PotionKind::FoulPotion);
+        run.refresh();
+
+        let mut map = run.clone();
+        let leave = map.choices.iter().position(|c| matches!(c, RunChoice::LeaveShop)).unwrap();
+        map.step(leave).unwrap();
+        assert_eq!(map.rm.phase(), Phase::MapChoice);
+
+        for mut session in [map.clone(), run] {
+            let throw = session.choices.iter().position(|c| matches!(c, RunChoice::UsePotion(0))).unwrap();
+            let gold = session.rm.run_state.gold;
+            session.step(throw).unwrap();
+            assert_eq!(session.rm.phase(), Phase::Combat);
+            assert_eq!(session.rm.run_state.event_combat.as_ref().unwrap().encounter, EventEncounter::FakeMerchant);
+            assert_eq!(session.rm.run_state.gold, gold);
+            assert!(session.rm.run_state.potions.is_empty());
+        }
+
+        let travel = map.choices.iter().position(|c| matches!(c, RunChoice::Map { .. })).unwrap();
+        map.step(travel).unwrap();
+        assert_ne!(map.rm.run_state.current_event, Some(EventId::FakeMerchant));
+    }
 }

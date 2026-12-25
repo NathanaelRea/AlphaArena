@@ -1247,9 +1247,6 @@ impl RunManager {
             (Phase::BossRelic, RunAction::PickBossRelic { idx }) => self.do_boss_relic_pick(idx),
             (Phase::Shop, RunAction::LeaveShop) => {
                 self.shop_inventory = None;
-                if self.run_state.current_event == Some(crate::events::EventId::FakeMerchant) {
-                    let _ = self.run_state.exit_event_room();
-                }
                 self.phase = Phase::MapChoice;
                 ActionResult::Advanced
             }
@@ -1588,6 +1585,11 @@ impl RunManager {
         let Some(point) = target_point else {
             return ActionResult::InvalidForPhase;
         };
+        // Closing the shelf leaves the fake merchant in range of Foul Potion
+        // until the player travels to another room.
+        if self.run_state.current_event == Some(crate::events::EventId::FakeMerchant) {
+            self.run_state.exit_event_room();
+        }
         if off_path {
             self.run_state.winged_boots_record_off_path();
         }
@@ -3455,6 +3457,15 @@ impl RunManager {
         ActionResult::Advanced
     }
 
+    /// Start the fight staged by an event option or a potion thrown at the fake merchant.
+    pub fn start_pending_event_combat(&mut self) -> Option<ActionResult> {
+        let build = self.callbacks.build_event_combat?;
+        let req = self.run_state.event_combat.clone()?;
+        self.shop_inventory = None;
+        let combat = build(&mut self.run_state, &req);
+        Some(self.enter_built_combat(combat))
+    }
+
     fn do_event_choice(&mut self, idx: usize) -> ActionResult {
         // Bead `sts2-rs-26qg3`: snapshot the current map coord BEFORE the
         // event resolver runs so we can re-write `current_room` with a
@@ -3498,10 +3509,8 @@ impl RunManager {
             return ActionResult::Advanced;
         }
         if self.run_state.event_combat.is_some() {
-            if let Some(build) = self.callbacks.build_event_combat {
-                let req = self.run_state.event_combat.clone().expect("set");
-                let combat = build(&mut self.run_state, &req);
-                return self.enter_built_combat(combat);
+            if let Some(result) = self.start_pending_event_combat() {
+                return result;
             }
             // No builder wired (raw-core tests): fall through to the legacy
             // instant-resolution path — drop the request and grant any
