@@ -5797,21 +5797,13 @@ pub fn before_side_turn_start(
             Some(effects)
         }
         PowerKind::Plating => {
-            // Python `PlatingPower.before_side_turn_start`: enemy Plating
-            // grants block on round 1 when the player's side starts.
-            // `counter` tracks the `_first_round_block_given` guard (0=not
-            // given, 1=given).
-            if ctx.side != Side::Player {
+            // Extra player turns (e.g. Ambergris) stay in the same round
+            // and trigger enemy Plating again while it is still round one.
+            if ctx.side != Side::Player || state.round_no() != 1 {
                 return None;
             }
             let owner = owner_of_listener(state, listener)?;
             if matches!(owner, CreatureRef::Player) {
-                return None;
-            }
-            if power.counter != 0 {
-                return None;
-            }
-            if state.round_no() != 1 {
                 return None;
             }
             let mut effects = SmallVec::new();
@@ -5819,7 +5811,6 @@ pub fn before_side_turn_start(
                 target: owner,
                 amount: power.amount,
             });
-            effects.push(Effect::SetPowerCounter { listener, value: 1 });
             Some(effects)
         }
         PowerKind::Aggression => {
@@ -21330,6 +21321,24 @@ mod tests {
             hp, 48,
             "Doom on enemy must not fire during player's turn-end"
         );
+    }
+
+    #[test]
+    fn plating_enemy_grants_block_on_each_player_turn_start_in_round_one() {
+        let (mut state, _) = state_with_enemy_power(PowerKind::Plating, 8);
+        let player_start = TurnSideCtx { side: Side::Player };
+        state.round = 1;
+        dispatch_before_side_turn_start(&mut state, &player_start);
+        assert_eq!(state.creatures[0].block, 8);
+
+        // A Strike leaves 2 block before Ambergris grants another player turn.
+        state.creatures[0].block = 2;
+        dispatch_before_side_turn_start(&mut state, &player_start);
+        assert_eq!(state.creatures[0].block, 10);
+
+        state.round = 2;
+        dispatch_before_side_turn_start(&mut state, &player_start);
+        assert_eq!(state.creatures[0].block, 10);
     }
 
     #[test]
