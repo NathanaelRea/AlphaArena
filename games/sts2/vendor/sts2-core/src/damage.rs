@@ -532,18 +532,28 @@ fn apply_damage_with_final_impl(
     // re-resolving it per step was three identical linear scans per hit.
     let creature_idx = creature_index_for(state, target);
 
+    // Direct hits on Osty (e.g. Thorns on an Unleash attack) spend the
+    // player's block. Only Osty takes the remaining damage, even on overkill.
+    let hits_osty = state.player.pet_uid == Some(target);
     let (unblocked, target_fully_blocked_arm) = {
-        let creature = &mut state.creatures[creature_idx];
+        let block = if hits_osty {
+            &mut state.player.block
+        } else {
+            &mut state.creatures[creature_idx].block
+        };
         let unblockable = props.contains(hooks::ValueProps::UNBLOCKABLE);
         let absorbed = if unblockable {
             0
         } else {
-            final_damage.min(creature.block).max(0)
+            final_damage.min(*block).max(0)
         };
-        creature.block -= absorbed;
-        let fully_blocked_arm = !unblockable && (absorbed > 0 || creature.block > 0);
+        let fully_blocked_arm = !unblockable && *block > 0;
+        *block -= absorbed;
         ((final_damage - absorbed).max(0), fully_blocked_arm)
     };
+    if hits_osty {
+        state.sync_creature_block_from_player();
+    }
 
     // Step 4: modify_hp_lost pipeline. Mirrors Python's guarded call at
     // damage.py:140-141 (`if combat is not None and remaining > 0`); the
@@ -703,20 +713,19 @@ fn apply_damage_with_final_impl(
     // block-break on `after_damage_given`.
     state.record_attack_hit(target, blocked, hp_loss);
 
-    let was_block_broken = if blocked > 0 {
-        state.creatures[creature_idx].block <= 0
+    let was_block_broken = if hits_osty {
+        blocked > 0 && state.player.block <= 0
     } else {
-        false
+        blocked > 0 && state.creatures[creature_idx].block <= 0
     };
     if was_block_broken {
         let breaker = dealer.to_creature_uid(state);
-        hooks::dispatch_after_block_broken(
-            state,
-            &hooks::AfterBlockBrokenCtx {
-                broken: target,
-                breaker,
-            },
-        );
+        let broken = if hits_osty {
+            state.player.creature_uid.unwrap_or(target)
+        } else {
+            target
+        };
+        hooks::dispatch_after_block_broken(state, &hooks::AfterBlockBrokenCtx { broken, breaker });
     }
 
     // Bead `sts2-rs-jm6e` (ozy.4-rider): tally a player-as-dealer
@@ -1649,6 +1658,33 @@ mod tests {
             50 - 3,
             "player takes 3 HP-loss from Thorns reflection"
         );
+    }
+
+    #[test]
+    fn thorns_on_osty_spends_player_block_before_osty_hp() {
+        for (block, remaining_block, osty_hp) in [(8, 3, 2), (5, 0, 2), (4, 0, 1), (0, 0, 0)] {
+            let mut state = CombatState::default();
+            state.player.current_hp = 50;
+            state.player.max_hp = 50;
+            state.player.block = block;
+            let player = state.init_player_creature();
+            let osty = state.summon_osty(2).expect("Osty");
+            let enemy = state.spawn_enemy(MonsterKind::Nibbit);
+            crate::card_effects::apply_power_to_creature(&mut state, enemy, PowerKind::Thorns, 5);
+
+            crate::card_effects::deal_damage_from_osty_to_enemy(&mut state, enemy, 8);
+
+            assert_eq!(state.player.block, remaining_block);
+            assert_eq!(
+                state.creatures[creature_index_for(&state, player)].block,
+                remaining_block
+            );
+            assert_eq!(
+                state.creatures[creature_index_for(&state, osty)].current_hp,
+                osty_hp
+            );
+            assert_eq!(state.player.current_hp, 50);
+        }
     }
 
     /// **Thorns recursion termination**: even when the attacker also has
