@@ -951,9 +951,9 @@ fn run_after_player_turn_start_cluster(
             i += 1;
             continue;
         };
+        let mut hand_choice = None;
         match kind {
-            crate::PowerKind::Mayhem => {
-            }
+            crate::PowerKind::Mayhem => {}
             crate::PowerKind::Hibernate => {
                 hooks::apply_effect(
                     state,
@@ -1007,22 +1007,7 @@ fn run_after_player_turn_start_cluster(
                             })
                             .collect();
                         let sel = u8::try_from(take).unwrap_or(u8::MAX);
-                        state.request_card_choice(
-                            crate::ChoiceKind::TransformFromHand,
-                            options,
-                            sel,
-                            sel,
-                            false,
-                        );
-                        state.pending_cluster_resume = Some(crate::PendingClusterResume {
-                            snapshot,
-                            idx: i,
-                            autoplay: crate::PendingAutoplay::default(),
-                            side_turn_start_fired,
-                            mayhem_phase: false,
-                            relic_start: None,
-                        });
-                        return StepResult::PendingChoice;
+                        hand_choice = Some((crate::ChoiceKind::TransformFromHand, options, sel));
                     }
                 }
             }
@@ -1058,29 +1043,7 @@ fn run_after_player_turn_start_cluster(
                             })
                             .collect();
                         let sel = u8::try_from(take).unwrap_or(u8::MAX);
-                        state.request_card_choice(
-                            crate::ChoiceKind::ExhaustFromHand,
-                            options,
-                            sel,
-                            sel,
-                            false,
-                        );
-                        // Suspend the cluster: Tyranny (snapshot[i]) has done its
-                        // work, so stash a no-op autoplay at `idx = i` — the resume
-                        // runs `auto_play_collect_suspending(default)` (a clean
-                        // no-op: remaining 0, nothing collected) and advances to
-                        // `i + 1`. `after_side_turn_start` has NOT fired yet (it is
-                        // step 9, after this loop), so `side_turn_start_fired`
-                        // stays false and it fires at its normal spot on resume.
-                        state.pending_cluster_resume = Some(crate::PendingClusterResume {
-                            snapshot,
-                            idx: i,
-                            autoplay: crate::PendingAutoplay::default(),
-                            side_turn_start_fired,
-                            mayhem_phase: false,
-                            relic_start: None,
-                        });
-                        return StepResult::PendingChoice;
+                        hand_choice = Some((crate::ChoiceKind::ExhaustFromHand, options, sel));
                     }
                 }
             }
@@ -1112,27 +1075,7 @@ fn run_after_player_turn_start_cluster(
                                 })
                                 .collect();
                             let n = u8::try_from(discard_count).unwrap_or(u8::MAX);
-                            state.request_card_choice(
-                                crate::ChoiceKind::DiscardFromHand,
-                                options,
-                                n,
-                                n,
-                                false,
-                            );
-                            // Same stash as Tyranny: this power (snapshot[i]) has
-                            // done its work, so `idx = i` resumes with a no-op
-                            // autoplay and advances to `i + 1`.
-                            // `after_side_turn_start` is step 9, after this loop,
-                            // so it has not fired and resumes at its normal spot.
-                            state.pending_cluster_resume = Some(crate::PendingClusterResume {
-                                snapshot,
-                                idx: i,
-                                autoplay: crate::PendingAutoplay::default(),
-                                side_turn_start_fired,
-                                mayhem_phase: false,
-                                relic_start: None,
-                            });
-                            return StepResult::PendingChoice;
+                            hand_choice = Some((crate::ChoiceKind::DiscardFromHand, options, n));
                         }
                     }
                 }
@@ -1145,6 +1088,23 @@ fn run_after_player_turn_start_cluster(
                 }
             }
             _ => {}
+        }
+        if let Some((choice, options, count)) = hand_choice {
+            state.request_card_choice(choice, options, count, count, false);
+            // Lethal damage from an earlier power suppresses the prompt, but
+            // later automatic powers still fire before combat resolves.
+            if state.pending_choice.is_some() {
+                // Resume after this power via a no-op autoplay at its index.
+                state.pending_cluster_resume = Some(crate::PendingClusterResume {
+                    snapshot,
+                    idx: i,
+                    autoplay: crate::PendingAutoplay::default(),
+                    side_turn_start_fired,
+                    mayhem_phase: false,
+                    relic_start: None,
+                });
+                return StepResult::PendingChoice;
+            }
         }
         i += 1;
     }
@@ -8605,6 +8565,46 @@ mod tests {
         assert_eq!(state.player.exhaust[0], exhaust_target);
         assert!(state.pending_choice.is_none());
         assert!(state.pending_cluster_resume.is_none());
+    }
+
+    #[test]
+    fn turn_start_lethal_damage_skips_card_choices_but_keeps_automatic_effects() {
+        use crate::card_effects::apply_power_to_creature;
+        use crate::PowerKind;
+
+        for power in [
+            PowerKind::ToolsOfTheTrade,
+            PowerKind::Tyranny,
+            PowerKind::Entropy,
+        ] {
+            let mut state = state_with_cultists(1);
+            state.phase = CombatPhase::PlayerTurnStart;
+            state.round = 2;
+            state.creatures[0].current_hp = 5;
+            for i in 1..=3 {
+                let strike = nh5_strike_ironclad(i);
+                state.player.draw.push(strike.uid);
+                state.cards.push(strike);
+            }
+            let player = state.init_player_creature();
+            apply_power_to_creature(&mut state, player, PowerKind::RollingBoulder, 5);
+            apply_power_to_creature(&mut state, player, power, 1);
+            apply_power_to_creature(&mut state, player, PowerKind::Inferno, 6);
+            let inferno = *state
+                .player_power_uids()
+                .last()
+                .expect("Inferno applied last");
+            state.powers.get_mut_by_id(inferno.0).unwrap().counter = 1;
+
+            assert_eq!(
+                start_player_turn(&mut state),
+                StepResult::CombatWon,
+                "{power:?}"
+            );
+            assert!(state.pending_choice.is_none());
+            assert!(state.pending_cluster_resume.is_none());
+            assert_eq!(state.player.current_hp, 79, "Inferno still costs 1 HP");
+        }
     }
 
     #[test]
