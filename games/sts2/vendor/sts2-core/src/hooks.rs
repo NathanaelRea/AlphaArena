@@ -2826,7 +2826,7 @@ fn modify_damage_multiplicative_with_owner(
 
 /// The power arm of [`modify_damage_multiplicative`], on an already-resolved
 /// power. Every arm needs the owner to be the dealer, the target, or
-/// (Lethality) the player when the dealer is the player's Osty — see
+/// (Lethality, Tracking) the player when the dealer is the player's Osty — see
 /// [`power_modify_damage_additive`].
 fn power_modify_damage_multiplicative(
     state: &CombatState,
@@ -3035,7 +3035,11 @@ fn power_modify_damage_multiplicative(
         PowerKind::Tracking => {
             let target_is_weak =
                 creature_power_amount(state, ctx.target, PowerKind::Weak).is_some();
-            if owner == Some(ctx.dealer) && ctx.props.is_powered() && target_is_weak {
+            let player_osty = state.game_version >= crate::GameVersion::V0_111_0
+                && owner == Some(CreatureRef::Player)
+                && matches!(ctx.dealer, CreatureRef::Enemy(uid) if state.player.pet_uid == Some(uid));
+            if (owner == Some(ctx.dealer) || player_osty) && ctx.props.is_powered() && target_is_weak
+            {
                 if state.game_version >= crate::GameVersion::V0_111_0 {
                     DamageMul::new(100 + i64::from(power.amount), 100)
                 } else {
@@ -7988,7 +7992,7 @@ fn power_listener_owner_rows(state: &CombatState) -> PowerListenerOwnerRows {
 /// The hot folds pass the owners their arms can act for, so every row this
 /// skips returns its stage's identity:
 /// - [`modify_damage_parts`]: the dealer, the target, and the player when the
-///   dealer is the player's Osty (the Calcify and Lethality arms);
+///   dealer is the player's Osty (Calcify, Lethality and Tracking);
 /// - [`modify_block`] and [`modify_hp_lost_inner`]: the target.
 ///
 /// A uid that does not resolve returns the identity from every arm too. The
@@ -8357,7 +8361,7 @@ pub fn modify_damage_parts(state: &CombatState, ctx: &DamageCtx) -> DamageParts 
     }
     if run_add || run_mul || run_cap {
         // One walk over the rows of the dealer, the target and (Calcify,
-        // Lethality) the player when its Osty deals the hit, each stage's arm
+        // Lethality, Tracking) the player when its Osty deals the hit, each stage's arm
         // only for the kinds it has an arm for — bit-identical, see
         // [`damage_power_stage`].
         (additive, power_mul, cap) = damage_power_stage(state, ctx, run_add, run_mul, run_cap);
@@ -26945,6 +26949,27 @@ mod owner_scoped_power_folds {
 
     fn enemy(n: u32) -> CreatureRef {
         CreatureRef::Enemy(CreatureUid(id(n)))
+    }
+
+    #[test]
+    fn tracking_boosts_powered_osty_damage_against_weak_targets() {
+        let mut state = duel();
+        state.game_version = crate::GameVersion::V0_111_0;
+        let tracking = push_power(&mut state, PowerKind::Tracking, 50, 0);
+        state.creatures[0].powers.push(tracking);
+        state.creatures.push(creature(OSTY, &[]));
+        state.player.pet_uid = Some(CreatureUid(id(OSTY)));
+        let mut ctx = DamageCtx {
+            dealer: enemy(OSTY),
+            target: enemy(2),
+            props: ValueProps::MOVE,
+        };
+        assert_eq!(super::modify_damage(&state, 6, &ctx), 6);
+        let weak = push_power(&mut state, PowerKind::Weak, 1, 0);
+        state.creatures[1].powers.push(weak);
+        assert_eq!(super::modify_damage(&state, 6, &ctx), 9);
+        ctx.props = ValueProps::UNPOWERED;
+        assert_eq!(super::modify_damage(&state, 6, &ctx), 6);
     }
 
     /// Calcify and Lethality sit on the player but act on its Osty's hits, so
