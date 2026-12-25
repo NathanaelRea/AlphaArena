@@ -423,11 +423,18 @@ pub fn exit_combat(rs: &mut RunState, combat: &CombatState) {
 
     rs.rng = combat.run_rng.clone();
 
-    if combat.player_won && combat.is_elite && rs.owns_active_relic(sts2_core::RelicId::WarHammer)
-    {
-        // War Hammer: four random cards of the deck are upgraded when an
-        // elite falls (the run-side victory listeners are not fired here).
-        let _ = rs.upgrade_random_cards_stable(4);
+    if combat.player_won && combat.is_elite {
+        use sts2_core::RelicId::{SwordOfJade, SwordOfStone, WarHammer};
+
+        // The combat victory listener already counted this elite. Finish the
+        // transformation in the same relic slot once the counter reaches zero.
+        if rs.owns_active_relic(SwordOfStone) && rs.relic_counters.get(&SwordOfStone) == Some(&0) {
+            rs.transform_relic(SwordOfStone, SwordOfJade);
+            rs.relic_counters.remove(&SwordOfStone);
+        }
+        if rs.owns_active_relic(WarHammer) {
+            let _ = rs.upgrade_random_cards_stable(4);
+        }
     }
 
     if combat.player_won {
@@ -1139,6 +1146,32 @@ mod tests {
             bare.player.block, 0,
             "block only present because Anchor fired"
         );
+    }
+
+    #[test]
+    fn sword_of_stone_transforms_on_fifth_elite_win() {
+        use sts2_core::runstate::RoomType::{Boss, Elite, Monster};
+        use sts2_core::RelicId::{Anchor, SwordOfJade, SwordOfStone};
+
+        crate::relics::dispatch::ensure_installed();
+        sts2_core::relic_effects::ensure_installed();
+        let mut rs = fresh_run();
+        rs.relics.extend([SwordOfStone, Anchor]);
+        let roster = [(MonsterKind::FuzzyWurmCrawler, MonsterSpawnArgs::None, 57)];
+        for room in [Elite, Elite, Boss, Elite, Monster, Elite, Elite] {
+            assert_eq!(rs.relics, [SwordOfStone, Anchor]);
+            let mut combat = enter_combat_from_roster(&rs, &roster, room);
+            let enemy = combat.enemy_uids[0];
+            sts2_core::creature_by_id_mut(&mut combat.creatures, enemy.0)
+                .unwrap()
+                .current_hp = 0;
+            let _ = sts2_core::combat_loop::check_combat_end(&mut combat);
+            assert!(combat.player_won);
+            exit_combat(&mut rs, &combat);
+        }
+        assert_eq!(rs.relics, [SwordOfJade, Anchor]);
+        let next = enter_combat_from_roster(&rs, &roster, Monster);
+        assert_eq!(next.player_power_amount(sts2_core::PowerKind::Strength), 3);
     }
 
     #[test]
