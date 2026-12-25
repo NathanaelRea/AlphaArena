@@ -1370,6 +1370,25 @@ fn l0be_trash_to_treasure_grants_one_trash_to_treasure() {
 }
 
 #[test]
+fn gunk_up_skips_trash_to_treasure_only_if_combat_ends_before_slimed() {
+    install_pool();
+    // At 13 HP the three hits leave 1 HP. Smokestack then kills the enemy,
+    // but Trash to Treasure still gets its roll for the same Slimed.
+    for (hp, expected_rolls) in [(12, 0), (13, 1)] {
+        let (mut state, enemy) = fresh_state(CardId::GunkUp, 4, 0);
+        state.creatures[0].current_hp = hp;
+        apply_power_to_player(&mut state, PowerKind::Smokestack, 5);
+        apply_power_to_player(&mut state, PowerKind::TrashToTreasure, 1);
+        let before = state.run_rng.combat_orbs.counter();
+
+        let _ = play_gunk_up(&mut state, Some(enemy));
+
+        assert_eq!(state.creatures[0].current_hp, 0);
+        assert_eq!(state.run_rng.combat_orbs.counter() - before, expected_rolls);
+    }
+}
+
+#[test]
 fn gh639_trash_to_treasure_power_channels_an_orb_on_a_generated_status() {
     let mut state = run_self_card(CardId::TrashToTreasure);
     assert_player_power(&state, PowerKind::TrashToTreasure, 1);
