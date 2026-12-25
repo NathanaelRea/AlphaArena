@@ -402,11 +402,10 @@ fn play_uproar_auto_plays_an_attack_from_draw_not_a_skill() {
     );
 }
 
-#[test]
-fn lethality_boosts_both_uproar_hits_but_not_its_auto_played_strike() {
+fn uproar_with_strike_damage(power: PowerKind, amount: i32) -> i32 {
     install_pool();
     let (mut state, euid) = fresh_state(CardId::Uproar, 6, 0);
-    apply_power_to_player(&mut state, PowerKind::Lethality, 50);
+    apply_power_to_player(&mut state, power, amount);
     let uid = sts2_core::CardUid::new(2).unwrap();
     state.cards.push(Card {
         uid,
@@ -419,7 +418,27 @@ fn lethality_boosts_both_uproar_hits_but_not_its_auto_played_strike() {
     state.player.draw.push(uid);
 
     let _ = play_uproar(&mut state, Some(euid));
-    assert_eq!(state.creatures[0].current_hp, 100 - 2 * 9 - 6);
+    100 - state.creatures[0].current_hp
+}
+
+#[test]
+fn lethality_boosts_both_uproar_hits_but_not_its_auto_played_strike() {
+    assert_eq!(
+        uproar_with_strike_damage(PowerKind::Lethality, 50),
+        2 * 9 + 6
+    );
+}
+
+#[test]
+fn gigantification_boosts_both_uproar_hits_but_not_its_auto_played_strike() {
+    assert_eq!(
+        uproar_with_strike_damage(PowerKind::Gigantification, 1),
+        2 * 18 + 6
+    );
+    assert_eq!(
+        uproar_with_strike_damage(PowerKind::Gigantification, 2),
+        2 * 18 + 18
+    );
 }
 
 #[test]
