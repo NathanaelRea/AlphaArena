@@ -5035,6 +5035,7 @@ mod tests {
             before + 2,
             "two Dazed spawned into the draw pile"
         );
+        assert_eq!(state.count_player_generated_cards_this_combat(), 2);
         let counter = state
             .relics
             .iter()
