@@ -169,11 +169,6 @@ pub fn install_pool() {
         listener_funerary_mask as BeforeHandDrawFn,
     );
     register_after_player_turn_start(RelicId::Bellows, listener_bellows as AfterPlayerTurnStartFn);
-    // Bead `sts2-rs-lr0y`: real `modify_damage_additive` listener for
-    // MiniatureCannon (`EXTRA_DAMAGE = 3`). Python
-    // `uncommon.py::MiniatureCannon.modify_damage_additive`: when the
-    // dealer is the owner, the card is an upgraded Attack, and the
-    // damage carries MOVE without UNPOWERED, contribute +3 damage.
     register_modify_damage_additive(
         RelicId::MiniatureCannon,
         listener_miniature_cannon as ModifyDamageAdditiveFn,
@@ -317,14 +312,7 @@ fn listener_symbiotic_virus(state: &mut CombatState, side: Side) -> EffectResult
     EffectResult::Resolved
 }
 
-/// `MiniatureCannon::modify_damage_additive` — `+EXTRA_DAMAGE` when
-/// the player deals MOVE-tagged powered damage from an upgraded
-/// Attack card (Python
-/// `sts2-rl-agent@01c094d:sts2_env/relics/uncommon.py::MiniatureCannon`,
-/// `EXTRA_DAMAGE = 3`). Reads `ctx.card` (4nh5 surface) and locates
-/// the matching `Card` in `state.cards` to inspect `upgraded` /
-/// `card_type`. Returns `0` (no contribution) when any gate fails.
-/// Bead `sts2-rs-lr0y`.
+/// Miniature Cannon boosts upgraded Attacks even when Osty deals the hit.
 #[allow(clippy::trivially_copy_pass_by_ref)]
 fn listener_miniature_cannon(state: &CombatState, ctx: &ModifyDamageCtx) -> i32 {
     if !state.relics.owns(RelicKind::MiniatureCannon) {
@@ -333,7 +321,10 @@ fn listener_miniature_cannon(state: &CombatState, ctx: &ModifyDamageCtx) -> i32 
     let Some(player_uid) = state.player.creature_uid else {
         return 0;
     };
-    if ctx.dealer != Some(player_uid) {
+    let Some(dealer) = ctx.dealer else {
+        return 0;
+    };
+    if dealer != player_uid && state.player.pet_uid != Some(dealer) {
         return 0;
     }
     if !ctx.props.contains(ValueProps::MOVE) || ctx.props.contains(ValueProps::UNPOWERED) {
@@ -2374,11 +2365,8 @@ mod tests {
         assert_eq!(miniature_cannon_call_listener(&state, &ctx), 0);
     }
 
-    /// **MiniatureCannon #5** — when the dealer is not the player
-    /// (e.g. enemy reflect damage), the listener returns 0 — Python's
-    /// `dealer is owner` gate.
     #[test]
-    fn listener_miniature_cannon_is_zero_when_dealer_is_not_player() {
+    fn listener_miniature_cannon_is_zero_for_unrelated_dealer() {
         use std::num::NonZeroU32;
         use sts2_core::cards::CardType;
         use sts2_core::relic_effects::ModifyDamageCtx;
@@ -2417,6 +2405,23 @@ mod tests {
             card_uid: Some(uid),
         };
         assert_eq!(miniature_cannon_call_listener(&state, &ctx), 0);
+    }
+
+    #[test]
+    fn miniature_cannon_boosts_upgraded_attacks_by_osty() {
+        use sts2_core::card_effects::deal_damage_from_osty_to_enemy;
+        use sts2_core::cards::CardId;
+        crate::relics::dispatch::ensure_installed();
+        let mut state = CombatState::default();
+        miniature_cannon_setup(&mut state, true);
+        let enemy = state.spawn_enemy(sts2_core::MonsterKind::Nibbit);
+        state.restore_osty(5, 10, 0);
+        let mut fetch = crate::cards::spec_index::card_pod_from_id(CardId::Fetch, true).unwrap();
+        fetch.uid = sts2_core::CardUid::new(1).unwrap();
+        state.player.play.push(fetch.uid);
+        state.cards.push(fetch);
+
+        assert_eq!(deal_damage_from_osty_to_enemy(&mut state, enemy, 6), 9);
     }
 
     #[test]
