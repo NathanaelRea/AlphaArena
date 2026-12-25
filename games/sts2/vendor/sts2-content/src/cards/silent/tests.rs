@@ -1934,6 +1934,26 @@ fn handtrick_state(n_skills: usize) -> CombatState {
 }
 
 #[test]
+fn sly_prepared_waits_for_the_players_discard() {
+    install_pool();
+    let mut state = handtrick_state(3);
+    let prepared = state.player.hand[0];
+    state.cards[1].card_id = CardId::Prepared;
+    state.player.sly_this_turn.push(prepared);
+    sts2_core::card_effects::discard_hand_cards_with_hooks(&mut state, &[prepared]);
+
+    let choice = state.pending_choice.as_ref().expect("Prepared discard");
+    assert_eq!(choice.kind, sts2_core::ChoiceKind::DiscardFromHand);
+    assert_eq!(choice.options.len(), 2);
+    assert!(state.player.play.contains(&prepared));
+    let chosen = state.player.hand[1];
+    sts2_core::resolve_choice_atomic_apply(&mut state, &[1]);
+    assert!(state.player.discard.contains(&chosen));
+    assert!(state.player.discard.contains(&prepared));
+    assert!(state.pending_autoplay_resume.is_none());
+}
+
+#[test]
 fn hand_trick_opens_sly_choice_with_two_skills() {
     install_pool();
     let mut state = handtrick_state(2);

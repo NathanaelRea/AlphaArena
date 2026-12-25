@@ -1458,12 +1458,7 @@ pub fn discard_and_draw_with_hooks(
     if draw_count > 0 {
         let _ = crate::cards::draw_via_state(state, draw_count);
     }
-    let prev_inline = state.autoplay_inline_resolve;
-    state.autoplay_inline_resolve = true;
-    for uid in sly {
-        let _ = crate::combat_loop::auto_play_specific_card_from_discard(state, uid, false);
-    }
-    state.autoplay_inline_resolve = prev_inline;
+    crate::auto_play_sly_discards(state, &sly);
     discarded
 }
 

@@ -7192,10 +7192,14 @@ fn resolve_auto_play_skill_from_hand(
     let Some(uid) = selected_card_uid(pc, selection) else {
         return;
     };
-    // An auto-played Decisions, Decisions may already be waiting on this
-    // pick. Its finish and batch siblings belong *after* the chosen Skill.
+    with_nested_auto_play(state, |state| auto_play_skill_three_times(state, uid));
+}
+
+// When a choice made during an auto-play triggers another play, finish
+// the inner card and its remaining plays before resuming the parent.
+fn with_nested_auto_play(state: &mut CombatState, play: impl FnOnce(&mut CombatState)) {
     let outer = state.pending_autoplay_resume.take();
-    auto_play_skill_three_times(state, uid);
+    play(state);
     if let Some(parent) = outer {
         if let Some(inner) = state.pending_autoplay_resume.as_mut() {
             inner.parent_chain.push(combat_loop::AutoPlayParentFrame {
@@ -7210,6 +7214,39 @@ fn resolve_auto_play_skill_from_hand(
             state.pending_autoplay_resume = Some(parent);
         }
     }
+}
+
+fn auto_play_sly_discards(state: &mut CombatState, cards: &[CardUid]) {
+    if cards.is_empty() {
+        return;
+    }
+    with_nested_auto_play(state, |state| {
+        for (i, &uid) in cards.iter().enumerate() {
+            if state.is_over {
+                break;
+            }
+            combat_loop::auto_play_specific_card_from_discard(state, uid, false);
+            if let Some(resume) = state.pending_autoplay_resume.as_mut() {
+                // The remaining discards still need to move into Play, unlike
+                // the already collected siblings in PendingAutoplayResume.
+                if i + 1 < cards.len() {
+                    resume.continuation = Some(AutoPlayLoopCont {
+                        resume_fn: resume_sly_discards,
+                        iters: 0,
+                        uids: cards[i + 1..].iter().copied().collect(),
+                        force_exhaust: false,
+                    });
+                }
+                break;
+            }
+        }
+    });
+}
+
+fn resume_sly_discards(state: &mut CombatState, _: u32, cards: &[CardUid], _: bool) {
+    let prev_inline = std::mem::replace(&mut state.autoplay_inline_resolve, false);
+    auto_play_sly_discards(state, cards);
+    state.autoplay_inline_resolve = prev_inline;
 }
 
 /// Decisions, Decisions makes three separate plays, each with its own
@@ -7532,9 +7569,7 @@ fn resolve_discard_from_hand_and_draw(
     if discarded > 0 {
         let _ = state.draw_into_hand_card_effect(discarded);
     }
-    for uid in sly {
-        let _ = crate::combat_loop::auto_play_specific_card_from_discard(state, uid, false);
-    }
+    auto_play_sly_discards(state, &sly);
 }
 
 fn resolve_make_free_in_hand(state: &mut CombatState, pc: &PendingChoice, selection: &[u8]) {
