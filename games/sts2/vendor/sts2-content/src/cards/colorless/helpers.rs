@@ -386,27 +386,13 @@ pub(crate) fn create_character_ethereal_cards_into_arena(
     count: usize,
 ) -> SmallVec<[CardUid; 4]> {
     use sts2_core::card_effects::card_ethereal;
-    use sts2_core::potions::CharacterId;
-
-    use crate::cards::spec_index::{DEFECT_SPECS, IRONCLAD_SPECS, SILENT_SPECS};
 
     if count == 0 {
         return SmallVec::new();
     }
-    let slice: &[fn() -> CardSpec] = match character {
-        CharacterId::Ironclad => IRONCLAD_SPECS,
-        CharacterId::Silent => SILENT_SPECS,
-        CharacterId::Defect => DEFECT_SPECS,
-        // Necrobinder's the canonical BigHat owner per pin `01c094d`,
-        // but `NECROBINDER_SPECS` isn't generated yet (handrolled
-        // installers only). Same fallback as `_for_hook`: empty
-        // SmallVec → caller no-ops. When the Necrobinder pool lands,
-        // BigHat lights up automatically.
-        CharacterId::Regent | CharacterId::Necrobinder => return SmallVec::new(),
-    };
-    let pool: SmallVec<[CardSpec; 96]> = slice
+    let pool: SmallVec<[CardSpec; 96]> = combat_generatable_pool_in(character, state.game_version)
         .iter()
-        .map(|f| f())
+        .copied()
         .filter(|s| card_ethereal(s.id))
         .collect();
     if pool.is_empty() {

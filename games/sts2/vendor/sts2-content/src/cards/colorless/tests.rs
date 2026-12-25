@@ -2225,6 +2225,20 @@ fn calamity_generates_one_attack_into_hand_on_attack_played() {
 }
 
 #[test]
+fn big_hat_samples_two_distinct_necrobinder_ethereal_cards() {
+    use sts2_core::potions::CharacterId;
+    crate::cards::dispatch::install_default_registry();
+    let mut state = CombatState::default();
+    let cards = create_character_ethereal_cards_into_arena(&mut state, CharacterId::Necrobinder, 2);
+    assert_eq!(cards.len(), 2);
+    assert_ne!(state.cards[0].card_id, state.cards[1].card_id);
+    for card in &state.cards {
+        assert!(sts2_core::card_effects::card_ethereal(card.card_id));
+    }
+    assert_eq!(state.run_rng.combat_card_generation.counter(), 7);
+}
+
+#[test]
 fn orange_dough_generates_two_distinct_colorless_into_hand_via_card_generation() {
     crate::cards::dispatch::install_default_registry();
     sts2_core::relic_effects::install_default_registry();
