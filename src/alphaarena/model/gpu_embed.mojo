@@ -56,7 +56,9 @@ def k_project_gen(proj: FM, x: FP, w: FP, nc: Int32, d: Int32, cat: Int32):
     proj[unsafe_offset=i] = sum
 
 
-def k_embed(
+# Compute adjacent channels together. One thread can reuse the sparse
+# row, coefficient and parameter addresses without changing reduction order.
+def k_embed[V: Int](
     tokens: FM,
     actions: FM,
     x: FP,
@@ -69,7 +71,7 @@ def k_embed(
     token_stride: Int32,
     action_stride: Int32,
 ):
-    var i = index()
+    var i = index() * Int32(V)
     if i >= nr * d:
         return
     var row = i // d
@@ -79,21 +81,21 @@ def k_embed(
     )
     var count = get(x, at)
     var c = i % d
-    var total: Float32 = 0
+    var total = SIMD[DType.float32, V](0)
     for k in range(count):
         var p = get(x, at + 1 + 2 * k)
         var value = x[unsafe_offset=at + 2 + 2 * k]
         if p >= 0:
-            total += value * w[unsafe_offset=p + c]
+            total += value * w.unsafe_load[width=V](p + c)
         else:
-            total += proj[unsafe_offset=(-1 - p) * d + c]
+            total += proj.unsafe_load[width=V]((-1 - p) * d + c)
     if i < nt * d:
-        tokens[unsafe_offset=i] = total
+        tokens.unsafe_store(i, total)
     else:
-        actions[unsafe_offset=i - nt * d] = total
+        actions.unsafe_store(i - nt * d, total)
 
 
-def k_parts(
+def k_parts[V: Int](
     part: FM,
     x: FP,
     dt: FP,
@@ -106,7 +108,7 @@ def k_parts(
     segments: Int32,
     ns: Int32,
 ):
-    var i = index()
+    var i = index() * Int32(V)
     if i >= ns * d:
         return
     var desc = segments + (i // d) * 2
@@ -114,17 +116,17 @@ def k_parts(
     var end = get(x, desc + 1)
     var c = i % d
     var act_base = base + nt * token_stride
-    var sum: Float32 = 0
+    var sum = SIMD[DType.float32, V](0)
     for j in range(begin, end):
         var edge = get(x, j)
         var a = x[unsafe_offset=edge + 1]
         if edge < act_base:
             var row = (edge - base) // token_stride
-            sum += a * dt[unsafe_offset=row * d + c]
+            sum += a * dt.unsafe_load[width=V](row * d + c)
         else:
             var arow = (edge - act_base) // action_stride
-            sum += a * da[unsafe_offset=arow * d + c]
-    part[unsafe_offset=i] = sum
+            sum += a * da.unsafe_load[width=V](arow * d + c)
+    part.unsafe_store(i, sum)
 
 
 def k_combine(
@@ -472,21 +474,23 @@ struct Embeddings(Movable):
                     grid_dim=grid(nc * d),
                     block_dim=BLOCK,
                 )
-        ctx.enqueue_function[k_embed](
-            dt,
-            da,
-            x,
-            temp,
-            w,
-            Int32(d),
-            Int32(nt),
-            Int32(nt + na),
-            Int32(self.base()),
-            Int32(self.token_stride),
-            Int32(self.action_stride),
-            grid_dim=grid((nt + na) * d),
-            block_dim=BLOCK,
-        )
+        comptime for V in [8, 1]:
+            if V == (8 if d % 8 == 0 else 1):
+                ctx.enqueue_function[k_embed[V]](
+                    dt,
+                    da,
+                    x,
+                    temp,
+                    w,
+                    Int32(d),
+                    Int32(nt),
+                    Int32(nt + na),
+                    Int32(self.base()),
+                    Int32(self.token_stride),
+                    Int32(self.action_stride),
+                    grid_dim=grid((nt + na) * d // V),
+                    block_dim=BLOCK,
+                )
 
     def backward(
         self,
@@ -503,21 +507,23 @@ struct Embeddings(Movable):
         var nc = len(self.cats) // 2
         var np = len(self.projections) // 2
         var part = temp.create_sub_buffer[DType.float32](nc * d, self.ns * d)
-        ctx.enqueue_function[k_parts](
-            part,
-            x,
-            dt,
-            da,
-            Int32(d),
-            Int32(nt),
-            Int32(self.token_stride),
-            Int32(self.action_stride),
-            Int32(self.base()),
-            Int32(self.segments),
-            Int32(self.ns),
-            grid_dim=grid(self.ns * d),
-            block_dim=BLOCK,
-        )
+        comptime for V in [8, 1]:
+            if V == (8 if d % 8 == 0 else 1):
+                ctx.enqueue_function[k_parts[V]](
+                    part,
+                    x,
+                    dt,
+                    da,
+                    Int32(d),
+                    Int32(nt),
+                    Int32(self.token_stride),
+                    Int32(self.action_stride),
+                    Int32(self.base()),
+                    Int32(self.segments),
+                    Int32(self.ns),
+                    grid_dim=grid(self.ns * d // V),
+                    block_dim=BLOCK,
+                )
         if nc:
             var table = temp.create_sub_buffer[DType.float32](0, nc * d)
             table.enqueue_fill(0)
