@@ -1527,6 +1527,23 @@ mod tests {
     }
 
     #[test]
+    fn symbiote_approach_auto_enchants_the_only_attack() {
+        use crate::cards::spec_index::card_pod_from_id;
+        use sts2_core::cards::EnchantmentId;
+        let mut rs = fresh();
+        rs.interactive_card_transform = true;
+        for id in [CardId::DefendIronclad, CardId::StrikeIronclad] {
+            rs.master_deck.push(card_pod_from_id(id, false).unwrap());
+        }
+
+        run(&SYMBIOTE, "approach", &mut rs);
+
+        assert!(rs.pending_deck_enchants.is_empty());
+        assert!(rs.master_deck[0].enchantments.is_empty());
+        assert!(rs.master_deck[1].has_enchantment(EnchantmentId::Corrupted));
+    }
+
+    #[test]
     fn symbiote_both_options_open_deck_card_selects() {
         crate::cards::dispatch::ensure_installed();
         use sts2_core::cards::{CardId, EnchantmentId};
