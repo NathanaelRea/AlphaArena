@@ -5,11 +5,7 @@ pub(crate) fn play_infernal_blade(
     state: &mut CombatState,
     _t: Option<CreatureUid>,
 ) -> EffectResult {
-    let Some(spec) = random_ironclad_attack_spec(state) else {
-        return EffectResult::Resolved;
-    };
-    let uid = spawn_card_into_pile(state, card_from_spec(&spec), PileKind::Hand);
-    set_card_var(state, uid, VarKey::FreeThisTurn, 1);
+    card_effects::generate_free_attack_in_hand(state);
     EffectResult::Resolved
 }
 

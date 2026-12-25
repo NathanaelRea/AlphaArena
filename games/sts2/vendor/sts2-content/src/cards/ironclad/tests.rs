@@ -2333,9 +2333,26 @@ fn armaments_single_upgradable_auto_upgrades_no_choice() {
 // -----------------------------------------------------------------
 
 #[test]
+fn infernal_blade_uses_the_players_attack_pool() {
+    use sts2_core::potions::CharacterId;
+    crate::cards::dispatch::install_default_registry();
+    let (mut state, _) = fresh_state_with_enemy(50);
+    state.player.character = Some(CharacterId::Necrobinder);
+    let _ = push_play_card(&mut state, CardId::InfernalBlade, 0, 0);
+    let _ = dispatch(&mut state, CardId::InfernalBlade, None);
+    let attack = state.cards.last().unwrap();
+    assert_eq!(attack.card_type, CardType::Attack);
+    assert_eq!(
+        crate::cards::spec_index::character_for_card_id(attack.card_id),
+        state.player.character
+    );
+}
+
+#[test]
 fn infernal_blade_spawns_attack_with_cost_zero_this_turn() {
-    install_pool();
+    crate::cards::dispatch::install_default_registry();
     let (mut state, _enemy) = fresh_state_with_enemy(50);
+    state.player.character = Some(sts2_core::CharacterId::Ironclad);
 
     // Pre-state: empty hand. Push Infernal Blade onto Play pile so
     // the dispatch contract (current_card / current_damage helpers)
@@ -2405,8 +2422,9 @@ fn infernal_blade_spawns_attack_with_cost_zero_this_turn() {
 /// card costs its normal value on the following turn.
 #[test]
 fn infernal_blade_cost_rider_clears_at_turn_end() {
-    install_pool();
+    crate::cards::dispatch::install_default_registry();
     let (mut state, _enemy) = fresh_state_with_enemy(50);
+    state.player.character = Some(sts2_core::CharacterId::Ironclad);
 
     let _ib_uid = push_play_card(&mut state, CardId::InfernalBlade, 0, 0);
     let r = dispatch(&mut state, CardId::InfernalBlade, None);
@@ -2442,22 +2460,6 @@ fn infernal_blade_cost_rider_clears_at_turn_end() {
         i32::from(base_cost).max(0),
         "after FreeThisTurn clear, effective_card_cost reverts to base"
     );
-}
-
-/// `ironclad_attack_specs` returns Attack-typed specs only and the
-/// pool is non-empty.
-#[test]
-fn ironclad_attack_pool_is_attack_only_and_nonempty() {
-    let pool = ironclad_attack_specs();
-    assert!(!pool.is_empty(), "ironclad attack pool must be non-empty");
-    for spec in &pool {
-        assert_eq!(
-            spec.card_type,
-            CardType::Attack,
-            "spec {:?} must be Attack-typed",
-            spec.id,
-        );
-    }
 }
 
 /// Bead `sts2-rs-16p0`: a second BattleTrance in the same turn is
