@@ -193,6 +193,9 @@ impl ValueProps {
 
     pub const SKIP_HURT_ANIM: Self = Self(16);
 
+    /// An unpowered hit that still provokes Thorns (Omnislice splash).
+    pub const TRIGGERS_THORNS: Self = Self(32);
+
     /// Combine two flag sets (set union).
     #[inline]
     #[must_use]
@@ -995,12 +998,7 @@ pub enum Effect {
 ///
 /// **Recursion**: [`Effect::DealHpLoss`] recursively calls
 /// [`crate::damage::apply_damage`]. Termination is guaranteed by the
-/// `is_powered()` guard on Thorns / `FlameBarrier` listener arms — the
-/// reflected hit carries `UNPOWERED`, so the recursive listener walk emits
-/// zero new effects. Python's recursion has the same shape (see
-/// `sts2_env/core/damage.py:106` — `apply_damage` is re-entrant; Thorns'
-/// `before_damage_received:58` short-circuits on
-/// `props.is_powered() or is_omnislice` (Omnislice is out of Phase-2 scope)).
+/// reflected hit being unpowered and never inheriting `TRIGGERS_THORNS`.
 ///
 /// Effects are applied in iteration order (matching listener iteration
 /// order), preserving determinism for byte-equality with Python.
@@ -3153,7 +3151,8 @@ fn power_modify_damage_cap(
 /// **Thorns arm (P2-2b sts2-rs-3to):** mirrors Python
 /// `sts2_env/powers/damage_reactions.py::ThornsPower.before_damage_received`
 /// at lines 47-64 — when the listener's owner is the damage target AND the
-/// dealer exists AND `props.is_powered()`, emit a [`Effect::DealHpLoss`]
+/// dealer exists AND the hit is powered or explicitly triggers Thorns,
+/// emit a [`Effect::DealHpLoss`]
 /// with `dealer = owner`, `target = dealer`, `amount = power.amount`,
 /// `props = UNPOWERED | SKIP_HURT_ANIM`. The `UNPOWERED` flag short-circuits
 /// any Thorns / `FlameBarrier` on the new target → recursion bounded at depth 1.
@@ -3169,16 +3168,10 @@ pub fn before_damage_received(
     let power = state.powers.get_by_id(uid.0)?;
     match power.kind {
         PowerKind::Thorns => {
-            // Python guard: `target is owner and dealer is not None and props.is_powered()`.
-            // Rust: `owner == ctx.target && ctx.props.is_powered()`. The
-            // `dealer is not None` check is collapsed because Rust's CreatureRef
-            // is non-optional (Python's `dealer: Creature | None` collapses to
-            // `CreatureRef::Player` at the apply_damage call site for self-
-            // inflicted damage; reflective Thorns on self-damage is a corner
-            // case Python guards out via `dealer is not None`). For Phase-2
-            // canonical fixtures the dealer is always a non-self attacker.
             let owner = owner_of_listener(state, listener)?;
-            if owner == ctx.target && ctx.props.is_powered() {
+            if owner == ctx.target
+                && (ctx.props.is_powered() || ctx.props.contains(ValueProps::TRIGGERS_THORNS))
+            {
                 let mut effects = SmallVec::new();
                 if crate::event_log::armed(state) {
                     effects.push(Effect::FlashPower {

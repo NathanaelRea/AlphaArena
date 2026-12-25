@@ -2586,6 +2586,27 @@ fn play_mind_blast_damage_scales_with_draw_pile() {
 }
 
 #[test]
+fn omnislice_splash_triggers_thorns_without_reapplying_vulnerable() {
+    install_pool();
+    let (mut state, primary) = fresh_state(CardId::Omnislice, 8, 0);
+    let secondary = CreatureUid::new(2).unwrap();
+    state.creatures.push(Creature {
+        id: secondary.0,
+        ..state.creatures[0].clone()
+    });
+    state.enemy_uids.push(secondary);
+    add_player_creature(&mut state);
+    apply_power_to_creature(&mut state, secondary, PowerKind::Thorns, 2);
+    apply_power_to_creature(&mut state, secondary, PowerKind::Vulnerable, 1);
+
+    play_omnislice(&mut state, Some(primary));
+
+    assert_eq!(enemy_hp(&state, primary), 92);
+    assert_eq!(enemy_hp(&state, secondary), 92);
+    assert_eq!(state.player.current_hp, 78);
+}
+
+#[test]
 fn play_shockwave_aoes_weak_and_vulnerable_three() {
     use sts2_core::powers::PowerKind;
     install_pool();
