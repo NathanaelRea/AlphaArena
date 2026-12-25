@@ -3697,11 +3697,20 @@ pub fn apply_damage_to_player(
         state.reduce_melancholy_cost_on_death();
     }
 
-    // Step 6: after-damage event hooks. FlameBarrier / Poison after-
-    // damage arms route here; bead 3to wires the deferred-effect queue.
-    // Bead `sts2-rs-6ynt.6.3` threads `modified_hp_loss` so Inferno's
-    // post-walk reaction can gate on `damage > 0` (player-side
-    // received-damage path).
+    // Step 6: resolve the dealer's powers before the target's reactions,
+    // as in the enemy-target path. Thorns can kill the dealer before
+    // Paper Cuts triggers, but Flame Barrier hits after it has resolved.
+    let was_fully_blocked = !unblockable
+        && (absorbed > 0 || state.player.block > 0)
+        && modified_hp_loss == 0
+        && osty_absorbed_hp_loss == 0;
+    hooks::dispatch_after_damage_given(
+        state,
+        &ctx,
+        modified_hp_loss,
+        final_damage,
+        was_fully_blocked,
+    );
     hooks::dispatch_after_damage_received(state, &ctx, modified_hp_loss);
     if state.player.current_hp > 0 && state.player_power_amount(crate::PowerKind::Reflect) > 0 {
         let reflect_amt = crate::powers::regent::reflect_damage_to_dealer(
@@ -3721,17 +3730,6 @@ pub fn apply_damage_to_player(
             );
         }
     }
-    let was_fully_blocked = !unblockable
-        && (absorbed > 0 || state.player.block > 0)
-        && modified_hp_loss == 0
-        && osty_absorbed_hp_loss == 0;
-    hooks::dispatch_after_damage_given(
-        state,
-        &ctx,
-        modified_hp_loss,
-        final_damage,
-        was_fully_blocked,
-    );
 
     // Bead `sts2-rs-6jk` (j87-a): parallel relic_effects channel. The
     // `DamageGivenCtx` payload requires non-optional `CreatureUid` for both
@@ -11506,6 +11504,29 @@ mod tests {
         assert_eq!(result, StepResult::Advanced);
         assert_eq!(state.player.current_hp, 44);
         assert_eq!(state.player.block, 0);
+    }
+
+    #[test]
+    fn paper_cuts_resolves_after_thorns_but_before_flame_barrier() {
+        use crate::card_effects::apply_power_to_creature;
+
+        for (scroll_hp, expected_max_hp) in [(3, 50), (7, 48)] {
+            let attack = Intent::Attack { damage: 7 };
+            let mut state = state_for_enemy_turn_exec(1, MonsterKind::ScrollOfBiting, attack);
+            let scroll = state.enemy_uids[0];
+            state.creatures[0].current_hp = scroll_hp;
+            state.player.block = 1;
+            let player = state.init_player_creature();
+            apply_power_to_creature(&mut state, scroll, PowerKind::PaperCuts, 2);
+            apply_power_to_creature(&mut state, player, PowerKind::Thorns, 3);
+            apply_power_to_creature(&mut state, player, PowerKind::FlameBarrier, 4);
+
+            perform_intent(&mut state, scroll, Some(attack));
+
+            assert_eq!(state.creatures[0].current_hp, 0);
+            assert_eq!(state.player.current_hp, 44);
+            assert_eq!(state.player.max_hp, expected_max_hp, "scroll HP {scroll_hp}");
+        }
     }
 
     /// `Intent::MultiAttack { damage: 3, hits: 3 }` runs three discrete
