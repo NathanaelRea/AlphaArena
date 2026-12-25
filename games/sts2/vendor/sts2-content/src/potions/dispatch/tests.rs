@@ -2127,6 +2127,11 @@ fn cosmic_concoction_spawns_three_upgraded_colorless_into_hand() {
     for uid in state.player.hand.iter().skip(hand_before) {
         let idx = uid.0.get() as usize - 1;
         let card = &state.cards[idx];
+        assert_eq!(
+            card.combat_var(sts2_core::cards::VarKey::GeneratedInCombat),
+            1,
+            "Thieving Hopper must skip Cosmic Concoction cards"
+        );
         assert!(
             card.upgraded,
             "CosmicConcoction-generated card {:?} ({:?}) must be upgraded",
