@@ -8127,6 +8127,33 @@ fn the_courier_inert_without_relic() {
 
 #[test]
 #[serial_test::serial(global_registry)]
+fn emotion_chip_counts_buffered_hits_only_without_block() {
+    ensure_installed();
+    for (block, expected) in [(0, 2), (1, 0), (10, 0)] {
+        let mut state = fresh_state_with_player(80, 80);
+        give_player_relic(&mut state, RelicKind::EmotionChip);
+        state.player.orbs = crate::orbs::OrbSlots::with_default_capacity();
+        crate::orbs::channel_orb(&mut state, crate::orbs::Orb::frost());
+        let player = state.player.creature_uid.unwrap();
+        apply_power_to_creature(&mut state, player, PowerKind::Buffer, 1);
+        let enemy = push_enemy(&mut state, 2, 50);
+        state.player.block = block;
+        crate::combat_loop::apply_damage_to_player(
+            &mut state,
+            crate::hooks::CreatureRef::Enemy(enemy),
+            10,
+            crate::hooks::ValueProps::MOVE,
+            None,
+        );
+        assert_eq!(state.player.current_hp, 80);
+        state.round += 1;
+        let _ = dispatch_after_player_turn_start(&mut state);
+        assert_eq!(state.player.block, expected, "initial block {block}");
+    }
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
 fn emotion_chip_triggers_passive_on_prior_hp_loss() {
     ensure_installed();
     let mut state = fresh_state_with_player(80, 80);

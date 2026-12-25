@@ -3712,6 +3712,11 @@ pub fn apply_damage_to_player(
         was_fully_blocked,
     );
     hooks::dispatch_after_damage_received(state, &ctx, modified_hp_loss);
+    // Emotion Chip checks whether the hit was blocked, even when Buffer
+    // or Tungsten Rod prevented all HP loss. Other listeners still see zero.
+    if modified_hp_loss == 0 && !was_fully_blocked && unblocked > osty_absorbed_hp_loss {
+        crate::relic_effects::emotion_chip::arm(state);
+    }
     if state.player.current_hp > 0 && state.player_power_amount(crate::PowerKind::Reflect) > 0 {
         let reflect_amt = crate::powers::regent::reflect_damage_to_dealer(
             absorbed,
