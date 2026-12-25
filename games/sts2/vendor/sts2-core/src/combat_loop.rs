@@ -70,6 +70,13 @@ fn void_form_uids(state: &CombatState) -> smallvec::SmallVec<[crate::PowerUid; 2
     player_power_uids_of_kind(state, crate::powers::PowerKind::VoidForm)
 }
 
+/// Sloth counts each play, including replays, before its effect can start
+/// another card. Resuming a suspended play does not start a new one.
+fn count_card_play_start(state: &mut CombatState) {
+    state.player.card_plays_started_this_turn =
+        state.player.card_plays_started_this_turn.saturating_add(1);
+}
+
 /// Charge one first-in-series card play against every live player EchoForm
 /// instance, so the tally rides `Power::counter` and therefore survives a
 /// wire round trip.
@@ -4765,8 +4772,7 @@ pub fn play_card(state: &mut CombatState, hand_index: u8, target: Option<u8>) ->
     state.combat_log.osty_attacks_at_card_play_start = state.combat_log.osty_attacks_this_turn;
     state.player.attack_command_suppressed_this_play = false;
 
-    state.player.card_plays_started_this_turn =
-        state.player.card_plays_started_this_turn.saturating_add(1);
+    count_card_play_start(state);
 
     // ── Card effect dispatch ─────────────────────────────────────────────
     // Bead sts2-rs-ov4 (P6-1): replaced the per-CardId `match` arm with a
@@ -5162,6 +5168,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
         if card.card_type == crate::cards::CardType::Attack {
             state.discount_stomp_on_attack_played();
         }
+        count_card_play_start(state);
         let _ = crate::card_effects::dispatch_for_card(state, card_uid, card.card_id, target_uid);
         if weighted_drain != 0 {
             state.player.energy = state.player.energy.saturating_sub(i32::from(weighted_drain)).max(0);
@@ -5237,6 +5244,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
             if card.card_type == crate::cards::CardType::Attack {
                 state.discount_stomp_on_attack_played();
             }
+            count_card_play_start(state);
             // Re-run the card effect.
             let _ =
                 crate::card_effects::dispatch_for_card(state, card_uid, card.card_id, target_uid);
@@ -6202,8 +6210,7 @@ pub(crate) fn resolve_auto_played_card_with(
         .cards_first_in_series_this_turn
         .saturating_add(1);
     bump_echo_form_series_tally(state);
-    state.player.card_plays_started_this_turn =
-        state.player.card_plays_started_this_turn.saturating_add(1);
+    count_card_play_start(state);
 
     if state.cards[top_idx].is_x_cost() {
         // `skipXCapture`: the caller's `SpendResources` already captured X.
@@ -6653,6 +6660,7 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
             if top_card_type == cards::CardType::Attack {
                 state.discount_stomp_on_attack_played();
             }
+            count_card_play_start(state);
             let _ = crate::card_effects::dispatch_for_auto_played_card(
                 state,
                 top_uid,
@@ -7532,6 +7540,7 @@ mod tests {
 
         resolve_auto_played_card(&mut state, uid, false);
 
+        assert_eq!(state.player.card_plays_started_this_turn, 3);
         assert_eq!(
             state.player.block, 3,
             "Afterimage must tick once per replay (1 initial + 2 replays)"
@@ -7651,6 +7660,7 @@ mod tests {
         let enemy_idx: u8 = 0;
         let _ = play_card(&mut state, hand_idx, Some(enemy_idx));
 
+        assert_eq!(state.player.card_plays_started_this_turn, 2);
         let dealt = hp_before - state.creatures[enemy_idx_in_creatures].current_hp;
         assert_eq!(
             dealt, 12,
@@ -14535,6 +14545,7 @@ mod tests {
         let hand_idx = (state.player.hand.len() - 1) as u8;
         let before = J87_AFTER_CARD_PLAYED.load(Ordering::SeqCst);
         let _ = play_card(&mut state, hand_idx, None);
+        assert_eq!(state.player.card_plays_started_this_turn, 2);
         let after_first = J87_AFTER_CARD_PLAYED.load(Ordering::SeqCst);
         assert_eq!(
             after_first - before,
