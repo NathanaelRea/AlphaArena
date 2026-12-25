@@ -10067,36 +10067,14 @@ pub fn dispatch_before_hand_draw_powers(state: &mut CombatState) {
         if state.player.draw.is_empty() {
             let _ = state.reshuffle_into_draw_with_after_shuffle();
         }
-        let rarity_rank = crate::lookup_card_rarity_rank();
-        let mut keyed: Vec<(u8, &'static str, crate::CardUid)> = state
-            .player
-            .draw
-            .iter()
-            .filter_map(|&uid| {
-                state.cards.get(uid.0.get() as usize - 1).map(|c| {
-                    (
-                        rarity_rank.map_or(0, |f| f(c.card_id, state.game_version)),
-                        c.card_id.to_python_name(),
-                        uid,
-                    )
-                })
-            })
-            .collect();
-        keyed.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
-        let sorted: Vec<crate::CardUid> = keyed.into_iter().map(|(_, _, uid)| uid).collect();
         let take = foregone_total as usize;
-        if sorted.len() <= take {
-            for uid in sorted {
-                if let Some(pos) = state.player.draw.iter().position(|&u| u == uid) {
-                    let moved = state.player.draw.remove(pos);
-                    // Bead `sts2-rs-09x5n`/`sts2-rs-ztl78`: raw index removal
-                    // that bypasses `cards::pop_next_card` — clear any stale
-                    // pin on the removed card so a later `pop_next_card`
-                    // doesn't short-circuit to a deterministic pop and skip a
-                    // chance node (matches `resolve_add_from_draw_by_type`).
-                    crate::cards::unpin(&mut state.player, moved);
-                    let _ = crate::cards::try_add_to_hand(&mut state.player, moved);
-                }
+        if state.player.draw.len() <= take {
+            // Only the selection prompt sorts cards. Taking the whole pile
+            // moves cards into the hand in draw order without drawing them.
+            while !state.player.draw.is_empty() {
+                let uid = state.player.draw.remove(0);
+                crate::cards::unpin(&mut state.player, uid);
+                let _ = crate::cards::try_add_to_hand(&mut state.player, uid);
             }
             for puid in foregone_uids {
                 let pid = puid.0;
@@ -10107,9 +10085,25 @@ pub fn dispatch_before_hand_draw_powers(state: &mut CombatState) {
                 }
             }
         } else if state.pending_choice.is_none() {
-            let options: Vec<crate::ChoiceOption> = sorted
+            let rarity_rank = crate::lookup_card_rarity_rank();
+            let mut keyed: Vec<(u8, &'static str, crate::CardUid)> = state
+                .player
+                .draw
+                .iter()
+                .filter_map(|&uid| {
+                    state.cards.get(uid.0.get() as usize - 1).map(|c| {
+                        (
+                            rarity_rank.map_or(0, |f| f(c.card_id, state.game_version)),
+                            c.card_id.to_python_name(),
+                            uid,
+                        )
+                    })
+                })
+                .collect();
+            keyed.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+            let options: Vec<crate::ChoiceOption> = keyed
                 .into_iter()
-                .map(|uid| {
+                .map(|(_, _, uid)| {
                     let card = state.cards.get(uid.0.get() as usize - 1);
                     crate::ChoiceOption {
                         card_id: card.map_or(crate::cards::CardId::StrikeIronclad, |c| c.card_id),
@@ -14837,18 +14831,16 @@ mod tests {
     }
 
     #[test]
-    fn foregone_conclusion_fast_path_unpins_stale_pin() {
+    fn foregone_conclusion_takes_all_in_draw_order_and_unpins() {
         use crate::cards::{CardId, CardType, TargetType};
-        // ForegoneConclusion Amount=2, exactly 2 cards in draw: `sorted.len()
-        // <= take` so the auto-take fast path fires (no surfaced choice).
         let (mut state, power_uid) = state_with_player_power(PowerKind::ForegoneConclusion, 2);
         state.player.deferred_draw_order = true;
         let mut uids = Vec::new();
-        for i in 0..2u32 {
-            let uid = crate::CardUid::new(i + 1).expect("nz");
+        for (i, card_id) in (1..).zip([CardId::StrikeIronclad, CardId::Bash]) {
+            let uid = crate::CardUid::new(i).expect("nz");
             state.cards.push(crate::Card {
                 uid,
-                card_id: CardId::StrikeIronclad,
+                card_id,
                 card_type: CardType::Attack,
                 target_type: TargetType::Enemy,
                 ..crate::Card::pod_defaults()
@@ -14862,7 +14854,7 @@ mod tests {
 
         dispatch_before_hand_draw_powers(&mut state);
 
-        assert_eq!(state.player.hand.len(), 2, "both cards taken (fast path)");
+        assert_eq!(state.player.hand.as_slice(), uids.as_slice());
         assert!(
             state.player.pinned_top.is_empty(),
             "the fast-take path must clear the stale pin on the removed card",
