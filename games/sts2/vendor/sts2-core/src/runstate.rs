@@ -3873,6 +3873,18 @@ impl RunState {
             current_hp_delta: -applied,
         };
         let _ = crate::run_effects::dispatch_after_max_hp_changed(self, &ctx);
+        // Event damage can also trigger a Fairy. Report the HP lost before
+        // the separate heal, and preserve the slots of the remaining potions.
+        if before > 0 && self.current_hp == 0 {
+            if let Some(slot) = self
+                .potions
+                .iter()
+                .position(|&p| p == crate::potions::PotionKind::FairyInABottle)
+            {
+                self.remove_potion_from_belt(slot);
+                self.heal((self.max_hp.saturating_mul(30) / 100).max(1));
+            }
+        }
         applied
     }
 
@@ -6341,6 +6353,28 @@ mod tests {
         assert_eq!(rs.current_hp, 46);
         assert_eq!(rs.lose_hp(1), 0, "a 1-damage tick is fully absorbed");
         assert_eq!(rs.current_hp, 46);
+    }
+
+    #[test]
+    fn lose_hp_triggers_one_fairy_only_on_lethal_damage() {
+        use crate::potions::PotionKind::{FairyInABottle, RegenPotion};
+        let mut rs = RunState::new();
+        rs.max_hp = 111;
+        rs.current_hp = 10;
+        for potion in [RegenPotion, FairyInABottle, FairyInABottle] {
+            assert!(rs.add_potion_to_belt(potion));
+        }
+        assert_eq!(rs.lose_hp(1), 1);
+        assert_eq!(rs.current_hp, 9);
+        assert_eq!(rs.take_damage(15), 9);
+        assert_eq!(rs.current_hp, 33);
+        assert_eq!(rs.potions, [RegenPotion, FairyInABottle]);
+        assert_eq!(rs.potion_slot_indices, [0, 2]);
+        assert_eq!(rs.lose_hp(33), 33);
+        assert_eq!(rs.current_hp, 33);
+        assert_eq!(rs.potions, [RegenPotion]);
+        assert_eq!(rs.lose_hp(33), 33);
+        assert_eq!(rs.current_hp, 0);
     }
 
     #[test]
