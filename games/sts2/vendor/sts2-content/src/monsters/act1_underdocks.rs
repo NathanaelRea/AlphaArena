@@ -828,19 +828,14 @@ fn living_fog_advanced_gas_effect(state: &mut CombatState, _owner: sts2_core::Cr
 const LIVING_FOG_BOMB_SLOTS: usize = 5;
 
 fn living_fog_bloat_effect(state: &mut CombatState, owner: sts2_core::CreatureUid) {
-    let bombs_placed = state
+    // Dead bombs stay in enemy_uids, but their slots are free for Bloat.
+    let live_bombs = state
         .enemy_uids
         .iter()
-        .filter(|u| {
-            state
-                .creatures
-                .iter()
-                .find(|c| c.id == u.0)
-                .and_then(|c| c.species)
-                == Some(sts2_core::MonsterKind::GasBomb)
-        })
+        .filter_map(|u| sts2_core::creature_by_id(&state.creatures, u.0))
+        .filter(|c| c.current_hp > 0 && c.species == Some(sts2_core::MonsterKind::GasBomb))
         .count();
-    if bombs_placed >= LIVING_FOG_BOMB_SLOTS {
+    if live_bombs >= LIVING_FOG_BOMB_SLOTS {
         return;
     }
     let at = state
@@ -3094,10 +3089,9 @@ mod tests {
         );
     }
 
-    /// GH #366: bombs 2..5 keep landing between the earlier bombs and the fog,
-    /// and the 6th never spawns.
+    /// GH #366: at most five bombs can be alive at once, all before the fog.
     #[test]
-    fn living_fog_bloat_fills_five_slots_in_order_then_stops() {
+    fn living_fog_bloat_fills_five_slots_in_order_and_reuses_vacancies() {
         use sts2_core::{Creature, CreatureUid, IntentHistory, MonsterId, MonsterKind};
         let owner = CreatureUid::new(1).expect("nz");
         let mut state = CombatState::default();
@@ -3137,6 +3131,14 @@ mod tests {
             LIVING_FOG_BOMB_SLOTS + 1,
             "the 6th bloat finds no free slot and spawns nothing"
         );
+
+        let first = state.enemy_uids[0];
+        sts2_core::creature_by_id_mut(&mut state.creatures, first.0)
+            .unwrap()
+            .current_hp = 0;
+        living_fog_bloat_effect(&mut state, owner);
+        assert_eq!(state.active_enemy_uids().len(), LIVING_FOG_BOMB_SLOTS + 1);
+        assert_eq!(state.enemy_uids.last(), Some(&owner));
     }
 
     #[test]
