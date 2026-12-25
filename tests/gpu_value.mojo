@@ -17,7 +17,13 @@ from alphaarena.model import (
     parity_frames,
     PARITY_SCHEMA,
 )
-from alphaarena.model.gpu import PHASES
+from alphaarena.model.gpu import (
+    PHASES,
+    DeviceContext,
+    linear,
+    weight_grad,
+    segment_floats,
+)
 from alphaarena.model.tape import Vec, zeros
 from alphaarena.teacher.distill import Distiller
 from alphaarena.train.learner import update_timed
@@ -512,6 +518,58 @@ def test_speed() raises:
         print("  speedup", off / on)
 
 
+def test_fp32_tiles() raises:
+    """Small integer inputs keep the projection and gradient sums exact.
+    Cross both tile thresholds with a final partial batch and gradient segment.
+    """
+    var ctx = DeviceContext(0)
+    comptime ROWS = 256
+    comptime COLS = 16
+    for batch in [65, 2049, 8193]:
+        var x = ctx.enqueue_create_buffer[DType.float32](batch * COLS)
+        var w = ctx.enqueue_create_buffer[DType.float32](ROWS * COLS)
+        var y = ctx.enqueue_create_buffer[DType.float32](batch * ROWS)
+        var dw = ctx.enqueue_create_buffer[DType.float32](ROWS * COLS)
+        var part = ctx.enqueue_create_buffer[DType.float32](
+            segment_floats(batch, ROWS * COLS)
+        )
+        var hx = ctx.enqueue_create_host_buffer[DType.float32](len(x))
+        var hw = ctx.enqueue_create_host_buffer[DType.float32](len(w))
+        var hy = ctx.enqueue_create_host_buffer[DType.float32](len(y))
+        var hdw = ctx.enqueue_create_host_buffer[DType.float32](len(dw))
+        for i in range(len(x)):
+            hx.unsafe_ptr()[unsafe_offset=i] = Float32(i % 7 - 3)
+        for i in range(len(w)):
+            hw.unsafe_ptr()[unsafe_offset=i] = Float32(i % 11 - 5)
+        ctx.enqueue_copy(x, hx)
+        ctx.enqueue_copy(w, hw)
+        dw.enqueue_fill(1.0)
+        linear(ctx, y, x, w, w, w, ROWS, COLS, batch, 0)
+        weight_grad(ctx, dw, part, y, x, ROWS, COLS, batch)
+        ctx.enqueue_copy(hy, y)
+        ctx.enqueue_copy(hdw, dw)
+        ctx.synchronize()
+        for r in range(ROWS):
+            for n in [0, batch // 2, batch - 1]:
+                var v = hw.unsafe_ptr()[unsafe_offset=r]
+                for c in range(COLS):
+                    v += (
+                        hx.unsafe_ptr()[unsafe_offset=n * COLS + c]
+                        * hw.unsafe_ptr()[unsafe_offset=c * ROWS + r]
+                    )
+                if v != hy.unsafe_ptr()[unsafe_offset=n * ROWS + r]:
+                    raise Error("incorrect FP32 projection")
+            for c in range(COLS):
+                var g: Float32 = 1
+                for n in range(batch):
+                    g += (
+                        hy.unsafe_ptr()[unsafe_offset=n * ROWS + r]
+                        * hx.unsafe_ptr()[unsafe_offset=n * COLS + c]
+                    )
+                if g != hdw.unsafe_ptr()[unsafe_offset=r * COLS + c]:
+                    raise Error("incorrect FP32 weight gradient")
+
+
 def main() raises:
     comptime if has_accelerator():
         var counts: List[Int] = [2, 33, 1, 13, 7, 2, 21, 5, 14, 40, 3, 4, 8]
@@ -528,6 +586,7 @@ def main() raises:
         test_parity(
             "fallback", PARITY_SCHEMA, small, parity_frames(counts), False
         )
+        test_fp32_tiles()
         test_inference(False)
         test_inference(True)
         # A multiple of 32 without a specialized normalization kernel.
