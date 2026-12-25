@@ -2452,6 +2452,28 @@ fn give_player_relic(state: &mut CombatState, kind: RelicKind) {
 }
 
 #[test]
+fn lunar_pastry_triggers_black_hole_once_at_player_turn_end() {
+    let mut state = fresh_state_with_player(70, 70);
+    give_player_relic(&mut state, RelicKind::LunarPastry);
+    let player = state.player.creature_uid.unwrap();
+    crate::card_effects::apply_power_to_creature(
+        &mut state,
+        player,
+        crate::PowerKind::BlackHole,
+        4,
+    );
+    let enemy = push_enemy(&mut state, 2, 53);
+
+    on_after_turn_end_lunar_pastry(&mut state, Side::Player);
+    on_after_turn_end_lunar_pastry(&mut state, Side::Enemy);
+
+    assert_eq!(state.player.stars, 1);
+    assert_eq!(state.player.stars_gained_this_turn, 1);
+    let target = crate::creature_by_id(&state.creatures, enemy.0).unwrap();
+    assert_eq!(target.current_hp, 49);
+}
+
+#[test]
 #[serial_test::serial(global_registry)]
 fn burning_blood_heals_six_after_combat_victory() {
     ensure_installed();
