@@ -28,3 +28,19 @@ pub(crate) const fn spec() -> CardSpec {
 pub(crate) fn upgrade() -> Option<CardUpgradeDelta> {
     None
 }
+
+#[test]
+fn banshees_cry_counts_ethereal_plays_before_generation() {
+    let mut state = CombatState::default();
+    state.combat_log.ethereal_cards_played_this_combat = 2;
+    let uid = card_effects::spawn_card_into_hand(&mut state, card_from_spec(&spec()));
+    assert_eq!(sts2_core::hooks::effective_card_cost(&state, uid), 5);
+    state.combat_log.ethereal_cards_played_this_combat += 1;
+    state.discount_banshees_cry_on_ethereal_played();
+    let template = state.cards[0];
+    let copy = card_effects::spawn_card_into_hand(&mut state, template);
+    assert_eq!(sts2_core::hooks::effective_card_cost(&state, copy), 3);
+    state.combat_log.ethereal_cards_played_this_combat = 5;
+    let uid = card_effects::spawn_card_into_hand(&mut state, card_from_spec(&spec()));
+    assert_eq!(sts2_core::hooks::effective_card_cost(&state, uid), 0);
+}

@@ -5806,7 +5806,10 @@ impl CombatState {
     pub fn discount_banshees_cry_on_ethereal_played(&mut self) {
         for c in &mut self.cards {
             if c.card_id == crate::cards::CardId::BansheesCry && c.cost > 0 {
-                c.cost = (c.cost - 2).max(0);
+                let discount = c.cost.min(2);
+                c.cost -= discount;
+                let key = cards::VarKey::BansheesCryCostReduction;
+                c.set_combat_var(key, c.combat_var(key) + i32::from(discount));
             }
         }
     }

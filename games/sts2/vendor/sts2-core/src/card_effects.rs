@@ -1921,7 +1921,11 @@ pub fn stamp_entered_combat_cost_backfill(state: &mut CombatState, uid: CardUid)
     let Some(card) = state.cards.get(idx) else {
         return;
     };
-    let (var, plays) = match card.card_id {
+    let (var, reduction) = match card.card_id {
+        crate::cards::CardId::BansheesCry => (
+            crate::cards::VarKey::BansheesCryCostReduction,
+            state.combat_log.ethereal_cards_played_this_combat.saturating_mul(2),
+        ),
         crate::cards::CardId::Stomp => (
             crate::cards::VarKey::StompCostReductionThisTurn,
             state.player.cards_played_this_turn[crate::cards::CardType::Attack.index()],
@@ -1933,9 +1937,9 @@ pub fn stamp_entered_combat_cost_backfill(state: &mut CombatState, uid: CardUid)
         _ => return,
     };
     let card = &mut state.cards[idx];
-    // A copy of a card that already banked this turn's plays (Juggling's
+    // A copy of a card that already received a discount (Juggling's
     // clone of a discounted Stomp) carries that discount: only top it up.
-    let shave = i32::try_from(plays)
+    let shave = i32::try_from(reduction)
         .unwrap_or(i32::MAX)
         .saturating_sub(card.combat_var(var).max(0))
         .max(0)
@@ -2082,9 +2086,8 @@ pub fn spawn_card_into_hand_with_origin(
         state, uid,
     );
     // Card-level `AfterCardEnteredCombat` back-fill (bead `sts2-rs-1hlal`): a
-    // generated Stomp/Pinpoint materialized straight into hand (Discovery's
-    // choose-a-card resolver, potion/effect generations) back-fills this
-    // turn's play discounts. No-op for every other card. Mirrors the bundle
+    // generated card materialized straight into hand receives any discounts
+    // earned before it entered combat. Mirrors the bundle
     // in `fire_after_card_entered_combat`, which the inline dispatch above
     // otherwise duplicates minus this call.
     stamp_entered_combat_cost_backfill(state, uid);

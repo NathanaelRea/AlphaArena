@@ -51,5 +51,6 @@ pub const fn var_key_wire_name(k: VarKey) -> &'static str {
         VarKey::Generic => "generic",
         VarKey::SneckoRollLive => "snecko_roll_live",
         VarKey::CostReductionUntilPlayed => "cost_reduction_until_played",
+        VarKey::BansheesCryCostReduction => "banshees_cry_cost_reduction",
     }
 }

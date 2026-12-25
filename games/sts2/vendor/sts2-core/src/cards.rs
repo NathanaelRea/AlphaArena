@@ -110,6 +110,7 @@ pub enum VarKey {
     Generic,
     SneckoRollLive,
     CostReductionUntilPlayed,
+    BansheesCryCostReduction,
 }
 
 /// [`VarKey::SneckoRollLive`]: the Snecko roll raised `CostAbsolutelySet`, so
