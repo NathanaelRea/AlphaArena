@@ -525,12 +525,13 @@ hint fields that may be off).
 | `gpu_optimizer` | bool | `false` | Run Adam, the moving average and gradient norm partial sums for device parameters on the GPU. The host combines norm partials and handles CPU parameters. Works with PPO, hybrid imitation and `clone`. |
 | `gpu_loss` | bool | `false` | Compute clipped PPO, entropy and value loss in float64 on the GPU when both device embeddings and the device critic are active. Otherwise the loss stays on the host. |
 | `batch_games` | bool | `false` | Group resets by settings, then encode, ask for reference actions and step the live environments together. Works with mixed multiplayer seats. Lookahead and multiplayer jobs with delayed resets keep the per-game loop. |
+| `pair_actors` | bool | `false` | Run each pair of local actors in one process and combine their inference batches. Requires an even actor count, single-player C API games, `batch_games`, no bridge, no lookahead and no reset delay. |
 | `reset_overlap` | int | `0` | With grouped games, let the active games take this many turns before reading a newly reset game. Useful when the simulator can schedule resets asynchronously. |
 | `overlap` | bool | `false` | Start one rollout job ahead while PPO trains on the previous batch. Requires `max_staleness >= 1`. |
 | `device_memory_mb` | int | `2048` | GPU memory budget for the learner in MiB, plus runtime overhead. Minibatches split when needed. A single frame and the model state must fit. Device Adam needs three extra parameter buffers and space for partial sums. |
-| `actor_device_memory_mb` | int | `512` | The same for each actor process with `actor_device` on a GPU. Budget `device_memory_mb` + `n_actors` × `actor_device_memory_mb`, plus the per-process overhead. |
+| `actor_device_memory_mb` | int | `512` | The same for each actor process with `actor_device` on a GPU. Budget one learner allowance plus one actor allowance per process and runtime overhead. Pairing halves the number of actor processes. |
 | `n_actors` | int | `4` | Local actors collecting games for each version. |
-| `envs_per_actor` | int | `64` | Envs of each actor's simulator instance; an actor plays at most this many games at once. |
+| `envs_per_actor` | int | `64` | Maximum simultaneous games per logical actor. Paired actors allocate twice this many environments per process. |
 | `lr` | float | `3e-4` | Learning rate (Adam). |
 | `gamma` | float | `0.997` | Discount per decision of the seat, or per time unit with `duration_field`. |
 | `duration_field` | string | `""` | Optional float action field giving the exact elapsed time of a single-player transition. See [Idle Factory](../games/idle_factory/README.md). |
@@ -579,6 +580,12 @@ its score and outcome scalars. Games that end in a simulator error (P7) or are c
 `max_game_steps` are discarded whole and counted; when discarded games reach 32 and four times the
 finished games, whichever is larger, the job fails with an error. A job's result travels as one bounded binary message that
 embeds each decision's frame in the protocol's binary format (section 3.1).
+
+With `train.pair_actors`, adjacent actors share a model and simulator process. Each
+keeps its own seed stride, decision quota, error counters and bounded reply. The learner
+still receives one reply per logical actor in order. The two actors report the same
+process timings. This can reduce GPU launches when only a few games remain active.
+The larger simulator batch can also leave fewer CPU cores busy.
 
 `train.reset_overlap` leaves new games out of observation and action batches for a fixed
 number of turns while a pipe simulator works on their initial states. The first round
