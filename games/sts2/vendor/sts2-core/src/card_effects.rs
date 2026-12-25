@@ -266,6 +266,8 @@ pub fn resolve_osty_attack(
         let Some(dealer) = osty_dealer_ref(state) else {
             break;
         };
+        // Osty still attacks when an all-enemy card has no living targets.
+        attacked = true;
         for &target in targets {
             if !state
                 .creatures
@@ -274,7 +276,6 @@ pub fn resolve_osty_attack(
             {
                 continue;
             }
-            attacked = true;
             total = total.saturating_add(damage::apply_damage(
                 state, dealer, target, base, ValueProps::MOVE, card,
             ));

@@ -2913,6 +2913,20 @@ fn bone_flute_fires_once_for_an_osty_attack_against_multiple_enemies() {
 
 #[test]
 #[serial_test::serial(global_registry)]
+fn bone_flute_counts_an_osty_attack_with_no_living_targets() {
+    ensure_installed();
+    let mut state = fresh_state_with_player(70, 70);
+    give_player_relic(&mut state, RelicKind::BoneFlute);
+    state.summon_osty(10).unwrap();
+
+    let damage = crate::card_effects::deal_damage_from_osty_to_all_alive_enemies(&mut state, 5);
+    assert_eq!(damage, 0);
+    assert_eq!(state.player.block, 2);
+    assert_eq!(state.combat_log.osty_attacks_this_turn, 1);
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
 fn bone_flute_does_not_fire_when_dealer_is_not_osty() {
     ensure_installed();
     let mut state = fresh_state_with_player(70, 70);
