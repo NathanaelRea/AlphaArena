@@ -3697,6 +3697,34 @@ mod tests {
     }
 
     #[test]
+    fn ruined_helmet_doubles_strength_returned_by_the_lost_once() {
+        use sts2_core::card_effects::apply_power_to_creature;
+        use sts2_core::{MonsterKind, Relic, RelicKind};
+
+        sts2_core::relic_effects::install_default_registry();
+        let mut combat = combat_with_monster(MonsterKind::TheLost, "TheLost");
+        let lost = combat.enemy_uids[0];
+        combat.player.current_hp = 80;
+        combat.player.max_hp = 80;
+        let player = combat.init_player_creature();
+        combat.relics.push(Relic {
+            id: std::num::NonZeroU32::new(1).unwrap(),
+            kind: RelicKind::RuinedHelmet,
+            counter: 0,
+            is_wax: false,
+            is_melted: false,
+        });
+        apply_power_to_creature(&mut combat, lost, PowerKind::PossessStrength, 1);
+        the_lost_debilitating_smog_effect(&mut combat, lost);
+        assert_eq!(player_power(&combat, PowerKind::Strength), -2);
+        combat.creatures[0].current_hp = 0;
+        possess_strength_after_death(&mut combat, lost);
+        assert_eq!(player_power(&combat, PowerKind::Strength), 2);
+        apply_power_to_creature(&mut combat, player, PowerKind::Strength, 1);
+        assert_eq!(player_power(&combat, PowerKind::Strength), 3);
+    }
+
+    #[test]
     fn the_lost_possess_strength_restored_to_player_on_death() {
         use sts2_core::card_effects::apply_power_to_creature;
         use sts2_core::{CreatureUid, MonsterKind};

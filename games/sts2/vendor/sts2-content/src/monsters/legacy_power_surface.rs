@@ -3,9 +3,8 @@
 //!
 //! Monster `effect_fn`s that debuff the PLAYER route through here (SELF-buffs
 //! go through `card_effects::apply_power_to_creature`) so wire-side observers
-//! — `state_to_dict`, the Python parity harness — see the power. Hook routing
-//! (modify chains / Artifact negation) is intentionally bypassed, matching the
-//! historical behaviour of the per-module copies this module replaces.
+//! — `state_to_dict`, the Python parity harness — see the power. Debuffs bypass
+//! hook routing here. Positive stat gains use the normal power hooks.
 //!
 //! Each of `act1_overgrowth` / `act1_underdocks` / `act2_hive` / `act3_glory` /
 //! `shared` used to carry its own byte-copy of this helper. The mirror+legacy
@@ -98,6 +97,14 @@ fn record_player_power_row(state: &mut CombatState, kind: PowerKind, amount: i32
 pub(crate) fn apply_signed_power_to_player(state: &mut CombatState, kind: PowerKind, amount: i32) {
     if amount == 0 {
         return;
+    }
+    // Returning a stolen stat is a gain even when it only cancels a loss.
+    // Let relics such as Ruined Helmet modify and observe that gain.
+    if amount > 0 {
+        if let Some(player) = state.player.creature_uid {
+            sts2_core::card_effects::apply_power_to_creature(state, player, kind, amount);
+            return;
+        }
     }
     if let Some(id) = find_player_power(state, kind) {
         let mut remove = false;
