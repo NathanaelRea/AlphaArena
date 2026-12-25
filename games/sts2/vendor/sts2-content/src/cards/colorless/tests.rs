@@ -2197,26 +2197,28 @@ fn play_jack_of_all_trades_spawns_one_colorless_into_hand() {
 fn calamity_generates_one_attack_into_hand_on_attack_played() {
     use sts2_core::card_effects::apply_power_to_creature;
     crate::cards::dispatch::ensure_installed();
-    let mut state = CombatState {
-        rng: sts2_core::dotnet_rng::Rng::new(0_i32),
-        ..Default::default()
-    };
+    crate::relics::dispatch::ensure_installed();
+    let (mut state, _) = fresh_state(CardId::StrikeIronclad, 6, 0);
     add_player_creature(&mut state);
     state.player.character = Some(sts2_core::CharacterId::Ironclad);
+    state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+    state.player.energy = 3;
+    state.player.hand.push(state.player.play.pop().unwrap());
+    state.relics.push(sts2_core::Relic {
+        id: NonZeroU32::new(1).unwrap(),
+        kind: sts2_core::RelicKind::MusicBox,
+        counter: 0,
+        is_wax: false,
+        is_melted: false,
+    });
     let puid = state.player.creature_uid.expect("player mirror");
     apply_power_to_creature(&mut state, puid, sts2_core::powers::PowerKind::Calamity, 1);
     let gen_before = state.run_rng.combat_card_generation.counter();
-    let hand_before = state.player.hand.len();
-    let ctx = sts2_core::hooks::CardCtx {
-        card_type: Some(CardType::Attack),
-        ..Default::default()
-    };
-    sts2_core::hooks::dispatch_after_card_played(&mut state, &ctx);
-    assert_eq!(
-        state.player.hand.len(),
-        hand_before + 1,
-        "1 Calamity stack ⇒ 1 generated attack into hand"
-    );
+    sts2_core::combat_loop::play_card(&mut state, 0, Some(0));
+    assert_eq!(state.player.hand.len(), 2);
+    let copy = &state.cards[state.player.hand[1].get() as usize - 1];
+    assert_eq!(copy.card_id, CardId::StrikeIronclad);
+    assert_eq!(copy.combat_var(sts2_core::cards::VarKey::EtherealThisCombat), 1);
     assert_eq!(
         state.run_rng.combat_card_generation.counter(),
         gen_before + 1,

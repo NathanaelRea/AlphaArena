@@ -10354,7 +10354,7 @@ pub(crate) fn withering_presence_after_card_played(state: &mut CombatState, _ctx
 
 /// Every [`PowerKind`] a `player_power_uids`-consuming lane of
 /// [`dispatch_after_card_played`] discriminates on: the commutative
-/// `pending` collection (Rage / Calamity / Vigor / DevourLifePower /
+/// `pending` collection (Rage / Vigor / DevourLifePower /
 /// Gigantification), the armed-gate collections (Afterimage, Storm /
 /// Subroutine), the ordered enemy-hitting walk (SerpentForm / Haunt /
 /// Panache), and the Juggling / Tender / Monologue lookups. When none is
@@ -10365,7 +10365,6 @@ pub(crate) fn withering_presence_after_card_played(state: &mut CombatState, _ctx
 const AFTER_CARD_PLAYED_PLAYER_REACT_KINDS: crate::PowerKindSet =
     crate::PowerKindSet::from_kinds(&[
         PowerKind::Rage,
-        PowerKind::Calamity,
         PowerKind::Vigor,
         PowerKind::DevourLifePower,
         PowerKind::Gigantification,
@@ -10391,7 +10390,6 @@ const AFTER_CARD_PLAYED_PLAYER_REACT_KINDS: crate::PowerKindSet =
 /// kinds there is nothing to disarm/bump).
 const AFTER_CARD_PLAYED_PENDING_KINDS: crate::PowerKindSet = crate::PowerKindSet::from_kinds(&[
     PowerKind::Rage,
-    PowerKind::Calamity,
     PowerKind::Vigor,
     PowerKind::DevourLifePower,
     PowerKind::Gigantification,
@@ -10520,6 +10518,43 @@ pub fn consume_spent_gigantification(state: &mut CombatState) {
     }
 }
 
+/// Calamity adds its attacks before relics (in particular Music Box)
+/// claim the remaining hand slots. Run this for each play, including replays.
+pub(crate) fn calamity_after_card_played(state: &mut CombatState, ty: crate::cards::CardType) {
+    if ty != crate::cards::CardType::Attack {
+        return;
+    }
+    let amount = state.player_power_amount(PowerKind::Calamity);
+    if amount <= 0 {
+        return;
+    }
+    let Some(character) = state.player.character else {
+        return;
+    };
+    let uids = crate::card_effects::sample_character_cards_with_replacement(
+        state,
+        character,
+        amount as usize,
+        Some(crate::cards::CardType::Attack),
+    );
+    crate::card_effects::route_generated_into_hand(state, &uids);
+    // The attack that triggered Calamity already counts as
+    // played for a Stomp generated here, but the per-turn
+    // tally the entered-combat back-fill reads is only
+    // bumped after this hook: shave that one play now.
+    for uid in uids {
+        let idx = uid.0.get() as usize - 1;
+        if let Some(c) = state.cards.get_mut(idx) {
+            if c.card_id == crate::cards::CardId::Stomp && c.cost > 0 {
+                c.cost -= 1;
+                let var = crate::cards::VarKey::StompCostReductionThisTurn;
+                let banked = c.combat_var(var);
+                c.set_combat_var(var, banked.saturating_add(1));
+            }
+        }
+    }
+}
+
 pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
     // ── Read-only listener walk ─────────────────────────────────────────
     // Listener bodies are `() -> ()` no-ops at this pin (`noop_hook!`). Perf
@@ -10628,7 +10663,6 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
                     // commutative `pending` lane. Bead
                     // `sts2-rs-after-card-played-power-order-w2i4c`.
                     PowerKind::Rage
-                    | PowerKind::Calamity
                     | PowerKind::Vigor
                     | PowerKind::DevourLifePower
                     | PowerKind::Gigantification => {
@@ -10763,33 +10797,6 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
                                 delta: -1,
                             },
                         );
-                    }
-                }
-            PowerKind::Calamity
-                if is_attack && amount > 0 => {
-                    if let Some(character) = state.player.character {
-                        let uids = crate::card_effects::sample_character_cards_with_replacement(
-                            state,
-                            character,
-                            amount as usize,
-                            Some(crate::cards::CardType::Attack),
-                        );
-                        crate::card_effects::route_generated_into_hand(state, &uids);
-                        // The attack that triggered Calamity already counts as
-                        // played for a Stomp generated here, but the per-turn
-                        // tally the entered-combat back-fill reads is only
-                        // bumped after this hook: shave that one play now.
-                        for uid in uids {
-                            let idx = uid.0.get() as usize - 1;
-                            if let Some(c) = state.cards.get_mut(idx) {
-                                if c.card_id == crate::cards::CardId::Stomp && c.cost > 0 {
-                                    c.cost -= 1;
-                                    let var = crate::cards::VarKey::StompCostReductionThisTurn;
-                                    let banked = c.combat_var(var);
-                                    c.set_combat_var(var, banked.saturating_add(1));
-                                }
-                            }
-                        }
                     }
                 }
             PowerKind::DevourLifePower

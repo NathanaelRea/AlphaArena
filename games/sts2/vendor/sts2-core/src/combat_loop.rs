@@ -5032,6 +5032,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
     let echo_this_card =
         i64::from(first_in_series_before) < i64::from(echo_form_amount_at_play_start);
     let after_play = |state: &mut CombatState, last_play: bool| {
+        hooks::calamity_after_card_played(state, card.card_type);
         if relic_channel_live(state, PlannedChannel::AfterCardPlayed) {
             let _ = crate::relic_effects::dispatch_after_card_played(state, &played_ctx);
         }
@@ -6616,6 +6617,7 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
         card_tags: top_card_tags,
         energy_spent: 0,
     };
+    hooks::calamity_after_card_played(state, top_card_type);
     if relic_channel_live(state, PlannedChannel::AfterCardPlayed) {
         // sls2：自动打出的 AfterCardPlayed 带 `IsAutoPlay`（Brilliant Scarf 等不计数），借 resolving_auto_play 标出
         let prev = std::mem::replace(&mut state.combat_log.resolving_auto_play, true);
@@ -6700,6 +6702,7 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
                 .combat_log
                 .card_plays_finished_this_turn
                 .saturating_add(1);
+            hooks::calamity_after_card_played(state, top_card_type);
             if relic_channel_live(state, PlannedChannel::AfterCardPlayed) {
                 // sls2：同上，自动打出
                 let prev = std::mem::replace(&mut state.combat_log.resolving_auto_play, true);
