@@ -338,6 +338,16 @@ struct StagedFrame(Copyable, Movable):
     var value: Int
 
 
+@fieldwise_init
+struct BatchShape(ImplicitlyCopyable, Movable):
+    """Cumulative sizes used to test a prefix of frames against device limits."""
+
+    var tokens: Int
+    var actions: Int
+    var probs: Int
+    var rows: Int
+
+
 struct Staged(Movable):
     """The result of `Net.forward_batch`."""
 
@@ -1959,6 +1969,15 @@ struct Net(Movable):
         var probs = 0
         var rows = 0
         var seen = List[Int]()
+        # Each additional frame can only increase arena usage. Check a
+        # group at once and bisect only the group that crosses the limit.
+        comptime CHUNK = 32
+        var prefix = Array[BatchShape, CHUNK](fill=BatchShape(0, 0, 0, 0))
+        var links = len(engine.plan.links) // 2
+        # Probe short prefixes first so a small arena does not repeatedly
+        # scan whole groups that belong to future batches.
+        var span = 2
+        var first = start
         while end < len(frames):
             ref frame = frames[end][]
             var n = 1
@@ -1971,22 +1990,38 @@ struct Net(Movable):
                 attend = self.token_group_count(frame, seen)
             rows += attend
             probs += engine.score_floats(attend)
-            if end > start and not policy_only and not self.gpu_value.value().fits(
-                engine.capacity, end - start + 1, tokens
-            ):
-                break
-            if end > start and not engine.fits(
-                end - start + 1,
-                tokens,
-                actions,
-                probs,
-                actions * self.slots + tokens * (len(engine.plan.links) // 2),
-                rows,
-                policy_only,
-                record,
-            ):
-                break
+            prefix[end - first] = BatchShape(tokens, actions, probs, rows)
             end += 1
+            if end < len(frames) and end - first < span:
+                continue
+            var lo = first
+            var hi = end
+            var probe = end
+            while lo < hi:
+                var shape = prefix[probe - first - 1]
+                var count = probe - start
+                if count == 1 or (
+                    (policy_only or self.gpu_value.value().fits(
+                        engine.capacity, count, shape.tokens
+                    )) and engine.fits(
+                        count,
+                        shape.tokens,
+                        shape.actions,
+                        shape.probs,
+                        shape.actions * self.slots + shape.tokens * links,
+                        shape.rows,
+                        policy_only,
+                        record,
+                    )
+                ):
+                    lo = probe
+                else:
+                    hi = probe - 1
+                probe = (lo + hi + 1) // 2
+            if lo < end:
+                return lo
+            first = end
+            span = min(CHUNK, span * 2)
         return end
 
     def forward_batch(

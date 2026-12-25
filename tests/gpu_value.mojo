@@ -179,6 +179,48 @@ def test_parity(
             check("  flag off, gradients:", base.gradient_error, 0.00002)
 
 
+def test_splits(mut net: Net, frames: List[FramePointer]) raises:
+    """Compare the planner with a frame-by-frame walk, including short tails."""
+    ref engine = net.gpu.value()
+    var saved = engine.capacity
+    for budget in [1, 600000, 2700000, 5000000, 7000000, 26000000]:
+        engine.capacity = budget
+        for mode in range(3):
+            var policy = mode == 2
+            var record = mode == 0
+            var start = 0
+            while start < len(frames):
+                var rows = 0
+                var tokens = 0
+                var actions = 0
+                var probs = 0
+                var seen = List[Int]()
+                var end = start
+                while end < len(frames):
+                    ref frame = frames[end][]
+                    var n = net.token_group_count(frame, seen)
+                    tokens += len(frame.entities[0].ids) + 1
+                    actions += len(frame.action_type)
+                    rows += n
+                    probs += engine.score_floats(n)
+                    var count = end - start + 1
+                    if end > start and (
+                        (not policy and not net.gpu_value.value().fits(
+                            budget, count, tokens
+                        )) or not engine.fits(
+                            count, tokens, actions, probs,
+                            actions * net.slots + tokens * (len(engine.plan.links) // 2),
+                            rows, policy, record,
+                        )
+                    ):
+                        break
+                    end += 1
+                if net.batch_end(frames, start, policy, record) != end:
+                    raise Error("device batch boundary changed")
+                start = end
+    engine.capacity = saved
+
+
 def test_inference(embeddings: Bool) raises:
     """Actor inference may use larger batches and still needs the critic."""
     var config = Json.parse(
@@ -205,6 +247,7 @@ def test_inference(embeddings: Bool) raises:
     var pointers = List[FramePointer]()
     for i in range(len(frames)):
         pointers.append(frame_pointer(frames[i]))
+    test_splits(net, pointers)
     var end = net.batch_end(pointers, 0, record=False)
     if end < 64 or end <= net.batch_end(pointers, 0):
         raise Error("actor inference reserved a full backward tape")

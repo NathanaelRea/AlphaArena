@@ -390,7 +390,8 @@ def launch[
 
 
 def k_gemm_lds[
-    BM: Int, BN: Int, WM: Int, WN: Int, EPILOGUE: Int = 0, BF16_ACT: Bool = False
+    BM: Int, BN: Int, WM: Int, WN: Int, EPILOGUE: Int = 0,
+    BF16_IN: Bool = False, BF16_OUT: Bool = False,
 ](
     y: Output,
     a: Input,
@@ -407,8 +408,8 @@ def k_gemm_lds[
     # Compute the transpose of each 16x16 tile by swapping the WMMA inputs.
     # Each lane now owns eight adjacent columns in one row. Bias, residual,
     # pre-activation and output all use contiguous accesses. K order is unchanged.
-    # FF1 writes the post-GELU activation. FF2 reads it as its left operand.
-    comptime A_TYPE = DType.bfloat16 if BF16_ACT and EPILOGUE == 0 else DType.float32
+    # FF1 can both read a narrow normalized input and write a narrow GELU result.
+    comptime A_TYPE = DType.bfloat16 if BF16_IN else DType.float32
     comptime A_VEC = SIMD[A_TYPE, 8]
     var lhs = a.unsafe_bitcast[Scalar[A_TYPE]]()
     comptime N_WAVES = WM * WN
@@ -556,7 +557,7 @@ def k_gemm_lds[
                         * Float32(0.5)
                         * (Float32(1) + erf(x * Float32(0.7071067811865475)))
                     )
-                    comptime if BF16_ACT:
+                    comptime if BF16_OUT:
                         y.unsafe_bitcast[Int16]().unsafe_store(id, pack(act))
                     else:
                         y.unsafe_store(id, act)
@@ -590,6 +591,7 @@ def launch_lds[
     k: Int,
     mode: Int,
     bf16_act: Bool = False,
+    bf16_norm: Bool = False,
 ) raises:
     comptime if not supported():
         raise Error("BF16 matrix kernels require gfx1200 or gfx1201")
@@ -600,14 +602,18 @@ def launch_lds[
     # Mode 4/5 produces GELU (with optional FP32 tape), mode 6 is its
     # derivative, and mode 3 consumes the activation with a residual.
     var epilogue = mode - 3 if 4 <= mode <= 6 else 0
+    var narrow_in = bf16_norm or (mode == 3 and bf16_act)
+    var narrow_out = mode != 3 and bf16_act
     comptime for variant in [
-        (0, False), (1, False), (2, False), (3, False),
-        (0, True), (1, True), (2, True),
+        (0, False, False), (1, False, False), (2, False, False), (3, False, False),
+        (0, True, False), (1, False, True), (2, False, True),
+        (1, True, True), (2, True, True),
     ]:
         comptime E = variant[0]
-        comptime A = variant[1]
-        if epilogue == E and bf16_act == A:
-            ctx.enqueue_function[k_gemm_lds[BM, BN, WM, WN, E, A]](
+        comptime I = variant[1]
+        comptime O = variant[2]
+        if epilogue == E and narrow_in == I and narrow_out == O:
+            ctx.enqueue_function[k_gemm_lds[BM, BN, WM, WN, E, I, O]](
                 y, a, b, bias, res, Int32(m), Int32(n), Int32(k), Int32(mode),
                 grid_dim=blocks, block_dim=threads,
             )
@@ -885,7 +891,7 @@ def fused_grad(
     comptime for shape in [
         (256, 256, False), (768, 256, False), (1024, 256, False),
         (256, 1024, False), (256, 512, False), (0, 0, False),
-        (256, 1024, True), (0, 0, True),
+        (256, 1024, True), (768, 256, True), (1024, 256, True), (0, 0, True),
     ]:
         comptime R = shape[0]
         comptime C = shape[1]
