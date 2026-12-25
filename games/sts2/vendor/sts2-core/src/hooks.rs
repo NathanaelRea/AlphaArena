@@ -4196,11 +4196,8 @@ pub fn modify_card_cost(
             }
             let cuid = ctx.card_uid?;
             let card = state.cards.iter().find(|c| c.uid == cuid)?;
-            // A this-combat Ethereal grant (Ghost Seed's Strikes and
-            // Defends) counts like the card's own keyword.
-            if crate::card_effects::card_ethereal_inst(card)
-                || card.combat_var(crate::cards::VarKey::EtherealThisCombat) != 0
-            {
+            // Use the same Ethereal check that consumes the charge on play.
+            if crate::combat_loop::card_is_ethereal_at_play(state, card) {
                 Some(CardCostMod::Override(0))
             } else {
                 None
@@ -14543,6 +14540,19 @@ mod tests {
         // Clear the rider — cost returns to base.
         state.cards[0].set_combat_var(VarKey::FreeThisTurn, 0);
         assert_eq!(effective_card_cost(&state, uid), 3);
+    }
+
+    #[test]
+    fn veilpiercer_discounts_the_next_card_made_ethereal_by_hex() {
+        let (mut state, _) = state_with_player_power(PowerKind::Veilpiercer, 1);
+        let uid = push_test_card(&mut state, 1, CardId::StrikeNecrobinder);
+        assert_eq!(effective_card_cost(&state, uid), 1);
+
+        crate::apply_player_power_legacy(&mut state, PowerKind::Hex, 2);
+        assert_eq!(effective_card_cost(&state, uid), 0);
+        let ethereal = crate::combat_loop::card_is_ethereal_at_play(&state, &state.cards[0]);
+        dispatch_before_card_played_powers(&mut state, 0, ethereal);
+        assert_eq!(effective_card_cost(&state, uid), 1);
     }
 
     #[test]
