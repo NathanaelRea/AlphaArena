@@ -2617,13 +2617,13 @@ pub fn enemy_turn_start(state: &mut CombatState) -> StepResult {
         let _ = crate::relic_effects::dispatch_after_side_turn_start(state, Side::Enemy);
     });
 
-    // Step 6: combat-end check after listener walk.
-    if state.is_over {
-        return if state.player_won {
-            StepResult::CombatWon
-        } else {
-            StepResult::CombatLost
-        };
+    // Step 6: Poison can kill the last primary without setting is_over.
+    // Resolve victory before surviving minions can perform their intents.
+    if state.is_over || !state.enemy_uids.is_empty() {
+        match check_combat_end(state) {
+            StepResult::Advanced => {}
+            end => return end,
+        }
     }
 
     // Step 7: advance phase to EnemyTurnExec. P3-5 (sts2-rs-hrz)
@@ -10839,6 +10839,8 @@ mod tests {
         };
         state.phase = CombatPhase::EnemyTurnStart;
         state.side = Side::Player;
+        state.player.current_hp = 50;
+        state.player.max_hp = 50;
         for i in 1..=n {
             let id = NonZeroU32::new(i).expect("non-zero");
             state.creatures.push(Creature {
@@ -10934,6 +10936,24 @@ mod tests {
 
         assert_eq!(result, StepResult::Advanced);
         assert_eq!(state.phase, CombatPhase::EnemyTurnExec);
+    }
+
+    #[test]
+    #[serial_test::serial(global_registry)]
+    fn enemy_turn_start_lethal_poison_ends_combat_before_minion_attack() {
+        let mut state = state_for_enemy_turn_start(2);
+        state.phase = CombatPhase::PlayerPlayPhase;
+        state.player.current_hp = 4;
+        let minion = state.enemy_uids[0];
+        let primary = state.enemy_uids[1];
+        state.creatures[0].intent = Some(Intent::Attack { damage: 4 });
+        state.creatures[1].current_hp = 5;
+        crate::card_effects::apply_power_to_creature(&mut state, minion, PowerKind::Minion, 1);
+        crate::card_effects::apply_power_to_creature(&mut state, primary, PowerKind::Poison, 5);
+
+        assert_eq!(end_turn_dispatch(&mut state), StepResult::CombatWon);
+        assert_eq!(state.player.current_hp, 4);
+        assert_eq!(state.creatures[0].current_hp, 0);
     }
 
     /// If `is_over=true` and `player_won=true` on entry,
