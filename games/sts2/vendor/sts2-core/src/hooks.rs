@@ -9532,8 +9532,12 @@ pub fn effective_card_cost_inst_with_mask(
     card_uid: CardUid,
     mods_present: bool,
 ) -> i32 {
+    // X spends all available energy. Adding a surcharge to its -1 sentinel
+    // would deduct energy before spend_card_energy captures X.
+    if card.is_x_cost() {
+        return 0;
+    }
     if card.cost >= 0
-        && !card.is_x_cost()
         && state
             .relics
             .iter()
@@ -14022,6 +14026,25 @@ mod tests {
             power.amount = 2;
         }
         assert_eq!(dispatch_modify_card_cost(&state, &attack_ctx), 3);
+    }
+
+    #[test]
+    fn borrowed_time_preserves_energy_for_x_cost_cards() {
+        let (mut state, _) = state_with_player_power(PowerKind::BorrowedTime, 2);
+        state.player.energy = 8;
+        let uid = crate::card_effects::spawn_card_into_hand(
+            &mut state,
+            crate::Card {
+                card_id: CardId::Volley,
+                card_type: crate::cards::CardType::Attack,
+                cost: -1,
+                ..crate::Card::pod_defaults()
+            },
+        );
+        let cost = effective_card_cost(&state, uid);
+        crate::combat_loop::spend_card_energy(&mut state, 0, cost);
+        assert_eq!(state.cards[0].energy_spent, 8);
+        assert_eq!(state.player.energy, 0);
     }
 
     #[test]
