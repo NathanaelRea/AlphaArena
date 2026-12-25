@@ -124,7 +124,7 @@ class Run:
         except (OSError, ValueError):
             pass
         keep = ("tag", "time", "version", "verified", "matched", "mismatched", "unsupported",
-                "wins_verified", "wins_mismatched", "alarm")
+                "wins_verified", "wins_mismatched", "past_verified", "past_mismatched", "alarm")
         fixes = []
         if self.autofix_dir:
             try:
@@ -299,7 +299,7 @@ function parity(d){
   $("ptiles").innerHTML=
     tile("Last cycle",L.tag,ago(d.now-L.time)+" · model version "+L.version)+
     tile("Games matching",`${L.matched.toLocaleString()} of ${checked.toLocaleString()}`,`${L.played.toLocaleString()} played, ${L.unsupported} the host could not replay`)+
-    tile("Wins matching",`${L.wins_verified-L.wins_mismatched} of ${L.wins_verified}`,"every recorded win is replayed")+
+    tile("Wins matching",`${L.wins_verified-L.wins_mismatched} of ${L.wins_verified}`,"wins replayed in the latest cycle")+
     tile("Differences found",L.mismatched,L.groups.length+" kinds");
   const cols=[["act1","Act 1"],["act2","Act 2"],["act3","Act 3"],["won","Won"]];
   $("pcov").innerHTML="<tr><th>Ascension</th>"+cols.map(c=>`<th>${c[1]}</th>`).join("")+"</tr>"+
@@ -307,8 +307,8 @@ function parity(d){
   $("pmis").innerHTML=(L.mismatches||[]).length?L.mismatches.map(m=>`<div class="ex">${m.won?"<b>Win</b> · ":""}A${m.ascension} floor ${m.floor} · seed ${esc(m.seed)} · case ${m.case}<br><span class="fld">${esc(m.field)}</span><br><span>game ${esc(m.game)}<br>rust ${esc(m.rust)}</span></div>`).join(""):"None.";
   $("pfix").innerHTML=p.fixes.length?"<tr><th>Attempt</th><th>Kind</th><th>Games</th><th>Status</th></tr>"+
     p.fixes.slice().reverse().map(f=>`<tr><td>${esc(f.id)}</td><td class="fld" style="text-align:left">${esc(f.kind)}</td><td>${f.status==="merged"?f.fixed+" of "+f.games+" fixed":f.games}</td><td style="text-align:left">${f.status==="merged"?'<span class="dot" style="background:var(--good)"></span>Merged':esc(f.status[0].toUpperCase()+f.status.slice(1))+(f.reason?": "+esc(f.reason):"")}</td></tr>`).join(""):"<tr><td>No automatic fixes attempted yet.</td></tr>";
-  $("phist").innerHTML="<tr><th>Cycle</th><th>Model</th><th>Matching</th><th>Differences</th><th>Wins matching</th></tr>"+
-    p.history.slice().reverse().map(h=>`<tr><td>${h.tag}${h.alarm?" · alarm":""}</td><td>${h.version}</td><td>${h.matched} of ${h.verified-h.unsupported}</td><td>${h.mismatched}</td><td>${h.wins_verified-h.wins_mismatched} of ${h.wins_verified}</td></tr>`).join("");
+  $("phist").innerHTML="<tr><th>Cycle</th><th>Model</th><th>Matching</th><th>Differences</th><th>Wins matching</th><th>Earlier games matching</th></tr>"+
+    p.history.slice().reverse().map(h=>`<tr><td>${h.tag}${h.alarm?" · alarm":""}</td><td>${h.version}</td><td>${h.matched} of ${h.verified-h.unsupported}</td><td>${h.mismatched}</td><td>${h.wins_verified-h.wins_mismatched} of ${h.wins_verified}</td><td>${h.past_verified==null?"":(h.past_verified-h.past_mismatched)+" of "+h.past_verified}</td></tr>`).join("");
 }
 async function load(){
   let d=first;first=null;if(!d)try{d=await (await fetch("data.json",{cache:"no-store"})).json()}catch(e){$("sub").textContent="Cannot reach the dashboard server.";return}

@@ -293,6 +293,7 @@ def compare(cs, rust, spec, limit, controlled, first, rng, totals, running=False
             if action >= h[3]:
                 # An engine fix changed this game after the recording.
                 totals["outdated"] = totals.get("outdated", 0) + 1
+                print(json.dumps({"outdated": spec.get("seed"), "step": step}), flush=True)
                 return step + 1, None
         elif isinstance(rng, PlayCards):
             action = rng.choose(a["choices"])
