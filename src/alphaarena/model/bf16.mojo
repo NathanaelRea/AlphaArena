@@ -663,16 +663,17 @@ def step_lds[
     var v0 = F(0)
     var v1 = F(0)
     var z0 = off + k_half
+    # Base each column once. The specialized strides fold into immediate
+    # load offsets instead of rebuilding a 64-bit address for every scalar.
+    var ay = Int(z0 * rows + ga)
+    var bx = Int(z0 * cols + gb)
     comptime for h in range(8):
-        var z = z0 + Int32(h)
-        if not TAIL or z < end:
-            u0[h] = dy[unsafe_offset=z * rows + ga]
-            v0[h] = x[unsafe_offset=z * cols + gb]
-    comptime for h in range(8):
-        var z = z0 + Int32(8 + h)
-        if not TAIL or z < end:
-            u1[h] = dy[unsafe_offset=z * rows + ga]
-            v1[h] = x[unsafe_offset=z * cols + gb]
+        if not TAIL or z0 + Int32(h) < end:
+            u0[h] = dy[unsafe_offset=ay + h * Int(rows)]
+            v0[h] = x[unsafe_offset=bx + h * Int(cols)]
+        if not TAIL or z0 + Int32(h + 8) < end:
+            u1[h] = dy[unsafe_offset=ay + (h + 8) * Int(rows)]
+            v1[h] = x[unsafe_offset=bx + (h + 8) * Int(cols)]
     if bn == 0:
         bacc += u0 + u1
     var lds_off = c_loc * Int32(LDS_STRIDE) + k_half
@@ -699,13 +700,13 @@ def step_lds[
     barrier()
 
 
-def k_wgrad_lds(
+def k_wgrad_lds[R: Int, C: Int](
     part: Output,
     part_b: Output,
     dy: Input,
     x: Input,
-    rows: Int32,
-    cols: Int32,
+    runtime_rows: Int32,
+    runtime_cols: Int32,
     batch: Int32,
     seg: Int32,
 ):
@@ -713,6 +714,8 @@ def k_wgrad_lds(
     part_b[s, r] = sum_{z in seg s} dy[z, r] in FP32 without extra global reads.
     Requires rows % 128 == 0 and cols % 128 == 0. Launch with block_dim = 256.
     """
+    var rows = Int32(R) if R else runtime_rows
+    var cols = Int32(C) if C else runtime_cols
     var tid = Int32(thread_idx.x)
     var wave = tid // 32
     var lane = tid % 32
@@ -798,13 +801,12 @@ def k_wgrad_lds(
             end,
         )
 
-    var base = s * rows * cols
+    var base = Int(s * rows * cols + (r0 + wr + hi) * cols + c0 + wc + lo)
     comptime for j in range(2):
-        var col = c0 + wc + Int32(16 * j) + lo
         comptime for i in range(4):
             comptime for h in range(8):
-                var row = r0 + wr + Int32(16 * i + h) + hi
-                part[unsafe_offset=base + row * cols + col] = acc[i * 2 + j][h]
+                var at = base + (16 * i + h) * Int(cols) + 16 * j
+                part[unsafe_offset=at] = acc[i * 2 + j][h]
 
     if bn == 0:
         # Reuse lds_a (already barrier-synced at end of last step) to combine k_half=0 and 16.
@@ -879,18 +881,28 @@ def fused_grad(
     if len(part) < segs * rows * cols or len(part_b) < segs * rows:
         raise Error("Insufficient scratch for fused BF16 gradients")
     var wgs = (rows // BM) * (cols // BN) * segs
-    ctx.enqueue_function[k_wgrad_lds](
-        part,
-        part_b,
-        dy,
-        x,
-        Int32(rows),
-        Int32(cols),
-        Int32(batch),
-        Int32(seg),
-        grid_dim=wgs,
-        block_dim=256,
-    )
+    # Common width-256 attention, feed-forward and head projections.
+    # The last variant accepts every other complete tile shape.
+    var launched = False
+    comptime for shape in [
+        (256, 256), (768, 256), (1024, 256), (256, 1024), (256, 512), (0, 0)
+    ]:
+        comptime R = shape[0]
+        comptime C = shape[1]
+        if not launched and (R == 0 or (rows == R and cols == C)):
+            ctx.enqueue_function[k_wgrad_lds[R, C]](
+                part,
+                part_b,
+                dy,
+                x,
+                Int32(rows),
+                Int32(cols),
+                Int32(batch),
+                Int32(seg),
+                grid_dim=wgs,
+                block_dim=256,
+            )
+            launched = True
     ctx.enqueue_function[k_reduce_vec4](
         dw,
         part,

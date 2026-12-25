@@ -127,7 +127,13 @@ def main() raises:
         check(ctx, 63, 128, 256)
         check(ctx, 129, 256, 128)
         check(ctx, 443, 128, 128)
-        check(ctx, 1037, 256, 256)
+        # Every specialized weight-gradient stride, including short last
+        # tiles in either half of the final 32-row segment.
+        check(ctx, 3085, 256, 256)
+        check(ctx, 131, 256, 768)
+        check(ctx, 153, 1024, 256)
+        check(ctx, 129, 256, 1024)
+        check(ctx, 127, 512, 256)
         var schema = Json.parse(PARITY_SCHEMA)
         for d in [64, 20, 128]:
             var cfg = Json.parse(
