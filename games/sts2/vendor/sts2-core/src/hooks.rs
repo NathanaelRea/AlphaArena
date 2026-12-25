@@ -10912,6 +10912,12 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
         }
     }
 
+    // Player powers such as Serpent Form pick their targets before Kusarigama.
+    // Resolve them first so the relic sees both the next roll and the survivors.
+    if is_attack && state.relics.owns(crate::RelicKind::Kusarigama) {
+        crate::relic_effects::kusarigama::on_attack_played(state);
+    }
+
     if is_attack
         && state.game_version < crate::GameVersion::V0_111_0
         && power_kind_live(state, PowerKind::Juggling)

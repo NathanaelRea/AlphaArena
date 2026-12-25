@@ -4436,6 +4436,44 @@ fn set_kusarigama_counter(state: &mut CombatState, value: i32) {
     }
 }
 
+fn finish_card_of_type(state: &mut CombatState, card_type: crate::cards::CardType) {
+    let ctx = crate::hooks::CardCtx {
+        card_type: Some(card_type),
+        ..Default::default()
+    };
+    crate::hooks::dispatch_after_card_played(state, &ctx);
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
+fn serpent_form_hits_before_kusarigama_picks_a_target() {
+    ensure_installed();
+    let mut state = fresh_state_with_player(70, 70);
+    give_player_relic(&mut state, RelicKind::Kusarigama);
+    set_kusarigama_counter(&mut state, 2);
+    let player = state.player.creature_uid.unwrap();
+    crate::card_effects::apply_power_to_creature(
+        &mut state,
+        player,
+        crate::PowerKind::SerpentForm,
+        4,
+    );
+    // The first target roll picks the second enemy. Serpent Form
+    // kills it, leaving only the first enemy for Kusarigama's six damage.
+    let survivor = push_enemy(&mut state, 2, 30);
+    let first = push_enemy(&mut state, 3, 4);
+    state.run_rng.combat_targets = crate::dotnet_rng::Rng::new(0);
+    assert_eq!(state.clone().get_random_enemy(), Some(first));
+    let uid = push_card(&mut state, 1, crate::cards::CardType::Attack);
+    state.cards[0].cost = 0;
+    state.player.hand.push(uid);
+    state.phase = crate::CombatPhase::PlayerPlayPhase;
+    let _ = crate::combat_loop::play_card(&mut state, 0, Some(0));
+    assert_eq!(kusarigama_counter(&state), 3);
+    let enemy = crate::creature_by_id(&state.creatures, survivor.0).unwrap();
+    assert_eq!(enemy.current_hp, 24);
+}
+
 #[test]
 #[serial_test::serial(global_registry)]
 fn kusarigama_third_attack_deals_six_to_only_enemy() {
@@ -4444,9 +4482,7 @@ fn kusarigama_third_attack_deals_six_to_only_enemy() {
     give_player_relic(&mut state, RelicKind::Kusarigama);
     let enemy = push_enemy(&mut state, 800, 30);
     set_kusarigama_counter(&mut state, 2);
-    let uid = push_card(&mut state, 800, crate::cards::CardType::Attack);
-    let ctx = make_card_ctx(uid);
-    let _ = dispatch_after_card_played(&mut state, &ctx);
+    finish_card_of_type(&mut state, crate::cards::CardType::Attack);
     assert_eq!(kusarigama_counter(&state), 3);
     let hp = state
         .creatures
@@ -4464,10 +4500,8 @@ fn kusarigama_no_damage_on_first_two_attacks() {
     let mut state = fresh_state_with_player(70, 70);
     give_player_relic(&mut state, RelicKind::Kusarigama);
     let enemy = push_enemy(&mut state, 801, 30);
-    for raw in 801..803 {
-        let uid = push_card(&mut state, raw, crate::cards::CardType::Attack);
-        let ctx = make_card_ctx(uid);
-        let _ = dispatch_after_card_played(&mut state, &ctx);
+    for _ in 0..2 {
+        finish_card_of_type(&mut state, crate::cards::CardType::Attack);
     }
     assert_eq!(kusarigama_counter(&state), 2);
     let hp = state
@@ -4486,10 +4520,8 @@ fn kusarigama_skill_and_power_do_not_increment() {
     let mut state = fresh_state_with_player(70, 70);
     give_player_relic(&mut state, RelicKind::Kusarigama);
     let enemy = push_enemy(&mut state, 810, 30);
-    let skl = push_card(&mut state, 810, crate::cards::CardType::Skill);
-    let _ = dispatch_after_card_played(&mut state, &make_card_ctx(skl));
-    let pow = push_card(&mut state, 811, crate::cards::CardType::Power);
-    let _ = dispatch_after_card_played(&mut state, &make_card_ctx(pow));
+    finish_card_of_type(&mut state, crate::cards::CardType::Skill);
+    finish_card_of_type(&mut state, crate::cards::CardType::Power);
     assert_eq!(kusarigama_counter(&state), 0);
     let hp = state
         .creatures
