@@ -2803,6 +2803,15 @@ fn run_enemy_perform_walk(
         // for the per-`(dead, witness)` iteration semantics.
         dispatch_after_death_listeners(state);
 
+        // Thorns can kill the last primary without setting is_over.
+        // Resolve victory before any remaining minion takes its turn.
+        if slot < acting_enemies.len() && combat_is_ending(state) {
+            match check_combat_end(state) {
+                StepResult::Advanced => {}
+                end => return end,
+            }
+        }
+
         if state
             .pending_choice
             .as_ref()
@@ -11515,6 +11524,26 @@ mod tests {
         assert_eq!(result, StepResult::Advanced);
         assert_eq!(state.player.current_hp, 44);
         assert_eq!(state.player.block, 0);
+    }
+
+    #[test]
+    #[serial_test::serial(global_registry)]
+    fn enemy_turn_exec_lethal_thorns_stops_later_minions() {
+        use crate::card_effects::apply_power_to_creature;
+
+        let mut state =
+            state_for_enemy_turn_exec(3, MonsterKind::ShrinkerBeetle, Intent::Attack { damage: 6 });
+        let first = state.enemy_uids[0];
+        let last = state.enemy_uids[2];
+        state.creatures[1].current_hp = 3;
+        let player = state.init_player_creature();
+        apply_power_to_creature(&mut state, first, PowerKind::Minion, 1);
+        apply_power_to_creature(&mut state, last, PowerKind::Minion, 1);
+        apply_power_to_creature(&mut state, player, PowerKind::Thorns, 3);
+
+        assert_eq!(enemy_turn_exec(&mut state), StepResult::CombatWon);
+        assert_eq!(state.player.current_hp, 38);
+        assert_eq!(state.creatures[2].current_hp, 0);
     }
 
     #[test]
