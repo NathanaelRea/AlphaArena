@@ -228,10 +228,10 @@ struct Worker(Movable):
                     slots.append(i)
             var first = 0
             while first < len(pointers):
-                var end = (
-                    self.policy.batch_end(pointers, first) if current else self.past.value().batch_end(
-                        pointers, first
-                    )
+                var end = self.policy.batch_end(
+                    pointers, first, record=False
+                ) if current else self.past.value().batch_end(
+                    pointers, first, policy_only=True
                 )
                 var part = List[FramePointer]()
                 for j in range(first, end):

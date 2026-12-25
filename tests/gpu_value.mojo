@@ -179,6 +179,58 @@ def test_parity(
             check("  flag off, gradients:", base.gradient_error, 0.00002)
 
 
+def test_inference(embeddings: Bool) raises:
+    """Actor inference may use larger batches and still needs the critic."""
+    var config = Json.parse(
+        '{"model":{"d_model":64,"n_heads":4,"n_layers":6,"head_hidden":64,"gpu_embeddings":true,"gpu_value":true}}'
+    )
+    var options = config["model"]
+    options.set("gpu_embeddings", Json(embeddings))
+    if embeddings:
+        options.set("token_group", Json("record.a"))
+    config.set("model", options)
+    var net = Net(Json.parse(PILOT_SCHEMA), config, "gpu")
+    expect_head(net, True)
+    if (net.gpu.value().embedding.stride > 0) != embeddings:
+        raise Error("unexpected embedding path")
+    net.gpu.value().capacity = 7000000
+    # Two workers stage the GPU inputs at 64 frames and above. Neither
+    # embedding path needs per-frame tapes with a device critic.
+    var frames = pilot_frames(65)
+    if embeddings:
+        for i in range(len(frames)):
+            ref records = frames[i].entities[0]
+            for j in range(len(records.ids)):
+                records.fields[j * 8 + 2] = Float32(j // 2)
+    var pointers = List[FramePointer]()
+    for i in range(len(frames)):
+        pointers.append(frame_pointer(frames[i]))
+    var end = net.batch_end(pointers, 0, record=False)
+    if end < 64 or end <= net.batch_end(pointers, 0):
+        raise Error("actor inference reserved a full backward tape")
+    var inputs = List[FramePointer](pointers[:end])
+    var actual = net.forward_batch(inputs, False, 2)
+    if len(actual.frames):
+        raise Error("device inference retained per-frame tapes")
+    if net.batch_end(pointers, 0, policy_only=True) < end:
+        raise Error("policy inference used more memory than the actor")
+    var policy = net.forward_batch(inputs, False, 2, policy_only=True)
+    if policy.logits != actual.logits or len(policy.values) or len(policy.frames):
+        raise Error("policy-only inference changed the actor logits or retained a tape")
+    var start = 0
+    while start < end:
+        var stop = min(end, net.batch_end(pointers, start))
+        var part = List[FramePointer](pointers[start:stop])
+        var expected = net.forward_batch(part, True, 1)
+        for i in range(start, stop):
+            if (
+                actual.logits[i] != expected.logits[i - start]
+                or actual.values[i] != expected.values[i - start]
+            ):
+                raise Error("actor inference changed logits or values")
+        start = stop
+
+
 def make_batch(mut net: Net, counts: List[Int], seed: Int) raises -> Batch:
     """One trajectory over `value_frames(counts)`, with the behavior policy of `net`.
     """
@@ -432,6 +484,17 @@ def main() raises:
         # A privileged reference field: the head stays on the CPU.
         test_parity(
             "fallback", PARITY_SCHEMA, small, parity_frames(counts), False
+        )
+        test_inference(False)
+        test_inference(True)
+        # A multiple of 32 without a specialized normalization kernel.
+        test_parity(
+            "wide",
+            SCHEMA,
+            '{"d_model":384,"n_heads":6,"n_layers":1,"ff_mult":1,"head_hidden":32}',
+            value_frames([2, 5, 1]),
+            True,
+            8000000,
         )
         test_training()
         test_training(True)

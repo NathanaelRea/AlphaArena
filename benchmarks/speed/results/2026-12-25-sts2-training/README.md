@@ -1,5 +1,8 @@
 # STS2 training throughput on the RX 9070 XT
 
+The [follow-up measurements](round-two.md) cover the next set of GPU and actor
+changes.
+
 This measures the [all-character training recipe](../../../sts2/train.toml) at
 a fixed point in training. The trainer used four logical actors with 32 games
 each, a 65,536-decision target, two PPO epochs, 8,192-decision minibatches and

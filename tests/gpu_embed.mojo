@@ -13,10 +13,13 @@ def check(
     active: Bool,
     cat: Int = 16,
     group: Bool = False,
+    width: Int = 64,
 ) raises:
     var plain = Json.parse(
         String(
-            '{"model":{"d_model":64,"n_heads":4,"n_layers":2,"ff_mult":2,"head_hidden":64,"cat_dim":',
+            '{"model":{"d_model":',
+            width,
+            ',"n_heads":4,"n_layers":2,"ff_mult":2,"head_hidden":64,"cat_dim":',
             cat,
             "}}",
         )
@@ -154,6 +157,7 @@ def main() raises:
     comptime if has_accelerator():
         limit_device_memory(1024)
         check(schema, False, False, True)
+        check(schema, True, False, True, width=20)
         check(schema, True, False, True)
         check(schema, True, False, True, 8)
         check(schema, True, False, True, 4)

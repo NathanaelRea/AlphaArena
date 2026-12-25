@@ -402,8 +402,11 @@ def k_gemm_lds[
     k: Int32,
     mode: Int32,
 ):
-    """LDS-tiled BF16 WMMA GEMM for packed weights (BK=32, zero LDS bank conflicts).
+    """LDS-tiled BF16 WMMA GEMM for packed weights (BK=64).
     Executes k=0,16,32,... in the exact same order as `product` for bit-identical outputs."""
+    # Compute the transpose of each 16x16 tile by swapping the WMMA inputs.
+    # Each lane now owns eight adjacent columns in one row. Bias, residual,
+    # pre-activation and output all use contiguous accesses. K order is unchanged.
     # FF1 writes the post-GELU activation. FF2 reads it as its left operand.
     comptime A_TYPE = DType.bfloat16 if BF16_ACT and EPILOGUE == 0 else DType.float32
     comptime A_VEC = SIMD[A_TYPE, 8]
@@ -412,13 +415,17 @@ def k_gemm_lds[
     comptime THREADS = N_WAVES * 32
     comptime TM = (BM // WM) // 16
     comptime TN = (BN // WN) // 16
-    comptime BK_G = 32
-    comptime A_STRIDE = 40
+    comptime BK_G = 64
+    # Packed matrices are 64-aligned, so four K=16 steps can share
+    # one trip through LDS, including the final tile.
+    comptime A_STRIDE = BK_G + 8
     comptime BN_TILES = BN // 16
-    comptime B_TILES = BN_TILES * 2
+    comptime B_TILES = BN_TILES * (BK_G // 16)
     comptime B_ITERS = B_TILES // N_WAVES
-    comptime A_ROWS_PER_ITER = THREADS // 4
+    comptime A_ROWS_PER_ITER = THREADS // (BK_G // 8)
     comptime A_ITERS = BM // A_ROWS_PER_ITER
+    comptime assert BM % (16 * WM) == 0 and BN % (16 * WN) == 0
+    comptime assert BM % A_ROWS_PER_ITER == 0 and B_TILES % N_WAVES == 0
 
     var tid = Int32(thread_idx.x)
     var wave = tid // 32
@@ -445,8 +452,8 @@ def k_gemm_lds[
         B_TILES * 256, Int16, alignment=16, address_space=AddressSpace.SHARED
     ]()
 
-    var a_row0 = tid // 4
-    var a_col = (tid % 4) * 8
+    var a_row0 = tid // 8
+    var a_col = (tid % 8) * 8
     var b_i16 = b.unsafe_bitcast[Int16]()
     var a_base = Array[Int32, A_ITERS](fill=0)
     comptime for ai in range(A_ITERS):
@@ -477,7 +484,7 @@ def k_gemm_lds[
     var acc = Array[F, TM * TN](fill=F(0))
     var off: Int32 = Int32(BK_G)
     while off < k:
-        # Software-pipelined prefetch of next K=32 tile into registers (overlaps with WMMAs).
+        # Software-pipelined prefetch of next K=64 tile into registers (overlaps with WMMAs).
         var a_raw = Array[A_VEC, A_ITERS](fill=A_VEC(0))
         var b_next = Array[H, B_ITERS](fill=H(0))
         comptime for ai in range(A_ITERS):
@@ -486,7 +493,7 @@ def k_gemm_lds[
         comptime for bi in range(B_ITERS):
             b_next[bi] = b_i16.unsafe_load[width=8](b_base[bi] + b_step)
 
-        comptime for kt in range(2):
+        comptime for kt in range(BK_G // 16):
             var av = Array[H, TM](fill=H(0))
             var bv = Array[H, TN](fill=H(0))
             comptime for i in range(TM):
@@ -502,7 +509,7 @@ def k_gemm_lds[
                 )
             comptime for i in range(TM):
                 comptime for j in range(TN):
-                    acc[i * TN + j] = mma(av[i], bv[j], acc[i * TN + j])
+                    acc[i * TN + j] = mma(bv[j], av[i], acc[i * TN + j])
         barrier()
         comptime for ai in range(A_ITERS):
             var lr = a_row0 + Int32(ai * A_ROWS_PER_ITER)
@@ -513,8 +520,8 @@ def k_gemm_lds[
         barrier()
         off += Int32(BK_G)
 
-    # Epilogue compute for the final tile (k - 32).
-    comptime for kt in range(2):
+    # Epilogue compute for the final tile (k - 64).
+    comptime for kt in range(BK_G // 16):
         var av = Array[H, TM](fill=H(0))
         var bv = Array[H, TN](fill=H(0))
         comptime for i in range(TM):
@@ -529,53 +536,44 @@ def k_gemm_lds[
             )
         comptime for i in range(TM):
             comptime for j in range(TN):
-                acc[i * TN + j] = mma(av[i], bv[j], acc[i * TN + j])
+                acc[i * TN + j] = mma(bv[j], av[i], acc[i * TN + j])
 
-    comptime for j in range(TN):
-        var col = c0 + wc + Int32(16 * j) + lo
-        var base: Float32 = 0
-        comptime if EPILOGUE != 3:
-            if mode != 1:
-                base = bias[unsafe_offset=col]
-        comptime for i in range(TM):
-            comptime for h in range(8):
-                var row = r0 + wr + Int32(16 * i + h) + hi
-                if row < m:
-                    var id = row * n + col
-                    var x = acc[i * TN + j][h]
-                    comptime if EPILOGUE == 1 or EPILOGUE == 2:
-                        var val = x + base
-                        comptime if EPILOGUE == 2:
-                            res[unsafe_offset=id] = val
-                        var act = (
-                            val
-                            * Float32(0.5)
-                            * (
-                                Float32(1)
-                                + erf(val * Float32(0.7071067811865475))
-                            )
-                        )
-                        comptime if BF16_ACT:
-                            y.unsafe_bitcast[BFloat16]()[unsafe_offset=id] = BFloat16(act)
-                        else:
-                            y[unsafe_offset=id] = act
-                    elif EPILOGUE == 3:
-                        var v = res[unsafe_offset=id]
-                        y[unsafe_offset=id] = x * (
-                            Float32(0.5)
-                            * (
-                                Float32(1)
-                                + erf(v * Float32(0.7071067811865475))
-                            )
-                            + v
-                            * exp(Float32(-0.5) * v * v)
-                            * Float32(0.3989422804014327)
-                        )
+    comptime for i in range(TM):
+        var row = r0 + wr + Int32(16 * i) + lo
+        if row < m:
+            comptime for j in range(TN):
+                var col = c0 + wc + Int32(16 * j) + hi
+                var id = row * n + col
+                var x = acc[i * TN + j]
+                comptime if EPILOGUE != 3:
+                    if mode != 1:
+                        x += bias.unsafe_load[width=8](col)
+                comptime if EPILOGUE == 1 or EPILOGUE == 2:
+                    comptime if EPILOGUE == 2:
+                        res.unsafe_store(id, x)
+                    var act = (
+                        x
+                        * Float32(0.5)
+                        * (Float32(1) + erf(x * Float32(0.7071067811865475)))
+                    )
+                    comptime if BF16_ACT:
+                        y.unsafe_bitcast[Int16]().unsafe_store(id, pack(act))
                     else:
-                        var val = x + base
-                        if mode == 3:
-                            val += res[unsafe_offset=id]
-                        y[unsafe_offset=id] = val
+                        y.unsafe_store(id, act)
+                elif EPILOGUE == 3:
+                    var v = res.unsafe_load[width=8](id)
+                    var deriv = (
+                        Float32(0.5)
+                        * (Float32(1) + erf(v * Float32(0.7071067811865475)))
+                        + v
+                        * exp(Float32(-0.5) * v * v)
+                        * Float32(0.3989422804014327)
+                    )
+                    y.unsafe_store(id, x * deriv)
+                else:
+                    if mode == 3:
+                        x += res.unsafe_load[width=8](id)
+                    y.unsafe_store(id, x)
 
 
 def launch_lds[
@@ -595,7 +593,7 @@ def launch_lds[
 ) raises:
     comptime if not supported():
         raise Error("BF16 matrix kernels require gfx1200 or gfx1201")
-    if m <= 0 or n <= 0 or k <= 0 or n % BN != 0 or k % 32 != 0:
+    if m <= 0 or n <= 0 or k <= 0 or n % BN != 0 or k % 64 != 0:
         raise Error("invalid LDS BF16 GEMM dimensions")
     var blocks = ((m + BM - 1) // BM) * (n // BN)
     comptime threads = WM * WN * 32
@@ -1013,7 +1011,7 @@ def slots_gemm(
                 )
 
 
-def k_slots_wgrad_lds(
+def k_slots_wgrad(
     grads: Output,
     dy: Input,
     x: Input,
@@ -1022,84 +1020,46 @@ def k_slots_wgrad_lds(
     active_meta: Pointer[Int32, ImmutAnyOrigin],
     d: Int32,
 ):
-    """Batched LDS-tiled (64x64x16) fused-gather weight gradient across all active slots.
-    active_meta[3 * k .. 3 * k + 3] = [w_off, pair_start, pair_count].
-    Directly accumulates into grads[w_off] with no atomics and no segment reduction."""
-    comptime SB = 64
-    comptime S_STRIDE = 24
-    var tid = Int32(thread_idx.x)
-    var wave = tid // 32
-    var lane = tid % 32
+    """Accumulate one 16x16 tile per wave. Slot lengths vary widely, so give
+    each slot enough independent work to occupy the GPU even when it is the
+    only one left. Each wave gathers its own inputs without inter-wave barriers.
+    active_meta[3 * slot .. 3 * slot + 3] = [weight offset, pair start, count].
+    """
+    var wave = Int32(block_idx.x) * 4 + Int32(thread_idx.x) // 32
+    var lane = Int32(thread_idx.x) % 32
     var lo = lane % 16
     var hi = (lane // 16) * 8
-    var wr = (wave // 2) * 32
-    var wc = (wave % 2) * 32
-    var c_loc = tid % 64
-    var k_half = (tid // 64) * 8
-
-    var tiles_1d = d // Int32(SB)
-    var tiles_mat = tiles_1d * tiles_1d
-    var bid = Int32(block_idx.x)
-    var slot_k = bid // tiles_mat
-    var rem = bid % tiles_mat
-    var r0 = (rem // tiles_1d) * Int32(SB)
-    var c0 = (rem % tiles_1d) * Int32(SB)
-    var w_off = active_meta[unsafe_offset=3 * slot_k]
-    var p_start = active_meta[unsafe_offset=3 * slot_k + 1]
-    var p_end = p_start + active_meta[unsafe_offset=3 * slot_k + 2]
-
-    var lds_a = stack_allocation[
-        SB * S_STRIDE, Int16, alignment=16, address_space=AddressSpace.SHARED
-    ]()
-    var lds_b = stack_allocation[
-        SB * S_STRIDE, Int16, alignment=16, address_space=AddressSpace.SHARED
-    ]()
-
-    var acc = Array[F, 4](fill=F(0))
-    var ga = r0 + c_loc
-    var gb = c0 + c_loc
-    var lds_off = c_loc * Int32(S_STRIDE) + k_half
-    var off = p_start
-    while off < p_end:
+    var tiles = d // 16
+    var slot = wave // (tiles * tiles)
+    var row = wave // tiles % tiles * 16
+    var col = wave % tiles * 16
+    var w_off = active_meta[unsafe_offset=3 * slot]
+    var off = active_meta[unsafe_offset=3 * slot + 1]
+    var end = off + active_meta[unsafe_offset=3 * slot + 2]
+    var acc = F(0)
+    var ga = row + lo
+    var gb = col + lo
+    while off < end:
         var u = F(0)
         var v = F(0)
-        var z0 = off + k_half
-        if z0 + 8 <= p_end:
+        var z = off + hi
+        if z + 8 <= end:
+            var tr = tgt.unsafe_load[width=8](z) * d + ga
+            var sr = src.unsafe_load[width=8](z) * d + gb
             comptime for h in range(8):
-                var p = z0 + Int32(h)
-                u[h] = dy[unsafe_offset=tgt[unsafe_offset=p] * d + ga]
-                v[h] = x[unsafe_offset=src[unsafe_offset=p] * d + gb]
+                u[h] = dy[unsafe_offset=tr[h]]
+                v[h] = x[unsafe_offset=sr[h]]
         else:
             comptime for h in range(8):
-                var p = z0 + Int32(h)
-                if p < p_end:
+                var p = z + Int32(h)
+                if p < end:
                     u[h] = dy[unsafe_offset=tgt[unsafe_offset=p] * d + ga]
                     v[h] = x[unsafe_offset=src[unsafe_offset=p] * d + gb]
-        lds_a.unsafe_store(lds_off, pack(u))
-        lds_b.unsafe_store(lds_off, pack(v))
-        barrier()
-        var av = Array[H, 2](fill=H(0))
-        var bv = Array[H, 2](fill=H(0))
-        comptime for i in range(2):
-            av[i] = lds_a.unsafe_load[width=8](
-                (wr + Int32(16 * i) + lo) * Int32(S_STRIDE) + hi
-            )
-        comptime for j in range(2):
-            bv[j] = lds_b.unsafe_load[width=8](
-                (wc + Int32(16 * j) + lo) * Int32(S_STRIDE) + hi
-            )
-        comptime for i in range(2):
-            comptime for j in range(2):
-                acc[i * 2 + j] = mma(av[i], bv[j], acc[i * 2 + j])
-        barrier()
+        # Transposed WMMA gives each lane eight contiguous gradient columns.
+        acc = mma(pack(v), pack(u), acc)
         off += 16
-
-    comptime for j in range(2):
-        var col = c0 + wc + Int32(16 * j) + lo
-        comptime for i in range(2):
-            comptime for h in range(8):
-                var row = r0 + wr + Int32(16 * i + h) + hi
-                grads[unsafe_offset=w_off + row * d + col] += acc[i * 2 + j][h]
+    var at = w_off + ga * d + col + hi
+    grads.unsafe_store(at, grads.unsafe_load[width=8](at) + acc)
 
 
 def slots_wgrad(
@@ -1115,8 +1075,9 @@ def slots_wgrad(
 ) raises:
     if n_active <= 0:
         return
-    var tiles_1d = d // 64
-    ctx.enqueue_function[k_slots_wgrad_lds](
+    # Batched slots require d divisible by 64, so each block has four full waves.
+    var tiles_1d = d // 16
+    ctx.enqueue_function[k_slots_wgrad](
         grads,
         dy,
         x,
@@ -1124,6 +1085,6 @@ def slots_wgrad(
         src,
         active_meta,
         Int32(d),
-        grid_dim=n_active * tiles_1d * tiles_1d,
+        grid_dim=n_active * tiles_1d * tiles_1d // 4,
         block_dim=128,
     )
