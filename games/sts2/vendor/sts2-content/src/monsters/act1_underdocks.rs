@@ -3028,6 +3028,35 @@ mod tests {
     }
 
     #[test]
+    fn living_fog_bloat_summons_before_necro_mastery_reflects() {
+        use sts2_core::{CombatPhase, MonsterKind};
+        let mut state = CombatState::default();
+        state.player.current_hp = 70;
+        state.player.max_hp = 70;
+        let player = state.init_player_creature();
+        state.summon_osty(10);
+        sts2_core::card_effects::apply_power_to_creature(
+            &mut state,
+            player,
+            PowerKind::NecroMastery,
+            1,
+        );
+        let fog = state.spawn_enemy(MonsterKind::LivingFog);
+        let mut ai = create_living_fog_ai();
+        ai.on_move_performed();
+        let bloat = ai.roll_move_seeded(0);
+        state.creatures.last_mut().unwrap().intent = Some(bloat.intents[0]);
+        state.set_creature_ai(fog, ai);
+
+        state.phase = CombatPhase::EnemyTurnExec;
+        let _ = sts2_core::combat_loop::enemy_turn_exec(&mut state);
+
+        let bomb = sts2_core::creature_by_id(&state.creatures, state.enemy_uids[0].0).unwrap();
+        assert_eq!(bomb.species, Some(MonsterKind::GasBomb));
+        assert_eq!(bomb.current_hp, bomb.max_hp - 5);
+    }
+
+    #[test]
     fn living_fog_move_effects_apply_smoggy_and_spawn_gasbomb() {
         use sts2_core::{Creature, CreatureUid, IntentHistory, MonsterId, MonsterKind};
         let owner = CreatureUid::new(1).expect("nz");

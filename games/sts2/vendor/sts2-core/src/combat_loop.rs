@@ -3011,8 +3011,9 @@ fn perform_intent(
         (None, None)
     };
 
-    let effect_before_damage =
-        matches!(intent, Some(Intent::Attack { .. })) && attack_move_id == Some("THIEVERY_MOVE");
+    // Living Fog's new Gas Bomb is already present when Bloat damage is reflected.
+    let effect_before_damage = matches!(intent, Some(Intent::Attack { .. }))
+        && matches!(attack_move_id, Some("THIEVERY_MOVE" | "BLOAT"));
     if effect_before_damage {
         if let Some(effect) = attack_effect_fn {
             effect(state, enemy_uid);
