@@ -2718,8 +2718,8 @@ struct GpuEngine(Movable):
             for i in range(len(grads[p])):
                 dst[unsafe_offset=i] += src[unsafe_offset=i]
 
-    def begin(mut self, layout: GpuLayout, policy_only: Bool) raises:
-        """Lay out a batch: size the buffers and upload its index arrays. The caller then fills
+    def begin(mut self, layout: GpuLayout, policy_only: Bool) raises -> Int:
+        """Lay out a batch: size the buffers and return the number of indices to upload. The caller then fills
         H_X0 (each frame's input tokens at `token_at`) and H_ACT (action rows at `action_at`).
         """
         var d = self.plan.d
@@ -3023,6 +3023,9 @@ struct GpuEngine(Movable):
                 bounds[g] += 1
             for r in rows:
                 group_of[r] = -1
+        return count
+
+    def upload_indices(self, count: Int) raises:
         if count > 0:
             self.ctx.enqueue_copy(
                 self.ints[0].create_sub_buffer[DType.int32](0, count),
@@ -3986,6 +3989,12 @@ struct GpuEngine(Movable):
         H_DROWS, H_DPOOLED and H_DLOG. Weight gradients are added to the device's accumulators;
         afterwards H_X0 holds the gradient of the input tokens and H_ACT that of the action
         rows."""
+        self.enqueue_backward(device_loss)
+        self.ctx.synchronize()
+
+    def enqueue_backward(mut self, device_loss: Bool) raises:
+        """Queue backpropagation. Only a fully device-resident loss can reuse
+        the host staging buffers before the backward pass finishes."""
         var d = self.plan.d
         var heads = self.plan.heads
         var hidden = self.plan.hidden
@@ -4334,5 +4343,4 @@ struct GpuEngine(Movable):
             )
         else:
             self.download(dx, H_X0, n * d)
-        self.ctx.synchronize()
         self.mark(13)

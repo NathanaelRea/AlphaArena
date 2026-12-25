@@ -219,6 +219,7 @@ def train(mut net: Net, batch: Batch, version: Int, tc: Json) raises -> Json:
     update_timed(net, copy, reward, version, tc, rng, stats, distiller, timing)
     stats.set("gpu_optimizer", timing["gpu_optimizer"])
     stats.set("gpu_loss", timing["gpu_loss"])
+    stats.set("device_batches", timing["device_batches"])
     return stats^
 
 
@@ -240,7 +241,7 @@ def gap(a: Net, b: Net) raises -> Float64:
     return worst
 
 
-def test_training(embeddings: Bool = False) raises:
+def test_training(embeddings: Bool = False, split: Bool = False) raises:
     """PPO updates through the learner (value normalization on): the device value head with
     the optimizer on the host and on the device, against the CPU."""
     var schema = Json.parse(SCHEMA)
@@ -262,6 +263,10 @@ def test_training(embeddings: Bool = False) raises:
         raise Error("unexpected embedding path during PPO")
     var counts: List[Int] = [2, 33, 1, 13, 5, 2, 20, 5, 12, 40, 3, 9, 16]
     var batch = make_batch(cpu, counts, 3)
+    if split:
+        # Exercise reuse of the host staging buffers while the preceding
+        # device batch is still backpropagating within a PPO minibatch.
+        device.gpu.value().capacity = 180000
     if embeddings:
         # Force ratios below, above and inside the clipping interval in
         # every epoch, with a short final minibatch.
@@ -274,6 +279,8 @@ def test_training(embeddings: Bool = False) raises:
         var moved = train(device, batch, version, device_tc)
         if moved["gpu_loss"].b() != embeddings or got["gpu_loss"].b():
             raise Error("unexpected PPO loss placement")
+        if split and moved["device_batches"].i() <= moved["minibatches"].i():
+            raise Error("resident PPO test did not split a minibatch")
         for key in ["approx_kl", "loss_pi", "loss_v", "entropy", "clip_frac"]:
             check(
                 String("  ", key, " against host loss:"),
@@ -287,6 +294,7 @@ def test_training(embeddings: Bool = False) raises:
         if (
             got["minibatches"].i() != want["minibatches"].i()
             or got["skipped"].i() != 0
+            or moved["skipped"].i() != 0
         ):
             raise Error("the device value head changed the minibatch count")
         check(
@@ -427,6 +435,7 @@ def main() raises:
         )
         test_training()
         test_training(True)
+        test_training(True, True)
         if len(argv()) > 1 and argv()[1] == "--speed":
             test_speed()
         print("Device value head checks passed")

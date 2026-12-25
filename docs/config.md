@@ -1067,7 +1067,11 @@ The following counters cover one PPO update, excluding the separate imitation pa
 Compare the longest call with the total before attributing a slowdown to every batch.
 These measurements reuse existing phase boundaries. They cannot distinguish queue waits
 from kernel execution. With `gpu_loss` the forward pass and loss are queued asynchronously.
-The backward fence includes waiting for any earlier GPU work. The CPU portions honor
+On split minibatches the learner waits for loss statistics, queues backpropagation and
+prepares the next batch on the CPU while the GPU finishes the previous one. The next
+forward call waits before uploading new inputs, so `forward_thread_s` can include the
+tail of the preceding backward pass. The final batch waits for all gradients before
+the optimizer runs. The CPU portions honor
 `train.learner_threads=1` on a GPU learner.
 Older builds used at least two workers in that case, which can change rounding and
 training trajectories. Run `bash tests/device_timing.sh` on a GPU to verify both paths.
