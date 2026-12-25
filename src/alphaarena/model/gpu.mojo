@@ -237,7 +237,7 @@ def warp_sum32(var v: Float32) -> Float32:
 
 
 def k_norm_warp[
-    E: Int, STORE_TAPE: Bool
+    E: Int, STORE_TAPE: Bool, BF16_NORM: Bool = False
 ](
     y: FM,
     hat: FM,
@@ -279,10 +279,13 @@ def k_norm_warp[
         var h = xs[step] * iv
         comptime if STORE_TAPE:
             hat.unsafe_store(base + col, h)
-        y.unsafe_store(
-            base + col,
-            h * w.unsafe_load[width=VW](col) + b.unsafe_load[width=VW](col),
-        )
+        var v = h * w.unsafe_load[width=VW](col) + b.unsafe_load[width=VW](col)
+        comptime if BF16_NORM:
+            y.unsafe_bitcast[BFloat16]().unsafe_store(
+                base + col, v.cast[DType.bfloat16]()
+            )
+        else:
+            y.unsafe_store(base + col, v)
 
 
 def k_norm_bwd_warp[
@@ -1820,6 +1823,7 @@ def linear(
     bf16: Bool = False,
     packed: Bool = False,
     bf16_act: Bool = False,
+    bf16_norm: Bool = False,
 ) raises:
     if batch == 0:
         return
@@ -1827,6 +1831,11 @@ def linear(
         not packed or batch <= 32 or rows % 32 or cols % 64 or mode < 3 or mode > 5
     ):
         raise Error("BF16 activations require packed LDS feed-forward projections")
+    if bf16_norm and (
+        not packed or batch <= 32 or rows % 128 or cols % 128
+        or (mode != 0 and not (bf16_act and (mode == 4 or mode == 5)))
+    ):
+        raise Error("BF16 normalized inputs require packed QKV or FF1 projections")
     if packed:
         if cols % 64 == 0 and batch > 32:
             if (
@@ -1834,17 +1843,17 @@ def linear(
                 and ((batch + 63) // 64) * (rows // 128) >= 96
             ):
                 launch_bf16_lds[64, 128, 2, 4](
-                    ctx, y, x, wt, bias, res, batch, rows, cols, mode, bf16_act
+                    ctx, y, x, wt, bias, res, batch, rows, cols, mode, bf16_act, bf16_norm
                 )
                 return
             if rows % 64 == 0 and ((batch + 63) // 64) * (rows // 64) >= 64:
                 launch_bf16_lds[64, 64, 2, 2](
-                    ctx, y, x, wt, bias, res, batch, rows, cols, mode, bf16_act
+                    ctx, y, x, wt, bias, res, batch, rows, cols, mode, bf16_act, bf16_norm
                 )
                 return
             if rows % 32 == 0:
                 launch_bf16_lds[32, 32, 2, 2](
-                    ctx, y, x, wt, bias, res, batch, rows, cols, mode, bf16_act
+                    ctx, y, x, wt, bias, res, batch, rows, cols, mode, bf16_act, bf16_norm
                 )
                 return
         # Tiny batches (<= 32) fall back to wave-level packed WMMA.
@@ -3053,6 +3062,7 @@ struct GpuEngine(Movable):
         w: Int,
         b: Int,
         store_tape: Bool = True,
+        bf16_norm: Bool = False,
     ) raises:
         var d = self.plan.d
         var n = self.trunk_rows
@@ -3061,31 +3071,21 @@ struct GpuEngine(Movable):
         if d % 32 == 0 and d <= 512:
             comptime for E in [1, 2, 4, 8, 16]:
                 if d == 32 * E:
-                    if store_tape:
-                        self.ctx.enqueue_function[k_norm_warp[E, True]](
-                            self.fbuf[y],
-                            self.fbuf[hat],
-                            self.fbuf[inv],
-                            self.fbuf[x],
-                            self.weight(w),
-                            self.weight(b),
-                            Int32(n),
-                            grid_dim=(n + 3) // 4,
-                            block_dim=128,
-                        )
-                    else:
-                        self.ctx.enqueue_function[k_norm_warp[E, False]](
-                            self.fbuf[y],
-                            self.fbuf[hat],
-                            self.fbuf[inv],
-                            self.fbuf[x],
-                            self.weight(w),
-                            self.weight(b),
-                            Int32(n),
-                            grid_dim=(n + 3) // 4,
-                            block_dim=128,
-                        )
-                    return
+                    comptime for T in [True, False]:
+                        comptime for N in [False, True]:
+                            if store_tape == T and bf16_norm == N:
+                                self.ctx.enqueue_function[k_norm_warp[E, T, N]](
+                                    self.fbuf[y],
+                                    self.fbuf[hat],
+                                    self.fbuf[inv],
+                                    self.fbuf[x],
+                                    self.weight(w),
+                                    self.weight(b),
+                                    Int32(n),
+                                    grid_dim=(n + 3) // 4,
+                                    block_dim=128,
+                                )
+                                return
         var tw = tile(d)
         if d <= 256:
             comptime for TW in [1, 4, 8]:
@@ -3537,6 +3537,16 @@ struct GpuEngine(Movable):
             block_dim=BLOCK,
         )
 
+    def bf16_norm(self) -> Bool:
+        # For these warp-normalized widths, QKV and FF1 (ff_mult * d) use
+        # packed matrix kernels and fused weight gradients. Both consumers
+        # round the affine output to BF16. Keep the normalized values used
+        # for the LayerNorm backward pass and all reductions in FP32.
+        var d = self.plan.d
+        return self.bf16 and self.trunk_rows > 32 and (
+            d == 128 or d == 256 or d == 512
+        )
+
     def bf16_activation(self, w1: Int, w2: Int, batch: Int) -> Bool:
         # Both consumers of the post-GELU tape (FF2 and its weight gradient)
         # round it to BF16. Store this result once when both can read it.
@@ -3706,6 +3716,7 @@ struct GpuEngine(Movable):
                 p[0],
                 p[1],
                 store_tape,
+                self.bf16_norm(),
             )
             self.mark(1)
             linear(
@@ -3721,6 +3732,7 @@ struct GpuEngine(Movable):
                 0,
                 self.bf16,
                 self.packed(p[2]),
+                bf16_norm=self.bf16_norm(),
             )
             self.mark(2)
             var head_w = d // heads
@@ -3836,6 +3848,7 @@ struct GpuEngine(Movable):
                 p[6],
                 p[7],
                 store_tape,
+                self.bf16_norm(),
             )
             self.mark(1)
             var fuse_gelu = self.packed(p[8])
@@ -3854,6 +3867,7 @@ struct GpuEngine(Movable):
                 self.bf16,
                 fuse_gelu,
                 bf16_act,
+                self.bf16_norm(),
             )
             self.mark(2)
             if not fuse_gelu:
@@ -4212,7 +4226,10 @@ struct GpuEngine(Movable):
                     block_dim=BLOCK,
                 )
             self.mark(10)
-            self.dense_backward(F_DH, F_T1, base + L_H2, p[8], p[9], ff, d, n)
+            self.dense_backward(
+                F_DH, F_T1, base + L_H2, p[8], p[9], ff, d, n,
+                bf16_act=self.bf16_norm(),
+            )
             self.mark(9)
             self.norm_backward(
                 F_GR, F_DH, base + L_HAT2, base + L_INV2, p[6], p[7], F_G, True
@@ -4331,7 +4348,8 @@ struct GpuEngine(Movable):
                 self.score_columns(F_DQKV, base + L_PROBS, F_DC, 2 * d, d)
             self.mark(12)
             self.dense_backward(
-                F_DH, F_DQKV, base + L_H1, p[2], p[3], 3 * d, d, n
+                F_DH, F_DQKV, base + L_H1, p[2], p[3], 3 * d, d, n,
+                bf16_act=self.bf16_norm(),
             )
             self.mark(9)
             self.norm_backward(
