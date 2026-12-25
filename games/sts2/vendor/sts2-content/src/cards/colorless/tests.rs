@@ -4493,6 +4493,24 @@ fn enlightenment_expires_once_on_play_or_turn_end() {
 }
 
 #[test]
+fn upgraded_enlightenment_makes_an_existing_temporary_cap_permanent() {
+    use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+    use sts2_core::hooks::effective_card_cost;
+
+    let (mut state, _) = fresh_state(CardId::Enlightenment, 0, 0);
+    let bludgeon = card_from_spec(&crate::cards::ironclad::bludgeon::spec());
+    let uid = spawn_card_into_pile(&mut state, bludgeon, PileKind::Hand);
+    let _ = play_enlightenment(&mut state, None);
+    assert_eq!(effective_card_cost(&state, uid), 1);
+    state.cards[0].upgraded = true;
+    let _ = play_enlightenment(&mut state, None);
+    state.restore_wire_cost_expiring_on_play(uid);
+    assert_eq!(effective_card_cost(&state, uid), 1);
+    state.restore_wire_transient_costs_for_turn_start();
+    assert_eq!(effective_card_cost(&state, uid), 1);
+}
+
+#[test]
 fn enlightenment_caps_rocket_punch_after_existing_discounts() {
     use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
     use sts2_core::hooks::effective_card_cost;

@@ -8,7 +8,7 @@ pub(crate) fn play_enlightenment(state: &mut CombatState, _t: Option<CreatureUid
     for uid in hand_uids {
         let idx = uid.0.get() as usize - 1;
         if let Some(card) = state.cards.get_mut(idx) {
-            if card.is_x_cost() || card.cost <= ENLIGHTENMENT_COST_CAP {
+            if card.is_x_cost() || card.cost < ENLIGHTENMENT_COST_CAP {
                 continue;
             }
             let excess = i32::from(card.cost - ENLIGHTENMENT_COST_CAP);
@@ -25,8 +25,11 @@ pub(crate) fn play_enlightenment(state: &mut CombatState, _t: Option<CreatureUid
                     card.cost -= delta as i8;
                 }
             } else {
-                // The combat cap survives play. Keep only the part of an earlier
-                // discount that made the card cheaper than the new cap.
+                // Replace a temporary cap even if the card already costs one.
+                // Keep any earlier discount below the new combat cap.
+                card.combat_vars.zero(VarKey::WireTransientCostThisTurn);
+                card.combat_vars.zero(VarKey::WireCostExpiringOnPlay);
+                card.combat_vars.zero(VarKey::WireCostStable);
                 card.cost = ENLIGHTENMENT_COST_CAP;
                 if discount > 0 {
                     card.set_combat_var(
