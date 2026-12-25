@@ -189,6 +189,44 @@ fn gigantification_triples_osty_attack_and_is_spent() {
     }
 }
 
+#[test]
+#[serial_test::serial(global_registry)]
+fn snap_spends_gigantification_once_before_the_retain_choice() {
+    for v in BOTH {
+        for (osty, stacks, remaining) in [(true, 1, 0), (true, 2, 1), (false, 1, 1)] {
+            let (mut state, enemy) = fresh(v, osty);
+            let p = state.player.creature_uid.expect("player");
+            give(&mut state, p, PowerKind::Gigantification, stacks);
+            let snap = add_to(&mut state, CardId::Snap, PileKind::Hand);
+            let strike = add_to(&mut state, CardId::StrikeNecrobinder, PileKind::Hand);
+            add_to(&mut state, CardId::DefendNecrobinder, PileKind::Hand);
+
+            play(&mut state, snap, Some(0));
+            assert!(state.pending_choice.is_some());
+            assert_eq!(hp(&state, enemy), if osty { 179 } else { 200 });
+            assert_eq!(
+                power_amount(&state, p, PowerKind::Gigantification),
+                remaining
+            );
+
+            sts2_core::apply(
+                &mut state,
+                sts2_core::Action::ResolveChoice {
+                    selection: smallvec::smallvec![0],
+                },
+            );
+            assert!(state.pending_choice.is_none());
+            assert_eq!(
+                power_amount(&state, p, PowerKind::Gigantification),
+                remaining
+            );
+
+            play(&mut state, strike, Some(0));
+            assert_eq!(power_amount(&state, p, PowerKind::Gigantification), 0);
+        }
+    }
+}
+
 /// With no Osty the card issues no `AttackCommand` (`CheckMissingWithAnim`),
 /// so nothing latches and Gigantification survives.
 #[test]
