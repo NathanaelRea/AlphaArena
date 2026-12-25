@@ -2263,6 +2263,27 @@ mod tests {
     }
 
     #[test]
+    fn waterfall_giant_doom_kill_heals_before_explosion() {
+        use sts2_core::card_effects::apply_power_to_creature;
+        use sts2_core::{Relic, RelicKind};
+
+        sts2_core::relic_effects::ensure_installed();
+        let (mut state, owner) = waterfall_giant_combat(30);
+        state.player.current_hp = 50;
+        state.init_player_creature();
+        state.relics.push(Relic::new(
+            std::num::NonZeroU32::MIN,
+            RelicKind::BookRepairKnife,
+        ));
+        apply_power_to_creature(&mut state, owner, PowerKind::SteamEruption, 24);
+        apply_power_to_creature(&mut state, owner, PowerKind::Doom, 30);
+        state.doom_kill_doomed_enemies();
+
+        assert_eq!(state.creatures[0].current_hp, 999_999_999);
+        assert_eq!(state.player.current_hp, 53);
+    }
+
+    #[test]
     fn waterfall_giant_dies_normally_without_steam_eruption() {
         use sts2_core::combat_loop::check_combat_end;
         use sts2_core::hooks::{CreatureRef, ValueProps};

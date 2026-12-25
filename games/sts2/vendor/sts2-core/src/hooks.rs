@@ -1755,17 +1755,19 @@ fn resolve_doom_kill(state: &mut CombatState, target: CreatureRef) -> Option<Cre
         return None;
     }
     let props = ValueProps::UNBLOCKABLE.union(ValueProps::UNPOWERED);
-    match target {
+    let killed = match target {
+        // Steam Eruption can restore HP during the killing hit.
         CreatureRef::Enemy(uid) => {
-            let _ = crate::damage::apply_damage_direct_kill(state, target, uid, current_hp, props);
+            crate::damage::apply_damage_direct_kill(state, target, uid, current_hp, props)
+                .was_target_killed
         }
         CreatureRef::Player | CreatureRef::Ally(_) => {
             apply_dealhploss(state, target, target, current_hp, props);
+            creature_ref_current_hp(state, target) <= 0
         }
-        // Nothing to kill.
-        CreatureRef::Nobody => {}
-    }
-    if creature_ref_current_hp(state, target) <= 0 {
+        CreatureRef::Nobody => false,
+    };
+    if killed {
         target.to_creature_uid(state)
     } else {
         None
