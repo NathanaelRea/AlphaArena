@@ -545,7 +545,7 @@ impl RunSession {
         let shop = self.rm.phase() == Phase::Shop
             || (self.rm.phase() == Phase::MapChoice && merchant);
         for (i, k) in rs.potions.iter().enumerate() {
-            if matches!(k, P::Ambergris | P::FruitJuice | P::EntropicBrew | P::BloodPotion) || (shop && *k == P::FoulPotion) {
+            if k.usable_any_time() || (shop && *k == P::FoulPotion) {
                 self.choices.push(RunChoice::UsePotion(i));
             }
         }
@@ -1380,6 +1380,39 @@ mod tests {
     use super::*;
     use sts2_core::events::{EventEncounter, EventId};
     use sts2_core::potions::PotionKind;
+
+    #[test]
+    fn final_boss_keeps_potion_choices_through_the_architect() {
+        let mut run = RunSession::start(&json!({"seed": "CLOSING", "character": "DEFECT"})).unwrap();
+        run.neow_pending = false;
+        run.rm.run_state.act_index = 3;
+        run.rm.run_state.current_room = None;
+        let fight = crate::combat::Session::start(&json!({
+            "character": "DEFECT", "act": 2, "encounter": "AEONGLASS_BOSS",
+            "hp": 35, "max_hp": 75, "potions": ["FIRE_POTION", "AMBERGRIS"]
+        })).unwrap();
+        let mut combat = fight.obs_state().clone();
+        let boss = combat.enemy_uids[0];
+        sts2_core::creature_by_id_mut(&mut combat.creatures, boss.0).unwrap().current_hp = 1;
+        run.rm.debug_enter_combat(combat, sts2_core::runstate::RoomType::Boss);
+        run.refresh();
+        let fire = run.choices.iter().position(|c| matches!(c,
+            RunChoice::Combat(decision::Choice::Core(sts2_core::Action::DrinkPotion { potion_slot: 0, .. }))
+        )).unwrap();
+        run.step(fire).unwrap();
+        assert_eq!(run.choices_json(), json!([["leave"], ["potion", "AMBERGRIS", null]]));
+        assert!(!run.rm.run_state.is_over);
+        run.step(0).unwrap();
+        assert_eq!(run.choices_json(), json!([["event", "THE_ARCHITECT.dialogue.0"], ["potion", "AMBERGRIS", null]]));
+        run.step(1).unwrap();
+        assert_eq!(run.rm.run_state.current_hp, 72);
+        for key in ["THE_ARCHITECT.dialogue.0", "THE_ARCHITECT.dialogue.1", "PROCEED"] {
+            assert_eq!(run.choices_json(), json!([["event", key]]));
+            run.step(0).unwrap();
+        }
+        assert_eq!(run.kind, "GameOver");
+        assert!(run.rm.run_state.player_won);
+    }
 
     #[test]
     fn foul_potion_can_start_the_fake_merchant_fight_until_the_next_move() {

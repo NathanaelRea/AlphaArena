@@ -1427,6 +1427,9 @@ impl RunManager {
     pub fn sls2_rewards_closed(&mut self) {
         self.drain_post_pick_relic_grants_if_settled();
         self.drain_post_pick_deck_cards_if_settled();
+        if self.run_state.current_event == Some(crate::EventId::TheArchitect) {
+            self.run_state.enter_event_room(crate::EventId::TheArchitect);
+        }
     }
 
     /// sls2：放弃当前亮出的卡牌奖励（嵌套奖励界面离开时用），不推进阶段。
@@ -2040,6 +2043,16 @@ impl RunManager {
         if room_type == Some(crate::runstate::RoomType::Boss) {
             if self.run_state.act_index >= 3 {
                 if !self.run_state.awaiting_second_boss() {
+                    // The empty rewards screen and the Architect dialogue are
+                    // forced only when there are no usable potions. Otherwise
+                    // RunSession offers potions alongside Leave and Proceed.
+                    if self.run_state.sls2_real_mode
+                        && self.run_state.potions.iter().any(|p| p.usable_any_time())
+                    {
+                        self.run_state.current_event = Some(crate::EventId::TheArchitect);
+                        self.phase = Phase::Event;
+                        return ActionResult::Advanced;
+                    }
                     self.run_state.is_over = true;
                     self.run_state.player_won = true;
                     self.phase = Phase::RunOver;
@@ -3481,8 +3494,16 @@ impl RunManager {
         // event here pre-emptively until the broader sweep lands.)
         let coord_keep = self.run_state.current_room.and_then(|r| r.map_coord);
         let point_keep = self.run_state.current_room.and_then(|r| r.map_point_type);
+        let closing_event = self.run_state.current_event == Some(crate::EventId::TheArchitect);
         if let Some(resolve) = self.callbacks.resolve_event_at {
             let _ = resolve(&mut self.run_state, idx);
+        }
+        if closing_event && self.run_state.current_event.is_none() {
+            self.run_state.current_hp = 0;
+            self.run_state.is_over = true;
+            self.run_state.player_won = true;
+            self.phase = Phase::RunOver;
+            return ActionResult::Advanced;
         }
         if self.run_state.current_hp <= 0 {
             self.run_state.is_over = true;

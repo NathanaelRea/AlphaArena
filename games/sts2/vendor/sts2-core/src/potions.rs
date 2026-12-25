@@ -225,6 +225,12 @@ impl PotionKind {
         matches!(self, PotionKind::FairyInABottle)
     }
 
+    /// Self-targeted potions available even outside combat.
+    #[must_use]
+    pub const fn usable_any_time(self) -> bool {
+        matches!(self, Self::Ambergris | Self::FruitJuice | Self::EntropicBrew | Self::BloodPotion)
+    }
+
     /// `true` for the three event-only / token rarities
     /// (`FoulPotion`, `GlowwaterPotion`, `PotionShapedRock`) and for
     /// any potion whose Python source carried
