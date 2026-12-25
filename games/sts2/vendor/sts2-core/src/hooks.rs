@@ -794,6 +794,12 @@ pub enum Effect {
         /// `FlameBarrier`: `UNPOWERED`; Poison: `UNBLOCKABLE | UNPOWERED`.
         props: ValueProps,
     },
+    /// One hit to all enemies. Death reactions wait until every target is hit.
+    DealAreaDamage {
+        dealer: CreatureRef,
+        amount: i32,
+        props: ValueProps,
+    },
     DoomKill {
         /// Creature whose HP has reached its Doom threshold.
         target: CreatureRef,
@@ -1013,6 +1019,9 @@ pub fn apply_effects(state: &mut CombatState, effects: &[Effect]) {
 /// exercise individual variants.
 pub fn apply_effect(state: &mut CombatState, effect: Effect) {
     match effect {
+        Effect::DealAreaDamage { dealer, amount, props } => {
+            crate::card_effects::deal_area_damage(state, dealer, amount, props, None);
+        }
         Effect::DealHpLoss {
             dealer,
             target,
@@ -4409,26 +4418,7 @@ noop_hook!(on_card_drawn, CardDrawnCtx, (), ());
 
 // ── Turn boundary hooks ───────────────────────────────────────────────
 
-/// Per-listener `before_turn_end` dispatch. Returns
-/// `Option<SmallVec<[Effect; 4]>>` (P7-7 follow-up `sts2-rs-rnv6`) so
-/// `HailstormPower` can emit one [`Effect::DealHpLoss`] per alive enemy
-/// without widening the dispatcher to a `&mut CombatState` walk.
-///
-/// **`HailstormPower` arm (`sts2-rs-rnv6`):** mirrors Python
-/// `sts2-rl-agent@01c094d:sts2_env/powers/remaining_b.py:108-150`
-/// (`HailstormPower.before_turn_end`). When the listener fires on the
-/// owner's side AND the owner's orb belt contains at least one Frost
-/// orb (`FROST_ORB_THRESHOLD = 1`), emit one
-/// [`Effect::DealHpLoss`] per alive enemy with
-/// `amount = power.amount` and `props = UNPOWERED`. At this pin only
-/// the player has an orb belt — `state.orbs` — and `HailstormPower` is
-/// a Defect (player-side) power, so the orb-count is read from
-/// `state.player.orbs.count_kind(OrbKind::Frost)`. The dealer slot is the
-/// owner (`CreatureRef::Player`); Python passes `dealer=owner`.
-///
-/// The empty-belt (zero Frost orbs) and zero-amount cases short-circuit
-/// to `None` so the dispatcher's `apply_effects` post-walk stays a no-op
-/// on the hot path.
+/// Collect each listener's effects for the end of the current side's turn.
 #[allow(clippy::needless_pass_by_value)]
 pub fn before_turn_end(
     state: &CombatState,
@@ -4468,21 +4458,12 @@ pub fn before_turn_end(
                     power: PowerKind::Hailstorm,
                 });
             }
-            for enemy_uid in state.enemy_uids.iter().copied() {
-                let alive = state
-                    .creatures
-                    .iter()
-                    .any(|c| c.id == enemy_uid.0 && c.current_hp > 0);
-                if alive {
-                    effects.push(Effect::DealHpLoss {
-                        dealer: owner,
-                        target: CreatureRef::Enemy(enemy_uid),
-                        amount: power.amount,
-                        props: ValueProps::UNPOWERED,
-                    });
-                }
-            }
-            (!effects.is_empty()).then_some(effects)
+            effects.push(Effect::DealAreaDamage {
+                dealer: owner,
+                amount: power.amount,
+                props: ValueProps::UNPOWERED,
+            });
+            Some(effects)
         }
         PowerKind::TheBomb => {
             let owner = owner_of_listener(state, listener)?;
@@ -11359,9 +11340,7 @@ pub fn dispatch_on_card_drawn(state: &CombatState, ctx: &CardDrawnCtx) {
 }
 
 /// Fire `before_turn_end` on every listener and apply any deferred
-/// [`Effect`]s post-walk. **Bead `sts2-rs-rnv6`**: signature growth from
-/// `&CombatState` to `&mut CombatState` so `HailstormPower`'s per-enemy
-/// [`Effect::DealHpLoss`] emissions drain through [`apply_effects`].
+/// [`Effect`]s post-walk.
 /// Mirrors the collect/apply split already used by
 /// [`dispatch_after_side_turn_start`] (Poison / `DemonForm` /
 /// `NoxiousFumes` / Loop) — see [`collect_before_turn_end`] for the
@@ -20661,6 +20640,22 @@ mod tests {
             }
         }
         state
+    }
+
+    #[test]
+    fn hailstorm_hits_both_arms_before_crab_rage_grants_block() {
+        let mut state = kaiser_crab_scenario();
+        let crusher = state.creatures.iter_mut().find(|c| c.id.get() == 10).unwrap();
+        crusher.current_hp = 4;
+        let player = state.player.creature_uid.unwrap();
+        crate::card_effects::apply_power_to_creature(&mut state, player, PowerKind::Hailstorm, 8);
+        state.player.orbs = crate::orbs::OrbSlots::with_default_capacity();
+        crate::orbs::channel_orb(&mut state, crate::orbs::Orb::Frost);
+
+        dispatch_before_turn_end(&mut state, &TurnSideCtx { side: Side::Player });
+
+        let rocket = state.creatures.iter().find(|c| c.id.get() == 11).unwrap();
+        assert_eq!((rocket.current_hp, rocket.block), (92, 99));
     }
 
     #[test]

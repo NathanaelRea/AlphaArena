@@ -154,7 +154,7 @@ pub fn deal_damage_to_all_alive_enemies_counting_kills(
 
 // Resolve the whole hit before death reactions such as Crab Rage can shield
 // another target, whether the attack comes from the player or Osty.
-fn deal_area_damage(
+pub(crate) fn deal_area_damage(
     state: &mut CombatState,
     dealer: CreatureRef,
     base: i32,
