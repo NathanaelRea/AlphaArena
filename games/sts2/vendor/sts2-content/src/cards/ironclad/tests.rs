@@ -2462,6 +2462,33 @@ fn infernal_blade_cost_rider_clears_at_turn_end() {
     );
 }
 
+#[test]
+fn battle_trance_waits_for_stratagem_and_remaining_draws_before_no_draw() {
+    use sts2_core::{apply, combat_loop::play_card, Action, CombatPhase, Side, StepResult};
+
+    install_pool();
+    let (mut state, _) = fresh_state_with_enemy(50);
+    state.init_player_creature();
+    state.side = Side::Player;
+    state.phase = CombatPhase::PlayerPlayPhase;
+    state.player.energy = 3;
+    apply_power_to_player(&mut state, PowerKind::Stratagem, 1);
+    push_hand_card_typed(&mut state, CardId::BattleTrance, CardType::Skill);
+    for _ in 0..4 {
+        push_draw_card(&mut state, CardId::Anger, CardType::Attack, TargetType::Enemy);
+    }
+    // Draw one card, then reshuffle the other three for Stratagem.
+    state.player.discard.extend(state.player.draw.drain(1..));
+    assert_eq!(play_card(&mut state, 0, None), StepResult::PendingChoice);
+    assert_eq!(state.player.hand.len(), 1);
+    assert_eq!(state.player_power_amount(PowerKind::NoDraw), 0);
+
+    let selection = smallvec::smallvec![0];
+    let _ = apply(&mut state, Action::ResolveChoice { selection });
+    assert_eq!(state.player.hand.len(), 4, "three draws plus the pick");
+    assert_eq!(state.player_power_amount(PowerKind::NoDraw), 1);
+}
+
 /// Bead `sts2-rs-16p0`: a second BattleTrance in the same turn is
 /// blocked by `NoDraw` (draws 0 cards), the power is applied
 /// regardless, and the gate clears at the start of the next player

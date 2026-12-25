@@ -15456,6 +15456,7 @@ mod tests {
                 from_hand_draw: true,
                 resume_turn_setup: false,
                 until_non_attack: false,
+                post_effect: None,
             }),
             "the undrawn remainder is stashed for the post-choice resume"
         );

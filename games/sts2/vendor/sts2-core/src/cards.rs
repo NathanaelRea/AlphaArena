@@ -2411,9 +2411,20 @@ pub fn draw_after_explicit_shuffle(state: &mut crate::CombatState, n: i32) {
             from_hand_draw: false,
             resume_turn_setup: false,
             until_non_attack: false,
+            post_effect: None,
         });
     } else {
         let _ = draw_via_state(state, n);
+    }
+}
+
+/// Finish a card's effect only after its draw and any intervening choices.
+pub fn draw_then(state: &mut crate::CombatState, n: i32, effect: crate::PostChoiceEffect) {
+    let _ = draw_via_state(state, n);
+    if let Some(draw) = &mut state.pending_draw_resume {
+        draw.post_effect = Some(effect);
+    } else {
+        crate::apply_post_choice_effect(state, Some(effect));
     }
 }
 
