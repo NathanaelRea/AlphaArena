@@ -3445,6 +3445,20 @@ fn heirloom_hammer_no_colorless_no_clone() {
 }
 
 #[test]
+fn heirloom_hammer_skips_trash_heap_cards_but_copies_other_colorless_events() {
+    install_pool();
+    let (mut state, enemy) = fresh_state_with_enemy(200);
+    let _ = push_hand_card(&mut state, CardId::Stack);
+    let _ = push_hand_card(&mut state, CardId::DualWield);
+    let _ = push_hand_card(&mut state, CardId::Enlightenment);
+    let _ = push_play_card(&mut state, CardId::HeirloomHammer, 20, 0);
+    let _ = dispatch(&mut state, CardId::HeirloomHammer, Some(enemy));
+    assert!(state.pending_choice.is_none());
+    assert_eq!(state.player.hand.len(), 4);
+    assert_eq!(state.cards.last().unwrap().card_id, CardId::Enlightenment);
+}
+
+#[test]
 fn heirloom_hammer_choice_clones_forged_blade_instance() {
     use sts2_core::{apply, Action};
     install_pool();

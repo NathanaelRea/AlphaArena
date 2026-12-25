@@ -130,7 +130,7 @@ const TRASH_HEAP_RELICS: [RelicId; 5] = [
     RelicId::TheBoot,
 ];
 
-const TRASH_HEAP_CARDS: [sts2_core::cards::CardId; 10] = [
+pub(crate) const TRASH_HEAP_CARDS: [sts2_core::cards::CardId; 10] = [
     sts2_core::cards::CardId::Caltrops,
     sts2_core::cards::CardId::Clash,
     sts2_core::cards::CardId::Distraction,

@@ -1248,6 +1248,10 @@ pub fn is_visual_pool_colorless(id: CardId) -> bool {
     {
         return true;
     }
+    // Trash Heap cards have Event rarity but keep their character colors.
+    if crate::events::shared::TRASH_HEAP_CARDS.contains(&id) {
+        return false;
+    }
     // The cards ancients hand out that belong to no character.
     if matches!(
         id,
