@@ -154,6 +154,23 @@ fn energy_potion_adds_two_energy() {
 }
 
 #[test]
+fn star_potion_triggers_black_hole_once_for_three_stars() {
+    ensure_installed();
+    let mut state = fresh_state_with_player(80, 80);
+    let player = state.player.creature_uid.unwrap();
+    push_enemy(&mut state, 2, 40);
+    push_enemy(&mut state, 3, 50);
+    apply_power_to_creature(&mut state, player, PowerKind::BlackHole, 3);
+
+    dispatch(&mut state, PotionKind::StarPotion, None);
+
+    assert_eq!(state.player.stars, 3);
+    assert_eq!(state.player.stars_gained_this_turn, 3);
+    assert_eq!(state.creatures[1].current_hp, 37);
+    assert_eq!(state.creatures[2].current_hp, 47);
+}
+
+#[test]
 fn block_potion_gives_twelve_block() {
     ensure_installed();
     let mut state = fresh_state_with_player(50, 80);
