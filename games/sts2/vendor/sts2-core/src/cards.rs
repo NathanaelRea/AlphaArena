@@ -2448,15 +2448,8 @@ pub fn draw_via_state(state: &mut crate::CombatState, n: i32) -> usize {
         state.last_drawn_card = state.player.hand.get(hand_len_before + moved - 1).copied();
     }
     if moved > 0 {
-        let drawn: smallvec::SmallVec<[crate::CardUid; 8]> = state.player.hand[hand_len_before..]
-            .iter()
-            .copied()
-            .collect();
-        for uid in drawn {
-            crate::enchantment_hooks::dispatch_on_card_drawn(state, uid, false);
-        }
         let own_last_drawn = state.last_drawn_card;
-        state.invoke_card_drawn_for_newly_drawn(hand_len_before, false);
+        state.invoke_batch_draw_hooks(hand_len_before, false);
         state.last_drawn_card = own_last_drawn;
     }
     if let Ok(moved_u16) = u16::try_from(moved) {

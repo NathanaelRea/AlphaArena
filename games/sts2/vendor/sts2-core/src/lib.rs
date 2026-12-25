@@ -4848,34 +4848,9 @@ impl CombatState {
                 let _ = crate::relic_effects::dispatch_after_shuffle_bus(self, &ctx);
             }
         }
-        // Bead `sts2-rs-6ynt.11`: enchantment `on_card_drawn` channel.
-        // Fires once per card actually moved into hand with
-        // `from_hand_draw = true` (this is the canonical hand-draw site
-        // — `try_add_to_hand` callers do NOT pass `from_hand_draw`).
-        // Empty-bus early-out lives inside the dispatcher.
-        // Under Confused the game handles the drawn cards one at a time:
-        // a Slither card takes its cost roll in its turn, between the
-        // Confused rolls of the cards drawn before and after it.
-        let enchant_per_card = self.player_power_amount(PowerKind::Confused) > 0;
-        if moved > 0 && !enchant_per_card {
-            let drawn: smallvec::SmallVec<[crate::CardUid; 8]> = self.player.hand
-                [hand_len_before..]
-                .iter()
-                .copied()
-                .collect();
-            for uid in drawn {
-                crate::enchantment_hooks::dispatch_on_card_drawn(self, uid, from_hand_draw);
-            }
+        if moved > 0 {
+            self.invoke_batch_draw_hooks(hand_len_before, from_hand_draw);
         }
-        // Bead `sts2-rs-6ynt.3.2`: per-card on-draw effect for `CardId::Void`.
-        // Mirrors Python `CombatState._invoke_card_drawn` at
-        // `sts2-rl-agent@01c094d:sts2_env/core/combat.py:2322-2330`, which
-        // drains 1 energy (clamped to >=0) for every Void that lands in hand
-        // during a draw. The full `on_card_drawn` power-bus dispatch is
-        // deferred under `sts2-rs-h9u-8` (placeholder context); this special
-        // case restores Python parity in the meantime so MCTS can't exploit
-        // a cost-free Void.
-        self.invoke_card_drawn_inner(hand_len_before, from_hand_draw, enchant_per_card);
         moved
     }
 
@@ -5142,6 +5117,24 @@ impl CombatState {
         from_hand_draw: bool,
     ) {
         self.invoke_card_drawn_inner(hand_len_before, from_hand_draw, false);
+    }
+
+    fn invoke_batch_draw_hooks(&mut self, hand_len_before: usize, from_hand_draw: bool) {
+        // Under Confused the game handles the drawn cards one at a time:
+        // a Slither card takes its cost roll in its turn, between the
+        // Confused rolls of the cards drawn before and after it.
+        let enchant_per_card = self.player_power_amount(PowerKind::Confused) > 0;
+        if !enchant_per_card {
+            let drawn: smallvec::SmallVec<[crate::CardUid; 8]> = self.player.hand
+                [hand_len_before..]
+                .iter()
+                .copied()
+                .collect();
+            for uid in drawn {
+                crate::enchantment_hooks::dispatch_on_card_drawn(self, uid, from_hand_draw);
+            }
+        }
+        self.invoke_card_drawn_inner(hand_len_before, from_hand_draw, enchant_per_card);
     }
 
     /// `enchant_per_card`: also run each card's enchantment on-draw effect
@@ -15829,6 +15822,25 @@ mod tests {
     }
 
     // ---- exhaust_from_draw_pile (bead sts2-rs-6ynt.6.8.1) ------------
+
+    #[test]
+    fn effect_draw_interleaves_slither_and_confused_rolls() {
+        let mut state = CombatState::default();
+        state.player.current_hp = 30;
+        let player = state.init_player_creature();
+        give_power(&mut state, player, PowerKind::Confused, 1);
+        push_draw_test_card(&mut state);
+        push_draw_test_card(&mut state);
+        state.cards[1].set_enchantment(cards::EnchantmentId::Slither, 1);
+
+        let mut rng = state.run_rng.combat_energy_costs.clone();
+        let first = rng.next_int(0, 3) as i8;
+        let _slither = rng.next_int(0, 3);
+        let second = rng.next_int(0, 3) as i8;
+        assert_eq!(cards::draw_via_state(&mut state, 2), 2);
+        assert_eq!([state.cards[0].cost, state.cards[1].cost], [first, second]);
+        assert_eq!(state.run_rng.combat_energy_costs.counter(), rng.counter());
+    }
 
     #[test]
     fn confused_and_slither_replace_prior_rocket_punch_reductions() {
