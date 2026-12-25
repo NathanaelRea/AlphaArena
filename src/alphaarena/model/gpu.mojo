@@ -1621,35 +1621,64 @@ def k_seg_sum[
 
 
 def k_reduce_rows[
-    MEAN: Bool
-](y: FM, x: FP, begin: IP, members: IP, d: Int32, rows: Int32):
-    """Mean for the trunk inputs. Sum for the gradient of expansion."""
-    var i = gid()
+    MEAN: Bool, TW: Int
+](
+    y: FM,
+    x: FP,
+    begin: IP,
+    members: IP,
+    d: Int32,
+    rows: Int32,
+    dp: FP,
+    tframe: IP,
+    tcount: IP,
+):
+    """Mean for the trunk inputs. In backward, sum the expansion gradients
+    and add the mean-pooling gradient while the grouped row is in registers.
+    """
+    var i = gid() * Int32(TW)
     if i >= rows * d:
         return
-    var start = begin[unsafe_offset=i // d]
-    var stop = begin[unsafe_offset=i // d + 1]
-    var value: Float32 = 0
+    var row = i // d
+    var start = begin[unsafe_offset=row]
+    var stop = begin[unsafe_offset=row + 1]
+    var value = SIMD[DType.float32, TW](0)
     for j in range(start, stop):
-        value += x[unsafe_offset=members[unsafe_offset=j] * d + i % d]
+        value += x.unsafe_load[width=TW](members[unsafe_offset=j] * d + i % d)
     comptime if MEAN:
         value *= 1 / Float32(stop - start)
-    y[unsafe_offset=i] = value
+    else:
+        var scale = 1 / Float32(tcount[unsafe_offset=row])
+        var at = tframe[unsafe_offset=row] * d + i % d
+        value += dp.unsafe_load[width=TW](at) * scale
+    y.unsafe_store(i, value)
 
 
 def k_expand_rows[
-    MEAN_GRAD: Bool
-](y: FM, x: FP, begin: IP, mapping: IP, d: Int32, tokens: Int32):
-    var i = gid()
+    MEAN_GRAD: Bool, TW: Int
+](
+    y: FM,
+    x: FP,
+    begin: IP,
+    mapping: IP,
+    d: Int32,
+    tokens: Int32,
+    linked: FM,
+    save: Int32,
+):
+    var i = gid() * Int32(TW)
     if i >= tokens * d:
         return
     var row = mapping[unsafe_offset=i // d]
-    var value = x[unsafe_offset=row * d + i % d]
+    var value = x.unsafe_load[width=TW](row * d + i % d)
     comptime if MEAN_GRAD:
         value *= 1 / Float32(
             begin[unsafe_offset=row + 1] - begin[unsafe_offset=row]
         )
-    y[unsafe_offset=i] = value
+    y.unsafe_store(i, value)
+    comptime if MEAN_GRAD:
+        if save != 0:
+            linked.unsafe_store(i, value)
 
 
 def k_pool_bwd(
@@ -3614,28 +3643,40 @@ struct GpuEngine(Movable):
         )
 
     def reduce_rows[MEAN: Bool](self, dst: Int, src: Int) raises:
-        self.ctx.enqueue_function[k_reduce_rows[MEAN]](
-            self.fbuf[dst],
-            self.fbuf[src],
-            self.index(I_BEGIN, self.trunk_rows + 1),
-            self.index(I_MEMBERS, self.tokens),
-            Int32(self.plan.d),
-            Int32(self.trunk_rows),
-            grid_dim=grid(self.trunk_rows * self.plan.d),
-            block_dim=BLOCK,
-        )
+        var d = self.plan.d
+        var n = self.trunk_rows
+        comptime for TW in [1, 4, 8]:
+            if tile(d) == TW:
+                self.ctx.enqueue_function[k_reduce_rows[MEAN, TW]](
+                    self.fbuf[dst],
+                    self.fbuf[src],
+                    self.index(I_BEGIN, n + 1),
+                    self.index(I_MEMBERS, self.tokens),
+                    Int32(d),
+                    Int32(n),
+                    self.fbuf[src if MEAN else F_DPOOLED],
+                    self.index(I_TFRAME, n),
+                    self.index(I_TCOUNT, n),
+                    grid_dim=grid(n * (d // TW)),
+                    block_dim=BLOCK,
+                )
 
     def expand_rows[MEAN_GRAD: Bool](self, dst: Int, src: Int) raises:
-        self.ctx.enqueue_function[k_expand_rows[MEAN_GRAD]](
-            self.fbuf[dst],
-            self.fbuf[src],
-            self.index(I_BEGIN, self.trunk_rows + 1),
-            self.index(I_MAPPING, self.tokens),
-            Int32(self.plan.d),
-            Int32(self.tokens),
-            grid_dim=grid(self.tokens * self.plan.d),
-            block_dim=BLOCK,
-        )
+        var d = self.plan.d
+        comptime for TW in [1, 4, 8]:
+            if tile(d) == TW:
+                self.ctx.enqueue_function[k_expand_rows[MEAN_GRAD, TW]](
+                    self.fbuf[dst],
+                    self.fbuf[src],
+                    self.index(I_BEGIN, self.trunk_rows + 1),
+                    self.index(I_MAPPING, self.tokens),
+                    Int32(d),
+                    Int32(self.tokens),
+                    self.fbuf[F_DX0 if MEAN_GRAD else dst],
+                    Int32(len(self.plan.links) > 0),
+                    grid_dim=grid(self.tokens * (d // TW)),
+                    block_dim=BLOCK,
+                )
 
     def forward(
         mut self,
@@ -3661,6 +3702,8 @@ struct GpuEngine(Movable):
                 self.ctx,
                 self.fbuf[F_A],
                 self.fbuf[F_ACT],
+                self.fbuf[F_X0],
+                len(self.plan.links) > 0,
                 self.fbuf[F_FEATURES],
                 self.fbuf[F_SCRATCH],
                 self.weights,
@@ -3674,15 +3717,16 @@ struct GpuEngine(Movable):
         self.mark(0)
         var slots = len(self.plan.slots)
         if len(self.plan.links):
-            # Every projection reads the original embeddings while F_A accumulates
-            # messages. F_A is already on device even for host-built embeddings.
-            self.ctx.enqueue_function[k_copy](
-                self.fbuf[F_X0],
-                self.fbuf[F_A],
-                Int32(n * d),
-                grid_dim=grid(n * d),
-                block_dim=BLOCK,
-            )
+            # Device embeddings already wrote a separate copy for all link
+            # projections before their messages start accumulating in F_A.
+            if not self.embedding.stride:
+                self.ctx.enqueue_function[k_copy](
+                    self.fbuf[F_X0],
+                    self.fbuf[F_A],
+                    Int32(n * d),
+                    grid_dim=grid(n * d),
+                    block_dim=BLOCK,
+                )
             for k in range(len(self.plan.links)):
                 self.pairs_forward(slots + k // 2, F_X0, F_A, k % 2 == 1)
             self.mark(14)
@@ -4166,16 +4210,17 @@ struct GpuEngine(Movable):
         if n < self.tokens:
             self.reduce_rows[False](F_DH, F_DROWS)
             drows = F_DH
-        self.ctx.enqueue_function[k_pool_bwd](
-            self.fbuf[drows],
-            self.fbuf[F_DPOOLED],
-            self.index(I_TFRAME, n),
-            self.index(I_TCOUNT, n),
-            Int32(d),
-            Int32(n),
-            grid_dim=grid(n * d),
-            block_dim=BLOCK,
-        )
+        else:
+            self.ctx.enqueue_function[k_pool_bwd](
+                self.fbuf[drows],
+                self.fbuf[F_DPOOLED],
+                self.index(I_TFRAME, n),
+                self.index(I_TCOUNT, n),
+                Int32(d),
+                Int32(n),
+                grid_dim=grid(n * d),
+                block_dim=BLOCK,
+            )
         self.norm_backward(
             F_G,
             drows,
@@ -4353,13 +4398,15 @@ struct GpuEngine(Movable):
             n = self.tokens
         if len(self.plan.links):
             var slots = len(self.plan.slots)
-            self.ctx.enqueue_function[k_copy](
-                self.fbuf[F_DX0],
-                self.fbuf[input_grad],
-                Int32(n * d),
-                grid_dim=grid(n * d),
-                block_dim=BLOCK,
-            )
+            # Group expansion can initialize both buffers in the same pass.
+            if self.trunk_rows == self.tokens:
+                self.ctx.enqueue_function[k_copy](
+                    self.fbuf[F_DX0],
+                    self.fbuf[input_grad],
+                    Int32(n * d),
+                    grid_dim=grid(n * d),
+                    block_dim=BLOCK,
+                )
             for k in range(len(self.plan.links)):
                 self.pairs_backward(
                     slots + k // 2, input_grad, F_DX0, F_X0, k % 2 == 1

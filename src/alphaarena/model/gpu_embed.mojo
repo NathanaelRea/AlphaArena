@@ -61,6 +61,8 @@ def k_project_gen(proj: FM, x: FP, w: FP, nc: Int32, d: Int32, cat: Int32):
 def k_embed[V: Int](
     tokens: FM,
     actions: FM,
+    original: FM,
+    save: Int32,
     x: FP,
     proj: FP,
     w: FP,
@@ -91,6 +93,8 @@ def k_embed[V: Int](
             total += proj.unsafe_load[width=V]((-1 - p) * d + c)
     if i < nt * d:
         tokens.unsafe_store(i, total)
+        if save != 0:
+            original.unsafe_store(i, total)
     else:
         actions.unsafe_store(i - nt * d, total)
 
@@ -441,6 +445,8 @@ struct Embeddings(Movable):
         ctx: DeviceContext,
         dt: FBuf,
         da: FBuf,
+        original: FBuf,
+        save: Bool,
         x: FBuf,
         temp: FBuf,
         w: FBuf,
@@ -479,6 +485,8 @@ struct Embeddings(Movable):
                 ctx.enqueue_function[k_embed[V]](
                     dt,
                     da,
+                    original,
+                    Int32(save),
                     x,
                     temp,
                     w,

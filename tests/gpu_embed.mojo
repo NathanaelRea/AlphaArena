@@ -158,6 +158,7 @@ def main() raises:
         limit_device_memory(1024)
         check(schema, False, False, True)
         check(schema, True, False, True, width=20)
+        check(schema, True, False, True, group=True, width=20)
         check(schema, True, False, True)
         check(schema, True, False, True, 8)
         check(schema, True, False, True, 4)
