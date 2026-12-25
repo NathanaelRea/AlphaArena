@@ -1449,6 +1449,28 @@ fn parry_card_applies_power() {
 }
 
 #[test]
+fn intimidating_helmet_grants_block_for_each_auto_played_celestial_might() {
+    install_pool();
+    sts2_core::relic_effects::install_default_registry();
+    let (mut state, _) = fresh_state_with_enemy(200);
+    state.relics.push(sts2_core::Relic {
+        id: NonZeroU32::new(1).unwrap(),
+        kind: sts2_core::RelicKind::IntimidatingHelmet,
+        counter: 0,
+        is_wax: false,
+        is_melted: false,
+    });
+    apply_power_to_player(&mut state, PowerKind::OneTwoPunch, 1);
+    let uid = push_play_card(&mut state, CardId::CelestialMight, 6, 0);
+    state.cards[0].cost = 2;
+    state.player.play.clear();
+    state.player.draw.push(uid);
+
+    assert!(sts2_core::combat_loop::auto_play_card_from_draw_top(&mut state, false));
+    assert_eq!(state.player.block, 8);
+}
+
+#[test]
 fn auto_played_particle_wall_returns_to_hand() {
     install_pool();
     let (mut state, _) = fresh_state_with_enemy(200);

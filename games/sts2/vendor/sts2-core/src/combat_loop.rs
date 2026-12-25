@@ -4983,18 +4983,13 @@ pub(crate) fn check_for_empty_hand(state: &mut CombatState) {
 /// sls2：重放（OneTwoPunch / Duplicator / Glam / Echo Form）时的遗物侧 before_card_played。
 fn fire_relic_before_card_played_for_replay(
     state: &mut CombatState,
-    card: &crate::cards::Card,
-    card_uid: crate::CardUid,
-    target_uid: Option<CreatureUid>,
+    played_ctx: crate::relic_effects::CardEventCtx,
     resolved_cost: i32,
 ) {
     if relic_channel_live(state, PlannedChannel::BeforeCardPlayed) {
         let ctx = crate::relic_effects::CardEventCtx {
-            card_id: card.card_id,
-            card_uid: Some(card_uid),
-            target: target_uid,
-            card_tags: card.tags,
             energy_spent: resolved_cost.max(0),
+            ..played_ctx
         };
         let _ = crate::relic_effects::dispatch_before_card_played(state, &ctx);
     }
@@ -5164,7 +5159,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
         if multi_play_stops_v0111(state) {
             break;
         }
-        fire_relic_before_card_played_for_replay(state, &card, card_uid, target_uid, resolved_cost);
+        fire_relic_before_card_played_for_replay(state, played_ctx, resolved_cost);
         crate::hooks::dispatch_before_card_played_powers(state, resolved_cost, card_is_ethereal);
         crate::hooks::juggling_before_card_played_v0111(state, card_uid, card.card_type);
         let _ = consume_free_card_power(state, card.card_type);
@@ -5235,7 +5230,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
         }
         if echo_resumed || !multi_play_stops_v0111(state) {
             if !echo_resumed {
-            fire_relic_before_card_played_for_replay(state, &card, card_uid, target_uid, resolved_cost);
+            fire_relic_before_card_played_for_replay(state, played_ctx, resolved_cost);
             crate::hooks::dispatch_before_card_played_powers(
                 state,
                 resolved_cost,
@@ -6667,6 +6662,7 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
             if multi_play_stops_v0111(state) {
                 break;
             }
+            fire_relic_before_card_played_for_replay(state, played_ctx, auto_resolved_cost);
             crate::hooks::dispatch_before_card_played_powers(
                 state,
                 auto_resolved_cost,
