@@ -10850,24 +10850,7 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
                     _ => continue,
                 };
                 if snapshot > 0 {
-                    let alive: SmallVec<[crate::CreatureUid; 4]> = state
-                        .enemy_uids
-                        .iter()
-                        .copied()
-                        .filter(|uid| {
-                            state
-                                .creatures
-                                .iter()
-                                .any(|c| c.id == uid.0 && c.current_hp > 0)
-                        })
-                        .collect();
-                    if !alive.is_empty() {
-                        let idx = state
-                            .run_rng
-                            .combat_targets
-                            .next_int_exclusive(0, alive.len() as i32)
-                            as usize;
-                        let target = alive[idx];
+                    if let Some(target) = state.get_random_enemy() {
                         crate::damage::apply_damage(
                             state,
                             CreatureRef::Player,
@@ -13685,10 +13668,30 @@ mod tests {
     }
 
     #[test]
+    fn serpent_form_skips_target_roll_when_only_minions_survive() {
+        let (mut state, _) = state_with_player_power(PowerKind::SerpentForm, 4);
+        state.player.current_hp = 50;
+        let _ = state.spawn_enemy(MonsterKind::Ovicopter);
+        let egg = state.spawn_enemy(MonsterKind::ToughEgg);
+        crate::card_effects::apply_power_to_creature(&mut state, egg, PowerKind::Minion, 1);
+        let egg_hp = state.creatures[1].current_hp;
+        let rolls = state.run_rng.combat_targets.counter();
+
+        dispatch_before_card_played_powers(&mut state, 0, false);
+        state.creatures[0].current_hp = 0;
+        dispatch_after_card_played(&mut state, &CardCtx::default());
+
+        assert_eq!(state.run_rng.combat_targets.counter(), rolls);
+        assert_eq!(state.creatures[1].current_hp, egg_hp);
+        assert_eq!(state.powers[0].counter, 0);
+    }
+
+    #[test]
     fn serpent_form_tick_uses_pre_stack_amount_snapshot() {
         use smallvec::SmallVec;
 
         let mut state = CombatState::default();
+        state.player.current_hp = 50;
         let pid = NonZeroU32::new(1).unwrap();
         state.powers.push(Power {
             id: pid,
@@ -13753,6 +13756,7 @@ mod tests {
         use smallvec::SmallVec;
 
         let mut state = CombatState::default();
+        state.player.current_hp = 50;
         let panache_pid = NonZeroU32::new(1).unwrap();
         let serpent_pid = NonZeroU32::new(2).unwrap();
         // Panache applied FIRST (counter 1 → decrements to 0 → triggers AoE 14).
