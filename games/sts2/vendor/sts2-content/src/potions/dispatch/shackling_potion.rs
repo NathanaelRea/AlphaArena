@@ -2,39 +2,46 @@
 use super::prelude::*;
 
 pub(crate) fn drink_shackling_potion(state: &mut CombatState, _target: Option<u8>) -> EffectResult {
-    let targets: smallvec::SmallVec<[sts2_core::CreatureUid; 8]> = state
-        .enemy_uids
-        .iter()
-        .copied()
-        .filter(|uid| {
-            state
-                .creatures
-                .iter()
-                .any(|c| c.id == uid.0 && c.current_hp > 0)
-        })
-        .collect();
-    for t in targets {
-        let absorbed_by_artifact = creature_has_active_artifact(state, t);
-        apply_power_to_creature(state, t, PowerKind::ShacklingPotion, 7);
-        if !absorbed_by_artifact {
-            apply_power_signed_to_creature(state, t, PowerKind::Strength, -7);
+    use sts2_core::card_effects::{
+        apply_power_to_creature_with_applier, apply_signed_attr_power,
+        try_consume_artifact_for_signed_debuff,
+    };
+
+    const LOSS: i32 = 7;
+    for target in state.enemy_uids.clone() {
+        let Some(enemy) = state
+            .creatures
+            .iter()
+            .find(|c| c.id == target.0 && c.current_hp > 0)
+        else {
+            continue;
+        };
+        let stacking = enemy
+            .powers
+            .iter()
+            .filter_map(|uid| state.powers.get_by_id(uid.0))
+            .any(|p| p.kind == PowerKind::ShacklingPotion);
+        if try_consume_artifact_for_signed_debuff(state, target, -LOSS) {
+            continue;
+        }
+        apply_signed_attr_power(state, target, PowerKind::Strength, -LOSS);
+
+        // Sleight of Flesh reacts to the Strength loss before a new restoration
+        // power is attached. An existing stack is already subject to removal
+        // by that damage (e.g. when Ceremonial Beast's Plow breaks).
+        if stacking {
+            apply_power_to_creature(state, target, PowerKind::ShacklingPotion, LOSS);
+        } else {
+            hooks::sleight_of_flesh_on_enemy_debuffed(state, target);
+            // The restoration itself must not trigger a second player debuff.
+            apply_power_to_creature_with_applier(
+                state,
+                target,
+                PowerKind::ShacklingPotion,
+                LOSS,
+                None,
+            );
         }
     }
     EffectResult::Resolved
-}
-
-/// True if `target` currently has an active Artifact stack (`amount > 0`) that
-/// will absorb the ShacklingPotion debuff — mirrors the gate in
-/// `sts2_core::card_effects::try_consume_artifact_for_debuff` (and the
-/// `target_has_active_artifact` helper in `cards/ironclad/mangle.rs`).
-fn creature_has_active_artifact(state: &CombatState, target: sts2_core::CreatureUid) -> bool {
-    let Some(creature) = state.creatures.iter().find(|c| c.id == target.0) else {
-        return false;
-    };
-    creature.powers.iter().any(|uid| {
-        state
-            .powers
-            .iter()
-            .any(|p| p.id == uid.0 && p.kind == PowerKind::Artifact && p.amount > 0)
-    })
 }

@@ -2106,6 +2106,42 @@ fn shackling_potion_applies_seven_to_all_alive_enemies() {
     );
 }
 
+#[test]
+fn shackling_potion_when_sleight_of_flesh_breaks_plow() {
+    ensure_installed();
+    for (stacking, restored) in [(false, 7), (true, 0)] {
+        let mut state = fresh_state_with_player(80, 80);
+        let player = state.player.creature_uid.unwrap();
+        let enemy = push_enemy(&mut state, 2, 153);
+        let mut ai = crate::monsters::act1_overgrowth::create_ceremonial_beast_ai();
+        ai.set_owner(enemy);
+        state.creatures[1].species = Some(sts2_core::MonsterKind::CeremonialBeast);
+        state.creatures[1].ai = Some(ai);
+        apply_power_to_creature(&mut state, enemy, PowerKind::Plow, 150);
+        apply_power_to_creature(&mut state, enemy, PowerKind::Strength, 4);
+        if stacking {
+            dispatch(&mut state, PotionKind::ShacklingPotion, None);
+        }
+        apply_power_to_creature(&mut state, player, PowerKind::SleightOfFlesh, 9);
+
+        dispatch(&mut state, PotionKind::ShacklingPotion, None);
+
+        assert_eq!(state.creatures[1].current_hp, 144);
+        assert_eq!(power_amount_on(&state, enemy, PowerKind::Plow), 0);
+        assert_eq!(power_amount_on(&state, enemy, PowerKind::Strength), 0);
+        assert_eq!(power_amount_on(&state, enemy, PowerKind::ShacklingPotion), restored);
+
+        hooks::dispatch_after_turn_end(
+            &mut state,
+            &hooks::TurnSideCtx {
+                side: sts2_core::Side::Enemy,
+            },
+        );
+        assert_eq!(power_amount_on(&state, enemy, PowerKind::ShacklingPotion), 0);
+        assert_eq!(power_amount_on(&state, enemy, PowerKind::Strength), restored);
+    }
+}
+
 /// CosmicConcoction: generates up to 3 distinct Colorless modifier
 /// cards into hand and flips each to upgraded.
 #[test]
