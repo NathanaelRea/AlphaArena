@@ -186,44 +186,34 @@ def k_reduce(dst: FM, part: FP, size: Int32, segs: Int32):
 def k_reduce_pair(
     dw: FM, db: FM, pw: FP, pb: FP, size: Int32, segs: Int32
 ):
-    """Reduce two same-shape segment buffers (e.g. norm weight and bias) in one launch."""
-    var e = gid()
-    if e >= size:
-        return
-    var w0: Float32 = 0
-    var w1: Float32 = 0
-    var w2: Float32 = 0
-    var w3: Float32 = 0
-    var b0: Float32 = 0
-    var b1: Float32 = 0
-    var b2: Float32 = 0
-    var b3: Float32 = 0
-    var s: Int32 = 0
-    while s + 4 <= segs:
-        var o0 = s * size + e
-        var o1 = (s + 1) * size + e
-        var o2 = (s + 2) * size + e
-        var o3 = (s + 3) * size + e
-        w0 += pw[unsafe_offset=o0]
-        w1 += pw[unsafe_offset=o1]
-        w2 += pw[unsafe_offset=o2]
-        w3 += pw[unsafe_offset=o3]
-        b0 += pb[unsafe_offset=o0]
-        b1 += pb[unsafe_offset=o1]
-        b2 += pb[unsafe_offset=o2]
-        b3 += pb[unsafe_offset=o3]
-        s += 4
-    if s < segs:
-        w0 += pw[unsafe_offset=s * size + e]
-        b0 += pb[unsafe_offset=s * size + e]
-    if s + 1 < segs:
-        w1 += pw[unsafe_offset=(s + 1) * size + e]
-        b1 += pb[unsafe_offset=(s + 1) * size + e]
-    if s + 2 < segs:
-        w2 += pw[unsafe_offset=(s + 2) * size + e]
-        b2 += pb[unsafe_offset=(s + 2) * size + e]
-    dw[unsafe_offset=e] += (w0 + w1) + (w2 + w3)
-    db[unsafe_offset=e] += (b0 + b1) + (b2 + b3)
+    """Reduce norm weight and bias in parallel across four 8-lane groups.
+    Group g sums segments g, g + 4, ... in order. The two shuffles preserve
+    the existing (sum0 + sum1) + (sum2 + sum3) reduction.
+    """
+    var index = gid()
+    var e = (index // 32) * 8 + index % 8
+    var group = (index % 32) // 8
+    var w: Float32 = 0
+    var b: Float32 = 0
+    if e < size:
+        var s = group
+        while s + 12 < segs:
+            comptime for i in range(4):
+                var off = (s + Int32(i * 4)) * size + e
+                w += pw[unsafe_offset=off]
+                b += pb[unsafe_offset=off]
+            s += 16
+        while s < segs:
+            w += pw[unsafe_offset=s * size + e]
+            b += pb[unsafe_offset=s * size + e]
+            s += 4
+    w += shuffle_xor(w, 8)
+    b += shuffle_xor(b, 8)
+    w += shuffle_xor(w, 16)
+    b += shuffle_xor(b, 16)
+    if group == 0 and e < size:
+        dw[unsafe_offset=e] += w
+        db[unsafe_offset=e] += b
 
 
 @always_inline
@@ -3163,7 +3153,7 @@ struct GpuEngine(Movable):
             self.fbuf[F_PART2],
             Int32(d),
             Int32(segs),
-            grid_dim=grid(d),
+            grid_dim=grid(((d + 7) // 8) * 32),
             block_dim=BLOCK,
         )
         if d % 32 == 0 and d <= 512:
