@@ -4471,6 +4471,28 @@ fn play_enlightenment_caps_high_cost_hand_cards_at_one() {
 }
 
 #[test]
+fn enlightenment_expires_once_on_play_or_turn_end() {
+    use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+    use sts2_core::hooks::effective_card_cost;
+
+    for played in [false, true] {
+        let (mut state, _) = fresh_state(CardId::Enlightenment, 0, 0);
+        let bash = card_from_spec(&crate::cards::ironclad::bash::spec());
+        let uid = spawn_card_into_pile(&mut state, bash, PileKind::Hand);
+        let _ = play_enlightenment(&mut state, None);
+        assert_eq!(effective_card_cost(&state, uid), 1);
+        if played {
+            state.restore_wire_cost_expiring_on_play(uid);
+            assert_eq!(effective_card_cost(&state, uid), 2);
+        }
+        state.restore_wire_transient_costs_for_turn_start();
+        assert_eq!(effective_card_cost(&state, uid), 2);
+        state.restore_wire_cost_expiring_on_play(uid);
+        assert_eq!(effective_card_cost(&state, uid), 2);
+    }
+}
+
+#[test]
 fn enlightenment_caps_rocket_punch_after_existing_discounts() {
     use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
     use sts2_core::hooks::effective_card_cost;
