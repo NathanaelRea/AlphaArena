@@ -461,7 +461,7 @@ The model is built from the schema (M1, M2). These keys set its size and overrid
 | `privileged_critic` | bool | `true` | Give the value head the schema's privileged fields. `false` drops them, for an ablation of the private critic. The policy never sees them either way. |
 | `bf16` | bool | `false` | Use RDNA 4 matrix instructions for eligible GPU projections and their gradients. Requires a gfx1200 or gfx1201 build and matching GPU. |
 | `gpu_embeddings` | bool | `false` | Build public entity and action embeddings and their gradients on the GPU. Needs full-width names and no privileged reference fields. Otherwise the CPU builds the embeddings. |
-| `gpu_value` | bool | `false` | Compute the pooled value head and its gradients on the GPU. Privileged categorical or reference fields keep this head on the CPU. |
+| `gpu_value` | bool | `false` | Compute the pooled value head and its gradients on the GPU. Supports numeric fields and up to 64 categorical labels in total across privileged fields. Privileged references or larger private vocabularies keep this head on the CPU. |
 | `token_group` | string | `""` | Optional public float field named `entity.field` for grouping tokens before the transformer. See below. |
 | `pool_value` | bool | `false` | For numeric privileged fields, pool inputs before the CPU critic's linear projections. The device head already pools them. |
 | `attention`, `compile` | | `"auto"`, `false` | Accepted for older configurations and ignored by the native model. |

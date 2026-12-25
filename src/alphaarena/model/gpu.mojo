@@ -8,12 +8,10 @@ the device between updates.
 Every reduction runs in a fixed order (fixed accumulators per thread, fixed segments summed in
 order), with no atomics, so a run with the same batches gives the same bits every time.
 
-How the kernels are shaped. On the device a kernel's time follows the number of loop steps each
-thread runs one after another, not the total work, so every kernel keeps its loops short and
-does as much as it can per step: matrix products hold a block of outputs in registers (four
-inputs by eight outputs per thread), sums run eight independent accumulators, long sums are
-cut into segments reduced by a second kernel, and anything elementwise is one thread per
-element.
+Matrix products keep a tile of outputs in registers and prefetch the next
+inputs. Short projections use smaller output tiles to fill the device.
+Long reductions use independent accumulators and fixed segments combined
+by a second kernel.
 """
 from max.gpu import block_idx, block_dim, thread_idx
 from max.gpu.primitives.warp import shuffle_xor
@@ -39,6 +37,9 @@ comptime IP = Pointer[Int32, ImmutAnyOrigin]
 comptime FBuf = DeviceBuffer[DType.float32]
 comptime IBuf = DeviceBuffer[DType.int32]
 comptime BLOCK = 64
+# A 4x4 tile needs 32,768 threads at this many outputs. Larger
+# projections can increase register reuse while retaining parallelism.
+comptime SMALL_PROJECTION = 524288
 comptime PART_FLOATS = 4194304
 """The room a weight gradient's per-segment sums may take before its segments grow."""
 comptime SUM_SEG = 64
@@ -63,7 +64,7 @@ def tile(n: Int) -> Int:
 
 
 def k_linear[
-    TR: Int, TC: Int
+    TR: Int, TC: Int, TM: Int = 4
 ](
     y: FM,
     x: FP,
@@ -75,58 +76,61 @@ def k_linear[
     batch: Int32,
     mode: Int32,
 ):
-    """y[n, r] = base + sum over c of x[n, c] * wt[c, r]. The base is the bias (mode 0), zero
-    (mode 1) or bias + res[n, r] (mode 3). A thread computes four inputs by TR outputs; TC
-    divides cols.
+    """Project TM batch rows onto TR outputs per thread, adding bias
+    unless mode is 1 and a residual only for mode 3. Prefetch the
+    next TC features while accumulating the current tile in column order.
     """
     comptime V = SIMD[DType.float32, TR]
+    comptime T = SIMD[DType.float32, TC]
     var index = gid()
     var rg = rows // Int32(TR)
-    var groups = (batch + 3) // 4
-    if index >= groups * rg:
+    var first = index // rg * Int32(TM)
+    if first >= batch:
         return
-    var g = index // rg
     var row = (index % rg) * Int32(TR)
-    var i0 = g * 4
-    var i1 = min(i0 + 1, batch - 1)
-    var i2 = min(i0 + 2, batch - 1)
-    var i3 = min(i0 + 3, batch - 1)
-    var t0 = V(0)
-    var t1 = V(0)
-    var t2 = V(0)
-    var t3 = V(0)
-    # The inputs are read TC columns at a time: one wide load costs far less than TC narrow ones.
-    var col: Int32 = 0
-    while col < cols:
-        var x0 = x.unsafe_load[width=TC](i0 * cols + col)
-        var x1 = x.unsafe_load[width=TC](i1 * cols + col)
-        var x2 = x.unsafe_load[width=TC](i2 * cols + col)
-        var x3 = x.unsafe_load[width=TC](i3 * cols + col)
-        comptime for k in range(TC):
-            var wv = wt.unsafe_load[width=TR]((col + Int32(k)) * rows + row)
-            t0 += x0[k] * wv
-            t1 += x1[k] * wv
-            t2 += x2[k] * wv
-            t3 += x3[k] * wv
-        col += Int32(TC)
+    var acc = Array[V, TM](fill=V(0))
+    var base = Array[Int, TM](fill=0)
+    comptime for i in range(TM):
+        base[i] = Int(min(batch - 1, first + Int32(i)) * cols)
+    var a = Array[T, TM](fill=T(0))
+    var b = Array[V, TC](fill=V(0))
+    var offset = Int(row)
+    if cols > 0:
+        comptime for i in range(TM):
+            a[i] = x.unsafe_load[width=TC](base[i])
+        comptime for j in range(TC):
+            b[j] = wt.unsafe_load[width=TR](offset + j * Int(rows))
+        var col = Int32(TC)
+        while col < cols:
+            var next_a = Array[T, TM](fill=T(0))
+            var next_b = Array[V, TC](fill=V(0))
+            comptime for i in range(TM):
+                next_a[i] = x.unsafe_load[width=TC](base[i] + Int(col))
+            offset += TC * Int(rows)
+            comptime for j in range(TC):
+                next_b[j] = wt.unsafe_load[width=TR](offset + j * Int(rows))
+            comptime for j in range(TC):
+                comptime for i in range(TM):
+                    acc[i] += a[i][j] * b[j]
+            a = next_a^
+            b = next_b^
+            col += Int32(TC)
+        comptime for j in range(TC):
+            comptime for i in range(TM):
+                acc[i] += a[i][j] * b[j]
+    var add = V(0)
     if mode != 1:
-        var b = bias.unsafe_load[width=TR](row)
-        t0 += b
-        t1 += b
-        t2 += b
-        t3 += b
-    if mode == 3:
-        t0 += res.unsafe_load[width=TR](i0 * rows + row)
-        t1 += res.unsafe_load[width=TR](i1 * rows + row)
-        t2 += res.unsafe_load[width=TR](i2 * rows + row)
-        t3 += res.unsafe_load[width=TR](i3 * rows + row)
-    y.unsafe_store(i0 * rows + row, t0)
-    if i0 + 1 < batch:
-        y.unsafe_store(i1 * rows + row, t1)
-    if i0 + 2 < batch:
-        y.unsafe_store(i2 * rows + row, t2)
-    if i0 + 3 < batch:
-        y.unsafe_store(i3 * rows + row, t3)
+        add = bias.unsafe_load[width=TR](row)
+    comptime for i in range(TM):
+        var r = first + Int32(i)
+        if r < batch:
+            var at = r * rows + row
+            var v = acc[i]
+            if mode != 1:
+                v += add
+            if mode == 3:
+                v += res.unsafe_load[width=TR](at)
+            y.unsafe_store(at, v)
 
 
 def k_wgrad_seg[
@@ -146,7 +150,23 @@ def k_wgrad_seg[
     var row = (rem // cg) * Int32(TR)
     var col = (rem % cg) * Int32(TC)
     var acc = Array[V, TR](fill=V(0))
-    for n in range(s * seg, min(batch, (s + 1) * seg)):
+    # Issue independent loads together, preserving every segment boundary
+    # and each output's sequential accumulation, including a partial segment.
+    comptime UNROLL = 8 if TR * TC <= 16 else 4
+    var start = s * seg
+    var end = min(batch, start + seg)
+    var ay = Int(start * rows + row)
+    var ax = Int(start * cols + col)
+    while start + Int32(UNROLL) <= end:
+        comptime for j in range(UNROLL):
+            var dv = dy.unsafe_load[width=TR](ay + j * Int(rows))
+            var xv = x.unsafe_load[width=TC](ax + j * Int(cols))
+            comptime for t in range(TR):
+                acc[t] += dv[t] * xv
+        start += Int32(UNROLL)
+        ay += UNROLL * Int(rows)
+        ax += UNROLL * Int(cols)
+    for n in range(start, end):
         var xv = x.unsafe_load[width=TC](n * cols + col)
         var dv = dy.unsafe_load[width=TR](n * rows + row)
         comptime for t in range(TR):
@@ -1893,22 +1913,41 @@ def linear(
         return
     var tr = tile(rows)
     var tc = tile(cols)
-    comptime for TR in [1, 4, 8]:
-        comptime for TC in [1, 4, 8]:
-            if tr == TR and tc == TC:
-                ctx.enqueue_function[k_linear[TR, TC]](
-                    y,
-                    x,
-                    wt,
-                    bias,
-                    res,
-                    Int32(rows),
-                    Int32(cols),
-                    Int32(batch),
-                    Int32(mode),
-                    grid_dim=grid((batch + 3) // 4 * (rows // TR)),
-                    block_dim=BLOCK,
-                )
+    var tm = 4
+    # Narrow output tiles give short projections more independent threads.
+    # On large projections, reuse the same inputs across a larger tile.
+    if tr == 8 and tc == 8:
+        if batch * rows <= SMALL_PROJECTION:
+            tr = 4
+            if cols % 16 == 0:
+                tc = 16
+        elif batch * rows >= 2 * SMALL_PROJECTION:
+            tm = 8
+            tc = 4
+    comptime for shape in [
+        (1, 1, 4), (1, 4, 4), (1, 8, 4),
+        (4, 1, 4), (4, 4, 4), (4, 8, 4), (4, 16, 4),
+        (8, 1, 4), (8, 4, 4), (8, 8, 4), (8, 4, 8),
+    ]:
+        comptime TR = shape[0]
+        comptime TC = shape[1]
+        comptime TM = shape[2]
+        if tr == TR and tc == TC and tm == TM:
+            ctx.enqueue_function[k_linear[TR, TC, TM]](
+                y,
+                x,
+                wt,
+                bias,
+                res,
+                Int32(rows),
+                Int32(cols),
+                Int32(batch),
+                Int32(mode),
+                grid_dim=grid(((batch + TM - 1) // TM) * (rows // TR)),
+                block_dim=BLOCK,
+            )
+            return
+    raise Error("invalid FP32 projection tile")
 
 
 def weight_grad(
@@ -1942,6 +1981,10 @@ def weight_grad(
                 ctx, part, dy, x, x, x, rows, cols, batch, 1, seg
             )
     else:
+        if tr == 8 and tc == 8:
+            tc = 4
+            if rows * cols * segs <= SMALL_PROJECTION:
+                tr = 4
         comptime for TR in [1, 4, 8]:
             comptime for TC in [1, 4, 8]:
                 if tr == TR and tc == TC:

@@ -26,7 +26,14 @@ from .gpu import (
 )
 from .gpu_optimizer import GpuOptimizer, optimizer_floats
 from .gpu_embed import Embeddings, FM, put as put_field
-from .gpu_value import VALUE_SHARE, GpuValue, ValuePlan, ValueType, ValueField
+from .gpu_value import (
+    MAX_VALUE_CATEGORIES,
+    VALUE_SHARE,
+    GpuValue,
+    ValuePlan,
+    ValueType,
+    ValueField,
+)
 from .checkpoint import Stream, temp_checkpoint, replace_checkpoint, remove_temp
 from .tape import Tape, Vec, Parameter, zeros, transpose_into, add_into
 
@@ -1849,9 +1856,10 @@ struct Net(Movable):
         t.backward(self.params, grads)
 
     def value_plan(self, enabled: Bool) -> ValuePlan:
-        """What the device value head (`GpuValue`) runs. It is on when `enabled` and every
-        privileged field is numeric: a privileged categorical or reference field keeps the
-        whole value head on the CPU."""
+        """Build coefficient columns for the pooled critic. A category
+        contributes a one-hot vector, with a separate learned row per label.
+        Keep references and large private vocabularies on the CPU."""
+        var categories = 0
         var types = List[ValueType]()
         var on = enabled
         var first = 0
@@ -1860,15 +1868,21 @@ struct Net(Movable):
             if owner.private_bias < 0:
                 continue
             var fields = List[ValueField]()
+            var columns = 1
             for field in owner.fields:
                 if not field.privileged:
                     continue
-                if (
-                    field.kind == "cat"
-                    or field.kind == "ref"
-                    or field.projection.b >= 0
-                ):
+                if field.kind == "ref" or field.projection.b >= 0:
                     on = False
+                    continue
+                if field.kind == "cat":
+                    if not len(field.rows):
+                        continue
+                    categories += len(field.rows)
+                    if categories > MAX_VALUE_CATEGORIES:
+                        on = False
+                        continue
+                columns += max(len(field.rows), 1)
                 fields.append(
                     ValueField(
                         field.column,
@@ -1876,16 +1890,17 @@ struct Net(Movable):
                         field.norm == "log1p" or field.norm == "symlog",
                         field.scale,
                         field.projection.w,
+                        field.rows.copy(),
                     )
                 )
-            var columns = len(fields) + 1
             types.append(
-                ValueType(ty, owner.width, owner.private_bias, fields^, first)
+                ValueType(ty, owner.width, owner.private_bias, fields^, first, columns)
             )
             first += columns
         return ValuePlan(
             on,
             types^,
+            self.cat_width,
             self.gate.w,
             self.gate.b,
             self.private_out.w,

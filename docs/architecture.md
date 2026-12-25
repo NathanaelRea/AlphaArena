@@ -120,9 +120,12 @@ tests/               Mojo, Python and shell tests (`uv run aa test`)
    fields exchange messages by gathering and scattering rows, every transformer layer and the policy
    head are matrix products over all tokens or all actions, and attention is one product per head.
    CPU products use a blocked SIMD kernel against weights the net keeps transposed (`Net.refresh`
-   rebuilds them after `update` and `load`). The value head's privileged inputs are still computed
-   per entity. With a GPU device the learner runs the transformer, the policy head and the
-   reference fields for a whole minibatch on the device (`model/gpu.mojo`), in a fixed order.
+   rebuilds them after `update` and `load`). With a GPU device the learner runs the transformer,
+   the policy head and the reference fields for a whole minibatch on the device
+   (`model/gpu.mojo`), in a fixed order. The optional [GPU value head](config.md#model-the-network)
+   pools tokens by privileged numeric features and category labels before applying the gate.
+   Each label's embedding is projected once per device batch. These inputs and projections
+   stay separate from the policy's public embeddings.
 4. Training (`alphaarena train`) proceeds in versions. Actor jobs play games with the weights of one
    version and send back the current policy's decisions as binary frames, with behaviour log-probs,
    values and the version that chose them. An actor advances all of its live games one decision per

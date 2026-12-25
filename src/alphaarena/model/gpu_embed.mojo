@@ -188,6 +188,77 @@ def k_projection_grad(
     grads[unsafe_offset=mat + j] += sum
 
 
+def project_categories(
+    ctx: DeviceContext, temp: FBuf, x: FBuf, w: FBuf, nc: Int, d: Int, cw: Int
+) raises:
+    """Project each category once. The first nc pairs in x give the
+    embedding and projection offsets in w, encoded as Int32."""
+    if nc:
+        var launched = False
+        comptime for CAT in [4, 8, 16, 32]:
+            if cw == CAT:
+                ctx.enqueue_function[k_project[CAT]](
+                    temp,
+                    x,
+                    w,
+                    Int32(nc),
+                    Int32(d),
+                    grid_dim=grid(nc * d),
+                    block_dim=BLOCK,
+                )
+                launched = True
+        if not launched:
+            ctx.enqueue_function[k_project_gen](
+                temp,
+                x,
+                w,
+                Int32(nc),
+                Int32(d),
+                Int32(cw),
+                grid_dim=grid(nc * d),
+                block_dim=BLOCK,
+            )
+
+
+def category_grads(
+    ctx: DeviceContext,
+    grads: FBuf,
+    temp: FBuf,
+    x: FBuf,
+    w: FBuf,
+    nc: Int,
+    np: Int,
+    d: Int,
+    cw: Int,
+) raises:
+    """Backpropagate the projected rows in temp. After the nc offset pairs
+    in x, each projection has a [start, end) range of category rows."""
+    if nc:
+        ctx.enqueue_function[k_category_grad](
+            grads,
+            temp,
+            x,
+            w,
+            Int32(nc),
+            Int32(d),
+            Int32(cw),
+            grid_dim=grid(nc * cw),
+            block_dim=BLOCK,
+        )
+        ctx.enqueue_function[k_projection_grad](
+            grads,
+            temp,
+            x,
+            w,
+            Int32(nc),
+            Int32(np),
+            Int32(d),
+            Int32(cw),
+            grid_dim=grid(np * d * cw),
+            block_dim=BLOCK,
+        )
+
+
 struct Embeddings(Movable):
     var stride: Int
     var token_stride: Int
@@ -455,31 +526,7 @@ struct Embeddings(Movable):
         na: Int,
     ) raises:
         var nc = len(self.cats) // 2
-        if nc:
-            var launched = False
-            comptime for CAT in [4, 8, 16, 32]:
-                if self.cat_width == CAT:
-                    ctx.enqueue_function[k_project[CAT]](
-                        temp,
-                        x,
-                        w,
-                        Int32(nc),
-                        Int32(d),
-                        grid_dim=grid(nc * d),
-                        block_dim=BLOCK,
-                    )
-                    launched = True
-            if not launched:
-                ctx.enqueue_function[k_project_gen](
-                    temp,
-                    x,
-                    w,
-                    Int32(nc),
-                    Int32(d),
-                    Int32(self.cat_width),
-                    grid_dim=grid(nc * d),
-                    block_dim=BLOCK,
-                )
+        project_categories(ctx, temp, x, w, nc, d, self.cat_width)
         comptime for V in [8, 1]:
             if V == (8 if d % 8 == 0 else 1):
                 ctx.enqueue_function[k_embed[V]](
@@ -546,28 +593,4 @@ struct Embeddings(Movable):
             grid_dim=grid(self.ng * d),
             block_dim=BLOCK,
         )
-        if nc:
-            var cw = self.cat_width
-            ctx.enqueue_function[k_category_grad](
-                grads,
-                temp,
-                x,
-                w,
-                Int32(nc),
-                Int32(d),
-                Int32(cw),
-                grid_dim=grid(nc * cw),
-                block_dim=BLOCK,
-            )
-            ctx.enqueue_function[k_projection_grad](
-                grads,
-                temp,
-                x,
-                w,
-                Int32(nc),
-                Int32(np),
-                Int32(d),
-                Int32(cw),
-                grid_dim=grid(np * d * cw),
-                block_dim=BLOCK,
-            )
+        category_grads(ctx, grads, temp, x, w, nc, np, d, self.cat_width)
