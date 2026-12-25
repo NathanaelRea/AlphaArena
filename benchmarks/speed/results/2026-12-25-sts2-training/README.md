@@ -1,7 +1,8 @@
 # STS2 training throughput on the RX 9070 XT
 
-The [follow-up measurements](round-two.md) cover the next set of GPU and actor
-changes.
+See [round two](round-two.md) for GPU kernels and actor memory, and
+[round three](round-three.md) for asynchronous actor replies, batch sizing and
+transformer memory traffic.
 
 This measures the [all-character training recipe](../../../sts2/train.toml) at
 a fixed point in training. The trainer used four logical actors with 32 games
