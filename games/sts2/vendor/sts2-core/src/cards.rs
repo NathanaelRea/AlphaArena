@@ -2201,9 +2201,12 @@ pub fn shuffle_draw_and_discard(
     // A full shuffle scrambles all draw-pile position knowledge.
     player.pinned_top.clear();
     player.pinned_bottom.clear();
+    // Perfect Fit moves draw-pile cards to the top first, then discard
+    // cards. Keep this separate from the stable shuffle's input order.
+    let mut perfect_fit = perfect_fit_top_order(&player.discard, cards);
+    perfect_fit.extend(perfect_fit_top_order(&player.draw, cards));
     let mut merged: smallvec::SmallVec<[CardUid; 32]> = player.discard.drain(..).collect();
     merged.extend(player.draw.drain(..));
-    let perfect_fit = perfect_fit_top_order(&merged, cards);
     player.draw.extend(merged);
     presort_draw_for_reshuffle(player, cards);
     shuffle(player, rng);
@@ -2994,6 +2997,19 @@ mod tests {
             got, raw,
             "pre-sort must change the order vs a no-presort shuffle (regression guard)"
         );
+    }
+
+    #[test]
+    fn full_shuffle_draws_perfect_fit_from_discard_before_draw() {
+        let mut store = store_with_ids(&[CardId::PommelStrike; 5]);
+        for card in store.iter_mut().take(4) {
+            card.set_enchantment(EnchantmentId::PerfectFit, 1);
+        }
+        let mut player = PlayerCombatState::default();
+        player.discard.extend([uid(1), uid(2)]);
+        player.draw.extend([uid(3), uid(5), uid(4)]);
+        shuffle_draw_and_discard(&mut player, &store, &mut rng());
+        assert_eq!(player.draw.as_slice(), &[uid(2), uid(1), uid(4), uid(3), uid(5)]);
     }
 
     #[test]
