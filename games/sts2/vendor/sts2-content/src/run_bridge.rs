@@ -160,21 +160,10 @@ pub fn spawn_roster(
     uids
 }
 
-/// Build a fresh combat from `rs` + a resolved `roster` of
-/// `(kind, spawn_args, hp)` triples.
-///
-/// Identical run-side setup to [`enter_combat`] (player HP, master-deck →
-/// draw pile, relic mirror, act snapshot, Setup→PlayerTurnStart advance);
-/// the only difference is that each enemy's HP and [`MonsterSpawnArgs`]
-/// come pre-resolved from the caller rather than from a pinned
-/// [`EncounterSpec`]. This lets the run loop roll roster randomizers +
-/// per-monster starting HP from the content [`crate::encounters::EncounterDef`]
-/// table while reusing one combat-assembly path.
-#[must_use]
-fn with_enchant_keywords(mut card: sts2_core::cards::Card) -> sts2_core::cards::Card {
+fn apply_enchant_keywords(card: &mut sts2_core::cards::Card) {
     use sts2_core::cards::{EnchantmentId as E, KeywordOverride as K};
     if card.enchantments.is_empty() {
-        return card;
+        return;
     }
     let mut kw = card
         .keyword_override
@@ -192,9 +181,18 @@ fn with_enchant_keywords(mut card: sts2_core::cards::Card) -> sts2_core::cards::
         kw = K(kw.0 & !K::EXHAUST.0);
     }
     card.keyword_override = Some(kw);
-    card
 }
 
+/// Build a fresh combat from `rs` + a resolved `roster` of
+/// `(kind, spawn_args, hp)` triples.
+///
+/// Identical run-side setup to [`enter_combat`] (player HP, master-deck →
+/// draw pile, relic mirror, act snapshot, Setup→PlayerTurnStart advance);
+/// the only difference is that each enemy's HP and [`MonsterSpawnArgs`]
+/// come pre-resolved from the caller rather than from a pinned
+/// [`EncounterSpec`]. This lets the run loop roll roster randomizers +
+/// per-monster starting HP from the content [`crate::encounters::EncounterDef`]
+/// table while reusing one combat-assembly path.
 pub fn enter_combat_from_roster(
     rs: &RunState,
     roster: &[(MonsterKind, MonsterSpawnArgs, i32)],
@@ -220,7 +218,10 @@ pub fn enter_combat_from_roster(
     let _ = state.init_player_creature();
 
     for card in rs.master_deck.iter().rev() {
-        let _ = state.add_card_to_draw_pile(with_enchant_keywords(*card));
+        // Insertion normalizes the card for this build. Derive enchantment
+        // overrides afterwards so they preserve version-specific keywords.
+        let uid = state.add_card_to_draw_pile(*card);
+        apply_enchant_keywords(&mut state.cards[uid.get() as usize - 1]);
     }
 
     // Bead `sts2-rs-01o`: seed the combat-side potion belt from the
@@ -751,6 +752,32 @@ mod tests {
         let state = enter_combat(&rs, encounter);
         assert_eq!(state.phase, sts2_core::CombatPhase::PlayerPlayPhase);
         assert!(state.round >= 1, "start_combat sets round=1");
+    }
+
+    #[test]
+    fn enter_combat_applies_enchantments_to_versioned_keywords() {
+        use sts2_core::card_effects::{card_exhausts_inst, card_retain_inst};
+        use sts2_core::cards::{CardId, EnchantmentId};
+
+        crate::cards::dispatch::ensure_installed();
+        let mut rs = fresh_run();
+        rs.game_version = sts2_core::GameVersion::V0_111_0;
+        for (enchantment, exhaust, retain) in [
+            (EnchantmentId::Corrupted, true, false),
+            (EnchantmentId::Steady, true, true),
+            (EnchantmentId::SoulsPower, false, false),
+        ] {
+            // Arcane Scroll can grant a card built with the original keywords.
+            let mut card = crate::cards::spec_index::card_pod_from_id(CardId::Shatter, false)
+                .expect("Shatter registered");
+            card.set_enchantment(enchantment, 1);
+            rs.master_deck.clear();
+            rs.master_deck.push(card);
+            let state = enter_combat(&rs, select_first(act1_normal_pool()));
+            let shatter = &state.cards[0];
+            assert_eq!(card_exhausts_inst(shatter), exhaust, "{enchantment:?}");
+            assert_eq!(card_retain_inst(shatter), retain, "{enchantment:?}");
+        }
     }
 
     #[test]
