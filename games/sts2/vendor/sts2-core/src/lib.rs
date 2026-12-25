@@ -5302,9 +5302,9 @@ impl CombatState {
             // BEFORE the per-card predicate so the predicate (a pure read) is
             // only evaluated when its consumer below could act on it.
             let is_strike = has_hellraiser && card.has_tag(crate::cards::CardTag::Strike);
-            // Captured under the same immutable `card` borrow as `card_id`;
-            // consumed by the Pagestorm accumulation below (bead `sts2-rs-4wppb`).
-            let is_ethereal = pagestorm_amount > 0 && crate::card_effects::card_ethereal_inst(card);
+            // Pagestorm also sees Ethereal granted by Ghost Seed or Hex.
+            let is_ethereal =
+                pagestorm_amount > 0 && crate::combat_loop::card_is_ethereal_at_play(self, card);
             let canonical_cost = card.cost;
             let is_x_cost_card = card.is_x_cost();
             if card_id == crate::cards::CardId::Void {
@@ -15645,6 +15645,33 @@ mod tests {
         let _ = state.draw_into_hand(1);
         assert_eq!(state.player.energy, 0, "energy clamps to 0, never negative");
         assert!(state.player.hand.contains(&void2));
+    }
+
+    #[test]
+    fn pagestorm_draws_again_for_ethereal_granted_this_combat() {
+        let mut state = CombatState::default();
+        apply_player_power_legacy(&mut state, PowerKind::Pagestorm, 1);
+        let first = push_draw_test_card(&mut state);
+        let second = push_draw_test_card(&mut state);
+        let third = push_draw_test_card(&mut state);
+        state.cards[0].set_combat_var(crate::cards::VarKey::EtherealThisCombat, 1);
+
+        state.draw_into_hand(1);
+        assert_eq!(state.player.hand.as_slice(), &[first, second]);
+        assert_eq!(state.player.draw.as_slice(), &[third]);
+    }
+
+    #[test]
+    fn pagestorm_chains_draws_under_hex() {
+        let mut state = CombatState::default();
+        apply_player_power_legacy(&mut state, PowerKind::Pagestorm, 1);
+        apply_player_power_legacy(&mut state, PowerKind::Hex, 2);
+        for _ in 0..3 {
+            push_draw_test_card(&mut state);
+        }
+
+        state.draw_into_hand(1);
+        assert_eq!(state.player.hand.len(), 3);
     }
 
     #[test]
