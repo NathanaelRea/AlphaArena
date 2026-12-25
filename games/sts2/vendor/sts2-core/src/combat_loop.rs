@@ -2772,20 +2772,21 @@ fn run_enemy_perform_walk(
     // multi-state monsters collapse to their turn-0 intent forever.
     let mut slot = start_index;
     while slot < acting_enemies.len() {
-        let (enemy_uid, snapshot_intent) = acting_enemies[slot];
+        let (enemy_uid, _) = acting_enemies[slot];
         slot += 1;
-        let live = crate::creature_by_id(&state.creatures, enemy_uid.0);
-        let intent = live.map_or(snapshot_intent, |c| c.intent);
-        let performed_state = live
-            .and_then(|c| c.ai.as_ref())
-            .map(crate::monster_ai::MonsterAi::current_state_id);
-        if let Some(idx) = crate::creature_pos(&state.creatures, enemy_uid.0) {
-            let c = &state.creatures[idx];
-            if c.current_hp > 0 || is_acting_reattach_corpse(state, c) {
-                if let Some(ai) = state.creatures[idx].ai.as_mut() {
-                    ai.begin_move();
-                }
-            }
+        // An earlier move can kill a later attacker via Necro Mastery.
+        // Recheck eligibility before executing any part of its move.
+        let Some(idx) = crate::creature_pos(&state.creatures, enemy_uid.0) else {
+            continue;
+        };
+        let c = &state.creatures[idx];
+        if c.current_hp <= 0 && !is_acting_reattach_corpse(state, c) {
+            continue;
+        }
+        let intent = c.intent;
+        let performed_state = c.ai.as_ref().map(crate::monster_ai::MonsterAi::current_state_id);
+        if let Some(ai) = state.creatures[idx].ai.as_mut() {
+            ai.begin_move();
         }
         let result = perform_intent(state, enemy_uid, intent);
         if let (Some(performed), Some(idx)) = (
@@ -11832,6 +11833,32 @@ mod tests {
             state.creatures[0].current_hp, 34,
             "reflect fired: osty_loss 8 * NecroMastery 2 = 16"
         );
+    }
+
+    #[test]
+    fn enemy_turn_skips_an_attacker_killed_by_necro_mastery() {
+        let mut state = state_for_enemy_turn_exec(
+            2,
+            MonsterKind::ShrinkerBeetle,
+            Intent::Attack { damage: 15 },
+        );
+        state.creatures[1].current_hp = 4;
+        state.creatures[1].intent = Some(Intent::Attack { damage: 7 });
+        let pid = NonZeroU32::new(9001).expect("nz");
+        state.powers.push(Power {
+            id: pid,
+            kind: PowerKind::NecroMastery,
+            amount: 1,
+            counter: 0,
+            applier: None,
+            skip_next_tick: false,
+        });
+        state.player.powers.push(PowerUid(pid));
+        state.summon_osty(9).expect("osty");
+
+        assert_eq!(enemy_turn_exec(&mut state), StepResult::Advanced);
+        assert_eq!(state.creatures[1].current_hp, 0);
+        assert_eq!(state.player.current_hp, 44, "only the first attack lands");
     }
 
     /// DieForYou with a dead Osty does not redirect — the player takes the hit
