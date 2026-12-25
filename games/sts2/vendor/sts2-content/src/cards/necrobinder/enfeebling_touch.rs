@@ -74,6 +74,39 @@ mod tests {
     }
 
     #[test]
+    fn lethal_sleight_of_flesh_during_enfeebling_touch_on_an_illusion() {
+        for (hits, damage, expected_strength, expected_restore) in
+            [(1, 22, -5, 0), (2, 13, -13, 16)]
+        {
+            let mut state = CombatState::default();
+            state.spawn_enemy(sts2_core::MonsterKind::TheObscura);
+            let enemy = state.spawn_enemy(sts2_core::MonsterKind::Parafright);
+            apply_power_to_enemy(&mut state, enemy, PowerKind::Strength, 3);
+            apply_power_to_player(&mut state, PowerKind::SleightOfFlesh, damage);
+            for _ in 0..hits {
+                mint_enfeebling_into_play(&mut state);
+                play_enfeebling_touch(&mut state, Some(enemy));
+            }
+
+            assert_eq!(
+                sts2_core::creature_by_id(&state.creatures, enemy.0)
+                    .unwrap()
+                    .current_hp,
+                0
+            );
+            assert_eq!(
+                creature_power_amount(&state, enemy, PowerKind::Strength),
+                expected_strength
+            );
+            assert_eq!(
+                creature_power_amount(&state, enemy, PowerKind::EnfeeblingTouch),
+                expected_restore,
+                "only a previously active debuff restores Strength on revival"
+            );
+        }
+    }
+
+    #[test]
     fn enfeebling_touch_is_fully_negated_by_artifact() {
         let mut state = CombatState::default();
         let enemy = state.spawn_enemy(sts2_core::MonsterKind::Nibbit);

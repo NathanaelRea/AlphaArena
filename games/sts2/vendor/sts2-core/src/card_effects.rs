@@ -772,7 +772,7 @@ fn apply_power_to_creature_inner(
             amount,
             PowerAmountObserverPhase::After,
         );
-        fire_after_power_applied(state, target_uid, kind, amount);
+        fire_after_power_applied(state, target_uid, kind, amount, None);
         if let Some(pid) = remove_pid {
             state.powers.retain(|p| p.id != pid);
             state.player.powers.retain(|u| u.0 != pid);
@@ -808,7 +808,7 @@ fn apply_power_to_creature_inner(
         amount,
         PowerAmountObserverPhase::After,
     );
-    fire_after_power_applied(state, target_uid, kind, amount);
+    fire_after_power_applied(state, target_uid, kind, amount, Some(new_id));
     let _ = crate::monster_power_effects::dispatch_after_applied_for_power(
         state, target_uid, kind, None,
     );
@@ -1039,6 +1039,7 @@ fn fire_after_power_applied(
     target_uid: CreatureUid,
     kind: PowerKind,
     delta: i32,
+    new_id: Option<NonZeroU32>,
 ) {
     let target_ref = if state.player.creature_uid.map(|u| u.0) == Some(target_uid.0) {
         hooks::CreatureRef::Player
@@ -1051,7 +1052,24 @@ fn fire_after_power_applied(
         delta,
         applier: Some(hooks::CreatureRef::Player),
     };
+    let live_illusion = crate::afflictions::is_temporary_power_debuff(kind)
+        && crate::creature_pos(&state.creatures, target_uid.0).is_some_and(|idx| {
+            state.creatures[idx].current_hp > 0
+                && existing_power_uid_unioned(state, idx, target_uid, PowerKind::Illusion).is_some()
+        });
     hooks::dispatch_after_power_applied(state, &ctx);
+
+    // Sleight of Flesh can kill an illusion before the card's live-target
+    // Strength adjustment. The loss still lands, but only an already active
+    // temporary power restores Strength on the turn the illusion revives.
+    if live_illusion
+        && crate::creature_by_id(&state.creatures, target_uid.0).is_some_and(|c| c.current_hp <= 0)
+    {
+        if let Some(pid) = new_id {
+            state.drop_power(pid);
+        }
+        apply_signed_power_to_creature_allow_dead(state, target_uid, PowerKind::Strength, -delta);
+    }
 }
 
 fn fire_after_power_applied_with(
