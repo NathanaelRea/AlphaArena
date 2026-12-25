@@ -1941,10 +1941,15 @@ struct Net(Movable):
         )
 
     def batch_end(
-        self, frames: List[FramePointer], start: Int, policy_only: Bool = False
+        self,
+        frames: List[FramePointer],
+        start: Int,
+        policy_only: Bool = False,
+        record: Bool = True,
     ) raises -> Int:
         """The end of the largest run of `frames` from `start` that fits one device batch (at
-        least one frame)."""
+        least one frame). With `record=False`, reserve one layer of scratch for
+        inference while still accounting for the value head unless `policy_only`."""
         var end = start
         if not self.gpu:
             return len(frames)
@@ -1978,6 +1983,7 @@ struct Net(Movable):
                 actions * self.slots + tokens * (len(engine.plan.links) // 2),
                 rows,
                 policy_only,
+                record,
             ):
                 break
             end += 1
@@ -2128,7 +2134,7 @@ struct Net(Movable):
             layout.actions.append(actions)
             token_at += total + 1
             action_at += actions
-        var indices = engine.begin(layout, policy_only)
+        var indices = engine.begin(layout, policy_only, record)
         var value_indices = 0
         var device_value = device_head.on() and not policy_only
         if device_value:
@@ -2161,7 +2167,7 @@ struct Net(Movable):
             var x0,
             var act,
             var record,
-            var policy_only,
+            var keep_frames,
             var device_value,
             var d,
         }:
@@ -2188,7 +2194,7 @@ struct Net(Movable):
                         tape.nodes[actions].value.unsafe_ptr(),
                         len(tape.nodes[actions].value),
                     )
-                if not policy_only:
+                if keep_frames:
                     staged.frames[i] = StagedFrame(
                         tape^, starts^, stream[0], stream[1], actions, 0, 0
                     )
@@ -2214,9 +2220,8 @@ struct Net(Movable):
                     mut errors,
                     var x,
                     var record,
-                    var policy_only,
+                    var keep_frames,
                     var device_value,
-                    var device_loss,
                     var chunk,
                     var count,
                     var nt,
@@ -2248,7 +2253,7 @@ struct Net(Movable):
                                 )
                             if device_value:
                                 device_head.fill(frame, engine.token_at[i])
-                            if not device_loss and not policy_only:
+                            if keep_frames:
                                 staged.frames[i] = StagedFrame(
                                     Tape(record), starts^, -1, -1, -1, 0, 0
                                 )

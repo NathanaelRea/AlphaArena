@@ -2402,16 +2402,16 @@ struct GpuEngine(Movable):
         actions: Int,
         probs: Int,
         rows: Int,
-        policy_only: Bool,
+        store_tape: Bool,
         slot_pairs: Int = 0,
     ) -> List[Int]:
         """The length of every device buffer (F_*) for a batch of this shape."""
         var d = self.plan.d
         var hidden = self.plan.hidden
-        # During policy inference the next layer needs only the residual
+        # During inference the next layer needs only the residual
         # stream. All layers can reuse the same scratch space on this queue.
         var layers = len(self.plan.layers)
-        if policy_only:
+        if not store_tape:
             layers = min(layers, 1)
         var ff = self.plan.sizes[self.plan.layers[0][9]] if layers else d
         var head_w = d // self.plan.heads
@@ -2453,11 +2453,12 @@ struct GpuEngine(Movable):
             out[base + L_INV1] = rows
             out[base + L_INV2] = rows
             out[base + L_QKV] = 3 * rd
-            out[base + L_PROBS] = probs
+            # The warp kernel only writes probabilities for backward.
+            out[base + L_PROBS] = probs if store_tape or not warp_attn else 0
             out[base + L_STAT] = 0 if warp_attn else 2 * rows * self.plan.heads
             out[base + L_Z] = rows * ff
             out[base + L_ACT] = rows * ff
-        if policy_only:
+        if not store_tape:
             return out^
 
         out[F_DH] = nd
@@ -2530,6 +2531,7 @@ struct GpuEngine(Movable):
         pairs: Int,
         rows: Int,
         policy_only: Bool,
+        record: Bool,
     ) -> Bool:
         """Whether a batch of this shape, with at most `pairs` slot and link pairs, fits the
         arenas. `probs` is the sum of `score_floats` over its frames."""
@@ -2539,8 +2541,9 @@ struct GpuEngine(Movable):
             else 0
         )
         var floats = 0
+        var store_tape = record and not policy_only
         for size in self.sizes(
-            frames, tokens, actions, probs, rows, policy_only, max_slot_pairs
+            frames, tokens, actions, probs, rows, store_tape, max_slot_pairs
         ):
             floats += aligned(size)
         var host = 0
@@ -2724,7 +2727,9 @@ struct GpuEngine(Movable):
             for i in range(len(grads[p])):
                 dst[unsafe_offset=i] += src[unsafe_offset=i]
 
-    def begin(mut self, layout: GpuLayout, policy_only: Bool) raises -> Int:
+    def begin(
+        mut self, layout: GpuLayout, policy_only: Bool, record: Bool
+    ) raises -> Int:
         """Lay out a batch: size the buffers and return the number of indices to upload. The caller then fills
         H_X0 (each frame's input tokens at `token_at`) and H_ACT (action rows at `action_at`).
         """
@@ -2819,13 +2824,14 @@ struct GpuEngine(Movable):
             count += aligned(3 * self.slot_active)
         self.reserve()
         # Carve the batch's buffers out of the arenas.
+        var store_tape = record and not policy_only
         var sizes = self.sizes(
             frames,
             tokens,
             actions,
             probs,
             self.trunk_rows,
-            policy_only,
+            store_tape,
             self.slot_pairs if batched_slots else 0,
         )
         var host_sizes = self.host_sizes(frames, tokens, actions, policy_only)
@@ -2969,7 +2975,7 @@ struct GpuEngine(Movable):
                 var a = Int(ip[unsafe_offset=self.slot_tgt_at + p])
                 ip[unsafe_offset=self.slot_act_pair_at + act_bounds[a]] = Int32(p)
                 act_bounds[a] += 1
-            if not policy_only:
+            if store_tape:
                 var tok_bounds = List[Int](capacity=self.slot_pairs + 1)
                 tok_bounds.append(0)
                 for p in range(self.slot_pairs):
@@ -3690,7 +3696,7 @@ struct GpuEngine(Movable):
             nxt = F_A
         for l in range(len(self.plan.layers)):
             var p = self.plan.layers[l].copy()
-            var base = F_LAYER + (0 if policy_only else l * L_COUNT)
+            var base = F_LAYER + (l * L_COUNT if store_tape else 0)
             var ff = self.plan.sizes[p[9]]
             self.norm(
                 base + L_H1,
