@@ -9029,15 +9029,15 @@ fn bookmark_reduces_one_retained_card_cost() {
     ensure_installed();
     let mut state = fresh_state_with_player(70, 70);
     give_player_relic(&mut state, RelicKind::Bookmark);
-    let a = push_card(&mut state, 80, crate::cards::CardType::Attack);
-    let b = push_card(&mut state, 81, crate::cards::CardType::Attack);
+    let a = push_card(&mut state, 1, crate::cards::CardType::Attack);
+    let b = push_card(&mut state, 2, crate::cards::CardType::Attack);
     for uid in [a, b] {
         state.cards.iter_mut().find(|c| c.uid == uid).unwrap().cost = 2;
         state.player.hand.push(uid);
     }
     let _ = dispatch_after_turn_end(&mut state, Side::Player);
-    let cost_a = state.cards.iter().find(|c| c.uid == a).unwrap().cost;
-    let cost_b = state.cards.iter().find(|c| c.uid == b).unwrap().cost;
+    let cost_a = hooks::effective_card_cost(&state, a);
+    let cost_b = hooks::effective_card_cost(&state, b);
     assert_eq!(
         cost_a + cost_b,
         3,
@@ -9047,6 +9047,26 @@ fn bookmark_reduces_one_retained_card_cost() {
         (cost_a == 1 && cost_b == 2) || (cost_a == 2 && cost_b == 1),
         "one card at 1, the other still at 2 (got {cost_a},{cost_b})"
     );
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
+fn bookmark_discounts_stack_until_the_card_is_played() {
+    ensure_installed();
+    let mut state = fresh_state_with_player(70, 70);
+    give_player_relic(&mut state, RelicKind::Bookmark);
+    state.spawn_enemy(crate::MonsterKind::Nibbit);
+    let uid = push_card(&mut state, 1, crate::cards::CardType::Attack);
+    state.cards[0].cost = 2;
+    state.player.hand.push(uid);
+    for expected in [1, 0] {
+        let _ = dispatch_after_turn_end(&mut state, Side::Player);
+        assert_eq!(hooks::effective_card_cost(&state, uid), expected);
+    }
+    state.phase = crate::CombatPhase::PlayerPlayPhase;
+    let _ = crate::combat_loop::play_card(&mut state, 0, Some(0));
+    assert!(state.player.discard.contains(&uid));
+    assert_eq!(hooks::effective_card_cost(&state, uid), 2);
 }
 
 /// `Bookmark` is a no-op when no retained hand card costs energy
