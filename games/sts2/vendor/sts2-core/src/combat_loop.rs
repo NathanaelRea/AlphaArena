@@ -5054,6 +5054,9 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
             state.apply_black_hole_on_stars_event(stars_spent);
         }
         hooks::dispatch_after_card_played(state, &hook_played_ctx);
+        // Goopy grows after each resolved play, including replays, before
+        // the next play calculates its block.
+        crate::enchantment_hooks::dispatch_after_card_played(state, card_uid);
     };
     // sls2：从重放的选牌续行时，第一次出牌的收尾已经做过，跳过
     if resume_stage == 0 {
@@ -5137,15 +5140,6 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
     if card.card_type == crate::cards::CardType::Skill {
         state.discount_pinpoint_on_skill_played();
     }
-
-    // Bead `sts2-rs-6ynt.11`: enchantment `after_card_played` channel.
-    // Python's `enchantments.after_card_played(card)` runs after the
-    // card body fully resolves so first-play markers (Swift / Sown /
-    // Vigorous / Glam) can flip and Goopy can tick its exhaust
-    // counter. Fires after the power-bus + relic-bus
-    // `after_card_played` walks so enchantment side-effects observe
-    // any state changes those listeners produced.
-    crate::enchantment_hooks::dispatch_after_card_played(state, card_uid);
 
     crate::card_effects::fire_late_effects(state, &hook_played_ctx);
 

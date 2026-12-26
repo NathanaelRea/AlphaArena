@@ -658,6 +658,30 @@ fn play_defend_defect_gains_5_block() {
 }
 
 #[test]
+fn goopy_defend_grows_on_each_duplication_and_echo_form_replay() {
+    use sts2_core::cards::{EnchantmentId, KeywordOverride};
+
+    install_pool();
+    let (mut state, _) = fresh_state(CardId::DefendDefect, 0, 5);
+    state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+    state.player.energy = 3;
+    let uid = state.player.play.pop().unwrap();
+    state.player.hand.push(uid);
+    let mut defend = card_from_spec(&defend_defect::spec());
+    defend.uid = uid;
+    defend.keyword_override = Some(KeywordOverride::EXHAUST);
+    defend.set_enchantment(EnchantmentId::Goopy, 1);
+    state.cards[0] = defend;
+    apply_power_to_player(&mut state, PowerKind::Duplication, 1);
+    apply_power_to_player(&mut state, PowerKind::EchoForm, 1);
+
+    let _ = sts2_core::combat_loop::play_card(&mut state, 0, None);
+    assert_eq!(state.player.block, 5 + 6 + 7);
+    assert_eq!(state.cards[0].enchantment(EnchantmentId::Goopy), 4);
+    assert_eq!(state.player.exhaust.as_slice(), &[uid]);
+}
+
+#[test]
 fn play_beam_cell_deals_3_and_applies_vulnerable_1() {
     install_pool();
     let (mut state, euid) = fresh_state(CardId::BeamCell, 3, 0);
