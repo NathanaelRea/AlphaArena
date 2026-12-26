@@ -577,6 +577,36 @@ fn catastrophe_any_ally_exhaust_card_routes_to_exhaust_not_discard() {
 }
 
 #[test]
+fn catastrophe_pauses_for_both_put_back_choices() {
+    use sts2_core::{resolve_choice_atomic_apply, ChoiceKind, StepResult};
+
+    install_pool();
+    let (mut state, _) = fresh_state(CardId::Catastrophe, 0, 0);
+    add_player_creature(&mut state);
+    for _ in 0..6 {
+        push_draw_card_id(&mut state, CardId::ThinkingAhead);
+    }
+
+    let _ = play_catastrophe(&mut state, None);
+    let first = state.pending_choice.as_ref().unwrap();
+    assert_eq!(first.kind, ChoiceKind::PutBack);
+    assert_eq!(
+        resolve_choice_atomic_apply(&mut state, &[0]),
+        StepResult::PendingChoice
+    );
+    let second = state.pending_choice.as_ref().unwrap();
+    assert_eq!(second.kind, ChoiceKind::PutBack);
+    assert_eq!(second.options.len(), 3);
+    // The second shuffle includes the card put back by the first play.
+    assert_eq!(state.run_rng.shuffle.counter(), 5 + 3);
+    let chosen = state.player.hand[2];
+    resolve_choice_atomic_apply(&mut state, &[2]);
+    assert_eq!(state.player.draw[0], chosen);
+    assert!(state.pending_choice.is_none());
+    assert!(state.pending_autoplay_resume.is_none());
+}
+
+#[test]
 fn catastrophe_suspends_across_secret_technique_select() {
     install_pool();
     let (mut state, _euid) = fresh_state(CardId::Catastrophe, 0, 0);

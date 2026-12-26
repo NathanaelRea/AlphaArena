@@ -2180,8 +2180,8 @@ pub struct PendingAutoplayResume {
     /// fetching a Skill, Headbutt relocating a discard card) MUST resolve —
     /// mutating the pile — before the next iteration's pick. So such a loop
     /// suspends mid-iteration and records how to re-enter itself here; the
-    /// resolver runs it (under `autoplay_inline_resolve`) once the surfaced
-    /// card's tail + `remaining` finish. `None` for the pre-collected
+    /// resolver runs it once the surfaced card's tail and `remaining`
+    /// finish. Each new play can suspend again. `None` for the pre-collected
     /// draw-top variants (Cascade / Havoc / Mayhem / DistilledChaos), which
     /// only need `remaining`. Bead `sts2-rs-cata-suspend`.
     pub continuation: Option<AutoPlayLoopCont>,
@@ -2229,9 +2229,7 @@ pub struct AutoPlayLoopCont {
 
 impl AutoPlayLoopCont {
     fn resume(self, state: &mut CombatState) {
-        let prev_inline = std::mem::replace(&mut state.autoplay_inline_resolve, true);
         (self.resume_fn)(state, self.iters, &self.uids, self.force_exhaust);
-        state.autoplay_inline_resolve = prev_inline;
     }
 }
 
@@ -6829,6 +6827,9 @@ fn resolve_choice_atomic(
             if let Some(cont) = continuation {
                 if !state.is_over {
                     cont.resume(state);
+                    if state.pending_choice.is_some() {
+                        return StepResult::PendingChoice;
+                    }
                 }
             }
             if state.pending_choice.is_none() {
