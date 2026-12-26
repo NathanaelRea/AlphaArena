@@ -683,7 +683,6 @@ fn apply_damage_with_final_impl(
         remove_shrink_from_dead_applier(state, target);
         remove_hex_from_dead_applier(state, target);
         remove_dampen_from_dead_applier(state, target);
-        remove_debuffs_from_dead_illusion(state, target);
         arm_illusion_revive_telegraph(state, target);
         strip_powers_on_adaptable_death(state, target);
         arm_adaptable_respawn_telegraph(state, target);
@@ -789,6 +788,11 @@ fn apply_damage_with_final_impl(
         blocked.saturating_add(hp_loss),
         was_fully_blocked,
     );
+    // A lethal hit still triggers marks such as Sic 'Em. Illusion
+    // cleanses its debuffs only after the dealer's hit effects resolve.
+    if just_died {
+        remove_debuffs_from_dead_illusion(state, target);
+    }
     if !(just_died && target_still_dead) {
         hooks::dispatch_after_damage_received_enemy_target(state, &ctx, hp_loss);
     } else if hp_loss > 0
@@ -3026,6 +3030,26 @@ mod tests {
             &[puid(4)],
             "sibling's Vulnerable is untouched"
         );
+    }
+
+    #[test]
+    fn lethal_osty_hit_triggers_sic_em_before_illusion_cleanses_it() {
+        let mut state = CombatState::default();
+        let target = cuid(1);
+        state
+            .creatures
+            .push(bystander(1, smallvec::smallvec![puid(1), puid(2)]));
+        state.enemy_uids.push(target);
+        state.powers.push(mk_power(1, PowerKind::Illusion, None));
+        state.powers.push(mk_power(2, PowerKind::SicEmPower, None));
+        let pet = state.summon_osty(5).unwrap();
+
+        crate::card_effects::deal_damage_from_osty_to_enemy(&mut state, target, 10);
+
+        assert_eq!(state.creatures[0].current_hp, 0);
+        assert_eq!(state.creatures[0].powers.as_slice(), &[puid(1)]);
+        let osty = state.creatures.iter().find(|c| c.id == pet.0).unwrap();
+        assert_eq!((osty.current_hp, osty.max_hp), (6, 6));
     }
 
     #[test]
