@@ -35,7 +35,7 @@ use sts2_core::relic_effects::{
     register_modify_damage_additive, register_modify_damage_multiplicative,
     register_owned_after_card_entered_combat, register_owned_after_combat_end,
     register_owned_after_potion_used, register_owned_before_hand_draw,
-    register_owned_modify_vulnerable_multiplier, AfterCardEnteredCombatFn, AfterCardPlayedFn,
+    register_modify_vulnerable_multiplier, AfterCardEnteredCombatFn, AfterCardPlayedFn,
     AfterCombatEndFn, AfterPlayerTurnStartFn, AfterPotionUsedFn, AfterSideTurnStartFn,
     BeforeCombatStartFn, BeforeHandDrawFn, BeforeSideTurnStartFn, BeforeTurnEndFn, CardEventCtx,
     ModifyDamageAdditiveFn, ModifyDamageCtx, ModifyDamageMultiplicativeFn,
@@ -241,17 +241,15 @@ pub fn install_pool() {
         RelicKind::ReptileTrinket,
         listener_reptile_trinket as AfterPotionUsedFn,
     );
-    register_owned_modify_vulnerable_multiplier(
+    // Vulnerable still counts a melted Toy Box copy of Paper Phrog.
+    // The Owned guard would skip the listener for that copy.
+    register_modify_vulnerable_multiplier(
         RelicId::PaperPhrog,
-        RelicKind::PaperPhrog,
         listener_paper_phrog_vulnerable_multiplier as ModifyVulnerableMultiplierFn,
     );
 }
 
 fn listener_paper_phrog_vulnerable_multiplier(state: &CombatState, ctx: &hooks::DamageCtx) -> i32 {
-    if !state.relics.owns(RelicKind::PaperPhrog) {
-        return 0;
-    }
     if !ctx.props.is_powered() {
         return 0;
     }
@@ -259,6 +257,9 @@ fn listener_paper_phrog_vulnerable_multiplier(state: &CombatState, ctx: &hooks::
         return 0;
     }
     if !matches!(ctx.dealer, CreatureRef::Player) {
+        return 0;
+    }
+    if !state.relics.iter().any(|r| r.kind == RelicKind::PaperPhrog) {
         return 0;
     }
     PAPER_PHROG_EXTRA_VULNERABLE_PCT
@@ -2733,6 +2734,14 @@ mod tests {
             hooks::modify_damage(&state, 6, &ctx),
             10,
             "PaperPhrog bumps Vulnerable to 1.75× (floor(6×1.75)=10)"
+        );
+        state.relics[0].is_wax = true;
+        state.relics.set_melted(0, true);
+        assert!(!state.relics.owns(RelicKind::PaperPhrog));
+        assert_eq!(
+            hooks::modify_damage(&state, 9, &ctx),
+            15,
+            "a melted Paper Phrog still boosts Vulnerable"
         );
     }
 
