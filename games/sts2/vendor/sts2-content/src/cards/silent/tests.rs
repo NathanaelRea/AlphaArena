@@ -1510,6 +1510,66 @@ fn od6vh_murder_scales_with_cards_drawn_this_combat() {
 }
 
 #[test]
+fn dagger_throw_waits_for_discard_after_stratagem_before_granting_block() {
+    use sts2_core::{
+        combat_loop::play_card, resolve_choice_atomic_apply, ChoiceKind, CombatPhase, Relic,
+        RelicKind, Side, StepResult,
+    };
+
+    install_pool();
+    crate::relics::event_reward::install_pool();
+    let (mut state, _) = fresh_state(CardId::DaggerThrow, 9, 0);
+    state.init_player_creature();
+    state.side = Side::Player;
+    state.phase = CombatPhase::PlayerPlayPhase;
+    state.player.energy = 1;
+    state.relics.push(Relic {
+        id: NonZeroU32::new(1).unwrap(),
+        kind: RelicKind::DaughterOfTheWind,
+        counter: 0,
+        is_wax: false,
+        is_melted: false,
+    });
+    apply_power_to_player(&mut state, PowerKind::Stratagem, 1);
+    let dagger = state.player.play.pop().unwrap();
+    state.player.hand.push(dagger);
+    for slot in 2..=3 {
+        let uid = sts2_core::CardUid::new(slot).unwrap();
+        let slice = Card {
+            uid,
+            card_id: CardId::Slice,
+            ..state.cards[0]
+        };
+        state.cards.push(slice);
+        state.player.discard.push(uid);
+    }
+
+    assert_eq!(play_card(&mut state, 0, Some(0)), StepResult::PendingChoice);
+    assert_eq!(
+        state.pending_choice.as_ref().unwrap().kind,
+        ChoiceKind::AddFromDrawToHand
+    );
+    assert_eq!(
+        resolve_choice_atomic_apply(&mut state, &[0]),
+        StepResult::PendingChoice
+    );
+    let discard = state.pending_choice.as_ref().unwrap();
+    assert_eq!(discard.kind, ChoiceKind::DiscardFromHand);
+    assert_eq!(
+        discard.options.len(),
+        2,
+        "both the pick and the draw are eligible"
+    );
+    assert_eq!(state.player.block, 0);
+    assert!(state.player.play.contains(&dagger));
+
+    let chosen = state.player.hand[1];
+    resolve_choice_atomic_apply(&mut state, &[1]);
+    assert_eq!(state.player.discard.as_slice(), &[chosen, dagger]);
+    assert_eq!(state.player.block, 1);
+}
+
+#[test]
 fn survivor_opens_discard_choice_for_multi_card_hand() {
     install_pool();
     let (mut state, _euid) = fresh_state(CardId::Survivor, 0, 8);

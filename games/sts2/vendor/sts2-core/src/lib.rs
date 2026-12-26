@@ -2090,6 +2090,7 @@ pub struct PendingChoice {
 pub enum PostChoiceEffect {
     GainStrength(i32),
     DrawCards(i32),
+    DiscardFromHand(u8),
     ApplyPlayerPower(PowerKind, i32),
     /// Add `count` Shivs to the hand once the choice has resolved
     /// (Hidden Daggers: the discard happens before the Shivs arrive).
@@ -5059,6 +5060,10 @@ impl CombatState {
             return Some(StepResult::PendingChoice);
         }
         apply_post_choice_effect(self, pdr.post_effect);
+        // A discard after the draw needs its own choice before the play can finish.
+        if self.pending_choice.is_some() {
+            return Some(StepResult::PendingChoice);
+        }
         if pdr.until_non_attack {
             // Pillage's draw was interrupted by a choice (Stratagem's pick
             // on the reshuffle): it goes on drawing after the choice.
@@ -7474,6 +7479,9 @@ fn apply_post_choice_effect(state: &mut CombatState, effect: Option<PostChoiceEf
         }
         Some(PostChoiceEffect::DrawCards(count)) if count > 0 => {
             let _ = crate::cards::draw_via_state(state, count);
+        }
+        Some(PostChoiceEffect::DiscardFromHand(count)) => {
+            crate::card_effects::request_discard_from_hand(state, usize::from(count));
         }
         Some(PostChoiceEffect::ApplyPlayerPower(kind, amount)) if amount > 0 => {
             if let Some(uid) = state.player.creature_uid {
