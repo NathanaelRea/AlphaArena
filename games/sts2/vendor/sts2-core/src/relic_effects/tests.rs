@@ -9288,6 +9288,15 @@ fn infused_core_lightning_orb_plus_one() {
             .unwrap()
             .current_hp;
     assert_eq!(dmg, 4, "InfusedCore Lightning passive = 3 + 1");
+
+    // Three Hyperbeams reduce both base values below zero.
+    let player = state.player.creature_uid.unwrap();
+    crate::card_effects::apply_signed_attr_power(&mut state, player, PowerKind::Focus, -9);
+    let hp = |s: &CombatState| s.creatures.iter().find(|c| c.id == e1.0).unwrap().current_hp;
+    crate::orbs::passive_tick(&mut state);
+    assert_eq!(hp(&state), 45, "passive retains the relic bonus");
+    crate::orbs::evoke_front(&mut state);
+    assert_eq!(hp(&state), 44, "evoke retains the relic bonus");
 }
 
 /// `MummifiedHand` (v0.107.1 multi-pool) frees a hand card on a Power

@@ -10,7 +10,7 @@ use sts2_core::cards::{Card, CardId, CardType};
 use sts2_core::hooks::{CreatureRef, DamageCtx, ValueProps};
 use sts2_core::monster_ai::MonsterState;
 use sts2_core::monsters::Intent;
-use sts2_core::orbs::{focus_bonus, focus_scaled};
+use sts2_core::orbs::{focus_bonus, focus_scaled, lightning_value};
 use sts2_core::{Action, CardUid, ChoiceKind, CombatPhase, CombatState, Creature, CreatureUid, Orb, DARK_ORB_BASE_EVOKE};
 
 use super::tables::{self, CardForm};
@@ -486,7 +486,7 @@ pub fn covered_at_end_turn(st: &CombatState) -> bool {
         let repeats = passive_triggers(st, i);
         match orb {
             Orb::Lightning if !hittable.is_empty() => {
-                let v = repeats * focus_scaled(3 + sts2_core::orbs::lightning_orb_bonus(st), focus) as f32;
+                let v = repeats * lightning_value(st, 3, focus) as f32;
                 for u in &hittable {
                     *passive.get_mut(u).unwrap() += v / hittable.len() as f32;
                 }
@@ -802,12 +802,15 @@ impl<'a> Enc<'a> {
 
     fn add_orbs(&mut self, player_tok: i32) {
         let focus = focus_bonus(self.st);
-        let bonus = sts2_core::orbs::lightning_orb_bonus(self.st);
         let mut i = 0;
         for orb in &self.st.player.orbs.slots {
             let (key, passive, evoke) = match *orb {
                 Orb::Empty => continue,
-                Orb::Lightning => ("ORB.LIGHTNING_ORB", focus_scaled(3 + bonus, focus), focus_scaled(8 + bonus, focus)),
+                Orb::Lightning => (
+                    "ORB.LIGHTNING_ORB",
+                    lightning_value(self.st, 3, focus),
+                    lightning_value(self.st, 8, focus),
+                ),
                 Orb::Frost => ("ORB.FROST_ORB", focus_scaled(2, focus), focus_scaled(5, focus)),
                 Orb::Dark { stored } => ("ORB.DARK_ORB", focus_scaled(6, focus), stored.saturating_add(DARK_ORB_BASE_EVOKE)),
                 Orb::Plasma => ("ORB.PLASMA_ORB", 1, 2),
