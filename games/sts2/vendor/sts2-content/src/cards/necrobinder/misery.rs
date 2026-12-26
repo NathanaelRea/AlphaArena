@@ -115,6 +115,16 @@ fn copy_debuffs_v0111(state: &mut CombatState, t: CreatureUid, original: &[(Powe
                 // Only the loss left after folding temporary powers is a
                 // separate debuff for Sleight of Flesh.
                 lose_enemy_strength_as_debuff(state, enemy, -amount);
+            } else if kind == PowerKind::Imbalanced {
+                // The enemy's innate Imbalanced spreads without counting as
+                // a player debuff for Sleight of Flesh or Unsettling Lamp.
+                card_effects::apply_power_to_creature_with_applier(
+                    state,
+                    enemy,
+                    kind,
+                    amount,
+                    Some(t),
+                );
             } else if amount < 0 {
                 apply_power_signed_to_creature(state, enemy, kind, amount);
             } else {
@@ -157,4 +167,22 @@ fn misery_copied_strength_loss_triggers_sleight_of_flesh() {
     );
     let enemy = sts2_core::creature_by_id(&state.creatures, other.0).unwrap();
     assert_eq!(enemy.current_hp, enemy.max_hp - 9);
+}
+
+#[test]
+fn misery_copies_imbalanced_without_triggering_sleight_of_flesh() {
+    let mut state = CombatState::default();
+    state.game_version = sts2_core::GameVersion::V0_111_0;
+    let rock = state.spawn_enemy(sts2_core::MonsterKind::BowlbugRock);
+    let other = state.spawn_enemy(sts2_core::MonsterKind::BowlbugSilk);
+    apply_power_to_player(&mut state, PowerKind::SleightOfFlesh, 9);
+
+    play_misery(&mut state, Some(rock));
+
+    assert_eq!(
+        creature_power_amount(&state, other, PowerKind::Imbalanced),
+        1
+    );
+    let enemy = sts2_core::creature_by_id(&state.creatures, other.0).unwrap();
+    assert_eq!(enemy.current_hp, enemy.max_hp);
 }
