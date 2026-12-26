@@ -6380,10 +6380,9 @@ pub fn after_side_turn_start(
             Some(effects)
         }
         PowerKind::Rampart => {
-            if ctx.side != Side::Player {
-                return None;
-            }
-            if power.amount <= 0 {
+            // Extra player turns repeat this hook without advancing the round.
+            let round = i32::from(state.round_no());
+            if ctx.side != Side::Player || power.amount <= 0 || power.counter == round {
                 return None;
             }
             if let Some(CreatureRef::Enemy(owner_uid)) = owner_of_listener(state, listener) {
@@ -6409,7 +6408,14 @@ pub fn after_side_turn_start(
                     });
                 }
             }
-            (!effects.is_empty()).then_some(effects)
+            if effects.is_empty() {
+                return None;
+            }
+            effects.push(Effect::SetPowerCounter {
+                listener,
+                value: round,
+            });
+            Some(effects)
         }
         // Other Phase-2 powers do not fire on `after_side_turn_start`.
         _ => None,
@@ -20645,8 +20651,9 @@ mod tests {
     }
 
     #[test]
-    fn rampart_grants_block_to_turret_operators_on_player_turn_start() {
+    fn rampart_grants_block_to_turret_operators_once_per_round() {
         let mut state = CombatState::default();
+        state.round = 1;
         state.player.current_hp = 50;
         state.player.max_hp = 50;
         let _player_uid = state.init_player_creature();
@@ -20727,6 +20734,21 @@ mod tests {
             0,
             "Rampart owner gains no block itself"
         );
+
+        // An extra player turn keeps the block left after attacking the turret.
+        let turret = state
+            .creatures
+            .iter()
+            .position(|c| c.id == turret_id)
+            .unwrap();
+        state.creatures[turret].block = 1;
+        dispatch_after_side_turn_start(&mut state, &TurnSideCtx { side: Side::Player });
+        assert_eq!(state.creatures[turret].block, 1);
+
+        state.creatures[turret].block = 0;
+        state.round = 2;
+        dispatch_after_side_turn_start(&mut state, &TurnSideCtx { side: Side::Player });
+        assert_eq!(state.creatures[turret].block, 25);
     }
 
     #[test]
