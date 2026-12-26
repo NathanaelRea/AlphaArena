@@ -2119,6 +2119,9 @@ pub fn spawn_card_into_hand_with_origin(
     let mut card = card;
     card.uid = uid;
     card.set_combat_var(crate::cards::VarKey::GeneratedInCombat, 1);
+    // Music Box can copy Stardust while it is resolving. Only replays of
+    // the original play share its captured star count.
+    card.combat_vars.zero(crate::cards::VarKey::AutoPlayStarX);
     // A copy of a card Dampen downgraded is a new card: Dampen's removal
     // does not upgrade it.
     card

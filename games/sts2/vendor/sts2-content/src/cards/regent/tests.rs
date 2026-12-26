@@ -1820,6 +1820,34 @@ fn stardust_replays_use_the_original_star_payment() {
 }
 
 #[test]
+fn stardust_music_box_copy_spends_only_current_stars() {
+    install_pool();
+    crate::relics::dispatch::ensure_installed();
+    for (new_stars, expected_hp, expected_rolls) in [(0, 185, 3), (2, 175, 5)] {
+        let (mut state, _) = fresh_state_with_enemy(200);
+        state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+        state.relics.push(sts2_core::Relic {
+            id: NonZeroU32::new(1).unwrap(),
+            kind: sts2_core::RelicKind::MusicBox,
+            counter: 0,
+            is_wax: false,
+            is_melted: false,
+        });
+        state.player.stars = 3;
+        push_hand_skill(&mut state, CardId::Stardust);
+        sts2_core::combat_loop::play_card(&mut state, 0, None);
+        assert_eq!(state.player.stars, 0);
+        assert_eq!(state.player.hand.len(), 1);
+
+        state.player.stars = new_stars;
+        sts2_core::combat_loop::play_card(&mut state, 0, None);
+        assert_eq!(state.player.stars, 0);
+        assert_eq!(state.creatures[0].current_hp, expected_hp);
+        assert_eq!(state.run_rng.combat_targets.counter(), expected_rolls);
+    }
+}
+
+#[test]
 fn auto_played_stardust_replays_without_spending_stars() {
     install_pool();
     let (mut state, _) = fresh_state_with_enemy(200);
