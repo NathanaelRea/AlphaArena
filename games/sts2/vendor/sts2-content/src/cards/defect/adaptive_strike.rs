@@ -17,8 +17,11 @@ pub(crate) fn play_adaptive_strike(
         .last()
         .expect("AdaptiveStrike: dispatch contract guarantees a Play-pile entry");
     let mut clone = state.cards[src_uid.0.get() as usize - 1];
-    // The copy's zero cost outlasts Snecko Oil on the original.
+    // The copy stays free when the original's Snecko Oil or Enlightenment expires.
     clone.expire_snecko_roll();
+    clone.combat_vars.zero(VarKey::WireTransientCostThisTurn);
+    clone.combat_vars.zero(VarKey::WireCostExpiringOnPlay);
+    clone.combat_vars.zero(VarKey::WireCostStable);
     clone.cost = 0;
     let _ = sts2_core::card_effects::spawn_card_into_pile(state, clone, PileKind::Discard);
     EffectResult::Resolved

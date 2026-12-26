@@ -244,6 +244,25 @@ fn adaptive_strike_copy_stays_free_after_snecko_oil_expires() {
 }
 
 #[test]
+fn adaptive_strike_copy_stays_free_after_enlightenment_expires() {
+    for played in [false, true] {
+        let (mut state, enemy) = fresh_state(CardId::AdaptiveStrike, 18, 0);
+        state.cards[0].cost = 1;
+        state.cards[0].set_combat_var(VarKey::WireCostStable, 2);
+        state.cards[0].set_combat_var(VarKey::WireTransientCostThisTurn, 1);
+        state.cards[0].set_combat_var(VarKey::WireCostExpiringOnPlay, 1);
+        let _ = play_adaptive_strike(&mut state, Some(enemy));
+        if played {
+            state.restore_wire_cost_expiring_on_play(state.cards[1].uid);
+            assert_eq!(state.cards[1].cost, 0);
+        }
+        state.restore_wire_transient_costs_for_turn_start();
+        assert_eq!(state.cards[0].cost, 2);
+        assert_eq!(state.cards[1].cost, 0);
+    }
+}
+
+#[test]
 fn all_for_one_returns_effectively_free_cards_in_discard_order() {
     use sts2_core::card_effects::spawn_card_into_pile;
 
