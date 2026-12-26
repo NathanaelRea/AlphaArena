@@ -3347,7 +3347,7 @@ impl RunManager {
             if let Some(mut replacement) =
                 roll(&mut self.run_state, original, entry.event_stream_roll)
             {
-                if entry.upgrade_result {
+                if entry.upgrade_result && replacement.is_upgradable() {
                     replacement.upgrade_for(self.run_state.game_version);
                 }
                 self.run_state.master_deck.remove(deck_idx);

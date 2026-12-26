@@ -2011,6 +2011,32 @@ mod tests {
     }
 
     #[test]
+    fn astrolabe_upgrades_only_eligible_replacements() {
+        use sts2_core::cards::CardType;
+        use sts2_core::run_manager::{ActionResult, RunAction};
+
+        crate::relics::dispatch::ensure_installed();
+        let mut rm = new_ironclad_run_manager_with_deck(
+            0,
+            vec![CardId::StrikeIronclad, CardId::Injury, CardId::DefendIronclad],
+        );
+        rm.run_state.interactive_card_transform = true;
+        rm.run_state.obtain_relic(RelicId::Astrolabe);
+        // Each replacement is appended, leaving the next original at index zero.
+        for _ in 0..3 {
+            assert_eq!(
+                rm.take_action(RunAction::TransformDeckCard { idx: 0 }),
+                ActionResult::Advanced
+            );
+        }
+        let deck = &rm.run_state.master_deck;
+        assert_eq!(deck[1].card_type, CardType::Curse);
+        assert_ne!(deck[1].card_id, CardId::Injury);
+        assert!(!deck[1].upgraded);
+        assert!(deck[0].upgraded && deck[2].upgraded);
+    }
+
+    #[test]
     fn transform_offer_excludes_eternal_ascenders_bane_at_a5() {
         use sts2_core::cards::CardId;
 
