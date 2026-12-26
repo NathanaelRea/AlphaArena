@@ -9952,10 +9952,21 @@ pub fn arm_storm_snapshot(state: &mut CombatState) {
 }
 
 pub fn dispatch_before_hand_draw_powers(state: &mut CombatState) {
+    run_before_hand_draw_powers(state, false);
+}
+
+/// The pending Foregone Conclusion power marks where the generator walk
+/// paused. Its selected cards are already in hand when we resume.
+pub(crate) fn resume_after_foregone_choice(state: &mut CombatState) {
+    run_before_hand_draw_powers(state, true);
+}
+
+fn run_before_hand_draw_powers(state: &mut CombatState, resuming: bool) {
     // Keep first-application order. Generators share the card RNG and the
     // hand limit, so their effects must run in order, even before the draw.
     let mut generators: SmallVec<[(PowerKind, i32); 4]> = SmallVec::new();
     let mut foregone_total: i32 = 0;
+    let mut foregone_position = None;
     let mut foregone_uids: SmallVec<[PowerUid; 2]> = SmallVec::new();
     let mut nightmare_jobs: SmallVec<[(PowerUid, Option<CardUid>, i32); 2]> = SmallVec::new();
     // Walk the mirror and legacy power lists once, skipping shared entries.
@@ -9991,6 +10002,7 @@ pub fn dispatch_before_hand_draw_powers(state: &mut CombatState) {
                         }
                     }
                     PowerKind::ForegoneConclusion => {
+                        foregone_position.get_or_insert(generators.len());
                         foregone_total = foregone_total.saturating_add(power.amount);
                         foregone_uids.push(uid);
                     }
@@ -10010,7 +10022,93 @@ pub fn dispatch_before_hand_draw_powers(state: &mut CombatState) {
         }
     }
 
-    for (kind, amount) in generators {
+    let (before, after) = generators.split_at(foregone_position.unwrap_or(generators.len()));
+    if !resuming {
+        generate_before_draw(state, before);
+    }
+    if foregone_total > 0 && !resuming {
+        if state.player.draw.is_empty() {
+            let _ = state.reshuffle_into_draw_with_after_shuffle();
+        }
+        let take = foregone_total as usize;
+        if state.player.draw.len() <= take {
+            // Only the selection prompt sorts cards. Taking the whole pile
+            // moves cards into the hand in draw order without drawing them.
+            while !state.player.draw.is_empty() {
+                let uid = state.player.draw.remove(0);
+                crate::cards::unpin(&mut state.player, uid);
+                let _ = crate::cards::try_add_to_hand(&mut state.player, uid);
+            }
+        } else if state.pending_choice.is_none() {
+            let rarity_rank = crate::lookup_card_rarity_rank();
+            let mut keyed: Vec<(u8, &'static str, crate::CardUid)> = state
+                .player
+                .draw
+                .iter()
+                .filter_map(|&uid| {
+                    state.cards.get(uid.0.get() as usize - 1).map(|c| {
+                        (
+                            rarity_rank.map_or(0, |f| f(c.card_id, state.game_version)),
+                            c.card_id.to_python_name(),
+                            uid,
+                        )
+                    })
+                })
+                .collect();
+            keyed.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+            let options: Vec<crate::ChoiceOption> = keyed
+                .into_iter()
+                .map(|(_, _, uid)| {
+                    let card = state.cards.get(uid.0.get() as usize - 1);
+                    crate::ChoiceOption {
+                        card_id: card.map_or(crate::cards::CardId::StrikeIronclad, |c| c.card_id),
+                        upgraded: card.is_some_and(|c| c.upgraded),
+                        card_uid: Some(uid),
+                        source_pile: Some(crate::cards::PileKind::Draw),
+                    }
+                })
+                .collect();
+            let sel = u8::try_from(take).unwrap_or(u8::MAX);
+            state.request_card_choice(
+                crate::ChoiceKind::ForegoneConclusionFromDraw,
+                options,
+                sel,
+                sel,
+                false,
+            );
+            return;
+        }
+    }
+    if foregone_total > 0 && state.pending_choice.is_none() {
+        for uid in foregone_uids {
+            state.drop_power(uid.0);
+        }
+    }
+    generate_before_draw(state, after);
+
+    for (puid, card_uid, count) in nightmare_jobs {
+        let saved = &mut state.player.nightmare_cards;
+        let template = saved
+            .iter()
+            .position(|(id, _)| *id == puid)
+            .map(|i| saved.remove(i).1)
+            // Reconstructed powers may carry only the original uid.
+            .or_else(|| crate::card_by_uid(&state.cards, card_uid?).copied());
+        if let Some(mut template) = template {
+            let _ = template.clear_affliction();
+            clone_template_to_hand(state, template, count);
+        }
+        let pid = puid.0;
+        state.powers.retain(|p| p.id != pid);
+        state.player.powers.retain(|u| u.0 != pid);
+        for c in &mut state.creatures {
+            c.powers.retain(|u| u.0 != pid);
+        }
+    }
+}
+
+fn generate_before_draw(state: &mut CombatState, generators: &[(PowerKind, i32)]) {
+    for &(kind, amount) in generators {
         if amount <= 0 {
             continue;
         }
@@ -10080,87 +10178,6 @@ pub fn dispatch_before_hand_draw_powers(state: &mut CombatState) {
                 }
             }
             _ => unreachable!(),
-        }
-    }
-
-    if foregone_total > 0 {
-        if state.player.draw.is_empty() {
-            let _ = state.reshuffle_into_draw_with_after_shuffle();
-        }
-        let take = foregone_total as usize;
-        if state.player.draw.len() <= take {
-            // Only the selection prompt sorts cards. Taking the whole pile
-            // moves cards into the hand in draw order without drawing them.
-            while !state.player.draw.is_empty() {
-                let uid = state.player.draw.remove(0);
-                crate::cards::unpin(&mut state.player, uid);
-                let _ = crate::cards::try_add_to_hand(&mut state.player, uid);
-            }
-            for puid in foregone_uids {
-                let pid = puid.0;
-                state.powers.retain(|p| p.id != pid);
-                state.player.powers.retain(|u| u.0 != pid);
-                for c in &mut state.creatures {
-                    c.powers.retain(|u| u.0 != pid);
-                }
-            }
-        } else if state.pending_choice.is_none() {
-            let rarity_rank = crate::lookup_card_rarity_rank();
-            let mut keyed: Vec<(u8, &'static str, crate::CardUid)> = state
-                .player
-                .draw
-                .iter()
-                .filter_map(|&uid| {
-                    state.cards.get(uid.0.get() as usize - 1).map(|c| {
-                        (
-                            rarity_rank.map_or(0, |f| f(c.card_id, state.game_version)),
-                            c.card_id.to_python_name(),
-                            uid,
-                        )
-                    })
-                })
-                .collect();
-            keyed.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
-            let options: Vec<crate::ChoiceOption> = keyed
-                .into_iter()
-                .map(|(_, _, uid)| {
-                    let card = state.cards.get(uid.0.get() as usize - 1);
-                    crate::ChoiceOption {
-                        card_id: card.map_or(crate::cards::CardId::StrikeIronclad, |c| c.card_id),
-                        upgraded: card.is_some_and(|c| c.upgraded),
-                        card_uid: Some(uid),
-                        source_pile: Some(crate::cards::PileKind::Draw),
-                    }
-                })
-                .collect();
-            let sel = u8::try_from(take).unwrap_or(u8::MAX);
-            state.request_card_choice(
-                crate::ChoiceKind::ForegoneConclusionFromDraw,
-                options,
-                sel,
-                sel,
-                false,
-            );
-        }
-    }
-
-    for (puid, card_uid, count) in nightmare_jobs {
-        let saved = &mut state.player.nightmare_cards;
-        let template = saved
-            .iter()
-            .position(|(id, _)| *id == puid)
-            .map(|i| saved.remove(i).1)
-            // Reconstructed powers may carry only the original uid.
-            .or_else(|| crate::card_by_uid(&state.cards, card_uid?).copied());
-        if let Some(mut template) = template {
-            let _ = template.clear_affliction();
-            clone_template_to_hand(state, template, count);
-        }
-        let pid = puid.0;
-        state.powers.retain(|p| p.id != pid);
-        state.player.powers.retain(|u| u.0 != pid);
-        for c in &mut state.creatures {
-            c.powers.retain(|u| u.0 != pid);
         }
     }
 }

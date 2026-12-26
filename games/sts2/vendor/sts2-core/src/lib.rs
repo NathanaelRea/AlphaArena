@@ -7390,19 +7390,7 @@ fn resolve_foregone_conclusion_from_draw(
             let _ = crate::cards::try_add_to_hand(&mut state.player, card);
         }
     }
-    let seated = state.player_power_uids();
-    let foregone_ids: Vec<_> = state
-        .powers
-        .iter()
-        .filter(|p| {
-            p.kind == crate::powers::PowerKind::ForegoneConclusion
-                && seated.contains(&PowerUid(p.id))
-        })
-        .map(|p| p.id)
-        .collect();
-    for pid in foregone_ids {
-        state.drop_power(pid);
-    }
+    crate::hooks::resume_after_foregone_choice(state);
 }
 
 fn resolve_exhaust_from_hand(state: &mut CombatState, pc: &PendingChoice, selection: &[u8]) {

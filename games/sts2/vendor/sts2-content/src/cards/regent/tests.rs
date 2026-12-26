@@ -2681,6 +2681,45 @@ fn foregone_conclusion_applies_power() {
     );
 }
 
+#[test]
+fn foregone_conclusion_pauses_later_generators_until_selection() {
+    use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+
+    crate::cards::dispatch::ensure_installed();
+    for foregone_first in [true, false] {
+        let (mut state, _) = fresh_state_with_enemy(200);
+        let mut order = [CardId::ForegoneConclusion, CardId::SpectrumShift];
+        if !foregone_first {
+            order.reverse();
+        }
+        for id in order {
+            let _ = push_play_card(&mut state, id, 0, 0);
+            let _ = dispatch(&mut state, id, None);
+        }
+        for _ in 0..3 {
+            let strike = crate::cards::spec_index::card_pod_from_id(CardId::StrikeRegent, false)
+                .unwrap();
+            let _ = spawn_card_into_pile(&mut state, strike, PileKind::Draw);
+        }
+
+        sts2_core::hooks::dispatch_before_hand_draw_powers(&mut state);
+        assert!(state.pending_choice.is_some());
+        assert_eq!(state.player.hand.len(), usize::from(!foregone_first));
+        let _ = sts2_core::apply(
+            &mut state,
+            sts2_core::Action::ResolveChoice {
+                selection: smallvec::smallvec![0, 1],
+            },
+        );
+        assert_eq!(state.player.hand.len(), 3);
+        let first = state.player.hand[0];
+        assert_eq!(
+            state.cards[first.0.get() as usize - 1].card_id == CardId::StrikeRegent,
+            foregone_first
+        );
+    }
+}
+
 /// Genesis: 2 Genesis on player.
 #[test]
 fn genesis_applies_power() {
