@@ -240,7 +240,6 @@ fn install_listeners() {
         RelicId::MrStruggles,
         listener_mr_struggles as AfterPlayerTurnStartFn,
     );
-    register_after_card_played(RelicId::LostWisp, listener_lost_wisp as AfterCardPlayedFn);
     register_owned_after_card_exhausted(
         RelicId::ForgottenSoul,
         RelicKind::ForgottenSoul,
@@ -1077,24 +1076,6 @@ fn listener_mr_struggles(state: &mut CombatState) -> EffectResult {
         return EffectResult::NotImplemented;
     }
     let _ = deal_damage_to_all_alive_enemies(state, damage, ValueProps::UNPOWERED, None);
-    EffectResult::Resolved
-}
-
-fn listener_lost_wisp(state: &mut CombatState, ctx: &CardEventCtx) -> EffectResult {
-    if !player_owns(state, RelicKind::LostWisp) {
-        return EffectResult::NotImplemented;
-    }
-    let Some(card_uid) = ctx.card_uid else {
-        return EffectResult::NotImplemented;
-    };
-    let idx = card_uid.0.get() as usize - 1;
-    let Some(card) = state.cards.get(idx) else {
-        return EffectResult::NotImplemented;
-    };
-    if card.card_type != sts2_core::cards::CardType::Power {
-        return EffectResult::NotImplemented;
-    }
-    let _ = deal_damage_to_all_alive_enemies(state, 8, ValueProps::UNPOWERED, None);
     EffectResult::Resolved
 }
 
@@ -3230,59 +3211,38 @@ mod tests {
         }
     }
 
-    /// `LostWisp` deals 8 damage to all alive enemies when a Power card
-    /// is played. Skill cards do NOT trigger.
     #[test]
-    fn listener_lost_wisp_fires_on_power_card_played_only() {
-        crate::relics::dispatch::ensure_installed();
+    fn lost_wisp_hits_only_on_powers_and_after_serpent_form() {
+        use sts2_core::cards::CardType;
+
         let mut state = CombatState::default();
         push_relic(&mut state, RelicKind::LostWisp);
-        let _player_uid = init_player_uid(&mut state);
-        let enemy = push_cultist(&mut state);
-        state.enemy_uids.push(enemy);
-        // Push a Power card.
-        let next_raw = state
-            .cards
-            .iter()
-            .map(|c| c.uid.0.get())
-            .max()
-            .map_or(1, |m| m.saturating_add(1));
-        let power_uid = CardUid(NonZeroU32::new(next_raw).expect("non-zero"));
-        state.cards.push(sts2_core::Card {
-            uid: power_uid,
-            card_id: sts2_core::cards::CardId::DefendIronclad,
-            cost: 1,
-            card_type: sts2_core::cards::CardType::Power,
-            target_type: sts2_core::cards::TargetType::Self_,
-            upgraded: false,
-            base_damage: 0,
-            base_block: 0,
-            combat_vars: sts2_core::cards::CombatVars::new(),
-            enchantments: sts2_core::cards::CardEnchantments::new(),
-            tags: sts2_core::cards::CardTags::NONE,
-            energy_spent: 0,
-            base_replay_count: 0,
-            keyword_override: None,
-            affliction: None,
-        });
-        let ctx_power = ctx_for(power_uid, &state);
-        let _ = sts2_core::relic_effects::dispatch_after_card_played(&mut state, &ctx_power);
-        let row = state
-            .creatures
-            .iter()
-            .find(|c| c.id == enemy.0)
-            .expect("enemy row");
-        assert_eq!(row.current_hp, 48 - 8);
-        // Skill does not retrigger.
-        let skill_uid = push_skill_card(&mut state);
-        let ctx_skill = ctx_for(skill_uid, &state);
-        let _ = sts2_core::relic_effects::dispatch_after_card_played(&mut state, &ctx_skill);
-        let row = state
-            .creatures
-            .iter()
-            .find(|c| c.id == enemy.0)
-            .expect("enemy row");
-        assert_eq!(row.current_hp, 48 - 8, "Skill is not a Power trigger");
+        let player = init_player_uid(&mut state);
+        let survivor = push_cultist(&mut state);
+        let fragile = push_cultist(&mut state);
+        state.enemy_uids.extend([survivor, fragile]);
+        state.creatures.last_mut().unwrap().current_hp = 5;
+
+        let skill = hooks::CardCtx {
+            card_type: Some(CardType::Skill),
+            ..Default::default()
+        };
+        hooks::dispatch_after_card_played(&mut state, &skill);
+        assert_eq!(state.creatures.last().unwrap().current_hp, 5);
+
+        apply_power_to_creature(&mut state, player, PowerKind::SerpentForm, 6);
+        state.run_rng.combat_targets = sts2_core::dotnet_rng::Rng::new(0);
+        assert_eq!(state.clone().get_random_enemy(), Some(fragile));
+        hooks::dispatch_before_card_played_powers(&mut state, 1, false);
+        let power = hooks::CardCtx {
+            card_type: Some(CardType::Power),
+            ..Default::default()
+        };
+        hooks::dispatch_after_card_played(&mut state, &power);
+
+        assert_eq!(state.run_rng.combat_targets.counter(), 1);
+        let enemy = state.creatures.iter().find(|c| c.id == survivor.0).unwrap();
+        assert_eq!(enemy.current_hp, 48 - 8, "only Lost Wisp hits the survivor");
     }
 
     /// `ForgottenSoul` deals 1 damage to a random alive enemy on

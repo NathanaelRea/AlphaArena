@@ -10899,7 +10899,7 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
     }
 
     // Resolve power hits first. Serpent Form rolls against the enemies
-    // alive before Letter Opener or Kusarigama deals damage.
+    // alive before Letter Opener, Kusarigama or Lost Wisp deals damage.
     if ctx.card_type == Some(crate::cards::CardType::Skill)
         && state.relics.owns(crate::RelicKind::LetterOpener)
     {
@@ -10907,6 +10907,16 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
     }
     if is_attack && state.relics.owns(crate::RelicKind::Kusarigama) {
         crate::relic_effects::kusarigama::on_attack_played(state);
+    }
+    if ctx.card_type == Some(crate::cards::CardType::Power)
+        && state.relics.owns(crate::RelicKind::LostWisp)
+    {
+        let _ = crate::card_effects::deal_damage_to_all_alive_enemies(
+            state,
+            8,
+            ValueProps::UNPOWERED,
+            None,
+        );
     }
 
     if is_attack
