@@ -182,7 +182,7 @@ pub(crate) fn move_card_from_draw_to_hand_by_type(
             // FirstOrDefault: exactly one candidate, no prompt.
             if let Some(pos) = state.player.draw.iter().position(|u| u == uid) {
                 let card = state.player.draw.remove(pos);
-                state.player.hand.push(card);
+                sts2_core::cards::try_add_to_hand(&mut state.player, card);
             }
         }
         _ => {

@@ -20,7 +20,7 @@ pub(crate) fn drink_droplet_of_precognition(
         for uid in &ordered {
             if let Some(pos) = state.player.draw.iter().position(|u| u == uid) {
                 let card = state.player.draw.remove(pos);
-                state.player.hand.push(card);
+                sts2_core::cards::try_add_to_hand(&mut state.player, card);
             }
         }
         return EffectResult::Resolved;

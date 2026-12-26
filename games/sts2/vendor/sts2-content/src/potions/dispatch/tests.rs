@@ -1198,6 +1198,30 @@ fn droplet_of_precognition_moves_chosen_draw_card_to_hand() {
 }
 
 #[test]
+fn droplet_of_precognition_discards_at_hand_limit_with_or_without_choice() {
+    ensure_installed();
+    for count in [1, 2] {
+        let mut state = fresh_state_with_player(80, 80);
+        for raw in 1..=10 {
+            let uid = push_test_card(&mut state, raw, 0, false);
+            state.player.hand.push(uid);
+        }
+        for raw in 11..11 + count {
+            let uid = push_test_card(&mut state, raw, 0, false);
+            state.player.draw.push(uid);
+        }
+        let chosen = state.player.draw[0];
+        dispatch(&mut state, PotionKind::DropletOfPrecognition, None);
+        if count > 1 {
+            resolve_choice_pick(&mut state, 0);
+        }
+        assert_eq!(state.player.hand.len(), 10);
+        assert_eq!(state.player.discard.as_slice(), &[chosen]);
+        assert!(!state.player.draw.contains(&chosen));
+    }
+}
+
+#[test]
 fn droplet_of_precognition_grid_orders_by_rarity_then_entry_string() {
     use sts2_core::cards::Card;
     use sts2_core::cards::CardId;

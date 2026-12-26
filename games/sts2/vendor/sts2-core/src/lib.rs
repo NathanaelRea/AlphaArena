@@ -7027,7 +7027,7 @@ fn resolve_add_from_draw_by_type(state: &mut CombatState, pc: &PendingChoice, se
         // `pop_next_card` doesn't short-circuit to a deterministic pop for
         // a now-possibly-heterogeneous draw and skip a chance node.
         crate::cards::unpin(&mut state.player, card);
-        state.player.hand.push(card);
+        crate::cards::try_add_to_hand(&mut state.player, card);
     }
 }
 
