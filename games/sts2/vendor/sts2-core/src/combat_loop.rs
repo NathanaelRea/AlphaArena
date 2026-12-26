@@ -1221,6 +1221,11 @@ fn run_auto_pre_play(
                 state.player.exhaust.remove(pos);
                 state.player.play.push(uid);
                 resolve_auto_played_card(state, uid, /*force_exhaust=*/ false);
+                // A lethal Bombardment ends combat before Mayhem can shuffle.
+                match check_combat_end(state) {
+                    StepResult::Advanced => {}
+                    end => return end,
+                }
             }
         }
     }

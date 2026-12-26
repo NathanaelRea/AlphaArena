@@ -2135,6 +2135,32 @@ fn bombardment_auto_plays_from_exhaust_at_turn_start() {
 }
 
 #[test]
+fn lethal_bombardment_stops_mayhem_before_reshuffle() {
+    crate::cards::dispatch::install_default_registry();
+    let (mut state, _) = fresh_state_with_enemy(18);
+    let player = state.init_player_creature();
+    sts2_core::card_effects::apply_power_to_creature(&mut state, player, PowerKind::Mayhem, 1);
+    let bomb = push_play_card(&mut state, CardId::Bombardment, 18, 0);
+    state.player.play.clear();
+    state.player.exhaust.push(bomb);
+    for _ in 0..5 {
+        let uid = push_hand_card(&mut state, CardId::StrikeRegent);
+        state.player.draw.push(uid);
+    }
+    for _ in 0..2 {
+        let uid = push_hand_card(&mut state, CardId::StrikeRegent);
+        state.player.discard.push(uid);
+    }
+    state.player.hand.clear();
+    state.phase = sts2_core::CombatPhase::PlayerTurnStart;
+    state.round = 2;
+    let before = state.run_rng.shuffle.counter();
+    let result = sts2_core::combat_loop::start_player_turn(&mut state);
+    assert_eq!(result, sts2_core::StepResult::CombatWon);
+    assert_eq!(state.run_rng.shuffle.counter(), before);
+}
+
+#[test]
 fn bombardment_follows_rampart_block() {
     crate::cards::dispatch::install_default_registry();
     let mut state = CombatState {
