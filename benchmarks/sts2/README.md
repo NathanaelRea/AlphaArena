@@ -236,9 +236,10 @@ and open `http://127.0.0.1:8377/`. The last two flags are optional. The server r
 and serves its own HTML plus `/data.json`. A visible page checks for changes every 15 seconds.
 It never loads a checkpoint or starts a GPU job.
 
-- **Overview** shows the last 1,000 updates by ascension and character. Select a level for
-  a larger history plot. The curriculum makes its decisions on its own 500-update window.
-- **Transformer** plots full 100-update windows against updates or cumulative fresh decisions.
+- **Overview** shows the last 1,000 updates by ascension and character, with the history of
+  each over the run. Select a level to highlight it among the others. The curriculum makes
+  its decisions on its own 500-update window.
+- **Learning** plots full 100-update windows against updates or cumulative fresh decisions.
   The headline figures use a rolling 100 updates. Losses, entropy, approximate KL, clip
   fraction and gradient norm weight each update by accepted minibatches. Speed divides total
   fresh steps by total update time, including pauses inside updates. The latest learning rate

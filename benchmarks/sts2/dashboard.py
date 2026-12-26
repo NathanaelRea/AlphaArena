@@ -144,7 +144,9 @@ class Run:
         if self.updates % BIN == 0:
             chunk = list(self.rows)[-BIN:]
             rates = self._rates(chunk)
+            names = sorted({k for r in chunk for k in r["per"] if isinstance(k, str)})
             self.bins.append({
+                "characters": {name: v["rate"] for name, v in self._rates(chunk, names).items()},
                 "games": row.get("games_total", 0),
                 "version": row["version"],
                 "decisions": self.totals["fresh_steps"],
