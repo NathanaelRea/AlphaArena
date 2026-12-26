@@ -1366,6 +1366,7 @@ fn whispering_earring_auto_play(state: &mut CombatState) -> bool {
             if cards::move_card(&mut state.player, uid, PileKind::Hand, PileKind::Play).is_err() {
                 break;
             }
+            let plays_started = state.player.card_plays_started_this_turn;
             resolve_auto_played_card_with(
                 state, uid, target, /*force_exhaust=*/ false, /*skip_x_capture=*/ true,
             );
@@ -1375,7 +1376,12 @@ fn whispering_earring_auto_play(state: &mut CombatState) -> bool {
             if state.pending_choice.is_some() {
                 resolve_inline_auto_play_choices(state);
             }
-            if state.pending_choice.is_none() && !state.is_over {
+            // An attack without a living target leaves the hand without
+            // starting a play, so it cannot trigger Unceasing Top.
+            if state.player.card_plays_started_this_turn != plays_started
+                && state.pending_choice.is_none()
+                && !state.is_over
+            {
                 check_for_empty_hand(state);
             }
         }
@@ -1387,8 +1393,8 @@ fn whispering_earring_auto_play(state: &mut CombatState) -> bool {
 fn whispering_earring_first_playable(state: &CombatState) -> Option<crate::CardUid> {
     let mut acts: smallvec::SmallVec<[crate::Action; 16]> = smallvec::SmallVec::new();
     // With every enemy down but the fight not over (a corpse about to
-    // revive), the Earring still plays affordable enemy-target cards; they
-    // resolve without a target.
+    // revive), the Earring still pays for affordable enemy-target cards
+    // and sends them to their result pile without playing them.
     crate::push_card_play_actions_with(state, &mut acts, true);
     let first = acts
         .iter()
@@ -7079,6 +7085,45 @@ mod tests {
                 c.intent.is_some(),
                 "enemy intent should be Some after start_combat"
             );
+        }
+    }
+
+    #[test]
+    fn whispering_earring_triggers_unceasing_top_only_if_the_last_attack_plays() {
+        use crate::{card_effects, Card, Relic, RelicKind};
+
+        crate::relic_effects::ensure_installed();
+        for hp in [0, 6] {
+            let mut state = state_with_cultists(0);
+            state.spawn_enemy(MonsterKind::TestSubject);
+            state.creatures[0].current_hp = hp;
+            state.phase = CombatPhase::PlayerTurnStart;
+            state.player.energy = 1;
+            for (id, kind) in [
+                (1, RelicKind::WhisperingEarring),
+                (2, RelicKind::UnceasingTop),
+            ] {
+                state
+                    .relics
+                    .push(Relic::new(NonZeroU32::new(id).unwrap(), kind));
+            }
+            let strike = Card {
+                card_id: cards::CardId::StrikeIronclad,
+                card_type: cards::CardType::Attack,
+                target_type: TargetType::Enemy,
+                cost: 1,
+                base_damage: 6,
+                ..Card::pod_defaults()
+            };
+            let first = card_effects::spawn_card_into_hand(&mut state, strike.clone());
+            let next = card_effects::spawn_card_into_draw_pile_bottom(&mut state, strike);
+
+            whispering_earring_auto_play(&mut state);
+
+            assert_eq!(state.player.energy, 0);
+            assert_eq!(state.player.discard.as_slice(), &[first]);
+            assert_eq!(state.player.hand.contains(&next), hp > 0);
+            assert_eq!(state.player.draw.contains(&next), hp == 0);
         }
     }
 
