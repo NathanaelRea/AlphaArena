@@ -675,7 +675,7 @@ pub fn transform_card_to_random_for_hook(
     let use_colorless_pool = is_colorless_original
         || matches!(
             rarity,
-            Some(CardRarity::Ancient | CardRarity::Event | CardRarity::Token)
+            Some(CardRarity::Ancient | CardRarity::Event | CardRarity::Token | CardRarity::Quest)
         );
     let pool: SmallVec<[CardSpec; 96]> = if matches!(rarity, Some(CardRarity::Status)) {
         use crate::cards::status_specs_generated as st;

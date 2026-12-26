@@ -334,6 +334,25 @@ fn entropy_transforms_token_original_into_colorless_not_status() {
 }
 
 #[test]
+fn entropy_transforms_quest_cards_from_the_colorless_pool() {
+    use super::helpers::transform_card_to_random_for_hook;
+
+    let transform = |id| {
+        let (mut state, _) = fresh_state(id, 0, 0);
+        state.player.character = Some(sts2_core::potions::CharacterId::Ironclad);
+        let uid = state.player.play.pop().unwrap();
+        state.player.hand.push(uid);
+        let new_uid = transform_card_to_random_for_hook(&mut state, uid).unwrap();
+        state.cards.iter().find(|c| c.uid == new_uid).unwrap().card_id
+    };
+    // The same selection roll for a token and a quest gives the same card.
+    let expected = transform(CardId::Shiv);
+    for id in [CardId::SpoilsMap, CardId::ByrdonisEgg, CardId::LanternKey, CardId::Dowsing] {
+        assert_eq!(transform(id), expected, "{id:?}");
+    }
+}
+
+#[test]
 fn entropy_transforms_the_ball_off_the_colorless_pool_v0111() {
     use super::helpers::{
         colorless_combat_generatable_card_ids, transform_card_to_random_for_hook,
