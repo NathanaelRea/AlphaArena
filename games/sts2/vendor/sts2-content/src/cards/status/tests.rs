@@ -376,6 +376,7 @@ fn slimed_costs_1_and_exhausts() {
     assert_eq!(r, EffectResult::Resolved);
     // Play with 3 cards in draw — hand grows by 1.
     let mut state = CombatState::default();
+    state.player.current_hp = 10;
     for n in 1..=3u32 {
         state
             .player

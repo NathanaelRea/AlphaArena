@@ -66,6 +66,7 @@ mod tests {
     #[test]
     fn pagestorm_extra_draw_counts_toward_death_march_multiplier() {
         let mut state = CombatState::default();
+        state.player.current_hp = 10;
         // Player needs a mirror creature so the draw/power accessors resolve.
         state.player.energy = 3;
 

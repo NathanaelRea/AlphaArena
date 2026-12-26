@@ -4123,18 +4123,9 @@ fn pillage_hellraiser_no_autoplay_without_alive_enemy() {
     // Must TERMINATE (a hang = the bug).
     let _ = dispatch(&mut state, CardId::Pillage, Some(enemy));
 
-    // With no alive enemy the Strikes were drawn but NOT auto-played, so they
-    // pile up in hand and the draw pile drains, ending the loop.
-    for uid in &s {
-        assert!(
-            state.player.hand.contains(uid),
-            "drawn Strike stays in hand (not auto-played into an empty board)"
-        );
-    }
-    assert!(
-        state.player.draw.is_empty(),
-        "draw pile drained — the loop terminated instead of looping forever"
-    );
+    // Combat is ending, so Pillage stops before drawing the first Strike.
+    assert_eq!(state.player.draw.as_slice(), s.as_slice());
+    assert!(state.player.hand.is_empty());
 }
 
 #[test]

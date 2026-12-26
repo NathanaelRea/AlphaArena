@@ -463,6 +463,23 @@ fn catastrophe_keeps_shuffling_the_remaining_pool_after_lethal() {
 }
 
 #[test]
+fn catastrophe_lethal_dagger_throw_leaves_the_remaining_draw_pile_intact() {
+    install_pool();
+    let (mut state, _) = fresh_state(CardId::Catastrophe, 0, 0);
+    add_player_creature(&mut state);
+    state.creatures[0].current_hp = 9;
+    for _ in 0..8 {
+        state.add_card_to_draw_pile(card_from_spec(&crate::cards::silent::dagger_throw::spec()));
+    }
+
+    let before = state.run_rng.shuffle.counter();
+    let _ = play_catastrophe(&mut state, None);
+    assert_eq!(state.creatures[0].current_hp, 0);
+    assert_eq!(state.player.draw.len(), 7);
+    assert_eq!(state.run_rng.shuffle.counter() - before, 7 + 6);
+}
+
+#[test]
 fn catastrophe_any_ally_card_in_draw_moves_to_discard_without_effect() {
     install_pool();
     let (mut state, _euid) = fresh_state(CardId::Catastrophe, 0, 0);

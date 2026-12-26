@@ -2473,6 +2473,11 @@ pub fn draw_via_state(state: &mut crate::CombatState, n: i32) -> usize {
     // piles, full hand) so a caller like Pillage can distinguish "no card
     // drawn" from "card drawn then auto-played out of hand by Hellraiser".
     state.last_drawn_card = None;
+    // A lethal hit stops the card's draw, even with cards left in the
+    // pile. Catastrophe still shuffles that pile for its remaining picks.
+    if crate::combat_loop::combat_is_ending(state) {
+        return 0;
+    }
     if card_effect_draw_blocked(state) {
         if crate::event_log::armed(state) && state.player_power_amount(crate::PowerKind::NoDraw) > 0
         {
@@ -2485,11 +2490,6 @@ pub fn draw_via_state(state: &mut crate::CombatState, n: i32) -> usize {
     if state.per_card_draw_loop_required() || may_reshuffle {
         return state.draw_suspending(n, false);
     }
-    let n = if crate::combat_loop::combat_is_ending(state) {
-        n.min(i32::try_from(state.player.draw.len()).unwrap_or(i32::MAX))
-    } else {
-        n
-    };
     let hand_len_before = state.player.hand.len();
     let moved = draw(
         &mut state.player,
@@ -4044,6 +4044,7 @@ mod tests {
         use crate::{CombatState, Power, PowerKind, PowerUid};
         // Sanity: no NoDraw stack -> draws normally.
         let mut state = CombatState::default();
+        state.player.current_hp = 10;
         for n in 1u32..=5 {
             state.player.draw.push(uid(n));
         }
@@ -4052,6 +4053,7 @@ mod tests {
 
         // Reset + attach a NoDraw power.
         let mut state = CombatState::default();
+        state.player.current_hp = 10;
         for n in 1u32..=5 {
             state.player.draw.push(uid(n));
         }
@@ -4080,6 +4082,7 @@ mod tests {
     fn q6bix_draw_via_state_respects_mirror_no_draw_gate() {
         use crate::{CombatState, Power, PowerKind, PowerUid};
         let mut state = CombatState::default();
+        state.player.current_hp = 10;
         for n in 1u32..=5 {
             state.player.draw.push(uid(n));
         }
@@ -4156,6 +4159,7 @@ mod tests {
     fn iteration_first_status_draw_pulls_amount_extra() {
         use crate::{CombatState, Power, PowerKind, PowerUid};
         let mut state = CombatState::default();
+        state.player.current_hp = 10;
         // 8 cards: uid 1 and uid 5 are Status; the rest Attacks. The draw
         // pile is ordered so uid 1 (Status) is on top, then 4 attacks, then
         // uid 5 (the second Status), then more attacks.

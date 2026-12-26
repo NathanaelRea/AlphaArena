@@ -23502,6 +23502,7 @@ mod tests {
     #[test]
     fn vicious_draws_on_vulnerable_apply_by_player() {
         let (mut state, _vicious_uid) = state_with_player_power(PowerKind::Vicious, 2);
+        state.player.current_hp = 10;
         let a = push_draw_test_card(&mut state);
         let b = push_draw_test_card(&mut state);
         let c = push_draw_test_card(&mut state);
@@ -23520,6 +23521,7 @@ mod tests {
         // into one, but the dispatcher iterates all matching powers and sums
         // amounts, so verify the summation path.)
         let mut state = CombatState::default();
+        state.player.current_hp = 10;
         let v1 = power_uid(1);
         let v2 = power_uid(2);
         for (uid, amt) in [(v1, 1), (v2, 2)] {

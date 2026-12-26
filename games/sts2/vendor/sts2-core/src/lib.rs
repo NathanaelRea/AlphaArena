@@ -13167,6 +13167,7 @@ mod tests {
     #[test]
     fn apply_post_choice_effect_draw_cards_positive_and_nonpositive() {
         let mut state = CombatState::default();
+        state.player.current_hp = 10;
         for n in 1u32..=5 {
             state.player.draw.push(CardUid::new(n).expect("non-zero"));
         }
@@ -15735,6 +15736,7 @@ mod tests {
     #[test]
     fn pagestorm_draws_again_for_ethereal_granted_this_combat() {
         let mut state = CombatState::default();
+        state.player.current_hp = 10;
         apply_player_power_legacy(&mut state, PowerKind::Pagestorm, 1);
         let first = push_draw_test_card(&mut state);
         let second = push_draw_test_card(&mut state);
@@ -15750,6 +15752,7 @@ mod tests {
     fn pagestorm_and_chains_of_binding_resolve_in_power_order() {
         for pagestorm_first in [true, false] {
             let mut state = CombatState::default();
+            state.player.current_hp = 10;
             let mut powers = [(PowerKind::Pagestorm, 1), (PowerKind::ChainsOfBinding, 3)];
             if !pagestorm_first {
                 powers.reverse();
@@ -15775,6 +15778,7 @@ mod tests {
     #[test]
     fn pagestorm_chains_draws_under_hex() {
         let mut state = CombatState::default();
+        state.player.current_hp = 10;
         apply_player_power_legacy(&mut state, PowerKind::Pagestorm, 1);
         apply_player_power_legacy(&mut state, PowerKind::Hex, 2);
         for _ in 0..3 {
