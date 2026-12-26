@@ -231,6 +231,19 @@ pin_registered!(pin_adaptive_strike, AdaptiveStrike);
 pin_registered!(pin_all_for_one, AllForOne);
 
 #[test]
+fn adaptive_strike_copy_stays_free_after_snecko_oil_expires() {
+    let (mut state, enemy) = fresh_state(CardId::AdaptiveStrike, 18, 0);
+    // Oil rolled zero on the two-cost original.
+    state.cards[0].cost = 0;
+    state.cards[0].set_combat_var(VarKey::SneckoCostDeltaThisTurn, -2);
+    state.cards[0].set_combat_var(VarKey::SneckoRollLive, 1);
+    let _ = play_adaptive_strike(&mut state, Some(enemy));
+    state.restore_snecko_costs_for_turn_start();
+    assert_eq!(state.cards[0].cost, 2);
+    assert_eq!(state.cards[1].cost, 0);
+}
+
+#[test]
 fn all_for_one_returns_effectively_free_cards_in_discard_order() {
     use sts2_core::card_effects::spawn_card_into_pile;
 
