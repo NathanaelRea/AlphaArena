@@ -4879,9 +4879,11 @@ impl CombatState {
     pub(crate) fn per_card_draw_loop_required(&self) -> bool {
         self.after_shuffle_choice_listener_active()
             || self.player_power_amount(PowerKind::Hellraiser) > 0
+            // Pagestorm draws immediately. At the hand limit its draws can
+            // displace regular turn draws, which Death March doesn't count.
+            || self.player_power_amount(PowerKind::Pagestorm) > 0
             || (self.player_power_amount(PowerKind::ChainsOfBinding) > 0
-                && (self.player_power_amount(PowerKind::Iteration) > 0
-                    || self.player_power_amount(PowerKind::Pagestorm) > 0))
+                && self.player_power_amount(PowerKind::Iteration) > 0)
     }
 
     fn triggers_before_chains(&self, kind: PowerKind) -> bool {
