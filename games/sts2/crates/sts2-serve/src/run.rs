@@ -132,7 +132,9 @@ pub struct RunSession {
     in_combat: bool,
     rewards: Option<RewardsScreen>,
     deck_select: Option<DeckSelect>,
-    /// 本次进店已取消过删牌（不再提供）。离开商店时清掉。
+    /// A purchase reopens removal after a cancellation, but the player
+    /// can only cancel once per shop visit.
+    shop_cancel_used: bool,
     shop_removal_failed: bool,
     /// Rest-site options already used at this site, while it stays open
     /// (Miniature Tent). Cleared when the site closes.
@@ -193,7 +195,7 @@ impl RunSession {
         // 正式游戏的分支（与 C# 引擎的 FidelityPatches 一致）
         rm.run_state.sls2_real_mode = true;
         sts2_content::run_callbacks::initialize_run_setup(&mut rm);
-        let mut r = Self { rm, outer_rewards: Vec::new(), sel: Selection::default(), in_combat: false, rewards: None, deck_select: None, shop_removal_failed: false, rest_used: Vec::new(), cook_open: false, cook_cancelled: false, neow_pending: true, obs_event_combat: false, crystal: None, last_event_key: String::new(), kind: String::new(), choices: Vec::new() };
+        let mut r = Self { rm, outer_rewards: Vec::new(), sel: Selection::default(), in_combat: false, rewards: None, deck_select: None, shop_cancel_used: false, shop_removal_failed: false, rest_used: Vec::new(), cook_open: false, cook_cancelled: false, neow_pending: true, obs_event_combat: false, crystal: None, last_event_key: String::new(), kind: String::new(), choices: Vec::new() };
         r.refresh();
         Ok(r)
     }
@@ -1061,9 +1063,10 @@ impl RunSession {
             }
             RunChoice::BuyRemoval => {
                 let options = self.rm.run_state.removal_offer_order();
-                self.deck_select = Some(DeckSelect { kind: DeckKind::ShopRemoval, cancelable: true, options, min: 1, max: 1, picked: Vec::new() });
+                self.deck_select = Some(DeckSelect { kind: DeckKind::ShopRemoval, cancelable: !self.shop_cancel_used, options, min: 1, max: 1, picked: Vec::new() });
             }
             RunChoice::LeaveShop => {
+                self.shop_cancel_used = false;
                 self.shop_removal_failed = false;
                 self.rm.take_action(RunAction::LeaveShop);
             }
@@ -1100,6 +1103,7 @@ impl RunSession {
             RunChoice::DeckCancel => {
                 if let Some(ds) = self.deck_select.take() {
                     if ds.kind == DeckKind::ShopRemoval {
+                        self.shop_cancel_used = true;
                         self.shop_removal_failed = true;
                     } else if ds.kind == DeckKind::Removal && self.cook_open {
                         // Nothing is removed or gained; the rest site reopens
@@ -1412,6 +1416,33 @@ mod tests {
         }
         assert_eq!(run.kind, "GameOver");
         assert!(run.rm.run_state.player_won);
+    }
+
+    #[test]
+    fn shop_purchase_reopens_removal_without_a_second_cancel() {
+        let mut run = RunSession::start(&json!({"seed": "REMOVAL"})).unwrap();
+        run.rm.run_state.gold = 500;
+        for point in &mut run.rm.run_state.current_act_map.as_mut().unwrap().points {
+            if point.coord.row == 1 {
+                point.point_type = sts2_core::map::MapPointType::Shop;
+            }
+        }
+        for _ in 0..10 {
+            if run.rm.phase() == Phase::Shop {
+                break;
+            }
+            run.step(0).unwrap();
+        }
+        let remove = |c: &RunChoice| matches!(c, RunChoice::BuyRemoval);
+        let cancel = |c: &RunChoice| matches!(c, RunChoice::DeckCancel);
+        run.step(run.choices.iter().position(remove).unwrap()).unwrap();
+        run.step(run.choices.iter().position(cancel).unwrap()).unwrap();
+        assert!(!run.choices.iter().any(remove));
+        let buy = run.choices.iter().position(|c| matches!(c, RunChoice::BuyCard(_))).unwrap();
+        run.step(buy).unwrap();
+        run.step(run.choices.iter().position(remove).unwrap()).unwrap();
+        assert!(!run.choices.iter().any(cancel));
+        assert!(run.choices.iter().any(|c| matches!(c, RunChoice::DeckSelect(_))));
     }
 
     #[test]
