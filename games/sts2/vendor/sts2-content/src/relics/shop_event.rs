@@ -569,10 +569,6 @@ pub fn install_pool() {
         RelicKind::BurningSticks,
         listener_burning_sticks as AfterCardExhaustedFn,
     );
-    // Bead `sts2-rs-70anj.1`: real `modify_damage_additive` listener
-    // for `MysticLighter::EXTRA_DAMAGE = 9` (Python
-    // `shop_event.py::MysticLighter`). Enchanted Attack cards dealt by
-    // the player get +9 damage on `MOVE` damage events.
     register_modify_damage_additive(
         RelicId::MysticLighter,
         listener_mystic_lighter as ModifyDamageAdditiveFn,
@@ -1587,13 +1583,7 @@ fn listener_burning_sticks(state: &mut CombatState, ctx: &CardEventCtx) -> Effec
     EffectResult::Resolved
 }
 
-/// `MysticLighter::modify_damage_additive` — `if dealer is owner and
-/// card.card_type == ATTACK and card.is_enchanted and props & MOVE:
-/// return EXTRA_DAMAGE = 9` (Python
-/// `sts2-rl-agent@01c094d:sts2_env/relics/shop_event.py::MysticLighter`).
-/// "Enchanted" means `!card.enchantments.is_empty()` on the Rust
-/// `Card` POD (mirrors Python `CardInstance.enchantments: dict[str,
-/// int]` non-empty). Bead `sts2-rs-70anj.1`.
+/// Mystic Lighter boosts enchanted Attacks even when Osty deals the hit.
 #[allow(clippy::trivially_copy_pass_by_ref)]
 fn listener_mystic_lighter(state: &CombatState, ctx: &ModifyDamageCtx) -> i32 {
     if !state.relics.owns(RelicKind::MysticLighter) {
@@ -1602,7 +1592,10 @@ fn listener_mystic_lighter(state: &CombatState, ctx: &ModifyDamageCtx) -> i32 {
     let Some(player_uid) = state.player.creature_uid else {
         return 0;
     };
-    if ctx.dealer != Some(player_uid) {
+    let Some(dealer) = ctx.dealer else {
+        return 0;
+    };
+    if dealer != player_uid && state.player.pet_uid != Some(dealer) {
         return 0;
     }
     if !ctx.props.contains(ValueProps::MOVE) {
@@ -9648,6 +9641,34 @@ mod tests {
         };
         let delta = dispatch_modify_damage_additive(&state, &ctx);
         assert_eq!(delta, MYSTIC_LIGHTER_EXTRA_DAMAGE);
+    }
+
+    #[test]
+    fn mystic_lighter_boosts_enchanted_attacks_by_osty() {
+        use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+        use sts2_core::cards::{CardId, EnchantmentId};
+        crate::relics::dispatch::ensure_installed();
+        crate::cards::dispatch::ensure_installed();
+        let mut state = CombatState::default();
+        equip_relic(&mut state, RelicKind::MysticLighter);
+        state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+        state.player.energy = 1;
+        let enemy = state.spawn_enemy(sts2_core::MonsterKind::Nibbit);
+        state.restore_osty(1, 1, 0);
+        let mut unleash =
+            crate::cards::spec_index::card_pod_from_id(CardId::Unleash, true).unwrap();
+        unleash.set_enchantment(EnchantmentId::Sharp, 2);
+        let _ = spawn_card_into_pile(&mut state, unleash, PileKind::Hand);
+
+        let hp = |s: &CombatState| {
+            sts2_core::creature_by_id(&s.creatures, enemy.0)
+                .unwrap()
+                .current_hp
+        };
+        let before = hp(&state);
+        let _ = sts2_core::combat_loop::play_card(&mut state, 0, Some(0));
+        // Unleash+ (9), Osty's HP (1), Sharp (2), Mystic Lighter (9).
+        assert_eq!(before - hp(&state), 21);
     }
 
     #[test]
