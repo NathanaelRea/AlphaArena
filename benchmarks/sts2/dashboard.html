@@ -83,6 +83,9 @@ td.left,th.left{text-align:left}
 .scroll.tall th{position:sticky;top:0;background:var(--surface);box-shadow:0 1px var(--grid)}
 .fixes th:nth-child(2),.fixes th:nth-child(4){text-align:left}
 .three .block>p{min-height:39px}
+.watch{margin-top:6px;padding-left:12px;border-left:2px solid var(--warn)}
+.watch b{color:var(--ink);font-weight:620;margin-right:6px}
+.three .block>p.watch{min-height:58px}
 .ladder tbody tr{cursor:pointer}
 .ladder tbody tr:hover{background:var(--raised)}
 .ladder tr[aria-selected=true]{background:var(--wash)}
@@ -421,25 +424,33 @@ function overview(d) {
   </section>`;
 }
 
+const watch=text=>text?`<p class="watch"><b>Bad sign</b>${esc(text)}</p>`:'';
+
 function transformer(d) {
   const l=d.learning, n=l.updates, totals=l.totals;
   const rows=historyRows(d), axis=settings.axis;
   const charts=[
-    ['Policy loss','loss_pi','PPO surrogate loss on sampled actions. The sign can change as the policy updates.',5],
-    ['Value loss','loss_v','Error in predicted returns. Lower is a closer fit to the current targets.',5],
-    ['Explained variance','explained_variance','Share of return variance the critic explains. Closer to 1 is better.',3],
-    ['Policy entropy','entropy','Action uncertainty in nats. Lower means a more concentrated policy.',4],
-    ['Approximate KL','approx_kl','Estimated change from the rollout policy to the updated policy, in nats.',5],
-    ['Clip fraction','clip_frac','Share of importance ratios outside the PPO clipping range.',2,true],
-    ['Gradient norm','grad_norm','Size of the gradient before clipping. Watch for spikes or a steady rise.',4],
+    ['Value loss','loss_v','Error in predicted returns. It grows as wins get more common, because outcomes vary more.',5,false,
+      'Climbing while explained variance falls, or repeated spikes. A climb with explained variance steady is fine.'],
+    ['Explained variance','explained_variance','Share of return variance the critic explains. Closer to 1 is better.',3,false,
+      'A slide toward zero or below it. The critic is then no better than a constant guess, and the policy learns from noise.'],
+    ['Policy entropy','entropy','Action uncertainty in nats. A slow decline is expected as the policy gets more decisive.',4,false,
+      'A fast drop toward zero while win rates are flat: the policy has stopped exploring. A steady rise is also bad.'],
+    ['Approximate KL','approx_kl','Estimated change from the rollout policy to the updated policy, in nats.',5,false,
+      'Staying above about 0.03, or sharp spikes: updates move the policy further than the data supports. Near zero means learning has stalled.'],
+    ['Clip fraction','clip_frac','Share of importance ratios outside the PPO clipping range.',2,true,
+      'Staying above about 30%, usually together with high KL. Near 0% for a long stretch means the updates are tiny.'],
+    ['Gradient norm','grad_norm','Size of the gradient before clipping.',4,false,
+      'Spikes many times the usual level, or a steady climb. These often come just before value loss jumps or win rates fall.'],
+    ['Policy loss','loss_pi','PPO surrogate loss on sampled actions. It stays near zero and changes sign, so its level says little about playing strength.',5],
     ['Learning rate','lr','Optimizer step size at the end of each window.',7],
-    ['Fresh steps per second','steps_per_s','Fresh steps divided by total update time, pauses included.',0]
+    ['Fresh steps per second','steps_per_s','Fresh steps divided by total update time, pauses included. Throttling and restarts show up as dips.',0]
   ];
-  const figures=charts.map(([name,key,description,places,percent])=>{
+  const figures=charts.map(([name,key,description,places,percent,bad])=>{
     const format=v=>percent?pct(v,places):num(v,places);
     const axisFormat=v=>percent?pct(v,1):places?String(+v.toPrecision(3)):compact(v);
     return `<section class="block"><div class="head"><h2>${esc(name)}</h2><span class="figure-value">${format(l[key])}</span></div>
-      <p>${esc(description)}</p>
+      <p>${esc(description)}</p>${watch(bad)}
       ${plot({title:name,rows,lines:[{name,y:r=>r[key],color:'var(--s1)'}],x:r=>r[axis],height:190,
         xTitle:axis==='version'?'Model update':'Decisions trained on',
         format,axisFormat,detail:r=>'Update '+num(r.version)+' · '+compact(r.decisions,2)+' decisions'})}
@@ -504,26 +515,34 @@ function generalization(d) {
   const hasPPO=!games&&rows.some(r=>r.ppo_version);
   const x=r=>games?r.version:hasPPO?rows.indexOf(r):r.clone_chunks;
   const xTitle=games?'Model update':hasPPO?'Checkpoint index · hover for stage':'Imitation chunks';
-  function figure(name,description,pairs,places,unit='',zero=false) {
+  function figure(name,description,pairs,places,unit='',zero=false,bad='') {
     const lines=pairs.map(([label,y],i)=>({name:label,y,color:series(i),dash:i===1}));
     const format=v=>unit==='fraction'?pct(v,places):num(v,places)+unit;
     const axisFormat=v=>unit==='fraction'?pct(v,1):String(+v.toPrecision(3))+unit;
-    return `<section class="block"><h2>${esc(name)}</h2><p>${esc(description)}</p>${lines.length>1?legend(lines):''}
+    return `<section class="block"><h2>${esc(name)}</h2><p>${esc(description)}</p>${watch(bad)}${lines.length>1?legend(lines):''}
       ${plot({title:name,rows,lines,x,xTitle,format,axisFormat,zero,detail,markers:true})}</section>`;
   }
   const compare=k=>[['Familiar',r=>r.seen[k]],['Unseen',r=>r.validation[k]]];
   const distill=k=>[['Training',r=>r[k].train],['Held out',r=>r[k].validation]];
   const graphs=games?
-    figure('Floor reached','Greedy play on familiar and unseen starts, matched by character and ascension.',compare('floor'),2)+
+    figure('Floor reached','Greedy play on familiar and unseen starts, matched by character and ascension.',compare('floor'),2,'',false,
+      'The familiar line pulling away while the unseen line flattens. That is memorizing starts, not learning to play.')+
     figure('Win rate','Share of games won on each panel. A small number of wins makes the gap noisy.',compare('win'),2,'%',true)+
-    figure('Progress on unseen starts','Change in floor from initialization on exactly the same unseen starts.',[['Floor gain',r=>r.gain]],2,'',true)+
-    figure('Familiarity gap','Familiar minus unseen floor. Positive favors familiar starts. A gap near zero also occurs in a weak model.',[['Familiar minus unseen floor',r=>r.gap]],2,'',true) :
-    figure('Policy loss on held-out states','KL divergence from the teacher’s full action distribution, in nats. Lower is closer.',distill('kl'),5)+
-    figure('Generalization gap','Extra KL on held-out states. A shrinking gap alongside falling held-out loss suggests transfer.',[['Held-out minus training KL',r=>r.kl.gap]],5,'',true)+
-    figure('Action agreement','How often the student and teacher prefer the same move.',distill('top1_agreement'),2,'fraction')+
-    figure('Value prediction error','Mean squared difference from the teacher’s predicted value.',distill('value_mse'),5)+
+    figure('Progress on unseen starts','Change in floor from initialization on exactly the same unseen starts.',[['Floor gain',r=>r.gain]],2,'',true,
+      'The line flattening or falling while training win rates keep rising.')+
+    figure('Familiarity gap','Familiar minus unseen floor. Positive favors familiar starts. A gap near zero also occurs in a weak model.',[['Familiar minus unseen floor',r=>r.gap]],2,'',true,
+      'The whole shaded band sitting above zero and widening from one checkpoint to the next.') :
+    figure('Policy loss on held-out states','KL divergence from the teacher’s full action distribution, in nats. Lower is closer.',distill('kl'),5,'',false,
+      'The held-out line turning upward while the training line keeps falling. That is overfitting.')+
+    figure('Generalization gap','Extra KL on held-out states. A shrinking gap alongside falling held-out loss suggests transfer.',[['Held-out minus training KL',r=>r.kl.gap]],5,'',true,
+      'A gap that keeps growing with its shaded band clear of zero.')+
+    figure('Action agreement','How often the student and teacher prefer the same move.',distill('top1_agreement'),2,'fraction',false,
+      'Training agreement still rising after held-out agreement has stalled.')+
+    figure('Value prediction error','Mean squared difference from the teacher’s predicted value.',distill('value_mse'),5,'',false,
+      'Held-out error rising while training error falls.')+
     figure('Sampled action loss','Negative log likelihood of teacher actions, in nats. A stochastic teacher has irreducible uncertainty.',distill('nll'),5)+
-    figure('Value error gap','Held-out minus training error. Positive means more error on held-out states.',[['Held-out minus training MSE',r=>r.value_mse.gap]],5,'',true);
+    figure('Value error gap','Held-out minus training error. Positive means more error on held-out states.',[['Held-out minus training MSE',r=>r.value_mse.gap]],5,'',true,
+      'A positive gap that keeps widening with its shaded band clear of zero.');
   const protocol=games ?
     `${num(test.pairs)} pairs · ${num(test.excluded)} excluded. Familiar seeds appeared in the first training update. At update zero they had not been seen yet. Greedy play can visit new states even on a familiar seed. Every checkpoint uses the same evaluation simulator. Historical training builds can differ.` :
     `Student ${test.ema?'EMA':'raw'} weights · teacher at update ${num(test.teacher_version)}. The first ${num(test.probe_chunks)} training chunks supply ${num(test.decisions)} decisions across ${num(test.train_seeds)} seeds. The held-out sample has equally many decisions across ${num(test.validation_seeds)} separate seeds. This is an offline student experiment, independent of the live PPO losses.`;
