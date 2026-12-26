@@ -2015,7 +2015,12 @@ fn reshuffle_rank(card_id: CardId) -> u16 {
         // sort compares, is unchanged.
         let all = CardId::all_for(crate::GameVersion::V0_111_0);
         let mut by_name: Vec<CardId> = all.clone();
-        by_name.sort_by(|a, b| a.to_python_name().cmp(b.to_python_name()));
+        // The game's model entries omit the Python disambiguator "_CARD".
+        // In particular, THUNDER sorts before THUNDERCLAP.
+        by_name.sort_by_key(|id| {
+            let name = id.to_python_name();
+            name.strip_suffix("_CARD").unwrap_or(name)
+        });
         let mut table = vec![0u16; all.len()];
         for (rank, cid) in by_name.iter().enumerate() {
             // `cid as usize` is the declaration-order discriminant, which is
@@ -3063,6 +3068,15 @@ mod tests {
         player.draw.extend([uid(3), uid(5), uid(4)]);
         shuffle_draw_and_discard(&mut player, &store, &mut rng());
         assert_eq!(player.draw.as_slice(), &[uid(2), uid(1), uid(4), uid(3), uid(5)]);
+    }
+
+    #[test]
+    fn reshuffle_sorts_by_game_entry_without_card_suffix() {
+        let store = store_with_ids(&[CardId::Thunderclap, CardId::ThunderCard]);
+        let mut player = PlayerCombatState::default();
+        player.draw.extend([uid(1), uid(2)]);
+        presort_draw_for_reshuffle(&mut player, &store);
+        assert_eq!(player.draw.as_slice(), &[uid(2), uid(1)]);
     }
 
     #[test]
