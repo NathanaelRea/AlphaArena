@@ -4879,8 +4879,18 @@ impl CombatState {
     pub(crate) fn per_card_draw_loop_required(&self) -> bool {
         self.after_shuffle_choice_listener_active()
             || self.player_power_amount(PowerKind::Hellraiser) > 0
-            || (self.player_power_amount(PowerKind::Iteration) > 0
-                && self.player_power_amount(PowerKind::ChainsOfBinding) > 0)
+            || (self.player_power_amount(PowerKind::ChainsOfBinding) > 0
+                && (self.player_power_amount(PowerKind::Iteration) > 0
+                    || self.player_power_amount(PowerKind::Pagestorm) > 0))
+    }
+
+    fn triggers_before_chains(&self, kind: PowerKind) -> bool {
+        self.player_power_uids()
+            .iter()
+            .filter_map(|uid| self.powers.get_by_id(uid.0))
+            .filter(|p| p.kind == kind || p.kind == PowerKind::ChainsOfBinding)
+            .min_by_key(|p| p.id)
+            .is_some_and(|p| p.kind == kind)
     }
 
     pub(crate) fn draw_suspending(&mut self, n: i32, from_hand_draw: bool) -> usize {
@@ -5341,16 +5351,18 @@ impl CombatState {
                     c.cost = c.cost.saturating_sub(1).max(0);
                 }
             }
-            // If Iteration was applied before Chains, resolve its nested
-            // draws before the original Status can consume a binding slot.
+            // Draw powers acquired before Chains resolve their nested draws
+            // before the triggering card can consume a binding slot.
+            let pagestorm_first = is_ethereal && chains_stacks > 0
+                && self.triggers_before_chains(PowerKind::Pagestorm);
+            if pagestorm_first {
+                crate::event_log::flash_player_power(self, PowerKind::Pagestorm);
+                crate::cards::draw_via_state(self, pagestorm_amount);
+            }
             let iteration_first = iteration_amount > 0 && chains_stacks > 0
                 && card_type == crate::cards::CardType::Status
                 && self.combat_log.status_cards_drawn_this_turn == 0
-                && self.player_power_uids().iter()
-                    .filter_map(|uid| self.powers.get_by_id(uid.0))
-                    .filter(|p| matches!(p.kind, PowerKind::Iteration | PowerKind::ChainsOfBinding))
-                    .min_by_key(|p| p.id)
-                    .is_some_and(|p| p.kind == PowerKind::Iteration);
+                && self.triggers_before_chains(PowerKind::Iteration);
             if iteration_first {
                 self.combat_log.status_cards_drawn_this_turn = 1;
                 crate::event_log::flash_player_power(self, PowerKind::Iteration);
@@ -5394,7 +5406,7 @@ impl CombatState {
                     }
                 }
             }
-            if pagestorm_amount > 0 && is_ethereal {
+            if is_ethereal && !pagestorm_first {
                 pagestorm_draws = pagestorm_draws.saturating_add(pagestorm_amount);
                 pagestorm_flashes = pagestorm_flashes.saturating_add(1);
             }
@@ -15699,6 +15711,32 @@ mod tests {
         state.draw_into_hand(1);
         assert_eq!(state.player.hand.as_slice(), &[first, second]);
         assert_eq!(state.player.draw.as_slice(), &[third]);
+    }
+
+    #[test]
+    fn pagestorm_and_chains_of_binding_resolve_in_power_order() {
+        for pagestorm_first in [true, false] {
+            let mut state = CombatState::default();
+            let mut powers = [(PowerKind::Pagestorm, 1), (PowerKind::ChainsOfBinding, 3)];
+            if !pagestorm_first {
+                powers.reverse();
+            }
+            for (kind, amount) in powers {
+                apply_player_power_legacy(&mut state, kind, amount);
+            }
+            for _ in 0..6 {
+                push_draw_test_card(&mut state);
+            }
+            // The third card is Ethereal. Its extra draw competes with it
+            // for the last binding slot, before the hand draw continues.
+            state.cards[2].set_combat_var(crate::cards::VarKey::EtherealThisCombat, 1);
+            state.draw_into_hand(5);
+            assert_eq!(state.player.hand.len(), 6);
+            let bound: Vec<_> = state.cards.iter().enumerate()
+                .filter_map(|(i, c)| c.affliction.is_some().then_some(i))
+                .collect();
+            assert_eq!(bound, [0, 1, if pagestorm_first { 3 } else { 2 }]);
+        }
     }
 
     #[test]
