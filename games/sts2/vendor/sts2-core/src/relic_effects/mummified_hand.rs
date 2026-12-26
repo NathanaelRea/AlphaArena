@@ -18,7 +18,8 @@ pub(crate) fn on_after_card_played_mummified_hand(
     }
     let hand: Vec<crate::CardUid> = state.player.hand.iter().copied().collect();
     // Both Confused and cards like Modded can overwrite the instance cost.
-    // Use the printed cost for priority and the current cost for eligibility.
+    // Priority uses the base cost after enchantments. Tezcatara's Ember
+    // makes a Strike free even if Confused later rolls a positive cost.
     let factory = crate::lookup_card_factory_for_version();
     let version = state.game_version;
     let is_favorable = |uid: &crate::CardUid| {
@@ -26,7 +27,10 @@ pub(crate) fn on_after_card_played_mummified_hand(
             let printed = factory
                 .and_then(|f| f(c.card_id, c.upgraded, version))
                 .map_or(c.cost, |fresh| fresh.cost);
-            (printed > 0 && !c.is_x_cost()) || crate::card_base_star_cost(c.card_id) > 0
+            (printed > 0
+                && !c.is_x_cost()
+                && !c.has_enchantment(crate::cards::EnchantmentId::TezcatarasEmber))
+                || crate::card_base_star_cost(c.card_id) > 0
         })
     };
     let costs_now = |uid: &crate::CardUid| {

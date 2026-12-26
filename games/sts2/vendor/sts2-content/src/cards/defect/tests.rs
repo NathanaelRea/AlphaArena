@@ -1706,12 +1706,16 @@ fn voltaic_channels_lightning_equal_to_prior_lightning_count() {
 }
 
 #[test]
-fn mummified_hand_prefers_printed_energy_costs_over_modded() {
+fn mummified_hand_prefers_base_costs_after_enchantments_over_combat_costs() {
     use sts2_core::card_effects::spawn_card_into_pile;
 
     install_pool();
     crate::relics::dispatch::ensure_installed();
-    for (other, modded_cost) in [(cold_snap::spec(), 1), (claw::spec(), 0)] {
+    for (other, mut changed, expected) in [
+        (cold_snap::spec(), card_from_spec(&modded::spec()), 1),
+        (claw::spec(), card_from_spec(&modded::spec()), 0),
+        (hailstorm::spec(), card_from_spec(&strike_defect::spec()), 3),
+    ] {
         let (mut state, _) = fresh_state(CardId::Defragment, 0, 0);
         state.cards[0].card_type = CardType::Power;
         state.cards[0].target_type = TargetType::Self_;
@@ -1728,14 +1732,18 @@ fn mummified_hand_prefers_printed_energy_costs_over_modded() {
         let power = state.player.play.pop().unwrap();
         state.player.hand.push(power);
         let other = spawn_card_into_pile(&mut state, card_from_spec(&other), PileKind::Hand);
-        let mut modded = card_from_spec(&modded::spec());
-        modded.cost = 1; // Played once earlier in combat.
-        let modded = spawn_card_into_pile(&mut state, modded, PileKind::Hand);
+        if changed.card_id == CardId::StrikeDefect {
+            changed.set_enchantment(sts2_core::cards::EnchantmentId::TezcatarasEmber, 1);
+            changed.cost = 3; // Confused rolled above the enchanted base cost of zero.
+        } else {
+            changed.cost = 1; // Modded was played earlier in combat.
+        }
+        let changed = spawn_card_into_pile(&mut state, changed, PileKind::Hand);
         let _ = sts2_core::combat_loop::play_card(&mut state, 0, None);
         assert_eq!(sts2_core::hooks::effective_card_cost(&state, other), 0);
         assert_eq!(
-            sts2_core::hooks::effective_card_cost(&state, modded),
-            modded_cost
+            sts2_core::hooks::effective_card_cost(&state, changed),
+            expected
         );
         assert_eq!(state.run_rng.combat_card_selection.counter(), 1);
     }
