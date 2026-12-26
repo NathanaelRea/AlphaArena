@@ -2530,6 +2530,12 @@ pub fn enemy_turn_start(state: &mut CombatState) -> StepResult {
 
     // Step 2: set side to Enemy.
     state.side = Side::Enemy;
+    // Enemy-turn auto-plays have their own first attack/skill for effects
+    // such as Nostalgia and Lethality. Reset before any draw can trigger one.
+    state.player.cards_played_this_turn = [0; 5];
+    for ally in &mut state.allies {
+        ally.cards_played_this_turn = [0; 5];
+    }
 
     // Step 3: fire before_side_turn_start(ENEMY). Side is explicit here
     // because `TurnSideCtx::default()` is `Side::Player`; we must pass
