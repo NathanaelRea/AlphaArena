@@ -5314,6 +5314,25 @@ fn red_skull_counter(state: &CombatState) -> i32 {
 
 #[test]
 #[serial_test::serial(global_registry)]
+fn red_skull_healing_preserves_strength_lost_to_tender() {
+    ensure_installed();
+    for plays in [1, 3, 4] {
+        let mut state = fresh_state_with_player(80, 36);
+        give_player_relic(&mut state, RelicKind::RedSkull);
+        let _ = dispatch_before_combat_start(&mut state);
+        let player = state.player.creature_uid.unwrap();
+        apply_power_to_creature(&mut state, player, PowerKind::Tender, 1);
+        for _ in 0..plays {
+            hooks::dispatch_after_card_played(&mut state, &hooks::CardCtx::default());
+        }
+        assert_eq!(red_skull_player_strength(&state), 3 - plays);
+        state.creature_heal(player, 16);
+        assert_eq!(red_skull_player_strength(&state), -plays);
+    }
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
 fn ruined_helmet_doubles_first_combat_start_strength_in_relic_order() {
     ensure_installed();
     // Other registry tests replace and remove the helmet's power hooks.
