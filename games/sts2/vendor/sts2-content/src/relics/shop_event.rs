@@ -2571,12 +2571,13 @@ fn enchantable_candidate_card_ids(
     rs: &RunState,
     ench: sts2_core::cards::EnchantmentId,
 ) -> Vec<sts2_core::cards::CardId> {
-    let pool = crate::names::deck_card_spec_pool();
     rs.master_deck
         .iter()
         .filter_map(|card| {
-            let spec = pool.iter().find(|s| s.id == card.card_id)?;
-            crate::enchantments::can_enchant_card(spec, card, ench).then_some(card.card_id)
+            // The sampling pool omits v0.111 cards such as Sidestep. They
+            // still participate in Royal Stamp's shuffle and selection.
+            let spec = crate::cards::spec_index::spec_for_card_id(card.card_id)?;
+            crate::enchantments::can_enchant_card(&spec, card, ench).then_some(card.card_id)
         })
         .collect()
 }
@@ -2590,16 +2591,15 @@ fn enchant_eligible_deck_cards(
     if max_count == 0 || rs.master_deck.is_empty() {
         return 0;
     }
-    let pool = crate::names::deck_card_spec_pool();
     let mut applied = 0;
     for card in &mut rs.master_deck {
         if applied >= max_count {
             break;
         }
-        let Some(spec) = pool.iter().find(|s| s.id == card.card_id) else {
+        let Some(spec) = crate::cards::spec_index::spec_for_card_id(card.card_id) else {
             continue;
         };
-        if !crate::enchantments::can_enchant_card(spec, card, ench) {
+        if !crate::enchantments::can_enchant_card(&spec, card, ench) {
             continue;
         }
         let _ = crate::enchantments::apply_static_enchantment(card, ench, amount);
@@ -7746,8 +7746,7 @@ mod tests {
         rs
     }
 
-    /// `enchantable_candidate_card_ids` looks up each deck card's spec via
-    /// `pool.iter().find(|s| s.id == card.card_id)` (line 2724). The card's
+    /// `enchantable_candidate_card_ids` looks up each deck card's spec by ID. The card's
     /// REAL spec (`AscendersBane`, UNPLAYABLE) makes `can_enchant_card` return
     /// false, so the card is NOT a Sharp candidate. The `==` → `!=` mutant
     /// matches the first OTHER spec (StrikeIronclad, playable) instead, which
@@ -7764,8 +7763,7 @@ mod tests {
         );
     }
 
-    /// `enchant_eligible_deck_cards` looks up each deck card's spec via
-    /// `pool.iter().find(|s| s.id == card.card_id)` (line 2745) before the
+    /// `enchant_eligible_deck_cards` looks up each deck card's spec by ID before the
     /// `can_enchant_card` gate. With the card's REAL spec (`AscendersBane`,
     /// UNPLAYABLE) the gate rejects it → nothing enchanted. The `==` → `!=`
     /// mutant matches StrikeIronclad's (playable) spec → the card is wrongly
@@ -8148,6 +8146,30 @@ mod tests {
         assert_eq!(
             rs.master_deck[1].enchantment(EnchantmentId::RoyallyApproved),
             0
+        );
+    }
+
+    #[test]
+    fn royal_stamp_counts_v0111_cards_for_the_shuffle_and_auto_pick() {
+        use sts2_core::cards::{CardId, EnchantmentId};
+        let mut rs = RunState::new();
+        rs.game_version = sts2_core::GameVersion::V0_111_0;
+        rs.interactive_card_transform = true;
+        rs.last_obtained_relic = Some(RelicId::RoyalStamp);
+        let sidestep = crate::cards::spec_index::card_pod_from_id(CardId::Sidestep, false)
+            .expect("Sidestep");
+        rs.master_deck.push(sidestep);
+        let mut two = rs.clone();
+        push_deck_card(&mut two, CardId::StrikeSilent);
+        let before = two.rng.niche.counter();
+        listener_royal_stamp(&mut two);
+        assert_eq!(two.rng.niche.counter(), before + 1);
+        assert_eq!(two.pending_deck_enchants.len(), 1);
+
+        listener_royal_stamp(&mut rs);
+        assert_eq!(
+            rs.master_deck[0].enchantment(EnchantmentId::RoyallyApproved),
+            1
         );
     }
 
