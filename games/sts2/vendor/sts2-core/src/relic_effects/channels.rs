@@ -2358,19 +2358,9 @@ pub fn dispatch_before_hand_draw(state: &mut CombatState) -> EffectResult {
     if is_empty_before_hand_draw() {
         return EffectResult::NotImplemented;
     }
-    // Opening cards enter the hand in obtain order. Toolbox pauses the
-    // walk, including any later Ninja Scroll or Radiant Pearl.
-    if state.turn_number() == 1
-        && state.relics.iter().any(|r| {
-            !r.is_melted
-                && matches!(
-                    r.kind,
-                    crate::RelicKind::Toolbox
-                        | crate::RelicKind::NinjaScroll
-                        | crate::RelicKind::RadiantPearl
-                )
-        })
-    {
+    // Opening effects run in obtain order. Jeweled Mask can shrink the
+    // draw pile before Funerary Mask rolls its Soul insertion positions.
+    if state.turn_number() == 1 {
         return before_hand_draw_in_obtain_order(state, 0);
     }
     walk_guarded_event(

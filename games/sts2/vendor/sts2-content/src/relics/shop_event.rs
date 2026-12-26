@@ -9366,6 +9366,46 @@ mod tests {
     }
 
     #[test]
+    fn jeweled_mask_and_funerary_mask_modify_draw_in_obtain_order() {
+        use std::num::NonZeroU32;
+        use sts2_core::cards::{Card, CardId, CardType};
+        use sts2_core::relic_effects::dispatch_before_hand_draw;
+        use RelicKind::{FuneraryMask, JeweledMask};
+
+        crate::relics::dispatch::ensure_installed();
+        for (order, strike_index) in [
+            ([JeweledMask, FuneraryMask], 1),
+            ([FuneraryMask, JeweledMask], 3),
+        ] {
+            let mut state = CombatState::default();
+            state.round = 1;
+            state.player.current_hp = 80;
+            state.run_rng.shuffle = sts2_core::dotnet_rng::Rng::new(0);
+            for (id, kind) in (1..).zip(order) {
+                state.relics.push(sts2_core::Relic::new(NonZeroU32::new(id).unwrap(), kind));
+            }
+            let strike = state.add_card_to_draw_pile(Card {
+                card_id: CardId::StrikeIronclad,
+                card_type: CardType::Attack,
+                ..Card::pod_defaults()
+            });
+            let power = state.add_card_to_draw_pile(Card {
+                card_id: CardId::Inflame,
+                card_type: CardType::Power,
+                ..Card::pod_defaults()
+            });
+
+            // The Souls land at indices 1, 2, 0. If the Power is still on
+            // top during insertion, all three end up ahead of the Strike.
+            let _ = dispatch_before_hand_draw(&mut state);
+            assert_eq!(state.player.hand.as_slice(), &[power]);
+            assert_eq!(state.player.draw[strike_index], strike, "{order:?}");
+            assert_eq!(state.run_rng.shuffle.counter(), 3);
+            assert_eq!(state.run_rng.combat_card_selection.counter(), 1);
+        }
+    }
+
+    #[test]
     fn listener_jeweled_mask_moves_random_power_to_hand_free() {
         use sts2_core::cards::{Card, CardId, CardType, VarKey};
         use sts2_core::relic_effects::dispatch_before_hand_draw;
