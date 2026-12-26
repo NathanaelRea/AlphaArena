@@ -5343,7 +5343,7 @@ impl CombatState {
                 let rolled = self.run_rng.combat_energy_costs.next_int(0, 3) as i8;
                 if let Some(c) = self.cards.get_mut(idx) {
                     if !is_x_cost_card {
-                        c.set_drawn_cost(rolled, self.combat_log.osty_attacks_this_turn);
+                        c.set_drawn_cost(rolled, &self.combat_log);
                         c.set_combat_var(crate::cards::VarKey::StompCostReductionThisTurn, 0);
                         c.set_combat_var(crate::cards::VarKey::CostAbsolutelySet, 1);
                     }
@@ -5442,7 +5442,7 @@ impl CombatState {
                     confused_after_play.remove(pos);
                     let rolled = self.run_rng.combat_energy_costs.next_int(0, 3) as i8;
                     if let Some(c) = self.cards.get_mut(idx) {
-                        c.set_drawn_cost(rolled, self.combat_log.osty_attacks_this_turn);
+                        c.set_drawn_cost(rolled, &self.combat_log);
                         c.set_combat_var(crate::cards::VarKey::StompCostReductionThisTurn, 0);
                         c.set_combat_var(crate::cards::VarKey::CostAbsolutelySet, 1);
                     }
@@ -5520,7 +5520,7 @@ impl CombatState {
             if roll_after && !(played && crate::combat_loop::combat_is_ending(self)) {
                 let rolled = self.run_rng.combat_energy_costs.next_int(0, 3) as i8;
                 if let Some(c) = self.cards.get_mut(idx) {
-                    c.set_drawn_cost(rolled, self.combat_log.osty_attacks_this_turn);
+                    c.set_drawn_cost(rolled, &self.combat_log);
                     c.set_combat_var(crate::cards::VarKey::StompCostReductionThisTurn, 0);
                     c.set_combat_var(crate::cards::VarKey::CostAbsolutelySet, 1);
                 }
@@ -6048,7 +6048,7 @@ impl CombatState {
                     card.set_combat_var(VarKey::SneckoSuspendedReduction, suspended + active);
                     card.combat_vars.zero(VarKey::CostReductionUntilPlayed);
                 }
-                card.set_random_cost(roll, self.combat_log.osty_attacks_this_turn);
+                card.set_random_cost(roll, &self.combat_log);
                 let banked = card.combat_var(VarKey::SneckoCostDeltaThisTurn);
                 card.set_combat_var(
                     VarKey::SneckoCostDeltaThisTurn,

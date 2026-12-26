@@ -115,6 +115,8 @@ pub enum VarKey {
     OstyAttacksAtCostRoll,
     /// Until-played reductions hidden by the current Snecko Oil roll.
     SneckoSuspendedReduction,
+    /// Portion of Banshee's Cry's discount below zero hidden by a cost roll.
+    BansheesCryExcessAtRoll,
 }
 
 /// [`VarKey::SneckoRollLive`]: the Snecko roll raised `CostAbsolutelySet`, so
@@ -739,17 +741,30 @@ impl Card {
             + self.combat_var(VarKey::PinpointCostReductionThisTurn)
     }
 
+    /// Only the discount that fit above zero is stored in the cost reduction
+    /// bank. Negative costs are reserved for special cards.
+    pub(crate) fn banshees_cry_excess(&self, log: &crate::TurnEvents) -> i32 {
+        let reduction = log.ethereal_cards_played_this_combat.saturating_mul(2);
+        i32::try_from(reduction)
+            .unwrap_or(i32::MAX)
+            .saturating_sub(self.combat_var(VarKey::BansheesCryCostReduction))
+            .max(0)
+    }
+
     /// Slither and Confused replace the cost on draw. Only reductions
     /// earned after this roll can lower the new cost.
-    pub(crate) fn set_random_cost(&mut self, rolled: i8, osty_attacks: i32) {
+    pub(crate) fn set_random_cost(&mut self, rolled: i8, log: &crate::TurnEvents) {
         self.cost = rolled;
-        if self.card_id == CardId::Flatten && osty_attacks > 0 {
-            self.set_combat_var(VarKey::OstyAttacksAtCostRoll, osty_attacks);
+        if self.card_id == CardId::Flatten && log.osty_attacks_this_turn > 0 {
+            self.set_combat_var(VarKey::OstyAttacksAtCostRoll, log.osty_attacks_this_turn);
+        }
+        if self.card_id == CardId::BansheesCry {
+            self.set_combat_var(VarKey::BansheesCryExcessAtRoll, self.banshees_cry_excess(log));
         }
     }
 
-    pub(crate) fn set_drawn_cost(&mut self, rolled: i8, osty_attacks: i32) {
-        self.set_random_cost(rolled, osty_attacks);
+    pub(crate) fn set_drawn_cost(&mut self, rolled: i8, log: &crate::TurnEvents) {
+        self.set_random_cost(rolled, log);
         self.combat_vars.zero(VarKey::CostReductionUntilPlayed);
     }
 
@@ -762,6 +777,7 @@ impl Card {
         self.cost = self.cost.saturating_sub(banked as i8);
         self.set_combat_var(VarKey::SneckoCostDeltaThisTurn, 0);
         self.set_combat_var(VarKey::SneckoRollLive, 0);
+        self.combat_vars.zero(VarKey::BansheesCryExcessAtRoll);
         let suspended = self.combat_var(VarKey::SneckoSuspendedReduction);
         if suspended > 0 {
             let active = self.combat_var(VarKey::CostReductionUntilPlayed);

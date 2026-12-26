@@ -9545,6 +9545,16 @@ pub fn effective_card_cost_inst_with_mask(
     {
         return 0;
     }
+    // Banshee's Cry banks only the reduction that fit before its stored
+    // cost hit zero. A discount past zero also prevents surcharges, unlike
+    // an exact reduction to zero or a zero roll from Snecko Oil.
+    if card.card_id == crate::cards::CardId::BansheesCry
+        && card.cost == 0
+        && card.banshees_cry_excess(&state.combat_log)
+            > card.combat_var(crate::cards::VarKey::BansheesCryExcessAtRoll)
+    {
+        return 0;
+    }
     let base_cost = if card_cost_locally_zeroed(state, card) {
         0
     } else {
@@ -14080,6 +14090,31 @@ mod tests {
     }
 
     #[test]
+    fn banshees_cry_cost_roll_hides_only_earlier_discounts() {
+        let (mut state, _) = state_with_player_power(PowerKind::BorrowedTime, 1);
+        state.combat_log.ethereal_cards_played_this_combat = 5;
+        let uid = crate::card_effects::spawn_card_into_hand(
+            &mut state,
+            crate::Card {
+                card_id: CardId::BansheesCry,
+                card_type: crate::cards::CardType::Attack,
+                cost: 9,
+                ..crate::Card::pod_defaults()
+            },
+        );
+        assert_eq!(effective_card_cost(&state, uid), 0);
+        state.cards[0].set_random_cost(0, &state.combat_log);
+        assert_eq!(effective_card_cost(&state, uid), 1);
+        state.cards[0].set_random_cost(2, &state.combat_log);
+        state.combat_log.ethereal_cards_played_this_combat += 1;
+        state.discount_banshees_cry_on_ethereal_played();
+        assert_eq!(effective_card_cost(&state, uid), 1);
+        state.combat_log.ethereal_cards_played_this_combat += 1;
+        state.discount_banshees_cry_on_ethereal_played();
+        assert_eq!(effective_card_cost(&state, uid), 0);
+    }
+
+    #[test]
     fn borrowed_time_preserves_energy_for_x_cost_cards() {
         let (mut state, _) = state_with_player_power(PowerKind::BorrowedTime, 2);
         state.player.energy = 8;
@@ -14679,7 +14714,7 @@ mod tests {
         assert_eq!(effective_card_cost(&state, uid), i32::from(state.cards[0].cost));
         state.combat_log.osty_attacks_this_turn = 2;
         assert_eq!(effective_card_cost(&state, uid), 0);
-        state.cards[0].set_drawn_cost(3, 2);
+        state.cards[0].set_drawn_cost(3, &state.combat_log);
         assert_eq!(effective_card_cost(&state, uid), 3);
         state.combat_log.osty_attacks_this_turn = 3;
         assert_eq!(effective_card_cost(&state, uid), 0);
