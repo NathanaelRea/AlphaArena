@@ -4195,6 +4195,13 @@ pub fn modify_card_cost(
     if owner_of_listener(state, listener) != Some(ctx.owner) {
         return None;
     }
+    // Free-play charges and Void Form apply in Hand and Play. Corruption
+    // still zeroes Skills selected directly from other piles.
+    let in_hand_or_play = || {
+        ctx.card_uid.is_none_or(|uid| {
+            state.player.hand.contains(&uid) || state.player.play.contains(&uid)
+        })
+    };
     match power.kind {
         PowerKind::Corruption => {
             if card_type == CardType::Skill {
@@ -4204,21 +4211,21 @@ pub fn modify_card_cost(
             }
         }
         PowerKind::FreeAttack => {
-            if power.amount > 0 && card_type == CardType::Attack {
+            if power.amount > 0 && card_type == CardType::Attack && in_hand_or_play() {
                 Some(CardCostMod::Override(0))
             } else {
                 None
             }
         }
         PowerKind::FreeSkill => {
-            if power.amount > 0 && card_type == CardType::Skill {
+            if power.amount > 0 && card_type == CardType::Skill && in_hand_or_play() {
                 Some(CardCostMod::Override(0))
             } else {
                 None
             }
         }
         PowerKind::FreePower => {
-            if power.amount > 0 && card_type == CardType::Power {
+            if power.amount > 0 && card_type == CardType::Power && in_hand_or_play() {
                 Some(CardCostMod::Override(0))
             } else {
                 None
@@ -4252,6 +4259,9 @@ pub fn modify_card_cost(
             }
         }
         PowerKind::VoidForm => {
+            if !in_hand_or_play() {
+                return None;
+            }
             let played = crate::combat_loop::void_form_cards_played_this_turn(state);
             crate::powers::regent::void_form_cost_override(power.amount, played, true)
                 .map(CardCostMod::Override)
@@ -14787,6 +14797,10 @@ mod tests {
         assert_eq!(effective_card_cost(&state, x_power.uid), 0);
 
         crate::card_effects::apply_power_to_creature(&mut state, player, PowerKind::FreePower, 1);
+        state.player.draw.push(power.uid);
+        assert_eq!(effective_card_cost(&state, power.uid), 1);
+        state.player.draw.clear();
+        state.player.hand.push(power.uid);
         assert_eq!(effective_card_cost(&state, power.uid), 0);
     }
 

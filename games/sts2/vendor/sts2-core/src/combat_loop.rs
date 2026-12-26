@@ -1217,10 +1217,7 @@ fn run_auto_pre_play(
             if state.is_over {
                 break;
             }
-            if let Some(pos) = state.player.exhaust.iter().position(|&u| u == uid) {
-                state.player.exhaust.remove(pos);
-                state.player.play.push(uid);
-                resolve_auto_played_card(state, uid, /*force_exhaust=*/ false);
+            if auto_play_specific_card_from_exhaust_at_target(state, uid, None, false) {
                 // A lethal Bombardment ends combat before Mayhem can shuffle.
                 match check_combat_end(state) {
                     StepResult::Advanced => {}
@@ -1368,7 +1365,7 @@ fn whispering_earring_auto_play(state: &mut CombatState) -> bool {
             }
             let plays_started = state.player.card_plays_started_this_turn;
             resolve_auto_played_card_with(
-                state, uid, target, /*force_exhaust=*/ false, /*skip_x_capture=*/ true,
+                state, uid, target, /*force_exhaust=*/ false, /*skip_x_capture=*/ true, None,
             );
             // Anything a hook opened after the card's `OnPlay` (an
             // `AfterCardPlayed` select, a reshuffle's Stratagem grid) is a
@@ -1569,11 +1566,7 @@ fn end_player_turn_phase_one_after_auto_post_play_stampede(state: &mut CombatSta
             if state.is_over {
                 break;
             }
-            if let Some(pos) = state.player.exhaust.iter().position(|&u| u == uid) {
-                state.player.exhaust.remove(pos);
-                state.player.play.push(uid);
-                resolve_auto_played_card(state, uid, /*force_exhaust=*/ false);
-            }
+            auto_play_specific_card_from_exhaust_at_target(state, uid, None, false);
         }
         // A lethal Howl ends combat during AutoPostPlay, before BeforeTurnEnd.
         match check_combat_end(state) {
@@ -5729,13 +5722,7 @@ pub fn auto_play_specific_card(
     uid: crate::CardUid,
     force_exhaust: bool,
 ) -> bool {
-    let Some(pos) = state.player.draw.iter().position(|&u| u == uid) else {
-        return false;
-    };
-    state.player.draw.remove(pos);
-    state.player.play.push(uid);
-    resolve_auto_played_card(state, uid, force_exhaust);
-    true
+    auto_play_from_pile(state, uid, PileKind::Draw, None, force_exhaust)
 }
 
 pub fn auto_play_specific_card_from_discard(
@@ -5763,9 +5750,7 @@ pub fn auto_play_specific_card_from_discard_at_target(
     let Some(from) = from else {
         return false;
     };
-    let _ = crate::cards::move_card(&mut state.player, uid, from, crate::cards::PileKind::Play);
-    resolve_auto_played_card_at_target(state, uid, target, force_exhaust);
-    true
+    auto_play_from_pile(state, uid, from, target, force_exhaust)
 }
 
 pub fn auto_play_specific_card_from_exhaust_at_target(
@@ -5774,16 +5759,23 @@ pub fn auto_play_specific_card_from_exhaust_at_target(
     target: Option<CreatureUid>,
     force_exhaust: bool,
 ) -> bool {
-    if !state.player.exhaust.contains(&uid) {
+    auto_play_from_pile(state, uid, PileKind::Exhaust, target, force_exhaust)
+}
+
+// Direct auto-plays (Uproar, Bombardment, etc.) capture the energy value
+// in the source pile. Havoc and batch plays move cards to Play first.
+fn auto_play_from_pile(
+    state: &mut CombatState,
+    uid: crate::CardUid,
+    from: PileKind,
+    target: Option<CreatureUid>,
+    force_exhaust: bool,
+) -> bool {
+    let cost = hooks::effective_card_cost(state, uid);
+    if cards::move_card(&mut state.player, uid, from, PileKind::Play).is_err() {
         return false;
     }
-    let _ = crate::cards::move_card(
-        &mut state.player,
-        uid,
-        crate::cards::PileKind::Exhaust,
-        crate::cards::PileKind::Play,
-    );
-    resolve_auto_played_card_at_target(state, uid, target, force_exhaust);
+    resolve_auto_played_card_with(state, uid, target, force_exhaust, false, Some(cost));
     true
 }
 
@@ -5817,7 +5809,7 @@ pub fn auto_play_n_from_draw_top(state: &mut CombatState, count: i32, force_exha
         // (phase 1) but its own play has NOT started, so the Nostalgia
         // result-pile redirect must not count it as a started Attack/Skill play
         // when an EARLIER batch card is routed. Cleared when its play starts in
-        // `resolve_auto_played_card_at_target`. Bead `sts2-rs-1sew4`.
+        // `resolve_auto_played_card_with`. Bead `sts2-rs-1sew4`.
         {
             let idx = top_uid.0.get() as usize - 1;
             if let Some(c) = state.cards.get_mut(idx) {
@@ -6034,34 +6026,14 @@ pub(crate) fn resolve_auto_played_card(
     top_uid: crate::CardUid,
     force_exhaust: bool,
 ) {
-    resolve_auto_played_card_at_target(
-        state,
-        top_uid,
-        /*target_override=*/ None,
-        force_exhaust,
-    );
+    resolve_auto_played_card_with(state, top_uid, None, force_exhaust, false, None);
 }
 
-pub(crate) fn resolve_auto_played_card_at_target(
-    state: &mut CombatState,
-    top_uid: crate::CardUid,
-    target_override: Option<CreatureUid>,
-    force_exhaust: bool,
-) {
-    resolve_auto_played_card_with(
-        state,
-        top_uid,
-        target_override,
-        force_exhaust,
-        /*skip_x_capture=*/ false,
-    );
-}
-
-fn auto_feral_returns_to_hand(state: &CombatState, card: &cards::Card, cost: i32) -> bool {
+fn auto_feral_returns_to_hand(state: &CombatState, card: &cards::Card) -> bool {
     let skips_dupe = state.game_version >= crate::GameVersion::V0_111_0
         && card.combat_var(VarKey::IsDupe) != 0;
     card.card_type == cards::CardType::Attack
-        && cost == 0
+        && card.energy_spent == 0
         && !skips_dupe
         && (state.combat_log.zero_cost_attacks_played_this_turn as i32)
             < state.player_power_amount(crate::PowerKind::Feral)
@@ -6073,6 +6045,7 @@ pub(crate) fn resolve_auto_played_card_with(
     target_override: Option<CreatureUid>,
     force_exhaust: bool,
     skip_x_capture: bool,
+    source_cost: Option<i32>,
 ) {
     crate::hooks::grant_latched_skittish(state);
     crate::cards::emit_pile_trace(
@@ -6264,7 +6237,8 @@ pub(crate) fn resolve_auto_played_card_with(
             state.cards[top_idx].energy_spent = i32::from(state.player.energy.max(0));
         }
     } else {
-        state.cards[top_idx].energy_spent = crate::hooks::effective_card_cost(state, top_uid);
+        state.cards[top_idx].energy_spent =
+            source_cost.unwrap_or_else(|| hooks::effective_card_cost(state, top_uid));
     }
 
     {
@@ -6309,6 +6283,8 @@ pub(crate) fn resolve_auto_played_card_with(
         0
     };
 
+    // Danse Macabre reads the current cost in Play. Helmet and Feral
+    // use the energy value captured before consuming free-play charges.
     let auto_resolved_cost = if state.cards[top_idx].is_x_cost() {
         state.cards[top_idx].energy_spent
     } else {
@@ -6418,7 +6394,7 @@ pub(crate) fn resolve_auto_played_card_with(
     // Keep the redirect through choices and replays so disposal never spends it again.
     let card = state.cards[top_idx];
     let draw_top_redirect = if force_exhaust
-        || auto_feral_returns_to_hand(state, &card, auto_resolved_cost)
+        || auto_feral_returns_to_hand(state, &card)
     {
         None
     } else {
@@ -6711,7 +6687,7 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
             if multi_play_stops_v0111(state) {
                 break;
             }
-            before_card_replay(state, played_ctx, auto_resolved_cost);
+            before_card_replay(state, played_ctx, state.cards[top_idx].energy_spent);
             crate::hooks::dispatch_before_card_played_powers(
                 state,
                 auto_resolved_cost,
@@ -6791,12 +6767,12 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
     // post-loop bump here, which under-counted a replayed scaling Attack.)
 
     let auto_is_zero_cost_attack =
-        top_card_type == cards::CardType::Attack && auto_resolved_cost == 0;
+        top_card_type == cards::CardType::Attack && state.cards[top_idx].energy_spent == 0;
     if state.player.play.contains(&top_uid) {
         let corruption_exhausts_skill =
             top_card_type == cards::CardType::Skill && corruption_active_pre_dispatch;
         let feral_returns_to_hand =
-            auto_feral_returns_to_hand(state, &state.cards[top_idx], auto_resolved_cost);
+            auto_feral_returns_to_hand(state, &state.cards[top_idx]);
         if feral_returns_to_hand
             || (auto_is_zero_cost_attack && state.player_power_amount(crate::PowerKind::Feral) == 0)
         {

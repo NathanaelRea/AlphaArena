@@ -1503,8 +1503,7 @@ fn parry_card_applies_power() {
     assert_eq!(player_has_power(&state, PowerKind::Parry), Some(10));
 }
 
-#[test]
-fn intimidating_helmet_grants_block_for_each_auto_played_celestial_might() {
+fn state_with_intimidating_helmet() -> CombatState {
     install_pool();
     sts2_core::relic_effects::install_default_registry();
     let (mut state, _) = fresh_state_with_enemy(200);
@@ -1515,6 +1514,12 @@ fn intimidating_helmet_grants_block_for_each_auto_played_celestial_might() {
         is_wax: false,
         is_melted: false,
     });
+    state
+}
+
+#[test]
+fn intimidating_helmet_grants_block_for_each_auto_played_celestial_might() {
+    let mut state = state_with_intimidating_helmet();
     apply_power_to_player(&mut state, PowerKind::OneTwoPunch, 1);
     let uid = push_play_card(&mut state, CardId::CelestialMight, 6, 0);
     state.cards[0].cost = 2;
@@ -1523,6 +1528,47 @@ fn intimidating_helmet_grants_block_for_each_auto_played_celestial_might() {
 
     assert!(sts2_core::combat_loop::auto_play_card_from_draw_top(&mut state, false));
     assert_eq!(state.player.block, 8);
+}
+
+#[test]
+fn intimidating_helmet_counts_bombardment_from_exhaust_under_void_form() {
+    let mut state = state_with_intimidating_helmet();
+    apply_power_to_player(&mut state, PowerKind::VoidForm, 2);
+    let uid = push_play_card(&mut state, CardId::Bombardment, 18, 0);
+    state.cards[0].cost = 3;
+    state.player.play.clear();
+    state.player.exhaust.push(uid);
+
+    assert!(sts2_core::combat_loop::auto_play_specific_card_from_exhaust_at_target(
+        &mut state, uid, None, false
+    ));
+    assert_eq!(state.player.block, 4);
+    assert_eq!(sts2_core::combat_loop::void_form_cards_played_this_turn(&state), 0);
+}
+
+#[test]
+fn intimidating_helmet_distinguishes_selected_and_top_deck_plays_under_scarf() {
+    let mut state = state_with_intimidating_helmet();
+    state.relics.push(sts2_core::Relic {
+        id: NonZeroU32::new(2).unwrap(),
+        kind: sts2_core::RelicKind::BrilliantScarf,
+        counter: 4,
+        is_wax: false,
+        is_melted: false,
+    });
+    apply_power_to_player(&mut state, PowerKind::OneTwoPunch, 1);
+    apply_power_to_player(&mut state, PowerKind::DanseMacabre, 4);
+    let uid = push_play_card(&mut state, CardId::CelestialMight, 6, 0);
+    state.cards[0].cost = 2;
+    state.player.play.clear();
+    state.player.draw.push(uid);
+
+    let mut top = state.clone();
+    assert!(sts2_core::combat_loop::auto_play_card_from_draw_top(&mut top, true));
+    assert_eq!(top.player.block, 0);
+
+    assert!(sts2_core::combat_loop::auto_play_specific_card(&mut state, uid, false));
+    assert_eq!(state.player.block, 8, "Helmet twice, no Danse Macabre");
 }
 
 #[test]
