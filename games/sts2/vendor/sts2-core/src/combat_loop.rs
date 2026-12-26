@@ -1350,8 +1350,16 @@ fn whispering_earring_auto_play(state: &mut CombatState) -> bool {
             let idx = uid.0.get() as usize - 1;
             let cost = crate::hooks::effective_card_cost(state, uid);
             let _ = spend_card_energy(state, idx, cost);
-            let star_cost = crate::effective_star_cost_in_combat(state, &state.cards[idx]);
-            let stars_spent = state.spend_stars_for_card(star_cost);
+            // The Earring pays stars and triggers Child of the Stars, but its
+            // auto-plays don't trigger Black Hole for the payment. Capture
+            // Stardust's X here so its body also sees an already-paid cost.
+            if state.cards[idx].card_id == cards::CardId::Stardust {
+                let spent = state.spend_stars_for_card(i32::from(state.player.stars));
+                state.cards[idx].set_combat_var(VarKey::AutoPlayStarX, spent + 1);
+            } else {
+                let star_cost = crate::effective_star_cost_in_combat(state, &state.cards[idx]);
+                state.spend_stars_for_card(star_cost);
+            }
             if combat_is_ending(state) {
                 continue;
             }
@@ -1367,7 +1375,6 @@ fn whispering_earring_auto_play(state: &mut CombatState) -> bool {
             if state.pending_choice.is_some() {
                 resolve_inline_auto_play_choices(state);
             }
-            state.apply_black_hole_on_stars_event(stars_spent);
             if state.pending_choice.is_none() && !state.is_over {
                 check_for_empty_hand(state);
             }
