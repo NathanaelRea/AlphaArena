@@ -5296,6 +5296,9 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
         }
     }
 
+    if card.card_id == cards::CardId::Stardust {
+        state.cards[card_idx].set_combat_var(VarKey::AutoPlayStarX, 0);
+    }
     bump_void_form_play_tally(state);
 
     let corruption_exhausts_skill =
@@ -6733,6 +6736,10 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
             auto_play_tally_finished(state, top_card_type, top_idx);
             crate::card_effects::fire_late_effects(state, &hook_played_ctx);
         }
+    }
+
+    if top_card_id == cards::CardId::Stardust {
+        state.cards[top_idx].set_combat_var(VarKey::AutoPlayStarX, 0);
     }
 
     // (Per-turn play tally + Stomp/Pinpoint shave + ethereal count moved to

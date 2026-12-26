@@ -1735,6 +1735,48 @@ fn stardust_consumes_stars_and_hits() {
 }
 
 #[test]
+fn stardust_replays_use_the_original_star_payment() {
+    install_pool();
+    let (mut state, _) = fresh_state_with_enemy(200);
+    state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+    state.player.stars = 3;
+    apply_power_to_player(&mut state, PowerKind::ChildOfTheStars, 2);
+    apply_power_to_player(&mut state, PowerKind::BlackHole, 5);
+    let uid = push_hand_skill(&mut state, CardId::Stardust);
+    state.cards[0].base_replay_count = 1;
+
+    let _ = sts2_core::combat_loop::play_card(&mut state, 0, None);
+    assert_eq!(state.player.stars, 0);
+    assert_eq!(state.player.block, 6);
+    assert_eq!(state.run_rng.combat_targets.counter(), 6);
+    assert_eq!(state.creatures[0].current_hp, 165);
+
+    // Drawing the same instance again starts a new payment.
+    state.player.discard.clear();
+    state.player.hand.push(uid);
+    state.player.stars = 1;
+    let _ = sts2_core::combat_loop::play_card(&mut state, 0, None);
+    assert_eq!(state.run_rng.combat_targets.counter(), 8);
+    assert_eq!(state.creatures[0].current_hp, 150);
+}
+
+#[test]
+fn auto_played_stardust_replays_without_spending_stars() {
+    install_pool();
+    let (mut state, _) = fresh_state_with_enemy(200);
+    state.player.stars = 3;
+    let uid = push_hand_skill(&mut state, CardId::Stardust);
+    state.cards[0].base_replay_count = 1;
+    state.player.hand.pop();
+    state.player.draw.push(uid);
+
+    assert!(sts2_core::combat_loop::auto_play_specific_card(&mut state, uid, false));
+    assert_eq!(state.player.stars, 3);
+    assert_eq!(state.run_rng.combat_targets.counter(), 6);
+    assert_eq!(state.creatures[0].current_hp, 170);
+}
+
+#[test]
 fn stardust_chemical_x_adds_hits_without_spending_extra_stars() {
     install_pool();
     crate::relics::dispatch::ensure_installed();
