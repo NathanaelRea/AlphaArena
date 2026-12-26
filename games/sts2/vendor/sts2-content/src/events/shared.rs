@@ -1328,9 +1328,12 @@ pub const DROWNING_BEACON: EventSpec = EventSpec {
 
 // ── GraveOfTheForgotten ──────────────────────────────────────────────
 
-/// A card Soul's Power can go on: an Exhaust card with no enchantment yet.
+/// Exhaust alone is insufficient. Curses such as Spore Mind cannot be enchanted.
 fn grave_can_enchant(c: &sts2_core::cards::Card) -> bool {
-    c.enchantments.is_empty() && sts2_core::card_effects::card_exhausts_inst(c)
+    use sts2_core::cards::CardType;
+    !matches!(c.card_type, CardType::Status | CardType::Curse)
+        && c.enchantments.is_empty()
+        && sts2_core::card_effects::card_exhausts_inst(c)
 }
 
 /// The event only appears when Confront has a card to enchant.
@@ -2585,6 +2588,25 @@ mod tests {
         assert_eq!(rs.current_hp, hp_before - HUNGRY_FRAGRANT_DAMAGE);
         assert_eq!(rs.relic_rewards.len(), 1);
         assert_eq!(rs.relic_rewards[0].relic_id, RelicId::FragrantMushroom);
+    }
+
+    #[test]
+    fn grave_ignores_exhaust_curses_for_entry_and_auto_enchant() {
+        use crate::cards::spec_index::card_pod_from_id;
+        use sts2_core::cards::{CardId, EnchantmentId};
+        crate::cards::dispatch::ensure_installed();
+        let mut rs = RunState::new();
+        rs.master_deck
+            .push(card_pod_from_id(CardId::SporeMind, false).unwrap());
+        assert!(!grave_allowed(&rs));
+
+        rs.master_deck
+            .push(card_pod_from_id(CardId::Hologram, false).unwrap());
+        assert!(grave_allowed(&rs));
+        grave_confront(&mut rs);
+        assert!(rs.pending_deck_enchants.is_empty());
+        assert!(rs.master_deck[0].enchantments.is_empty());
+        assert!(rs.master_deck[1].has_enchantment(EnchantmentId::SoulsPower));
     }
 
     #[test]
