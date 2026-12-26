@@ -1462,6 +1462,11 @@ fn auto_play_random_attack_from_hand(state: &mut CombatState) {
         .run_rng
         .shuffle
         .next_int_exclusive(0, playable.len() as i32) as usize];
+    // Stampede still selects for each remaining stack after lethal, but
+    // combat end prevents the selected attack from leaving the hand.
+    if crate::combat_loop::combat_is_ending(state) {
+        return;
+    }
     if let Some(pos) = state.player.hand.iter().position(|u| *u == chosen) {
         let uid = state.player.hand.remove(pos);
         state.player.play.push(uid);
@@ -21897,6 +21902,30 @@ mod tests {
         assert_eq!(state.player.card_plays_started_this_turn, 1);
         assert_eq!(state.run_rng.combat_targets.counter(), targets + 1);
         assert_eq!(state.run_rng.shuffle.counter(), shuffle + 2);
+    }
+
+    #[test]
+    fn stampede_keeps_selecting_after_lethal_without_playing_another_attack() {
+        for attacks in [1, 2] {
+            let mut state = stampede_arena(0);
+            let _ = state.spawn_enemy(crate::MonsterKind::Nibbit);
+            for _ in 0..attacks {
+                let strike = crate::cards::Card {
+                    card_type: crate::cards::CardType::Attack,
+                    target_type: crate::cards::TargetType::Enemy,
+                    card_id: CardId::StrikeIronclad,
+                    base_damage: 100,
+                    ..crate::cards::Card::pod_defaults()
+                };
+                crate::card_effects::spawn_card_into_hand(&mut state, strike);
+            }
+            let shuffle = state.run_rng.shuffle.counter();
+            let targets = state.run_rng.combat_targets.counter();
+            auto_play_random_attacks_from_hand(&mut state, 4);
+            let selections = if attacks == 1 { 1 } else { 4 };
+            assert_eq!(state.run_rng.shuffle.counter() - shuffle, selections);
+            assert_eq!(state.run_rng.combat_targets.counter() - targets, 1);
+        }
     }
 
     #[test]
