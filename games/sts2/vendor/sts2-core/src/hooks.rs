@@ -2821,7 +2821,7 @@ fn modify_damage_multiplicative_with_owner(
 
 /// The power arm of [`modify_damage_multiplicative`], on an already-resolved
 /// power. Every arm needs the owner to be the dealer, the target, or
-/// (Lethality, Tracking) the player when the dealer is the player's Osty — see
+/// the player when the dealer is the player's Osty — see
 /// [`power_modify_damage_additive`].
 fn power_modify_damage_multiplicative(
     state: &CombatState,
@@ -2829,6 +2829,9 @@ fn power_modify_damage_multiplicative(
     owner: Option<CreatureRef>,
     ctx: &DamageCtx,
 ) -> DamageMul {
+    let dealer_is_owner_or_osty = owner == Some(ctx.dealer)
+        || (owner == Some(CreatureRef::Player)
+            && matches!(ctx.dealer, CreatureRef::Enemy(uid) if state.player.pet_uid == Some(uid)));
     match power.kind {
         PowerKind::Vulnerable => {
             if owner == Some(ctx.target) && ctx.props.is_powered() {
@@ -2912,8 +2915,7 @@ fn power_modify_damage_multiplicative(
             }
         }
         PowerKind::DoubleDamage => {
-            if owner == Some(ctx.dealer) && ctx.props.is_powered() && !state.player.play.is_empty()
-            {
+            if dealer_is_owner_or_osty && ctx.props.is_powered() && !state.player.play.is_empty() {
                 DamageMul::DOUBLE
             } else {
                 DamageMul::ONE
@@ -2943,12 +2945,6 @@ fn power_modify_damage_multiplicative(
                         && card.combat_var(crate::cards::VarKey::PendingBatchAutoPlay) == 0
                 })
             });
-            let dealer_is_owner_or_osty = owner == Some(ctx.dealer)
-                || (owner == Some(CreatureRef::Player)
-                    && state
-                        .player
-                        .pet_uid
-                        .is_some_and(|p| ctx.dealer == CreatureRef::Enemy(p)));
             if ctx.props.is_powered()
                 && dealer_is_owner_or_osty
                 && !state.player.play.is_empty()
@@ -3069,9 +3065,7 @@ fn power_modify_damage_multiplicative(
             }
         }
         PowerKind::Gigantification => {
-            let osty_card_hit = owner == Some(CreatureRef::Player)
-                && matches!(ctx.dealer, CreatureRef::Enemy(uid) if state.player.pet_uid == Some(uid));
-            if (owner == Some(ctx.dealer) || osty_card_hit) && ctx.props.is_powered() {
+            if dealer_is_owner_or_osty && ctx.props.is_powered() {
                 DamageMul::new(3, 1)
             } else {
                 DamageMul::ONE
@@ -23214,6 +23208,23 @@ mod tests {
     fn lethality_does_not_boost_without_card_in_play() {
         let (state, _) = state_with_player_power(PowerKind::Lethality, 50);
         assert_eq!(modify_damage(&state, 10, &powered_player_ctx()), 10);
+    }
+
+    #[test]
+    fn double_damage_boosts_powered_osty_card_hits() {
+        let (mut state, _) = state_with_player_power(PowerKind::DoubleDamage, 1);
+        let osty = CreatureUid::new(7).unwrap();
+        state.player.pet_uid = Some(osty);
+        let mut ctx = DamageCtx {
+            dealer: CreatureRef::Enemy(osty),
+            target: CreatureRef::Enemy(CreatureUid::new(99).unwrap()),
+            props: ValueProps::MOVE,
+        };
+        assert_eq!(modify_damage(&state, 9, &ctx), 9);
+        state.player.play.push(crate::CardUid::new(1).unwrap());
+        assert_eq!(modify_damage(&state, 9, &ctx), 18);
+        ctx.props = ValueProps::UNPOWERED;
+        assert_eq!(modify_damage(&state, 9, &ctx), 9);
     }
 
     #[test]
