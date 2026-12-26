@@ -1542,6 +1542,24 @@ fn l0be_trash_to_treasure_grants_one_trash_to_treasure() {
 }
 
 #[test]
+fn boost_away_skips_dazed_when_juggernaut_ends_combat() {
+    install_pool();
+    for (hp, expected_rolls) in [(8, 0), (9, 1)] {
+        let (mut state, _) = fresh_state(CardId::BoostAway, 0, 6);
+        state.creatures[0].current_hp = hp;
+        apply_power_to_player(&mut state, PowerKind::Juggernaut, 8);
+        apply_power_to_player(&mut state, PowerKind::TrashToTreasure, 1);
+        let before = state.run_rng.combat_orbs.counter();
+
+        let _ = play_boost_away(&mut state, None);
+
+        assert_eq!(state.creatures[0].current_hp, hp - 8);
+        assert_eq!(state.run_rng.combat_orbs.counter() - before, expected_rolls);
+        assert_eq!(state.player.discard.len(), expected_rolls as usize);
+    }
+}
+
+#[test]
 fn gunk_up_skips_trash_to_treasure_only_if_combat_ends_before_slimed() {
     install_pool();
     // At 13 HP the three hits leave 1 HP. Smokestack then kills the enemy,

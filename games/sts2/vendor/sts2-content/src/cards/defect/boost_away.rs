@@ -3,7 +3,10 @@ use super::prelude::*;
 
 pub(crate) fn play_boost_away(state: &mut CombatState, _t: Option<CreatureUid>) -> EffectResult {
     gain_block_player(state, current_card_block(state));
-    let _ = spawn_dazed(state, PileKind::Discard);
+    // Juggernaut can end combat before Dazed would trigger Trash to Treasure.
+    if !sts2_core::combat_loop::combat_is_ending(state) {
+        let _ = spawn_dazed(state, PileKind::Discard);
+    }
     EffectResult::Resolved
 }
 
