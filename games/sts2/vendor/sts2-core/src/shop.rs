@@ -48,23 +48,26 @@ pub const CARD_DEFAULT_BASE_COST: i32 = 50;
 /// Mirrors Python `COLORLESS_CARD_PRICE_MULTIPLIER = 1.15`.
 pub const COLORLESS_CARD_PRICE_MULTIPLIER: f64 = 1.15;
 
+// The game passes single-precision bounds to the range roll. Widen
+// those bounds before interpolating with the full RNG sample. Rounding
+// only the resulting factor can shift the price across a half-gold tie.
 /// Mirrors Python `MERCHANT_CARD_PRICE_VARIANCE = (0.95, 1.05)`. The
 /// inventory-roll generator (bead `sts2-rs-64mq2`) consumes this for
 /// `rng.next_float_range(MIN, MAX)`.
-pub const MERCHANT_CARD_PRICE_VARIANCE_MIN: f64 = 0.95;
+pub const MERCHANT_CARD_PRICE_VARIANCE_MIN: f64 = 0.95_f32 as f64;
 /// See [`MERCHANT_CARD_PRICE_VARIANCE_MIN`].
-pub const MERCHANT_CARD_PRICE_VARIANCE_MAX: f64 = 1.05;
+pub const MERCHANT_CARD_PRICE_VARIANCE_MAX: f64 = 1.05_f32 as f64;
 
 /// Mirrors Python `MERCHANT_POTION_PRICE_VARIANCE = (0.95, 1.05)`.
-pub const MERCHANT_POTION_PRICE_VARIANCE_MIN: f64 = 0.95;
+pub const MERCHANT_POTION_PRICE_VARIANCE_MIN: f64 = 0.95_f32 as f64;
 /// See [`MERCHANT_POTION_PRICE_VARIANCE_MIN`].
-pub const MERCHANT_POTION_PRICE_VARIANCE_MAX: f64 = 1.05;
+pub const MERCHANT_POTION_PRICE_VARIANCE_MAX: f64 = 1.05_f32 as f64;
 
 /// Mirrors Python `MERCHANT_RELIC_PRICE_VARIANCE = (0.85, 1.15)` —
 /// wider than card / potion variance.
-pub const MERCHANT_RELIC_PRICE_VARIANCE_MIN: f64 = 0.85;
+pub const MERCHANT_RELIC_PRICE_VARIANCE_MIN: f64 = 0.85_f32 as f64;
 /// See [`MERCHANT_RELIC_PRICE_VARIANCE_MIN`].
-pub const MERCHANT_RELIC_PRICE_VARIANCE_MAX: f64 = 1.15;
+pub const MERCHANT_RELIC_PRICE_VARIANCE_MAX: f64 = 1.15_f32 as f64;
 
 /// Mirrors Python `SALE_PRICE_DIVISOR = 2` — on-sale cards halve their
 /// rolled price (integer-divide).
@@ -1214,6 +1217,30 @@ mod tests {
             colorless > normal,
             "colorless {colorless} > normal {normal}"
         );
+    }
+
+    #[test]
+    fn merchant_prices_use_float_bounds_and_the_full_random_sample() {
+        // First-shop rolls near half-gold boundaries, checked on the game host.
+        let shops = |seed: &str, before| {
+            let version = crate::GameVersion::V0_111_0;
+            let mut rng = Rng::with_name_for(version, version.run_seed_hash(seed), "shops");
+            rng.fast_forward_counter(before);
+            rng
+        };
+        for (seed, before, expected) in [("PR238319", 27, 48), ("PR1254494", 25, 51)] {
+            let mut rng = shops(seed, before);
+            assert_eq!(potion_price(ShopPotionRarity::Common, &mut rng), expected);
+            assert_eq!(rng.counter(), before + 1);
+        }
+        let mut rng = shops("PR242165", 13);
+        assert_eq!(card_price(RewardRarity::Uncommon, &mut rng, true, false), 85);
+        let mut rng = shops("PR1644409", 18);
+        let factor = rng.next_float_range(
+            MERCHANT_RELIC_PRICE_VARIANCE_MIN,
+            MERCHANT_RELIC_PRICE_VARIANCE_MAX,
+        );
+        assert_eq!(jittered_price(200.0, factor), 212);
     }
 
     #[test]
