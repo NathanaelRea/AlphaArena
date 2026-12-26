@@ -1463,23 +1463,12 @@ pub(crate) fn run_stampede_auto_post_play(state: &mut CombatState) -> bool {
         });
     match stampede {
         Some(count) if count > 0 && !state.is_over => {
-            let had_cards = !state.player.hand.is_empty();
-            let plays_started = state.player.card_plays_started_this_turn;
+            // Each attack checks for an empty hand when it plays. A later
+            // attack blocked by Sloth can empty the hand without playing.
             crate::hooks::apply_effects(
                 state,
                 &[crate::hooks::Effect::AutoPlayRandomAttacksFromHand { count }],
             );
-            // An Attack Stampede played out of the hand's last slot empties
-            // the hand like any other play (Unceasing Top draws a card, which
-            // the end of turn then discards). An Attack a play limit kept from
-            // being played is no play.
-            if had_cards
-                && state.player.card_plays_started_this_turn != plays_started
-                && !state.is_over
-                && state.pending_choice.is_none()
-            {
-                check_for_empty_hand(state);
-            }
             true
         }
         _ => false,

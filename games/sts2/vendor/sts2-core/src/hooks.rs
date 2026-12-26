@@ -21703,6 +21703,34 @@ mod tests {
     }
 
     #[test]
+    fn stampede_triggers_unceasing_top_only_if_the_last_attack_plays() {
+        crate::relic_effects::ensure_installed();
+        for prior_plays in [1, 2] {
+            let mut state = stampede_arena(3);
+            state.spawn_enemy(MonsterKind::Nibbit);
+            let draw = state.player.hand.pop().unwrap();
+            state.player.draw.push(draw);
+            state
+                .relics
+                .push(Relic::new(relic_uid(1).0, RelicKind::UnceasingTop));
+            state.powers.get_mut_by_id(power_uid(1).0).unwrap().amount = 2;
+            let sloth = power_uid(2);
+            state.powers.push(Power::new(sloth.0, PowerKind::Sloth, 3));
+            state.player.powers.push(sloth);
+            state.player.card_plays_started_this_turn = prior_plays;
+
+            assert!(crate::combat_loop::run_stampede_auto_post_play(&mut state));
+            assert_eq!(state.player.card_plays_started_this_turn, 3);
+            if prior_plays == 1 {
+                assert_eq!(state.player.hand.as_slice(), &[draw]);
+            } else {
+                assert!(state.player.hand.is_empty());
+                assert_eq!(state.player.draw.as_slice(), &[draw]);
+            }
+        }
+    }
+
+    #[test]
     fn stampede_only_plays_one_bound_attack_per_turn() {
         use crate::card_afflictions::{CardAffliction, CardAfflictionKind};
         let mut state = stampede_arena(0);
