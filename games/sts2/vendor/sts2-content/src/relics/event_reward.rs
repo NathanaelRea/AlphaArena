@@ -324,12 +324,10 @@ fn install_listeners() {
         listener_maw_bank_on_item_purchased as OnItemPurchasedRunFn,
     );
 
-    // sts2-rs-67co3 — LavaLamp: when no damage was taken in the
-    // just-ended combat, upgrade every card on the reward screen.
-    // Firing-site for the per-combat flag is bead `sts2-rs-o62e7`
-    // (combat→run flushback); listener registered eagerly so when
-    // the firing site lands the upgrade fires without
-    // re-registration.
+    register_after_room_entered(
+        RelicId::LavaLamp,
+        listener_lava_lamp_after_room_entered as AfterRoomEnteredRunFn,
+    );
     register_modify_card_reward_options_late(
         RelicId::LavaLamp,
         listener_lava_lamp_card_reward as ModifyCardRewardOptionsLateRunFn,
@@ -1505,53 +1503,29 @@ fn listener_maw_bank_on_item_purchased(rs: &mut RunState, gold_spent: i32) -> Ef
 
 // ── LavaLamp (bead `sts2-rs-67co3`) ──────────────────────────────────
 
-/// `LavaLamp::modify_card_reward_options_late` — upgrade every card
-/// on the post-combat reward screen iff the player took no damage
-/// during the just-ended combat.
-///
-/// Mirrors Python `LavaLamp.modify_card_reward_options_late`
-/// (`shop_event.py:2458-2469`): on a combat-room reward (Python gate
-/// `room.room_type in {MONSTER, ELITE, BOSS}`), if `_took_damage ==
-/// False`, walk the offered cards and call
-/// `owner.upgrade_card_instance(card)` on each one.
-///
-/// Rust port semantics:
-/// - Ownership-gated on `RelicId::LavaLamp`.
-/// - The Python `room.room_type` combat-room check collapses into
-///   the flag semantics — the flag only sets during a combat, so
-///   if it's clean after combat the reward is from a combat room
-///   by construction.
-/// - The flag itself lives at `rs.relic_counters[LavaLamp]`.
-///   Absent / `0` ↔ "no damage taken"; `LAVA_LAMP_TOOK_DAMAGE`
-///   (= 1) ↔ "damage taken". The combat→run flushback (bead
-///   `sts2-rs-o62e7`) is fully wired: `run_bridge::enter_combat` seeds
-///   the combat-side mirror (`Relic.counter = 0`),
-///   `relic_effects::lava_lamp::on_after_damage_received_lava_lamp`
-///   latches it to `1` on unblocked player damage, and
-///   `run_bridge::exit_combat` (the `RunManager` `exit_combat` callback)
-///   mirrors it back to this run-side slot. See the
-///   `lava_lamp_full_chain_*` integration tests in `run_bridge`.
-///
-/// Bead `sts2-rs-67co3` (Wave 7); firing site `sts2-rs-o62e7`.
+/// Event rooms can pay out after the event closes (e.g. Crystal Sphere).
+/// Discard the previous fight's result. If the event starts a fight,
+/// exit_combat will write a fresh damage flag for its rewards.
+fn listener_lava_lamp_after_room_entered(rs: &mut RunState, room: RoomType) -> EffectResult {
+    if room != RoomType::Event || !run_owns(rs, RelicId::LavaLamp) {
+        return EffectResult::NotImplemented;
+    }
+    rs.relic_counters.remove(&RelicId::LavaLamp);
+    EffectResult::Resolved
+}
+
+/// Upgrade post-combat rewards only when the player took no damage.
 fn listener_lava_lamp_card_reward(rs: &mut RunState, cards: &mut Vec<Card>) -> EffectResult {
     if !run_owns(rs, RelicId::LavaLamp) {
         return EffectResult::NotImplemented;
     }
-    let non_combat_room = match rs.current_room.map(|r| r.room_type) {
-        Some(RoomType::Shop | RoomType::RestSite | RoomType::Treasure) => true,
-        Some(RoomType::Event) => rs.current_event.is_some(),
-        _ => false,
+    let damage = rs.relic_counters.get(&RelicId::LavaLamp).copied();
+    let eligible = match rs.current_room.map(|r| r.room_type) {
+        Some(RoomType::Shop | RoomType::RestSite | RoomType::Treasure) => false,
+        Some(RoomType::Event) => rs.current_event.is_none() && damage == Some(0),
+        _ => damage.unwrap_or(0) == 0,
     };
-    if non_combat_room {
-        return EffectResult::NotImplemented;
-    }
-    let took_damage = rs
-        .relic_counters
-        .get(&RelicId::LavaLamp)
-        .copied()
-        .unwrap_or(0)
-        != 0;
-    if took_damage {
+    if !eligible {
         return EffectResult::NotImplemented;
     }
     let mut upgraded_any = false;
@@ -3744,6 +3718,23 @@ mod tests {
             upgraded: false,
             ..sts2_core::cards::Card::pod_defaults()
         }
+    }
+
+    #[test]
+    fn lava_lamp_event_rewards_require_a_clean_fight_in_this_room() {
+        crate::relics::dispatch::ensure_installed();
+        let mut rs = RunState::new();
+        rs.relics.push(RelicId::LavaLamp);
+        rs.relic_counters.insert(RelicId::LavaLamp, 0);
+        rs.enter_event_room(sts2_core::EventId::CrystalSphere);
+        rs.exit_event_room();
+
+        let cards = vec![unupgraded_card(sts2_core::cards::CardId::Bash)];
+        assert!(!rs.offer_card_slate(cards.clone(), true)[0].upgraded);
+
+        // A fight started by an event writes its own result on combat exit.
+        rs.relic_counters.insert(RelicId::LavaLamp, 0);
+        assert!(rs.offer_card_reward(cards)[0].upgraded);
     }
 
     /// LavaLamp upgrades every offered card when `relic_counters[LavaLamp]`
