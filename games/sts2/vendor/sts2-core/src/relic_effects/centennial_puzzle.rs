@@ -14,8 +14,14 @@ pub(crate) fn on_player_hp_loss(state: &mut CombatState) {
         return;
     }
     relic.counter = 1;
-    for _ in 0..3 {
+    for remaining in (0..3).rev() {
         let _ = state.draw_into_hand_card_effect(1);
+        // A reshuffle can pause this draw for Stratagem. The suspended
+        // draw already includes the interrupted card.
+        if let Some(draw) = state.pending_draw_resume.as_mut() {
+            draw.remaining += remaining;
+            break;
+        }
     }
 }
 

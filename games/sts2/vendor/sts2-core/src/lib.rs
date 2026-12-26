@@ -6694,9 +6694,6 @@ fn resolve_choice_atomic(
                     // body documents that real handlers replace this arm.
                 }
             }
-    if state.pending_enemy_exec_resume.is_some() && state.pending_choice.is_none() {
-        return crate::combat_loop::resume_enemy_turn_exec(state);
-    }
     if state.pending_wlp_retain_resume && state.pending_choice.is_none() {
         state.pending_wlp_retain_resume = false;
         return crate::combat_loop::resume_wlp_retain_flush(state);
@@ -6720,6 +6717,11 @@ fn resolve_choice_atomic(
             if let Some(r) = state.resume_suspended_draw(pdr) {
                 return r;
             }
+        }
+        // Finish the draw triggered by damage before the next monster
+        // acts or the next player turn draws its hand.
+        if state.pending_enemy_exec_resume.is_some() {
+            return crate::combat_loop::resume_enemy_turn_exec(state);
         }
     }
     if flush_played && state.pending_choice.is_none() && state.pending_autoplay_resume.is_none() {

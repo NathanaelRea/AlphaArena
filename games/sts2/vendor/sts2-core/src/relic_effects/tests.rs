@@ -5759,6 +5759,47 @@ fn centennial_puzzle_reshuffles_before_painful_stabs_adds_a_wound() {
 
 #[test]
 #[serial_test::serial(global_registry)]
+fn centennial_puzzle_stratagem_pauses_draw_and_enemy_turn() {
+    ensure_installed();
+    let mut state = centennial_puzzle_state_with_draw_pile(0);
+    let player = state.player.creature_uid.unwrap();
+    apply_power_to_creature(&mut state, player, PowerKind::Stratagem, 1);
+    for id in 1..=10 {
+        let uid = push_card(&mut state, id, crate::cards::CardType::Skill);
+        state.player.discard.push(uid);
+    }
+    state.player.draw.push(state.player.discard.pop().unwrap());
+    for id in 2..=3 {
+        push_enemy(&mut state, id, 30);
+        state.creatures.last_mut().unwrap().intent = Some(crate::Intent::Attack { damage: 5 });
+    }
+    state.side = Side::Enemy;
+    state.phase = crate::CombatPhase::EnemyTurnExec;
+
+    let result = crate::combat_loop::enemy_turn_exec(&mut state);
+    assert_eq!(state.player.hand.len(), 1, "only the pre-shuffle draw");
+    assert_eq!(result, crate::StepResult::PendingChoice);
+    assert_eq!(state.player.current_hp, 55, "second attacker must wait");
+    assert_eq!(state.round, 1);
+    let choice = state.pending_choice.as_ref().unwrap();
+    assert_eq!(choice.kind, crate::ChoiceKind::AddFromDrawToHand);
+    let picked = choice.options[8].card_uid.unwrap();
+
+    let _ = crate::apply(
+        &mut state,
+        crate::Action::ResolveChoice {
+            selection: smallvec::smallvec![8],
+        },
+    );
+    assert_eq!(state.player.hand[1], picked);
+    assert_eq!(state.player.hand.len(), 9, "3 from Puzzle, 1 pick, 5 for the turn");
+    assert_eq!(state.player.current_hp, 50);
+    assert_eq!(state.round, 2);
+    assert_eq!(state.phase, crate::CombatPhase::PlayerPlayPhase);
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
 fn centennial_puzzle_first_damage_draws_three() {
     ensure_installed();
     let mut state = centennial_puzzle_state_with_draw_pile(5);

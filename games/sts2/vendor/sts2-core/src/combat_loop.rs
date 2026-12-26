@@ -2724,8 +2724,7 @@ pub fn enemy_turn_exec(state: &mut CombatState) -> StepResult {
 
     // Step 3+: the perform walk (with per-monster `on_move_performed`) and the phase
     // advance live in [`run_enemy_perform_walk`] so a mid-turn blocking player
-    // choice (KnowledgeDemon CURSE_OF_KNOWLEDGE) can suspend and resume the
-    // walk at the monster it stopped on.
+    // choice can suspend the walk until the next monster may act.
     run_enemy_perform_walk(state, acting_enemies, 0)
 }
 
@@ -2823,16 +2822,11 @@ fn run_enemy_perform_walk(
             }
         }
 
-        if state
-            .pending_choice
-            .as_ref()
-            .is_some_and(|pc| pc.kind == crate::ChoiceKind::MonsterCurseSelect)
-        {
-            // Cloned rather than moved: the walk is inside a loop, so the
-            // snapshot must stay live for the (possible) next iteration and
-            // for the resumed walk. Only paid on suspend.
+        // A reaction to the move (e.g. a Stratagem pick on damage) can
+        // block the turn just like a choice requested by the monster.
+        if state.pending_choice.is_some() {
             state.pending_enemy_exec_resume = Some(crate::PendingEnemyExecResume {
-                acting: acting_enemies.clone(),
+                acting: acting_enemies,
                 next_index: slot,
             });
             return StepResult::PendingChoice;
@@ -2847,9 +2841,7 @@ fn run_enemy_perform_walk(
     StepResult::Advanced
 }
 
-/// Resume the enemy turn suspended by a monster move's blocking player choice
-/// (KnowledgeDemon CURSE_OF_KNOWLEDGE). Called from
-/// `apply(Action::ResolveChoice)` once the curse pick has been applied.
+/// Resume the enemy turn once the blocking choice and its draw have resolved.
 ///
 /// Finishes the parked perform walk (the monsters that had not yet acted, then
 /// the `on_move_performed` walk + the `EnemyTurnExec -> EnemyTurnEnd` advance),
