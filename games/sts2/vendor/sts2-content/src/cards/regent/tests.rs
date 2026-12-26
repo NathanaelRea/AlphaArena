@@ -162,6 +162,23 @@ fn strike_regent_deals_base_damage() {
 }
 
 #[test]
+fn collision_course_generates_debris_only_if_combat_continues() {
+    install_pool();
+    for (hp, expected) in [(11, 0), (12, 1)] {
+        let (mut state, enemy) = fresh_state_with_enemy(hp);
+        push_play_card(&mut state, CardId::CollisionCourse, 11, 0);
+        apply_power_to_player(&mut state, PowerKind::TrashToTreasure, 1);
+        let before = state.run_rng.combat_orbs.counter();
+
+        let _ = play_collision_course(&mut state, Some(enemy));
+
+        assert_eq!(state.creatures[0].current_hp, hp - 11);
+        assert_eq!(state.player.hand.len(), expected as usize);
+        assert_eq!(state.run_rng.combat_orbs.counter() - before, expected);
+    }
+}
+
+#[test]
 fn regent_power_amounts_scale_with_upgrade() {
     install_pool();
     let player_power = |card: CardId, kind: PowerKind, upgraded: bool| -> Option<i32> {
