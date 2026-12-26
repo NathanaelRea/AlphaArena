@@ -88,6 +88,25 @@ fn install_pool_registers_every_status_card() {
     }
 }
 
+#[test]
+fn sweeping_gaze_triggers_bone_flute_without_a_living_target() {
+    let mut state = CombatState::default();
+    state.player.current_hp = 80;
+    state.player.max_hp = 80;
+    state.summon_osty(10).expect("Osty summoned");
+    state.relics.push(sts2_core::Relic::new(
+        std::num::NonZeroU32::MIN,
+        sts2_core::RelicKind::BoneFlute,
+    ));
+    let before = state.run_rng.combat_targets.counter();
+
+    play_sweeping_gaze(&mut state, None);
+
+    assert_eq!(state.player.block, 2);
+    assert_eq!(state.combat_log.osty_attacks_this_turn, 1);
+    assert_eq!(state.run_rng.combat_targets.counter(), before);
+}
+
 /// Rip and Tear hits the same target twice for `base_damage` each
 /// time. With base_damage=7 the 100-HP enemy drops to 86.
 #[test]
