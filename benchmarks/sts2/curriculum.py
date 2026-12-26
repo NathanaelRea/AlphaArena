@@ -1,13 +1,15 @@
 """Ascension mix for the long STS2 run, chosen from the run's own win rates.
 
-Most games go to the frontier: the highest ascension the policy already wins
-regularly, and the two above it. Every other ascension keeps a small share, so
-the harder rules stay in view and the easier ones are not forgotten.
+The frontier is the highest ascension the policy already wins regularly. Games
+are spread over it and every harder ascension, most just above the frontier and
+fewer further up, so the mix shifts by a few points when the frontier moves.
+Easier ascensions keep a small share so they are not forgotten.
 
     python3 curriculum.py RUN_DIR            # prints the ascension list as JSON
     python3 curriculum.py RUN_DIR --report   # also prints the win rates it used
 
-The frontier only moves up; its position is kept in RUN_DIR/curriculum.json.
+The frontier only moves up. RUN_DIR/curriculum.json keeps its position and, under
+"shifts", the update and game count at which each move happened.
 """
 
 import argparse
@@ -18,8 +20,10 @@ LEVELS = range(11)
 WINDOW = 500  # most recent updates the win rates are measured over
 MIN_GAMES = 2000  # games an ascension needs in the window before it is judged
 THRESHOLD = 0.20  # win rate at which the frontier moves onto an ascension
-FOCUS = 3  # ascensions sharing the bulk of the games
-SLOTS = 40  # length of the list; one slot is 2.5% of the games
+SLOTS = 100  # length of the list; one slot is 1% of the games
+BELOW = (5, 4)  # slots for the ascension just under the frontier, and for each one further down
+# Relative weight of the frontier and each ascension above it; the last value repeats.
+ABOVE = (12, 16, 16, 12, 10, 8, 7, 5)
 
 
 def win_rates(run):
@@ -49,11 +53,26 @@ def frontier(rates, previous):
 
 
 def mix(base):
-    focus = [a for a in range(base, base + FOCUS) if a in LEVELS]
-    counts = {a: 1 for a in LEVELS}
-    for i in range(SLOTS - len(LEVELS)):
-        counts[focus[i % len(focus)]] += 1
+    counts = {a: BELOW[0] if a == base - 1 else BELOW[1] for a in LEVELS if a < base}
+    weights = {a: ABOVE[min(a - base, len(ABOVE) - 1)] for a in LEVELS if a >= base}
+    left = SLOTS - sum(counts.values())
+    exact = {a: left * w / sum(weights.values()) for a, w in weights.items()}
+    counts.update({a: int(x) for a, x in exact.items()})
+    # Hand out what rounding down left over, largest remainder first.
+    for a in sorted(exact, key=lambda a: counts[a] - exact[a])[: SLOTS - sum(counts.values())]:
+        counts[a] += 1
     return [a for a in LEVELS for _ in range(counts[a])]
+
+
+def position(run):
+    """The update and game count the run has reached, for dating a frontier move."""
+    try:
+        with open(run / "metrics.jsonl", "rb") as f:
+            f.seek(max(0, f.seek(0, 2) - 65536))
+            row = json.loads(f.read().splitlines()[-1])
+        return {"version": row["version"], "games": row["games_total"], "time": row["time"]}
+    except (OSError, ValueError, KeyError, IndexError):
+        return {}
 
 
 def main():
@@ -62,11 +81,14 @@ def main():
     parser.add_argument("--report", action="store_true")
     args = parser.parse_args()
     state_path = args.run / "curriculum.json"
-    previous = json.loads(state_path.read_text())["frontier"] if state_path.exists() else 0
+    state = json.loads(state_path.read_text()) if state_path.exists() else {"frontier": 0}
     rates = win_rates(args.run)
-    base = frontier(rates, previous)
+    base = frontier(rates, state["frontier"])
+    if base != state["frontier"]:
+        state.setdefault("shifts", []).append({"frontier": base, **position(args.run)})
+    state["frontier"] = base
     if args.run.exists():
-        state_path.write_text(json.dumps({"frontier": base}))
+        state_path.write_text(json.dumps(state))
     levels = mix(base)
     if args.report:
         for a in LEVELS:

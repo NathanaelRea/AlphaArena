@@ -306,7 +306,9 @@ class Run:
         names = sorted({k for r in rows for k in r["per"] if isinstance(k, str)})
         characters = self._rates(rows, names)
         mix, exits = self._log_facts()
-        frontier = (_read_object(Path(self.run_dir) / "curriculum.json") or {}).get("frontier")
+        curriculum = _read_object(Path(self.run_dir) / "curriculum.json") or {}
+        frontier = curriculum.get("frontier")
+        shifts = [s for s in curriculum.get("shifts") or [] if isinstance(s, dict)]
         try:
             active = subprocess.run(["systemctl", "--user", "is-active", self.unit],
                                     check=False, capture_output=True, text=True, timeout=5).stdout.strip()
@@ -333,6 +335,7 @@ class Run:
             "stop": stop,
             "parity": self._parity(),
             "frontier": frontier,
+            "shifts": shifts,
             "current": current,
             "characters": characters,
             "shares": shares,

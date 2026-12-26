@@ -65,9 +65,10 @@ target/release/alphaarena train benchmarks/speed/sts2.toml \
 
 For the long run over all ascensions, `train_loop.sh RUN_DIR` (from the repository
 root) trains [train.toml](train.toml) and keeps it running. It takes the ascension
-mix from `curriculum.py`, which reads the run's own win rates: most games go to the
-highest ascension won at least 20% of the time and the two above it, and every other
-ascension keeps 2.5%. The loop checks every 10 minutes and restarts the trainer from
+mix from `curriculum.py`, which reads the run's own win rates. The frontier is the
+highest ascension won at least 20% of the time. Games are spread over it and every
+harder ascension, most just above the frontier, and easier ascensions keep 4-5% each.
+`RUN_DIR/curriculum.json` records when the frontier moved. The loop checks every 10 minutes and restarts the trainer from
 its checkpoint when the mix changes. `python3 curriculum.py RUN_DIR --report` shows
 the win rates and shares; `touch RUN_DIR/STOP` ends the loop.
 

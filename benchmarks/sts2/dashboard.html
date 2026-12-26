@@ -257,9 +257,9 @@ function drawColumns({title:name,columns,format},id) {
   });
   el.innerHTML=svg+'</svg>';
 }
-function drawLines({title:name,rows,lines,x,xTitle,format,axisFormat,zero=false,detail,markers=false,height=220},id) {
+function drawLines({title:name,rows,lines,x,xTitle,format,axisFormat,zero=false,detail,markers=false,height=220,marks=[]},id) {
   const el = $('plot-'+id);
-  const w = Math.floor(el.clientWidth), h = height, top=12, bottom=h-40;
+  const w = Math.floor(el.clientWidth), h = height, top=marks.length?22:12, bottom=h-40;
   const points = rows.filter(r=>finite(x(r)));
   const all = lines.flatMap(l=>points.flatMap(r=>l.y(r))).filter(finite);
   if (!all.length) {el.innerHTML=empty('No complete measurements yet.');return}
@@ -295,6 +295,19 @@ function drawLines({title:name,rows,lines,x,xTitle,format,axisFormat,zero=false,
     svg+=`<text x="${X(value)}" y="${bottom+17}" text-anchor="${anchor}">${esc(compact(value,precision))}</text>`;
   }
   svg+=`<text x="${(left+right)/2}" y="${h-3}" text-anchor="middle">${esc(xTitle)}</text>`;
+  // Events such as a curriculum move: a dashed rule with its label above the plot.
+  // Rules too close to label separately share one label.
+  let label=null;
+  for (const mark of marks.filter(m=>finite(m.x) && m.x>=start && m.x<=end)) {
+    const mx=X(mark.x);
+    svg+=`<path d="M${mx} ${top}V${bottom}" stroke="var(--ink2)" stroke-dasharray="3 4"><title>${esc(mark.note)}</title></path>`;
+    if (label && mx-label.to<26) {label.to=mx; label.names.push(mark.name)}
+    else {
+      if (label) svg+=markLabel(label,right,top);
+      label={from:mx,to:mx,names:[mark.name]};
+    }
+  }
+  if (label) svg+=markLabel(label,right,top);
   // Context lines sit under the series the chart is about.
   for (const line of [...lines.filter(l=>l.context),...lines.filter(l=>!l.context)]) {
     const values=points.map(r=>[X(x(r)),Y(mean(line.y(r)))]);
@@ -352,6 +365,10 @@ function drawLines({title:name,rows,lines,x,xTitle,format,axisFormat,zero=false,
     }
   };
 }
+function markLabel({from,to,names},right,top) {
+  const end=to>right-30;
+  return `<text x="${end?to:(from+to)/2}" y="${top-7}" text-anchor="${end?'end':'middle'}">${esc(names.join(' · '))}</text>`;
+}
 function rangeMenu() {
   return options('History in updates','range',[[0,'All'],[5000,'5K'],[1000,'1K']]);
 }
@@ -375,6 +392,9 @@ function overview(d) {
   });
   const lines=levels.map(level=>({name:'A'+level,y:r=>r.rates[level],context:level!==a,
     color:level===a?'var(--s1)':'var(--context)'}));
+  const marks=list(d.shifts).map(s=>({x:s.games,name:'A'+s.frontier,
+    note:'Frontier moved to ascension '+s.frontier+(finite(s.version)?' at update '+num(s.version):'')}));
+  const moved=marks.length?' · dashed lines: frontier moves':'';
   const f=String(d.frontier), front=d.current[f];
   const hero=front ? `<div class="hero"><strong>${rate(front.rate)}</strong>
       <p>of games won at ascension ${esc(f)}, the curriculum’s current level</p>
@@ -399,22 +419,22 @@ function overview(d) {
       ${table(['Level','','Win rate','Games','Share of games'],ladder,'ladder')}
     </section>
     <section class="block" id="detail">
-      ${head('Ascension '+a+' over the run','Grey lines are the other levels · '+num(d.bin_updates)+' updates per point',rangeMenu())}
+      ${head('Ascension '+a+' over the run','Other levels in grey · '+num(d.bin_updates)+' updates per point'+moved,rangeMenu())}
       ${plot({title:'Win rate by ascension',rows,lines,x:r=>r.games,xTitle:'Games played',format:rate,
-        axisFormat:v=>pct(v,v%.01?1:0),zero:true,height:432,detail:r=>num(r.games)+' games'})}
+        axisFormat:v=>pct(v,v%.01?1:0),zero:true,height:432,marks,detail:r=>num(r.games)+' games'})}
     </section>
   </div>
   <div class="cols">
     <section class="block">
       ${head('Win rate by character','All ascensions together')}
       ${names.length?plot({title:'Win rate by character',rows,lines:charLines,x:r=>r.games,xTitle:'Games played',format:rate,
-        axisFormat:v=>pct(v,v%.01?1:0),zero:true,detail:r=>num(r.games)+' games'})+
+        axisFormat:v=>pct(v,v%.01?1:0),zero:true,marks,detail:r=>num(r.games)+' games'})+
         table(['Character','Win rate, last '+num(d.window)+' updates','Games'],charRows):empty('No character breakdown yet.')}
     </section>
     <section class="block">
       ${head('Average floor reached','Game-weighted across the training mix')}
       ${plot({title:'Average floor reached',rows,lines:[{name:'Average floor',y:r=>r.floor,color:'var(--s1)'}],x:r=>r.games,
-        xTitle:'Games played',format:v=>num(v,1),axisFormat:v=>num(v),zero:true,detail:r=>num(r.games)+' games'})}
+        xTitle:'Games played',format:v=>num(v,1),axisFormat:v=>num(v),zero:true,marks,detail:r=>num(r.games)+' games'})}
     </section>
   </div>
   <section class="block">
