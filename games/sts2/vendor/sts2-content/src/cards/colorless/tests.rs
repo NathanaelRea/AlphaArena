@@ -1934,6 +1934,34 @@ fn apotheosis_spec_matches_python_pin() {
 
 // ---- Behavioral ----
 #[test]
+fn hand_of_greed_ectoplasm_blocks_gold_and_gold_gain_relics() {
+    use sts2_core::{Relic, RelicKind};
+
+    install_pool();
+    let play = lookup(CardId::HandOfGreed).expect("registered");
+    for (ectoplasm, gold, max_hp) in [(false, 38, 81), (true, 13, 80)] {
+        let (mut state, target) = fresh_state(CardId::HandOfGreed, 20, 0);
+        add_player_creature(&mut state);
+        state.creatures[0].current_hp = 20;
+        state.gold = 13;
+        let mut add_relic = |id, kind| {
+            state
+                .relics
+                .push(Relic::new(NonZeroU32::new(id).unwrap(), kind));
+        };
+        add_relic(1, RelicKind::BowlerHat);
+        add_relic(2, RelicKind::DragonFruit);
+        if ectoplasm {
+            add_relic(3, RelicKind::Ectoplasm);
+        }
+
+        let _ = play(&mut state, Some(target));
+        assert_eq!(state.creatures[0].current_hp, 0);
+        assert_eq!((state.gold, state.player.max_hp), (gold, max_hp));
+    }
+}
+
+#[test]
 fn play_flash_of_steel_deals_damage_and_draws_one() {
     use sts2_core::CardUid;
     install_pool();

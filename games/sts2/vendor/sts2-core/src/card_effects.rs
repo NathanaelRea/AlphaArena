@@ -907,11 +907,10 @@ pub fn signed_debuff_amount_after_relics(
 
 /// Gold gained during a fight (Hand of Greed). The run's gold lives on the
 /// combat state until the fight ends, so the run-level gold listeners do not
-/// see it; the relics that react to a gold gain are applied here instead:
-/// Bowler Hat adds 25% (rounded down) and Dragon Fruit raises Max HP by 1,
-/// once per gain.
+/// see it. Ectoplasm blocks the gain before Bowler Hat adds 25% (rounded
+/// down) and Dragon Fruit raises Max HP by 1.
 pub fn gain_gold_in_combat(state: &mut CombatState, amount: i32) {
-    if amount <= 0 {
+    if amount <= 0 || state.relics.owns(crate::RelicKind::Ectoplasm) {
         return;
     }
     let mut total = amount;
