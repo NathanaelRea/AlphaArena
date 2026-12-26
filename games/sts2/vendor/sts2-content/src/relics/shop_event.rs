@@ -2775,17 +2775,17 @@ fn listener_beautiful_bracelet(rs: &mut RunState) -> EffectResult {
 }
 
 fn beautiful_bracelet_v0111(rs: &mut RunState) {
-    let pool = crate::names::deck_card_spec_pool();
     let ench = sts2_core::cards::EnchantmentId::Swift;
     let mut eligible: Vec<usize> = rs
         .master_deck
         .iter()
         .enumerate()
         .filter_map(|(i, card)| {
-            let spec = pool.iter().find(|s| s.id == card.card_id)?;
+            // The sampling pool omits v0.111 cards like Abundance from the shuffle.
+            let spec = crate::cards::spec_index::spec_for_card_id(card.card_id)?;
             // A card that is already Swift (Wing Charm) is not picked again.
             (!card.has_enchantment(ench)
-                && crate::enchantments::can_enchant_card(spec, card, ench))
+                && crate::enchantments::can_enchant_card(&spec, card, ench))
             .then_some(i)
         })
         .collect();
@@ -8075,6 +8075,23 @@ mod tests {
             .count();
         assert_eq!(enchanted, 4);
         assert_eq!(rs.rng.niche.counter(), niche_before + 5);
+    }
+
+    #[test]
+    fn beautiful_bracelet_shuffles_abundance_but_skips_unplayable_cards() {
+        use crate::cards::spec_index::card_pod_from_id;
+        use sts2_core::cards::{CardId, EnchantmentId};
+        let mut rs = RunState::new();
+        rs.game_version = sts2_core::GameVersion::V0_111_0;
+        rs.last_obtained_relic = Some(RelicId::BeautifulBracelet);
+        for id in [CardId::StrikeIronclad, CardId::Abundance, CardId::Dowsing] {
+            rs.master_deck.push(card_pod_from_id(id, false).unwrap());
+        }
+        let before = rs.rng.niche.counter();
+        listener_beautiful_bracelet(&mut rs);
+        assert_eq!(rs.rng.niche.counter(), before + 1);
+        assert_eq!(rs.master_deck[1].enchantment(EnchantmentId::Swift), 2);
+        assert!(!rs.master_deck[2].has_enchantment(EnchantmentId::Swift));
     }
 
     #[test]
