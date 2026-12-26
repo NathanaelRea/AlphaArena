@@ -10596,6 +10596,8 @@ pub(crate) fn calamity_after_card_played(state: &mut CombatState, ty: crate::car
     }
 }
 
+pub const IRON_CLUB_CARD_THRESHOLD: i32 = 4;
+
 pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
     // ── Read-only listener walk ─────────────────────────────────────────
     // Listener bodies are `() -> ()` no-ops at this pin (`noop_hook!`). Perf
@@ -10853,11 +10855,6 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
         }
     }
 
-    // Ally powers (including Calamity) add their cards before the enemy's Wither.
-    if power_kind_live(state, PowerKind::WitheringPresence) {
-        withering_presence_after_card_played(state, ctx);
-    }
-
     let ordered_walk_uids: &[crate::PowerUid] = if state
         .powers
         .present_kinds()
@@ -10960,6 +10957,26 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
             }
             _ => {}
         }
+    }
+
+    // Iron Club draws after the player's power hits (a lethal Panache
+    // prevents a reshuffle), but before the enemy adds Wither to hand.
+    if state.relics.owns(crate::RelicKind::IronClub) {
+        if let Some(club) = state
+            .relics
+            .iter_mut()
+            .find(|r| r.kind == crate::RelicKind::IronClub && !r.is_melted)
+        {
+            club.counter = club.counter.saturating_add(1);
+            if club.counter % IRON_CLUB_CARD_THRESHOLD == 0 {
+                let _ = state.draw_into_hand_card_effect(1);
+            }
+        }
+    }
+
+    // Ally powers (including Calamity) add their cards before the enemy's Wither.
+    if power_kind_live(state, PowerKind::WitheringPresence) {
+        withering_presence_after_card_played(state, ctx);
     }
 
     // Resolve power hits first. Serpent Form rolls against the enemies

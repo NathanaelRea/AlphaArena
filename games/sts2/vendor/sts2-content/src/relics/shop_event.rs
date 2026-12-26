@@ -536,12 +536,7 @@ pub fn install_pool() {
         RelicId::VeryHotCocoa,
         listener_very_hot_cocoa as AfterSideTurnStartFn,
     );
-    // Bead `sts2-rs-70anj.1` (Wave 1 body-fill batch 2): real
-    // `after_card_played` listener for `IronClub::CARD_THRESHOLD = 4`
-    // (Python `shop_event.py::IronClub`). Every 4 cards played
-    // (persistent counter across turns within a combat), draw 1 card.
-    // Per-instance counter tracked on `Relic.counter`.
-    register_after_card_played(RelicId::IronClub, listener_iron_club as AfterCardPlayedFn);
+    // Iron Club resolves between player and enemy powers in hooks::dispatch_after_card_played.
     register_owned_before_hand_draw(
         RelicId::ToastyMittens,
         RelicKind::ToastyMittens,
@@ -1417,34 +1412,6 @@ fn listener_paels_flesh(state: &mut CombatState, side: Side) -> EffectResult {
     }
     state.gain_energy(PAELS_FLESH_ENERGY);
     EffectResult::Resolved
-}
-
-/// `IronClub::after_card_played` — increments a per-instance counter
-/// on every player card play (persistent across turns within a combat)
-/// and triggers `combat.draw_cards(owner, 1)` every
-/// `IRON_CLUB_CARD_THRESHOLD = 4` plays (Python
-/// `sts2-rl-agent@01c094d:sts2_env/relics/shop_event.py::IronClub`).
-/// Counter lives on `Relic.counter`. Bead `sts2-rs-70anj.1`.
-fn listener_iron_club(state: &mut CombatState, _ctx: &CardEventCtx) -> EffectResult {
-    let mut should_draw = false;
-    for relic in &mut state.relics {
-        if relic.is_melted {
-            continue;
-        }
-        if relic.kind == RelicKind::IronClub {
-            relic.counter = relic.counter.saturating_add(1);
-            if relic.counter % IRON_CLUB_CARD_THRESHOLD == 0 {
-                should_draw = true;
-            }
-            break;
-        }
-    }
-    if should_draw {
-        let _ = state.draw_into_hand_card_effect(1);
-        EffectResult::Resolved
-    } else {
-        EffectResult::NotImplemented
-    }
 }
 
 /// `ToastyMittens::before_side_turn_start` — `if side == PLAYER:
@@ -4519,7 +4486,7 @@ pub const SOZU_ENERGY: i32 = 1;
 
 pub const SPIKED_GAUNTLETS_ENERGY: i32 = 1;
 
-pub const IRON_CLUB_CARD_THRESHOLD: i32 = 4;
+pub use sts2_core::hooks::IRON_CLUB_CARD_THRESHOLD;
 
 pub const TOASTY_MITTENS_STRENGTH: i32 = 1;
 
@@ -9146,9 +9113,44 @@ mod tests {
     // -----------------------------------------------------------------
 
     #[test]
+    fn lethal_panache_prevents_iron_club_reshuffle() {
+        use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+        use sts2_core::cards::CardId;
+        crate::relics::dispatch::ensure_installed();
+        crate::cards::dispatch::ensure_installed();
+        for damage in [1, 100] {
+            let mut state = CombatState::default();
+            equip_relic(&mut state, RelicKind::IronClub);
+            state.relics[0].counter = 3;
+            state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+            let enemy = state.spawn_enemy(sts2_core::MonsterKind::Nibbit);
+            let player = state.player.creature_uid.unwrap();
+            apply_power_to_creature(&mut state, player, PowerKind::Panache, damage);
+            state.powers[0].counter = 1;
+            if damage == 1 {
+                apply_power_to_creature(&mut state, enemy, PowerKind::WitheringPresence, 1);
+            }
+            let slice = crate::cards::spec_index::card_pod_from_id(CardId::Slice, false).unwrap();
+            for pile in [PileKind::Discard, PileKind::Discard, PileKind::Hand] {
+                let _ = spawn_card_into_pile(&mut state, slice, pile);
+            }
+            let before = state.run_rng.shuffle.counter();
+            let _ = sts2_core::combat_loop::play_card(&mut state, 0, Some(0));
+            assert_eq!(state.run_rng.shuffle.counter() - before, u32::from(damage == 1));
+            assert_eq!(state.player_won, damage == 100);
+            if damage == 1 {
+                let hand: Vec<_> = state.player.hand.iter()
+                    .map(|uid| state.cards[uid.0.get() as usize - 1].card_id)
+                    .collect();
+                assert_eq!(hand, [CardId::Slice, CardId::Wither]);
+            }
+        }
+    }
+
+    #[test]
     fn listener_iron_club_draws_every_fourth_card() {
         use sts2_core::cards::{Card, CardId, CardType};
-        use sts2_core::relic_effects::{dispatch_after_card_played, CardEventCtx};
+        use sts2_core::hooks::{dispatch_after_card_played, CardCtx};
         crate::relics::dispatch::ensure_installed();
         let mut state = CombatState::default();
         equip_relic(&mut state, RelicKind::IronClub);
@@ -9162,21 +9164,19 @@ mod tests {
             };
             let _ = state.add_card_to_draw_pile(card);
         }
-        let ctx = CardEventCtx {
-            card_id: CardId::StrikeIronclad,
-            card_uid: None,
-            target: None,
-            card_tags: sts2_core::cards::CardTags::NONE,
-            energy_spent: 0,
+        let ctx = CardCtx {
+            card_id: Some(CardId::StrikeIronclad),
+            card_type: Some(CardType::Attack),
+            ..CardCtx::default()
         };
         let hand_before = state.player.hand.len();
         // 3 plays — nothing drawn.
         for _ in 0..3 {
-            let _ = dispatch_after_card_played(&mut state, &ctx);
+            dispatch_after_card_played(&mut state, &ctx);
         }
         assert_eq!(state.player.hand.len(), hand_before);
         // 4th play triggers draw 1.
-        let _ = dispatch_after_card_played(&mut state, &ctx);
+        dispatch_after_card_played(&mut state, &ctx);
         assert_eq!(
             state.player.hand.len(),
             hand_before + 1,
@@ -9184,10 +9184,10 @@ mod tests {
         );
         // 5th-7th: silent again; 8th draws again.
         for _ in 0..3 {
-            let _ = dispatch_after_card_played(&mut state, &ctx);
+            dispatch_after_card_played(&mut state, &ctx);
         }
         assert_eq!(state.player.hand.len(), hand_before + 1);
-        let _ = dispatch_after_card_played(&mut state, &ctx);
+        dispatch_after_card_played(&mut state, &ctx);
         assert_eq!(
             state.player.hand.len(),
             hand_before + 2,
