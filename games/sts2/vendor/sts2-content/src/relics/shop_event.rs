@@ -347,24 +347,20 @@ pub fn install_pool() {
         RelicKind::BiiigHug,
         listener_biiig_hug_shuffle as AfterShuffleFn,
     );
-    // Bead `sts2-rs-70anj.4` — NinjaScroll: round-1 player side-turn
-    // start spawns 3 Shivs into the player's hand. Uses
-    // `before_side_turn_start` channel + standard hand-cap overflow
-    // semantics via `spawn_card_into_hand`.
-    register_before_side_turn_start(
+    // These opening cards share Toolbox's before-draw timing and obtain order.
+    register_owned_before_hand_draw(
         RelicId::NinjaScroll,
-        listener_ninja_scroll as BeforeSideTurnStartFn,
+        RelicKind::NinjaScroll,
+        listener_ninja_scroll as BeforeHandDrawFn,
     );
     register_after_obtained(
         RelicId::ElectricShrymp,
         listener_electric_shrymp as AfterObtainedRunFn,
     );
-    // Bead `sts2-rs-70anj.4` — RadiantPearl: round-1 player side-turn
-    // start spawns 1 Luminesce into hand. Same channel + idiom as
-    // NinjaScroll, but 1 card and CardType::Skill (Luminesce).
-    register_before_side_turn_start(
+    register_owned_before_hand_draw(
         RelicId::RadiantPearl,
-        listener_radiant_pearl as BeforeSideTurnStartFn,
+        RelicKind::RadiantPearl,
+        listener_radiant_pearl as BeforeHandDrawFn,
     );
     // Bead `sts2-rs-70anj.4` (Wave 4 body-fill, batch 5):
     // ToyBox / PaelsClaw / WingCharm.
@@ -2880,16 +2876,7 @@ fn listener_electric_shrymp(rs: &mut RunState) -> EffectResult {
     EffectResult::Resolved
 }
 
-/// `RadiantPearl::before_side_turn_start` — on the round-1 player
-/// side-turn start, generate 1 Luminesce card into the player's hand
-/// (Python `shop_event.py::RadiantPearl.before_side_turn_start`:
-/// `combat.create_card_in_hand(owner, "Luminesce")`). Luminesce is
-/// `CardType::Skill`, cost 0, target Self_, EXHAUST+RETAIN — pinned
-/// from `status_specs_generated::luminesce`. Bead `sts2-rs-70anj.4`.
-fn listener_radiant_pearl(state: &mut CombatState, side: Side) -> EffectResult {
-    if side != Side::Player {
-        return EffectResult::NotImplemented;
-    }
+fn listener_radiant_pearl(state: &mut CombatState) -> EffectResult {
     if state.turn_number() != 1 {
         return EffectResult::NotImplemented;
     }
@@ -3491,20 +3478,7 @@ fn listener_biiig_hug_shuffle(state: &mut CombatState, _ctx: &ShuffleCtx) -> Eff
     EffectResult::Resolved
 }
 
-/// `NinjaScroll::before_side_turn_start` — on the round-1 player
-/// side-turn start, generate `NINJA_SCROLL_SHIVS = 3` Shivs into the
-/// player's hand (Python `shop_event.py::NinjaScroll.before_side_turn_start`:
-/// `combat.create_shivs_in_hand(owner, SHIVS = 3)` /
-/// `add_shivs_to_hand` fallback). Each Shiv is `Attack`, cost 0,
-/// damage 4, Enemy target, EXHAUST — pinned from
-/// `sts2-content::cards::status_specs_generated::shiv`. Routes through
-/// [`crate::card_effects::spawn_card_into_hand`] so hand-cap overflow
-/// (>10 cards) sends Shivs to discard instead of crashing. Bead
-/// `sts2-rs-70anj.4`.
-fn listener_ninja_scroll(state: &mut CombatState, side: Side) -> EffectResult {
-    if side != Side::Player {
-        return EffectResult::NotImplemented;
-    }
+fn listener_ninja_scroll(state: &mut CombatState) -> EffectResult {
     if state.turn_number() != 1 {
         return EffectResult::NotImplemented;
     }
@@ -8378,7 +8352,7 @@ mod tests {
         });
         state.round = 1;
         let before_hand = state.player.hand.len();
-        let res = listener_ninja_scroll(&mut state, Side::Player);
+        let res = listener_ninja_scroll(&mut state);
         assert!(matches!(res, EffectResult::Resolved));
         assert_eq!(
             state.player.hand.len(),
@@ -8394,11 +8368,8 @@ mod tests {
         }
     }
 
-    /// Bead `sts2-rs-70anj.4`: NinjaScroll listener is no-op on
-    /// enemy side and on rounds >= 2 (per Python's
-    /// `if side == PLAYER and combat.round_number == 1` gate).
     #[test]
-    fn listener_ninja_scroll_is_noop_off_round_one_or_enemy_side() {
+    fn listener_ninja_scroll_is_noop_after_round_one() {
         use std::num::NonZeroU32;
         crate::relics::dispatch::ensure_installed();
         let mut state = sts2_core::CombatState::default();
@@ -8410,11 +8381,9 @@ mod tests {
             is_wax: false,
             is_melted: false,
         });
-        let before_hand = state.player.hand.len();
-
-        // Enemy side at round 1: noop.
-        let _ = listener_ninja_scroll(&mut state, Side::Enemy);
-        assert_eq!(state.player.hand.len(), before_hand);
+        state.round = 2;
+        let _ = listener_ninja_scroll(&mut state);
+        assert!(state.player.hand.is_empty());
     }
 
     #[test]
@@ -8460,7 +8429,7 @@ mod tests {
         });
         state.round = 1;
         let before_hand = state.player.hand.len();
-        let res = listener_radiant_pearl(&mut state, Side::Player);
+        let res = listener_radiant_pearl(&mut state);
         assert!(matches!(res, EffectResult::Resolved));
         assert_eq!(state.player.hand.len(), before_hand + 1);
         let new_uid = *state.player.hand.last().unwrap();
@@ -8468,10 +8437,8 @@ mod tests {
         assert_eq!(card.card_id, CardId::Luminesce);
     }
 
-    /// Bead `sts2-rs-70anj.4`: RadiantPearl listener is no-op on
-    /// enemy side and on rounds >= 2.
     #[test]
-    fn listener_radiant_pearl_is_noop_off_round_one_or_enemy_side() {
+    fn listener_radiant_pearl_is_noop_after_round_one() {
         use std::num::NonZeroU32;
         crate::relics::dispatch::ensure_installed();
         let mut state = sts2_core::CombatState::default();
@@ -8483,15 +8450,9 @@ mod tests {
             is_wax: false,
             is_melted: false,
         });
-        state.round = 1;
-        let before_hand = state.player.hand.len();
-        // Enemy side round 1: noop.
-        let _ = listener_radiant_pearl(&mut state, Side::Enemy);
-        assert_eq!(state.player.hand.len(), before_hand);
-        // Player side round 2: noop.
         state.round = 2;
-        let _ = listener_radiant_pearl(&mut state, Side::Player);
-        assert_eq!(state.player.hand.len(), before_hand);
+        let _ = listener_radiant_pearl(&mut state);
+        assert!(state.player.hand.is_empty());
     }
 
     #[test]
@@ -10893,6 +10854,35 @@ mod tests {
     // ------------------------------------------------------------------
     // Toolbox / ChoicesParadox (bead `sts2-rs-70anj.3.13.tb` / `.cp`)
     // ------------------------------------------------------------------
+
+    #[test]
+    fn toolbox_pauses_later_opening_hand_relics_in_obtain_order() {
+        use sts2_core::cards::CardId;
+        use sts2_core::relic_effects::{dispatch_before_hand_draw, resume_before_hand_draw};
+
+        crate::relics::dispatch::ensure_installed();
+        let mut s = sts2_core::CombatState::default();
+        s.player.current_hp = 80;
+        s.round = 1;
+        for kind in [RelicKind::RadiantPearl, RelicKind::Toolbox, RelicKind::NinjaScroll] {
+            s.relics.push(sts2_core::Relic {
+                id: std::num::NonZeroU32::new(s.relics.len() as u32 + 1).unwrap(),
+                kind,
+                counter: 0,
+                is_wax: false,
+                is_melted: false,
+            });
+        }
+        let _ = dispatch_before_hand_draw(&mut s);
+        assert!(s.pending_choice.take().is_some());
+        assert_eq!(s.player.hand.len(), 1);
+        assert_eq!(s.cards[0].card_id, CardId::Luminesce);
+        resume_before_hand_draw(&mut s);
+        assert_eq!(s.player.hand.len(), 4);
+        for uid in &s.player.hand[1..] {
+            assert_eq!(s.cards[uid.0.get() as usize - 1].card_id, CardId::Shiv);
+        }
+    }
 
     /// Toolbox opens a 3-option AddGeneratedToHand choice on round 1
     /// and trips its latch.
