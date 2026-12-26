@@ -1421,6 +1421,11 @@ pub fn request_discard_from_hand(state: &mut CombatState, count: usize) {
         let _ = discard_hand_cards_with_hooks(state, &hand);
         return;
     }
+    let n = u8::try_from(count).unwrap_or(u8::MAX);
+    request_hand_selection(state, crate::ChoiceKind::DiscardFromHand, n);
+}
+
+pub(crate) fn request_hand_selection(state: &mut CombatState, kind: crate::ChoiceKind, n: u8) {
     let options: Vec<crate::ChoiceOption> = state
         .player
         .hand
@@ -1436,8 +1441,7 @@ pub fn request_discard_from_hand(state: &mut CombatState, count: usize) {
             }
         })
         .collect();
-    let n = u8::try_from(count).unwrap_or(u8::MAX);
-    state.request_card_choice(crate::ChoiceKind::DiscardFromHand, options, n, n, false);
+    state.request_card_choice(kind, options, n, n, false);
 }
 
 pub fn discard_hand_cards_with_hooks(state: &mut CombatState, uids: &[CardUid]) -> i32 {

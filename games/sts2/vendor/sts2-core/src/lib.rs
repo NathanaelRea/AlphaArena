@@ -2095,6 +2095,7 @@ pub enum PostChoiceEffect {
     /// Add `count` Shivs to the hand once the choice has resolved
     /// (Hidden Daggers: the discard happens before the Shivs arrive).
     AddShivsToHand { count: u8, upgraded: bool },
+    PutBackFromHand,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -7488,6 +7489,9 @@ fn apply_post_choice_effect(state: &mut CombatState, effect: Option<PostChoiceEf
         }
         Some(PostChoiceEffect::DiscardFromHand(count)) => {
             crate::card_effects::request_discard_from_hand(state, usize::from(count));
+        }
+        Some(PostChoiceEffect::PutBackFromHand) if !state.player.hand.is_empty() => {
+            crate::card_effects::request_hand_selection(state, ChoiceKind::PutBack, 1);
         }
         Some(PostChoiceEffect::ApplyPlayerPower(kind, amount)) if amount > 0 => {
             if let Some(uid) = state.player.creature_uid {

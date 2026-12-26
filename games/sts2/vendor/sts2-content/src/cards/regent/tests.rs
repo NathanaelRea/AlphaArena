@@ -1095,10 +1095,48 @@ fn photon_cut_damages_draws_and_opens_putback_choice() {
     }
 }
 
-/// PhotonCut with empty post-draw hand (e.g. empty draw pile)
-/// must NOT open a card-choice — mirrors the guard at
-/// `play_glimmer` (`if state.player.hand.is_empty() { return; }`).
-/// Bead `sts2-rs-k2gai`.
+#[test]
+fn photon_cut_and_glimmer_put_back_only_after_stratagem_and_remaining_draws() {
+    use sts2_core::{
+        combat_loop::play_card, resolve_choice_atomic_apply, CombatPhase, Side, StepResult,
+    };
+
+    install_pool();
+    for (id, target) in [(CardId::PhotonCut, Some(0)), (CardId::Glimmer, None)] {
+        let (mut state, _) = fresh_state_with_enemy(200);
+        state.init_player_creature();
+        state.side = Side::Player;
+        state.phase = CombatPhase::PlayerPlayPhase;
+        state.player.energy = 1;
+        apply_power_to_player(&mut state, PowerKind::Stratagem, 1);
+        let card = push_hand_skill(&mut state, id);
+        state.cards[0].upgraded = true;
+        let first = push_play_card(&mut state, CardId::StrikeRegent, 6, 0);
+        let a = push_play_card(&mut state, CardId::Venerate, 0, 0);
+        let b = push_play_card(&mut state, CardId::DefendRegent, 0, 5);
+        state.player.play.clear();
+        state.player.draw.push(first);
+        state.player.discard.extend([a, b]);
+
+        assert_eq!(play_card(&mut state, 0, target), StepResult::PendingChoice);
+        assert_eq!(state.player.hand.as_slice(), &[first]);
+        let pick = state.pending_choice.as_ref().unwrap();
+        assert_eq!(pick.kind, ChoiceKind::AddFromDrawToHand);
+        assert_eq!(pick.options.len(), 2);
+        assert_eq!(
+            resolve_choice_atomic_apply(&mut state, &[0]),
+            StepResult::PendingChoice
+        );
+        let put_back = state.pending_choice.as_ref().unwrap();
+        assert_eq!(put_back.kind, ChoiceKind::PutBack);
+        assert_eq!(put_back.options.len(), 3);
+        let drawn = state.player.hand[2];
+        resolve_choice_atomic_apply(&mut state, &[2]);
+        assert_eq!(state.player.draw.as_slice(), &[drawn]);
+        assert_eq!(state.player.discard.as_slice(), &[card]);
+    }
+}
+
 #[test]
 fn photon_cut_empty_hand_skips_putback_choice() {
     install_pool();
