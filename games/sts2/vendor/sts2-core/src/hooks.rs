@@ -1664,6 +1664,9 @@ fn apply_dealhploss(
             state.sync_creature_current_hp_from_player();
             let killed = state.player.current_hp == 0;
             if modified > 0 && !killed {
+                if let Some(player) = state.player.creature_uid {
+                    dispatch_after_current_hp_changed(state, player, -modified);
+                }
                 let dctx = DamageCtx {
                     dealer,
                     target: CreatureRef::Player,
@@ -10154,6 +10157,12 @@ pub fn dispatch_after_current_hp_changed(
     creature: CreatureUid,
     hp_delta: i32,
 ) {
+    // Red Skull checks on any creature's HP loss, before Paper Cuts can
+    // lower max HP. A max HP change alone leaves the bonus in place.
+    if hp_delta < 0 && state.relics.owns(crate::RelicKind::RedSkull) {
+        crate::relic_effects::helpers::red_skull_check_hp(state);
+    }
+
     // Only HP LOSS on the player's Osty triggers NecroMastery.
     if hp_delta >= 0 || state.player.pet_uid != Some(creature) {
         return;

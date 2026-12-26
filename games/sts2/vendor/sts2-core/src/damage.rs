@@ -653,7 +653,7 @@ fn apply_damage_with_final_impl(
             },
         );
     }
-    if hits_osty && hp_loss > 0 {
+    if hp_loss > 0 {
         hooks::dispatch_after_current_hp_changed(state, target, -hp_loss);
     }
     if just_died
@@ -795,12 +795,6 @@ fn apply_damage_with_final_impl(
     }
     if !(just_died && target_still_dead) {
         hooks::dispatch_after_damage_received_enemy_target(state, &ctx, hp_loss);
-    } else if hp_loss > 0
-        && crate::relic_effects::helpers::player_owns_relic(state, crate::RelicKind::RedSkull)
-    {
-        // A killing blow skips the damage-received hooks, but it is still an
-        // HP change, which Red Skull re-checks on.
-        crate::relic_effects::helpers::red_skull_check_hp(state);
     }
 
     // Bead `sts2-rs-6jk` (j87-a): parallel relic_effects channel. The

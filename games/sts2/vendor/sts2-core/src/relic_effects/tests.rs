@@ -5314,6 +5314,39 @@ fn red_skull_counter(state: &CombatState) -> i32 {
 
 #[test]
 #[serial_test::serial(global_registry)]
+fn red_skull_checks_damage_before_paper_cuts_changes_max_hp() {
+    ensure_installed();
+    let mut state = fresh_state_with_player(100, 55);
+    give_player_relic(&mut state, RelicKind::RedSkull);
+    let _ = dispatch_before_combat_start(&mut state);
+    let scroll = push_enemy(&mut state, 2, 30);
+    apply_power_to_creature(&mut state, scroll, PowerKind::PaperCuts, 2);
+
+    crate::combat_loop::apply_damage_to_player(
+        &mut state,
+        CreatureRef::Enemy(scroll),
+        5,
+        ValueProps::MOVE,
+        None,
+    );
+    assert_eq!((state.player.current_hp, state.player.max_hp), (50, 98));
+    assert_eq!(red_skull_player_strength(&state), 3);
+
+    // The next attack benefits from the bonus until the enemy loses HP.
+    let damage = crate::damage::apply_damage(
+        &mut state,
+        CreatureRef::Player,
+        scroll,
+        6,
+        ValueProps::MOVE,
+        None,
+    );
+    assert_eq!(damage, 9);
+    assert_eq!(red_skull_player_strength(&state), 0);
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
 fn red_skull_healing_preserves_strength_lost_to_tender() {
     ensure_installed();
     for plays in [1, 3, 4] {
@@ -5383,13 +5416,13 @@ fn red_skull_crossing_below_threshold_mid_combat_arms() {
     let _ = dispatch_before_combat_start(&mut state);
     assert_eq!(red_skull_player_strength(&state), 0);
     // Mid-combat drop to 40/100 — under threshold (50).
-    state.player.current_hp = 40;
-    let ctx = crate::hooks::DamageCtx {
-        dealer: crate::hooks::CreatureRef::Player,
-        target: crate::hooks::CreatureRef::Player,
-        props: crate::hooks::ValueProps::NONE,
-    };
-    let _ = dispatch_after_damage_received(&mut state, &ctx, 40);
+    crate::combat_loop::apply_damage_to_player(
+        &mut state,
+        CreatureRef::Player,
+        40,
+        ValueProps::NONE,
+        None,
+    );
     assert_eq!(
         red_skull_player_strength(&state),
         3,
@@ -5408,13 +5441,8 @@ fn red_skull_crossing_back_above_threshold_removes_strength() {
     let _ = dispatch_before_combat_start(&mut state);
     assert_eq!(red_skull_player_strength(&state), 3);
     // Heal back to 80/100 — above threshold.
-    state.player.current_hp = 80;
-    let ctx = crate::hooks::DamageCtx {
-        dealer: crate::hooks::CreatureRef::Player,
-        target: crate::hooks::CreatureRef::Player,
-        props: crate::hooks::ValueProps::NONE,
-    };
-    let _ = dispatch_after_damage_received(&mut state, &ctx, 1);
+    let player = state.player.creature_uid.unwrap();
+    state.creature_heal(player, 50);
     assert_eq!(red_skull_player_strength(&state), 0, "STR removed on rise");
     assert_eq!(red_skull_counter(&state), 0);
 }
@@ -5429,16 +5457,25 @@ fn red_skull_enemy_hp_loss_re_probes_but_blocked_hit_does_not() {
     // The game re-checks Red Skull when any creature loses HP; a fully
     // blocked hit (0 HP lost) does not re-check.
     state.player.current_hp = 30;
-    let enemy_uid = push_enemy(&mut state, 90, 20);
-    let ctx = crate::hooks::DamageCtx {
-        dealer: crate::hooks::CreatureRef::Player,
-        target: crate::hooks::CreatureRef::Enemy(enemy_uid),
-        props: crate::hooks::ValueProps::NONE,
+    state.sync_creature_current_hp_from_player();
+    let enemy_uid = push_enemy(&mut state, 90, 1);
+    crate::creature_by_id_mut(&mut state.creatures, enemy_uid.0)
+        .unwrap()
+        .block = 1;
+    let hit = |state: &mut CombatState| {
+        crate::damage::apply_damage(
+            state,
+            CreatureRef::Player,
+            enemy_uid,
+            1,
+            ValueProps::MOVE,
+            None,
+        )
     };
-    let _ = dispatch_after_damage_received(&mut state, &ctx, 0);
+    assert_eq!(hit(&mut state), 0);
     assert_eq!(red_skull_player_strength(&state), 0, "blocked hit inert");
     assert_eq!(red_skull_counter(&state), 0);
-    let _ = dispatch_after_damage_received(&mut state, &ctx, 10);
+    assert_eq!(hit(&mut state), 1);
     assert_eq!(red_skull_player_strength(&state), 3, "enemy HP loss re-probes");
     assert_eq!(red_skull_counter(&state), 1);
 }

@@ -3685,6 +3685,11 @@ pub fn apply_damage_to_player(
     state.sync_creature_block_from_player();
     state.sync_creature_current_hp_from_player();
 
+    if actual_hp_lost > 0 {
+        if let Some(player) = state.player.creature_uid {
+            hooks::dispatch_after_current_hp_changed(state, player, -actual_hp_lost);
+        }
+    }
     if let Some(osty_uid) = osty_reflect_uid {
         if state.player.current_hp > 0 {
             hooks::dispatch_after_current_hp_changed(state, osty_uid, -osty_absorbed_hp_loss);
