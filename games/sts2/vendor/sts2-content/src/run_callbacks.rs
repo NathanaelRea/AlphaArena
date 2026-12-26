@@ -1352,6 +1352,34 @@ mod tests {
     }
 
     #[test]
+    fn lasting_candy_only_extends_the_room_reward_with_the_hunt() {
+        use sts2_core::runstate::{CardRewardReroll, Reward};
+
+        crate::relics::dispatch::ensure_installed();
+        let callbacks = ContentCallbacks {
+            generate_card_reward_options: Some(generate_card_reward_options),
+            sls2_roll_card_reward: Some(sls2_roll_card_reward),
+            ..ContentCallbacks::default()
+        };
+        let mut rm = RunManager::new(0, CharacterId::Silent)
+            .with_game_version(sts2_core::GameVersion::V0_111_0)
+            .with_content_callbacks(callbacks);
+        rm.run_state.relics.push(RelicId::LastingCandy);
+        rm.run_state.relic_counters.insert(RelicId::LastingCandy, 1);
+        rm.run_state.sls2_extra_card_rewards = 1;
+        rm.debug_enter_combat(sts2_core::CombatState::default(), RoomType::Monster);
+        rm.resolve_combat_fast(0.0, true);
+
+        assert_eq!(rm.card_reward_options().len(), 4);
+        let [Reward::Card(extra)] = rm.run_state.pending_rewards.as_slice() else {
+            panic!("expected one bonus card reward");
+        };
+        assert_eq!(extra.options.len(), 3);
+        assert_eq!(extra.reroll, CardRewardReroll::Context("regular"));
+        assert_eq!(rm.run_state.relic_counters[&RelicId::LastingCandy], 2);
+    }
+
+    #[test]
     fn card_reward_options_use_boss_context_for_boss_rooms() {
         use crate::cards::spec_index::rarity_for_card_id;
         use crate::cards::types::CardRarity;

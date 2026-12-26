@@ -2193,19 +2193,22 @@ impl RunManager {
         }
     }
 
-    /// The Hunt: one more card reward per fatal blow.
+    /// The Hunt uses the room's rarity odds for each fatal blow, but only
+    /// the room's own card reward can receive Lasting Candy's extra Power.
     fn sls2_offer_the_hunt_card_rewards(&mut self) {
+        use crate::runstate::{Reward, RoomType};
+        let context = match self.run_state.current_room.map(|r| r.room_type) {
+            Some(RoomType::Elite) => "elite",
+            Some(RoomType::Boss) => "boss",
+            _ => "regular",
+        };
         for _ in 0..std::mem::take(&mut self.run_state.sls2_extra_card_rewards) {
-            let Some(roll) = self.callbacks.generate_card_reward_options else { break };
-            let options = roll(&mut self.run_state);
-            let reward = crate::runstate::CardReward {
-                options,
-                upgraded: std::mem::take(&mut self.run_state.card_reward_upgraded_flags),
-                enchantments: std::mem::take(&mut self.run_state.card_reward_enchantments),
-                reroll: crate::runstate::CardRewardReroll::Combat,
+            let Some(roll) = self.callbacks.sls2_roll_card_reward else { break };
+            let Reward::Card(reward) = roll(&mut self.run_state, context) else {
+                break;
             };
             if !reward.options.is_empty() {
-                self.run_state.pending_rewards.push(crate::runstate::Reward::Card(reward));
+                self.run_state.pending_rewards.push(Reward::Card(reward));
             }
         }
     }
