@@ -409,8 +409,11 @@ fn dampen_after_applied(
 }
 
 fn dampen_after_removed(state: &mut CombatState, _old_owner: CreatureUid) -> EffectResult {
-    // When Dampen is removed, re-upgrade any cards that were marked as
-    // downgraded by Dampen during the AfterApplied phase.
+    // On the final kill, the resolving card still sees the downgraded cards.
+    // Restoring them here would shrink Drain Power's random upgrade pool.
+    if crate::combat_loop::combat_is_ending(state) {
+        return EffectResult::Resolved;
+    }
     let uids = all_player_card_uids(state);
     for uid in uids {
         if let Some(card) = state.cards.iter_mut().find(|c| c.uid == uid) {

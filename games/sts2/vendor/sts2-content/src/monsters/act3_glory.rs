@@ -5110,8 +5110,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn magi_knight_dampen_applies_and_stamps_applier() {
+    fn magi_knight_combat() -> (CombatState, CreatureUid) {
         use std::num::NonZeroU32;
 
         use smallvec::SmallVec;
@@ -5119,8 +5118,6 @@ mod tests {
 
         let mut combat = CombatState::default();
         let owner = push_enemy(&mut combat, 1, sts2_core::MonsterKind::MagiKnight, 50);
-        // Minimal player creature so the effect's `player.creature_uid.expect`
-        // succeeds; no cards present so the card-walk hook is a no-op.
         let player_raw = NonZeroU32::new(2).expect("nz");
         combat.creatures.push(Creature {
             id: player_raw,
@@ -5135,7 +5132,51 @@ mod tests {
             ai: None,
         });
         combat.player.creature_uid = Some(CreatureUid(player_raw));
+        combat.player.current_hp = 70;
+        combat.player.max_hp = 70;
+        (combat, owner)
+    }
 
+    #[test]
+    fn lethal_drain_power_restores_dampened_cards_only_if_combat_continues() {
+        use crate::cards::necrobinder::drain_power::play_drain_power;
+        use crate::cards::spec_index::card_pod_from_id;
+        use sts2_core::cards::{move_card, CardId, PileKind};
+
+        crate::cards::dispatch::install_default_registry();
+        for another_knight_alive in [false, true] {
+            let (mut combat, owner) = magi_knight_combat();
+            combat.creatures[0].current_hp = 5;
+            if another_knight_alive {
+                push_enemy(&mut combat, 3, sts2_core::MonsterKind::SpectralKnight, 50);
+            }
+            for _ in 0..3 {
+                let card = card_pod_from_id(CardId::DefendNecrobinder, true).unwrap();
+                let uid = combat.add_card_to_draw_pile(card);
+                move_card(&mut combat.player, uid, PileKind::Draw, PileKind::Discard).unwrap();
+            }
+            magi_knight_dampen_effect(&mut combat, owner);
+            assert!(combat.cards.iter().all(|c| !c.upgraded));
+
+            let drain = card_pod_from_id(CardId::DrainPower, false).unwrap();
+            let uid = combat.add_card_to_draw_pile(drain);
+            move_card(&mut combat.player, uid, PileKind::Draw, PileKind::Play).unwrap();
+            let before = combat.run_rng.combat_card_selection.counter();
+            let _ = play_drain_power(&mut combat, Some(owner));
+
+            assert_eq!(combat.creatures[0].current_hp, 0);
+            // Restoring the three Defends leaves nothing to shuffle. On the
+            // final kill they are still eligible when Drain chooses upgrades.
+            assert_eq!(
+                combat.run_rng.combat_card_selection.counter() - before,
+                if another_knight_alive { 0 } else { 2 }
+            );
+        }
+    }
+
+    #[test]
+    fn magi_knight_dampen_applies_and_stamps_applier() {
+        let (mut combat, owner) = magi_knight_combat();
         magi_knight_dampen_effect(&mut combat, owner);
 
         assert_eq!(
@@ -5167,27 +5208,7 @@ mod tests {
     /// that one requires Dampen to be the player's sole power.)
     #[test]
     fn magi_knight_dampen_stamps_dampen_not_a_decoy_power() {
-        use std::num::NonZeroU32;
-
-        use smallvec::SmallVec;
-        use sts2_core::{Creature, CreatureUid, IntentHistory, MonsterId, PowerUid};
-
-        let mut combat = CombatState::default();
-        let owner = push_enemy(&mut combat, 1, sts2_core::MonsterKind::MagiKnight, 50);
-        let player_raw = NonZeroU32::new(2).expect("nz");
-        combat.creatures.push(Creature {
-            id: player_raw,
-            current_hp: 70,
-            max_hp: 70,
-            block: 0,
-            powers: SmallVec::<[PowerUid; 8]>::new(),
-            species: None,
-            monster_id: MonsterId("Player"),
-            intent: None,
-            intent_history: IntentHistory::default(),
-            ai: None,
-        });
-        combat.player.creature_uid = Some(CreatureUid(player_raw));
+        let (mut combat, owner) = magi_knight_combat();
         // Decoy player power whose uid sorts AHEAD of Dampen.
         apply_power_to_player_via_legacy_surface(&mut combat, PowerKind::Weak, 1);
 
