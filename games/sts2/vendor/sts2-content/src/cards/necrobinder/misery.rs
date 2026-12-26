@@ -111,6 +111,10 @@ fn copy_debuffs_v0111(state: &mut CombatState, t: CreatureUid, original: &[(Powe
                 if creature_power_amount(state, enemy, kind) > prev {
                     apply_power_signed_to_creature(state, enemy, PowerKind::Strength, -amount);
                 }
+            } else if kind == PowerKind::Strength && amount < 0 {
+                // Only the loss left after folding temporary powers is a
+                // separate debuff for Sleight of Flesh.
+                lose_enemy_strength_as_debuff(state, enemy, -amount);
             } else if amount < 0 {
                 apply_power_signed_to_creature(state, enemy, kind, amount);
             } else {
@@ -134,4 +138,23 @@ fn creature_power_amount(state: &CombatState, uid: CreatureUid, kind: PowerKind)
                 .map(|p| p.amount)
         })
         .unwrap_or(0)
+}
+
+#[test]
+fn misery_copied_strength_loss_triggers_sleight_of_flesh() {
+    let mut state = CombatState::default();
+    state.game_version = sts2_core::GameVersion::V0_111_0;
+    let source = state.spawn_enemy(sts2_core::MonsterKind::Nibbit);
+    let other = state.spawn_enemy(sts2_core::MonsterKind::Nibbit);
+    apply_power_signed_to_creature(&mut state, source, PowerKind::Strength, -2);
+    apply_power_to_player(&mut state, PowerKind::SleightOfFlesh, 9);
+
+    play_misery(&mut state, Some(source));
+
+    assert_eq!(
+        creature_power_amount(&state, other, PowerKind::Strength),
+        -2
+    );
+    let enemy = sts2_core::creature_by_id(&state.creatures, other.0).unwrap();
+    assert_eq!(enemy.current_hp, enemy.max_hp - 9);
 }
