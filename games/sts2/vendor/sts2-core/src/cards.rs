@@ -966,7 +966,23 @@ impl Card {
     /// upgraded factory builds of this card's id.
     fn apply_upgrade_delta(&mut self, base: &Card, upgraded: &Card) {
         let cost_delta = upgraded.cost - base.cost;
-        if self.combat_var(VarKey::CostAbsolutelySet) != 0 {
+        // Enlightenment caps the cost until play or turn end. Upgrade the
+        // underlying cost, then keep only the part still above the cap in
+        // both expiry slots. Otherwise the second expiry restores it again.
+        let on_play = self.combat_var(VarKey::WireCostExpiringOnPlay);
+        let stable = self.combat_var(VarKey::WireCostStable);
+        if cost_delta < 0
+            && on_play > 0
+            && on_play == self.combat_var(VarKey::WireTransientCostThisTurn)
+            && stable == self.cost_before_play_discounts() + on_play
+        {
+            let upgraded_stable = (stable + i32::from(cost_delta)).max(0);
+            self.cost = self.cost.min(upgraded_stable as i8);
+            let remaining = (upgraded_stable - self.cost_before_play_discounts()).max(0);
+            self.set_combat_var(VarKey::WireCostStable, upgraded_stable);
+            self.set_combat_var(VarKey::WireCostExpiringOnPlay, remaining);
+            self.set_combat_var(VarKey::WireTransientCostThisTurn, remaining);
+        } else if self.combat_var(VarKey::CostAbsolutelySet) != 0 {
             if cost_delta < 0 {
                 let new_base = upgraded.cost.max(0);
                 self.cost = self.cost.min(new_base);
