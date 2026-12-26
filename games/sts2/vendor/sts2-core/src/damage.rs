@@ -684,7 +684,6 @@ fn apply_damage_with_final_impl(
         remove_hex_from_dead_applier(state, target);
         remove_dampen_from_dead_applier(state, target);
         arm_illusion_revive_telegraph(state, target);
-        strip_powers_on_adaptable_death(state, target);
         arm_adaptable_respawn_telegraph(state, target);
         arm_reattach_dead_state(state, target);
         // Bead `sts2-rs-ybtmu`: cross-creature power `AfterDeath` witness
@@ -788,9 +787,10 @@ fn apply_damage_with_final_impl(
         blocked.saturating_add(hp_loss),
         was_fully_blocked,
     );
-    // A lethal hit still triggers marks such as Sic 'Em. Illusion
-    // cleanses its debuffs only after the dealer's hit effects resolve.
+    // Resolve lethal-hit effects before cleaning up powers for revival.
+    // Reattach and Adaptable also clear the killing hit's Monarch's Gaze.
     if just_died {
+        strip_powers_on_adaptable_death(state, target);
         remove_debuffs_from_dead_illusion(state, target);
     }
     if !(just_died && target_still_dead) {

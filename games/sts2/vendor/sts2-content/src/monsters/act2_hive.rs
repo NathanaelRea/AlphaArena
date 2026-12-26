@@ -3002,6 +3002,30 @@ mod tests {
     }
 
     #[test]
+    fn reattach_clears_monarchs_gaze_including_the_lethal_hit() {
+        use sts2_core::card_effects::deal_damage_player_to_enemy;
+
+        let mut state = CombatState::default();
+        state.player.current_hp = 70;
+        state.player.max_hp = 70;
+        let player = state.init_player_creature();
+        let front = state.spawn_enemy(MonsterKind::DecimillipedeSegmentFront);
+        let _ = state.spawn_enemy(MonsterKind::DecimillipedeSegmentBack);
+        apply_power_to_creature(&mut state, player, PowerKind::MonarchsGaze, 1);
+
+        deal_damage_player_to_enemy(&mut state, front, 6);
+        assert_eq!(creature_power_amount(&state, front, PowerKind::Strength), -1);
+
+        deal_damage_player_to_enemy(&mut state, front, 100);
+        assert_eq!(creature_power_amount(&state, front, PowerKind::Reattach), 25);
+        assert_eq!(creature_power_amount(&state, front, PowerKind::Strength), 0);
+        assert_eq!(
+            creature_power_amount(&state, front, PowerKind::MonarchsGazeStrengthDown),
+            0
+        );
+    }
+
+    #[test]
     fn reattach_segment_revives_at_own_slot_across_enemy_turns() {
         use sts2_core::damage::apply_damage;
         use sts2_core::hooks::{CreatureRef, ValueProps};
