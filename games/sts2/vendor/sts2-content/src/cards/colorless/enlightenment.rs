@@ -18,6 +18,14 @@ pub(crate) fn play_enlightenment(state: &mut CombatState, _t: Option<CreatureUid
                 // Only reduce what is still above the cap after earlier discounts.
                 let delta = excess - discount;
                 if delta > 0 {
+                    // Oil and this cap both expire on play or turn end.
+                    // Cap the roll itself so a later play cannot restore it.
+                    if card.combat_var(VarKey::SneckoRollLive) != 0 {
+                        let roll = card.combat_var(VarKey::SneckoCostDeltaThisTurn);
+                        card.set_combat_var(VarKey::SneckoCostDeltaThisTurn, roll - delta);
+                        card.cost -= delta as i8;
+                        continue;
+                    }
                     // Both expiry paths restore the same discount. The stable
                     // cost prevents the second path from restoring it twice.
                     card.set_combat_var(VarKey::WireCostStable, stable);
