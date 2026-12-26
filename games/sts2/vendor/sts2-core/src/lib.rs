@@ -5352,7 +5352,11 @@ impl CombatState {
             }
             if card_id == crate::cards::CardId::KinglyKick {
                 if let Some(c) = self.cards.get_mut(idx) {
-                    c.cost = c.cost.saturating_sub(1).max(0);
+                    // Slither sets the final cost over Kingly Kick's draw
+                    // discount. Its roll has already run in the draw hook.
+                    if !c.has_enchantment(crate::cards::EnchantmentId::Slither) {
+                        c.cost = c.cost.saturating_sub(1).max(0);
+                    }
                 }
             }
             // Draw powers acquired before Chains resolve their nested draws

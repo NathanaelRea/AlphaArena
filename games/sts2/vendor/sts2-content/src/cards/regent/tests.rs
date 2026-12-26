@@ -1343,6 +1343,23 @@ fn kingly_punch_gains_four_damage_per_draw() {
 }
 
 #[test]
+fn kingly_kick_slither_replaces_the_draw_discount() {
+    use sts2_core::cards::EnchantmentId;
+    let mut state = CombatState::default();
+    state.player.current_hp = 30;
+    let mut rng = state.run_rng.combat_energy_costs.clone();
+    for _ in 0..5 {
+        let mut card = crate::cards::spec_index::card_pod_from_id(CardId::KinglyKick, false).unwrap();
+        card.set_enchantment(EnchantmentId::Slither, 1);
+        let uid = state.add_card_to_draw_pile(card);
+        assert_eq!(state.draw_into_hand(1), 1);
+        let rolled = rng.next_int(0, 3) as i8;
+        assert_eq!(state.cards[uid.0.get() as usize - 1].cost, rolled);
+    }
+    assert_eq!(state.run_rng.combat_energy_costs.counter(), rng.counter());
+}
+
+#[test]
 fn kingly_kick_loses_one_cost_per_draw() {
     use sts2_core::{Card, CardUid};
     install_pool();
