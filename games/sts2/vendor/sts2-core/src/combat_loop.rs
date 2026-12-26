@@ -3080,16 +3080,15 @@ fn perform_intent(
                 c.current_hp = 0;
                 blew_up = true;
             }
-            // Dying to its own blow is a death like any other for the relics
-            // that watch enemies die (Gremlin Horn pays out on a Gas Bomb).
+            // A self-destruct bypasses normal damage. Notify both death
+            // channels unless a reaction to the hit already killed the dealer.
             if blew_up {
-                let _ = crate::relic_effects::dispatch_after_death(
-                    state,
-                    &hooks::AfterDeathCtx {
-                        dead: enemy_uid,
-                        dead_side: crate::Side::Enemy,
-                    },
-                );
+                let ctx = hooks::AfterDeathCtx {
+                    dead: enemy_uid,
+                    dead_side: crate::Side::Enemy,
+                };
+                hooks::dispatch_after_death(state, &ctx);
+                let _ = crate::relic_effects::dispatch_after_death(state, &ctx);
             }
         }
         Some(Intent::Escape) => {
@@ -11626,11 +11625,20 @@ mod tests {
             Intent::DeathBlow { damage: 8 },
         );
         assert_eq!(state.creatures[0].current_hp, 50, "bomb starts at 50 HP");
+        let uid = CardUid::new(1).unwrap();
+        state.cards.push(cards::Card {
+            uid,
+            card_id: cards::CardId::Melancholy,
+            cost: 3,
+            ..cards::Card::pod_defaults()
+        });
+        state.player.discard.push(uid);
 
         let result = enemy_turn_exec(&mut state);
 
         assert_eq!(result, StepResult::Advanced);
         assert_eq!(state.player.current_hp, 42, "player takes the 8 damage");
+        assert_eq!(state.cards[0].cost, 2, "one death discounts Melancholy once");
         assert_eq!(
             state.creatures[0].current_hp, 0,
             "DeathBlow kills the dealer after the hit lands"
