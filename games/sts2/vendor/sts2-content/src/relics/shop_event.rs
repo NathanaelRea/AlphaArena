@@ -1584,9 +1584,7 @@ fn listener_jeweled_mask(state: &mut CombatState) -> EffectResult {
 /// Per-combat latch is stored on `Relic.counter` (`0` = available,
 /// `1` = already used this combat — Python resets via
 /// `before_combat_start`; the Rust counter is zeroed at the same
-/// point by the combat-state reset path). Clone is built by cloning
-/// the exhausted card's POD from the arena and routing it through
-/// `spawn_card_into_hand`. Bead `sts2-rs-70anj.1`.
+/// point by the combat-state reset path).
 fn listener_burning_sticks(state: &mut CombatState, ctx: &CardEventCtx) -> EffectResult {
     let Some(card_uid) = ctx.card_uid else {
         return EffectResult::NotImplemented;
@@ -1612,10 +1610,10 @@ fn listener_burning_sticks(state: &mut CombatState, ctx: &CardEventCtx) -> Effec
     if !consumed {
         return EffectResult::NotImplemented;
     }
-    // Re-read the exhausted card POD (Relic mutation above may have
-    // invalidated any prior borrow) and clone it into hand.
+    // The Skill has already left Play. Its relic copy still counts as
+    // player-generated for Pillar of Creation, Arsenal, etc.
     let cloned = state.cards[idx];
-    spawn_card_into_hand(state, cloned);
+    sts2_core::card_effects::spawn_card_into_hand_with_origin(state, cloned, true);
     // A Joss Paper obtained after this relic draws for the same exhaust
     // only now (it left the draw to us; a no-op in every other case).
     sts2_core::relic_effects::joss_paper::joss_paper_draw_if_threshold_met(state);
@@ -9506,6 +9504,9 @@ mod tests {
         crate::relics::dispatch::ensure_installed();
         let mut state = CombatState::default();
         equip_relic(&mut state, RelicKind::BurningSticks);
+        let pid = std::num::NonZeroU32::new(1).unwrap();
+        state.powers.push(sts2_core::Power::new(pid, PowerKind::PillarOfCreation, 2));
+        state.player.powers.push(sts2_core::PowerUid(pid));
         // Stage a Skill card in the arena (no need to actually exhaust
         // through the engine — the listener only inspects card POD).
         let skill = Card {
@@ -9523,6 +9524,7 @@ mod tests {
         };
         let hand_before = state.player.hand.len();
         let _ = dispatch_after_card_exhausted(&mut state, &ctx);
+        assert_eq!(state.player.block, 2, "the player generated the copy");
         assert_eq!(
             state.player.hand.len(),
             hand_before + 1,
