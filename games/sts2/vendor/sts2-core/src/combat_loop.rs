@@ -4462,14 +4462,13 @@ pub struct CardPlayFinish {
 /// that sends it to the top of the draw pile, before the card's effect runs:
 /// the stack is already gone while the card waits for a choice (Headbutt,
 /// Burning Pact, Armaments) and while it plays other cards (Beat Down).
-/// Returns whether a stack was spent.
-fn spend_rebound_before_effect(
+fn commit_draw_top_redirect(
     state: &mut CombatState,
     card: &crate::cards::Card,
     corruption_active_pre_dispatch: bool,
     nostalgia_prior_attacks_skills: u32,
     rebound_amount_at_play_start: i32,
-) -> bool {
+) -> Option<DrawTopRedirect> {
     let is_dupe = card.combat_var(VarKey::IsDupe) != 0;
     let leaves_play_elsewhere = crate::card_effects::card_exhausts_inst(card)
         || (card.card_type == cards::CardType::Skill && corruption_active_pre_dispatch)
@@ -4477,36 +4476,35 @@ fn spend_rebound_before_effect(
         || is_dupe
         || matches!(card.card_id, cards::CardId::ShiningStrike | cards::CardId::ParticleWall);
     if leaves_play_elsewhere {
-        return false;
+        return None;
     }
     let is_attack_or_skill = matches!(
         card.card_type,
         cards::CardType::Attack | cards::CardType::Skill
     );
-    if resolve_draw_top_redirect(
+    let redirect = resolve_draw_top_redirect(
         state,
         is_attack_or_skill,
         i64::from(nostalgia_prior_attacks_skills) + 1,
         rebound_amount_at_play_start,
-    ) == Some(DrawTopRedirect::Rebound)
-    {
+    );
+    if redirect == Some(DrawTopRedirect::Rebound) {
         consume_rebound_stack(state);
-        return true;
     }
-    false
+    redirect
 }
 
 /// A replay that pauses for a choice spends the stack the same way, if the
 /// first run of the effect has not already done so.
 fn spend_rebound_before_choice(state: &mut CombatState, mut fin: CardPlayFinish) -> CardPlayFinish {
     if !fin.rebound_spent_before_choice {
-        fin.rebound_spent_before_choice = spend_rebound_before_effect(
+        fin.rebound_spent_before_choice = commit_draw_top_redirect(
             state,
             &fin.card,
             fin.corruption_active_pre_dispatch,
             fin.nostalgia_prior_attacks_skills,
             fin.rebound_amount_at_play_start,
-        );
+        ) == Some(DrawTopRedirect::Rebound);
     }
     fin
 }
@@ -4792,13 +4790,13 @@ pub fn play_card(state: &mut CombatState, hand_index: u8, target: Option<u8>) ->
     // The Rebound stack that will send this card to the top of the draw pile
     // is spent before the effect runs: cards the effect plays (Beat Down)
     // find it gone, and a Rebound among them leaves its own stack behind.
-    let rebound_spent_before_effect = spend_rebound_before_effect(
+    let rebound_spent_before_effect = commit_draw_top_redirect(
         state,
         &card,
         corruption_active_pre_dispatch,
         nostalgia_prior_attacks_skills,
         rebound_amount_at_play_start,
-    );
+    ) == Some(DrawTopRedirect::Rebound);
     let _result = crate::card_effects::dispatch_for_card(state, card_uid, card.card_id, target_uid);
 
 
@@ -6034,6 +6032,16 @@ pub(crate) fn resolve_auto_played_card_at_target(
     );
 }
 
+fn auto_feral_returns_to_hand(state: &CombatState, card: &cards::Card, cost: i32) -> bool {
+    let skips_dupe = state.game_version >= crate::GameVersion::V0_111_0
+        && card.combat_var(VarKey::IsDupe) != 0;
+    card.card_type == cards::CardType::Attack
+        && cost == 0
+        && !skips_dupe
+        && (state.combat_log.zero_cost_attacks_played_this_turn as i32)
+            < state.player_power_amount(crate::PowerKind::Feral)
+}
+
 pub(crate) fn resolve_auto_played_card_with(
     state: &mut CombatState,
     top_uid: crate::CardUid,
@@ -6064,7 +6072,7 @@ pub(crate) fn resolve_auto_played_card_with(
             < i64::from(state.player_power_amount(crate::PowerKind::EchoForm).max(0)),
     );
     let rebound_at_auto_play_start = state.player_power_amount(crate::PowerKind::Rebound).max(0);
-    let nostalgia_redirect_at_auto_play_start = {
+    let nostalgia_prior_attacks_skills = {
         let tallied = state.player.cards_played_this_turn[cards::CardType::Attack.index()]
             .saturating_add(state.player.cards_played_this_turn[cards::CardType::Skill.index()]);
         let enclosing = state
@@ -6079,7 +6087,7 @@ pub(crate) fn resolve_auto_played_card_with(
                 })
             })
             .count();
-        i64::from(tallied) + (enclosing as i64) < i64::from(state.player_power_amount(crate::PowerKind::Nostalgia).max(0))
+        tallied.saturating_add(enclosing as u32)
     };
     // The on-play handlers read the card being played via `play.last()`
     // (`card_effects::current_card_{block,damage,upgraded,energy_spent}` and
@@ -6371,6 +6379,22 @@ pub(crate) fn resolve_auto_played_card_with(
         let captured = i32::from(state.player.stars).max(0);
         state.cards[top_idx].set_combat_var(crate::cards::VarKey::AutoPlayStarX, captured + 1);
     }
+    // As for a hand play, spend Rebound before the effect can play another card.
+    // Keep the redirect through choices and replays so disposal never spends it again.
+    let card = state.cards[top_idx];
+    let draw_top_redirect = if force_exhaust
+        || auto_feral_returns_to_hand(state, &card, auto_resolved_cost)
+    {
+        None
+    } else {
+        commit_draw_top_redirect(
+            state,
+            &card,
+            corruption_active_pre_dispatch,
+            nostalgia_prior_attacks_skills,
+            rebound_at_auto_play_start,
+        )
+    };
     if !skip_dispatch {
         let _ = crate::card_effects::dispatch_for_auto_played_card(
             state,
@@ -6398,8 +6422,7 @@ pub(crate) fn resolve_auto_played_card_with(
             auto_card_is_ethereal,
             extra_plays: auto_extra_plays,
             saved_play_snapshots,
-            rebound_at_auto_play_start,
-            nostalgia_redirect_at_auto_play_start,
+            draw_top_redirect,
         };
         // Nested auto-play (seed 2752 DISTILLED_CHAOS → HAVOC → BURNING_PACT):
         // an INNER auto-play this card dispatched into already surfaced and
@@ -6445,8 +6468,7 @@ pub(crate) fn resolve_auto_played_card_with(
         auto_card_is_ethereal,
         extra_plays: auto_extra_plays,
         saved_play_snapshots,
-        rebound_at_auto_play_start,
-        nostalgia_redirect_at_auto_play_start,
+        draw_top_redirect,
     };
     finish_auto_played_card(state, fin);
 }
@@ -6472,12 +6494,8 @@ pub struct AutoPlayFinish {
     pub(crate) extra_plays: i32,
     pub(crate) saved_play_snapshots:
         smallvec::SmallVec<[(std::num::NonZeroU32, crate::PowerKind, i32, bool); 8]>,
-    /// Rebound stacks captured at auto-play start, before the card's `OnPlay`
-    /// (GH #637) — the auto-play twin of `CardPlayFinish::
-    /// rebound_amount_at_play_start`. See `rebound_redirects_to_draw_top`.
-    pub(crate) rebound_at_auto_play_start: i32,
-    /// sls2：自动打出开始时 Nostalgia 是否会把它送回抽牌堆顶（见 `resolve_auto_played_card_with`）。
-    pub(crate) nostalgia_redirect_at_auto_play_start: bool,
+    /// A Rebound redirect has already spent its stack before dispatch.
+    draw_top_redirect: Option<DrawTopRedirect>,
 }
 
 impl std::fmt::Debug for AutoPlayFinish {
@@ -6502,8 +6520,7 @@ impl Clone for AutoPlayFinish {
             auto_card_is_ethereal: self.auto_card_is_ethereal,
             extra_plays: self.extra_plays,
             saved_play_snapshots: self.saved_play_snapshots.clone(),
-            rebound_at_auto_play_start: self.rebound_at_auto_play_start,
-            nostalgia_redirect_at_auto_play_start: self.nostalgia_redirect_at_auto_play_start,
+            draw_top_redirect: self.draw_top_redirect,
         }
     }
 }
@@ -6519,8 +6536,7 @@ impl PartialEq for AutoPlayFinish {
             && self.auto_card_is_ethereal == other.auto_card_is_ethereal
             && self.extra_plays == other.extra_plays
             && self.saved_play_snapshots == other.saved_play_snapshots
-            && self.rebound_at_auto_play_start == other.rebound_at_auto_play_start
-            && self.nostalgia_redirect_at_auto_play_start == other.nostalgia_redirect_at_auto_play_start
+            && self.draw_top_redirect == other.draw_top_redirect
     }
 }
 
@@ -6578,8 +6594,7 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
         auto_card_is_ethereal,
         extra_plays,
         saved_play_snapshots,
-        rebound_at_auto_play_start,
-        nostalgia_redirect_at_auto_play_start,
+        draw_top_redirect,
     } = fin;
     let top_idx = top_uid.0.get() as usize - 1;
     let top_card = &state.cards[top_idx];
@@ -6697,8 +6712,7 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
                         auto_card_is_ethereal,
                         extra_plays: extra_plays - replay - 1,
                         saved_play_snapshots,
-                        rebound_at_auto_play_start,
-                        nostalgia_redirect_at_auto_play_start,
+                        draw_top_redirect,
                     },
                     remaining: smallvec::SmallVec::new(),
                     force_exhaust,
@@ -6743,12 +6757,8 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
     if state.player.play.contains(&top_uid) {
         let corruption_exhausts_skill =
             top_card_type == cards::CardType::Skill && corruption_active_pre_dispatch;
-        let feral_skips_dupe = state.game_version >= crate::GameVersion::V0_111_0
-            && state.cards[top_idx].combat_var(VarKey::IsDupe) != 0;
-        let feral_returns_to_hand = auto_is_zero_cost_attack
-            && !feral_skips_dupe
-            && (state.combat_log.zero_cost_attacks_played_this_turn as i32)
-                < state.player_power_amount(crate::PowerKind::Feral);
+        let feral_returns_to_hand =
+            auto_feral_returns_to_hand(state, &state.cards[top_idx], auto_resolved_cost);
         if feral_returns_to_hand
             || (auto_is_zero_cost_attack && state.player_power_amount(crate::PowerKind::Feral) == 0)
         {
@@ -6797,39 +6807,10 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
                 cards::pin_top(&mut state.player, top_uid);
             }
         } else {
-            let is_attack_or_skill = matches!(
-                top_card_type,
-                cards::CardType::Attack | cards::CardType::Skill
-            );
-            let tallied_this_turn = state.player.cards_played_this_turn
-                [cards::CardType::Attack.index()]
-            .saturating_add(state.player.cards_played_this_turn[cards::CardType::Skill.index()]);
-            let enclosing_attacks_skills = state
-                .player
-                .play
-                .iter()
-                .filter(|&&u| u != top_uid)
-                .filter(|&&u| {
-                    let idx = u.0.get() as usize - 1;
-                    state.cards.get(idx).is_some_and(|c| {
-                        matches!(
-                            c.card_type,
-                            cards::CardType::Attack | cards::CardType::Skill
-                        ) && c.combat_var(crate::cards::VarKey::PendingBatchAutoPlay) == 0
-                    })
-                })
-                .count();
-            let started_this_turn =
-                i64::from(tallied_this_turn).saturating_add(enclosing_attacks_skills as i64);
-            let _ = started_this_turn;
-            if let Some(which) = resolve_draw_top_redirect(
-                state,
-                is_attack_or_skill,
-                // sls2：用自动打出开始时的判断（`nostalgia_redirect_at_auto_play_start`）
-                if nostalgia_redirect_at_auto_play_start { 1 } else { i64::MAX / 2 },
-                rebound_at_auto_play_start,
-            ) {
-                fire_draw_top_redirect(state, which);
+            if let Some(which) = draw_top_redirect {
+                if which == DrawTopRedirect::Nostalgia {
+                    fire_draw_top_redirect(state, which);
+                }
                 if let Some(pos) = state.player.play.iter().position(|&u| u == top_uid) {
                     state.player.play.remove(pos);
                     state.player.draw.insert(0, top_uid);

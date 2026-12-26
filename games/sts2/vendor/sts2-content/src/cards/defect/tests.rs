@@ -477,6 +477,31 @@ fn play_uproar_auto_plays_an_attack_from_draw_not_a_skill() {
     );
 }
 
+#[test]
+fn auto_played_uproar_spends_rebound_before_its_nested_attack() {
+    install_pool();
+    let (mut state, _) = fresh_state(CardId::Uproar, 6, 0);
+    apply_power_to_player(&mut state, PowerKind::Rebound, 1);
+    let uproar = state.player.play.pop().unwrap();
+    let strike = sts2_core::CardUid::new(2).unwrap();
+    state.cards.push(Card {
+        uid: strike,
+        card_id: CardId::StrikeDefect,
+        card_type: CardType::Attack,
+        target_type: TargetType::Enemy,
+        base_damage: 6,
+        ..Card::pod_defaults()
+    });
+    state.player.draw.extend([uproar, strike]);
+
+    assert!(sts2_core::combat_loop::auto_play_specific_card(
+        &mut state, uproar, false
+    ));
+    assert_eq!(state.player.draw.as_slice(), &[uproar]);
+    assert_eq!(state.player.discard.as_slice(), &[strike]);
+    assert_eq!(state.player_power_amount(PowerKind::Rebound), 0);
+}
+
 fn uproar_with_strike_damage(power: PowerKind, amount: i32) -> i32 {
     install_pool();
     let (mut state, euid) = fresh_state(CardId::Uproar, 6, 0);
