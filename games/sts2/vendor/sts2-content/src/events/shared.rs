@@ -12,7 +12,7 @@ use sts2_core::{
 };
 
 use super::{
-    always_allowed, amalgamator_allowed, any_enchantable_deck_card, byrdonis_nest_allowed,
+    always_allowed, amalgamator_allowed, byrdonis_nest_allowed,
     default_option_info_from_spec, punch_off_allowed, EventOptionSpec, EventSpec,
 };
 
@@ -130,7 +130,7 @@ const TRASH_HEAP_RELICS: [RelicId; 5] = [
     RelicId::TheBoot,
 ];
 
-const TRASH_HEAP_CARDS: [sts2_core::cards::CardId; 10] = [
+pub(crate) const TRASH_HEAP_CARDS: [sts2_core::cards::CardId; 10] = [
     sts2_core::cards::CardId::Caltrops,
     sts2_core::cards::CardId::Clash,
     sts2_core::cards::CardId::Distraction,
@@ -338,6 +338,13 @@ fn amalgamator_remove_basic_tagged(
 
 fn amalgamator_combine_strikes(state: &mut RunState) -> EventOutcome {
     if state.sls2_real_mode {
+        // With only two eligible cards there is nothing to choose: the game
+        // combines them without opening a selection.
+        let valid = amalgamator_valid_indices(state, sts2_core::cards::CardTag::Strike);
+        if valid.len() <= 2 {
+            amalgamator_finish(state, sts2_core::cards::CardTag::Strike, valid);
+            return EventOutcome::finished("Combined the only 2 Strikes.");
+        }
         state.sls2_pending_amalgamate = Some(sts2_core::cards::CardTag::Strike);
         return EventOutcome::finished("Choose 2 Strikes to combine.");
     }
@@ -348,6 +355,13 @@ fn amalgamator_combine_strikes(state: &mut RunState) -> EventOutcome {
 
 fn amalgamator_combine_defends(state: &mut RunState) -> EventOutcome {
     if state.sls2_real_mode {
+        // With only two eligible cards there is nothing to choose: the game
+        // combines them without opening a selection.
+        let valid = amalgamator_valid_indices(state, sts2_core::cards::CardTag::Defend);
+        if valid.len() <= 2 {
+            amalgamator_finish(state, sts2_core::cards::CardTag::Defend, valid);
+            return EventOutcome::finished("Combined the only 2 Defends.");
+        }
         state.sls2_pending_amalgamate = Some(sts2_core::cards::CardTag::Defend);
         return EventOutcome::finished("Choose 2 Defends to combine.");
     }
@@ -533,9 +547,14 @@ pub fn battleworn_dummy_resume(
     }
     match setting {
         BattlewornDummySetting::Setting1 => {
-            state
-                .pending_rewards
-                .push(Reward::Potion(PotionReward::empty()));
+            // One draw: any potion of the full pool with equal odds, without
+            // the rarity roll that a potion dropped by a fight goes through.
+            let reward = crate::potions::all::roll_event_potion_full_pool(
+                &mut state.rng.rewards,
+                state.character_id,
+            )
+            .map_or_else(PotionReward::empty, PotionReward::with_kind);
+            state.pending_rewards.push(Reward::Potion(reward));
         }
         BattlewornDummySetting::Setting2 => {
             let mut rng = event_rng(state, BATTLEWORN_DUMMY_STREAM);
@@ -757,24 +776,41 @@ fn colorful_philosophers_generate_options(
     pools.into_iter().map(|i| all[i].clone()).collect()
 }
 
+/// One of the event's card rewards: three cards of `rarity` from `pool`.
+/// Driftwood rolls a reward again the same way.
+pub fn colorful_philosophers_roll(
+    state: &mut RunState,
+    pool: sts2_core::potions::CharacterId,
+    rarity: sts2_core::card_rewards::RewardRarity,
+) -> Vec<sts2_core::cards::Card> {
+    use crate::cards::CardRarity;
+    use sts2_core::card_rewards::RewardRarity as R;
+    let card_rarity = match rarity {
+        R::Common => CardRarity::Common,
+        R::Uncommon => CardRarity::Uncommon,
+        R::Rare => CardRarity::Rare,
+    };
+    let cards = crate::cards::spec_index::roll_uniform_rarity_reward_cards(
+        state,
+        pool,
+        card_rarity,
+        COLORFUL_PHILOSOPHERS_CARDS,
+        false,
+        None,
+    );
+    state.offer_card_slate(cards, true)
+}
+
 fn colorful_philosophers_offer(
     state: &mut RunState,
     pool: sts2_core::potions::CharacterId,
 ) -> EventOutcome {
-    use crate::cards::CardRarity;
-    for rarity in [CardRarity::Common, CardRarity::Uncommon, CardRarity::Rare] {
-        let cards = crate::cards::spec_index::roll_uniform_rarity_reward_cards(
-            state,
-            pool,
-            rarity,
-            COLORFUL_PHILOSOPHERS_CARDS,
-            false,
-            None,
-        );
-        let cards = state.offer_card_slate(cards, true);
-        state
-            .pending_rewards
-            .push(Reward::Card(CardReward::from_cards(&cards)));
+    use sts2_core::card_rewards::RewardRarity as R;
+    for rarity in [R::Common, R::Uncommon, R::Rare] {
+        let cards = colorful_philosophers_roll(state, pool, rarity);
+        let mut reward = CardReward::from_cards(&cards);
+        reward.reroll = sts2_core::runstate::CardRewardReroll::PoolRarity(pool, rarity);
+        state.pending_rewards.push(Reward::Card(reward));
     }
     EventOutcome::finished(format!("The philosophers offer {pool:?} cards."))
 }
@@ -1292,13 +1328,40 @@ pub const DROWNING_BEACON: EventSpec = EventSpec {
 
 // ── GraveOfTheForgotten ──────────────────────────────────────────────
 
+/// A card Soul's Power can go on: an Exhaust card with no enchantment yet.
+fn grave_can_enchant(c: &sts2_core::cards::Card) -> bool {
+    c.enchantments.is_empty() && sts2_core::card_effects::card_exhausts_inst(c)
+}
+
+/// The event only appears when Confront has a card to enchant.
+fn grave_allowed(state: &RunState) -> bool {
+    state.master_deck.iter().any(grave_can_enchant)
+}
+
 fn grave_confront(state: &mut RunState) -> EventOutcome {
     if let Some(card) =
         crate::cards::spec_index::card_pod_from_id(sts2_core::cards::CardId::Decay, false)
     {
         state.add_card_to_deck_with_hooks(card, sts2_core::relic_effects::AddSource::EventGain);
     }
-    EventOutcome::finished("Added Decay to the deck (Soul's Power enchant deferred).")
+    // The player then picks one Exhaust card to enchant with Soul's Power.
+    let eligible = grave_can_enchant;
+    let targets = state.master_deck.iter().filter(|c| eligible(c)).count();
+    if targets == 1 {
+        // A single candidate is enchanted directly, with no selection screen.
+        if let Some(card) = state.master_deck.iter_mut().find(|c| eligible(c)) {
+            card.enchantments
+                .push((sts2_core::cards::EnchantmentId::SoulsPower, 1));
+        }
+    } else if targets > 1 {
+        state.pending_deck_enchants.push(sts2_core::PendingDeckEnchant {
+            enchantment: sts2_core::cards::EnchantmentId::SoulsPower,
+            amount: 1,
+            type_restriction: None,
+            secondary_type: None,
+        });
+    }
+    EventOutcome::finished("Added Decay to the deck; enchant a card with Soul's Power.")
 }
 
 fn grave_accept(state: &mut RunState) -> EventOutcome {
@@ -1336,7 +1399,7 @@ const GRAVE_OPTIONS: &[EventOptionSpec] = &[
 pub const GRAVE_OF_THE_FORGOTTEN: EventSpec = EventSpec {
     id: EventId::GraveOfTheForgotten,
     python_name: "GraveOfTheForgotten",
-    is_allowed: any_enchantable_deck_card,
+    is_allowed: grave_allowed,
     generate_options: default_option_info_from_spec,
     options: GRAVE_OPTIONS,
 };
@@ -1395,7 +1458,11 @@ pub const HUNGRY_FOR_MUSHROOMS: EventSpec = EventSpec {
 fn infested_study(state: &mut RunState) -> EventOutcome {
     if let Some(id) = crate::cards::spec_index::roll_infested_study_card(state) {
         if let Some(card) = crate::cards::spec_index::card_pod_from_id(id, false) {
-            state.add_card_to_deck_with_hooks(card, sts2_core::relic_effects::AddSource::EventGain);
+            // The card is generated as a one-card offer, so relics that
+            // modify offered cards (Wing Charm's Swift) act on it.
+            for card in state.offer_card_slate(vec![card], false) {
+                state.add_card_to_deck_with_hooks(card, sts2_core::relic_effects::AddSource::EventGain);
+            }
         }
     }
     EventOutcome::finished("Gained a random Power card.")
@@ -1404,7 +1471,11 @@ fn infested_study(state: &mut RunState) -> EventOutcome {
 fn infested_touch_core(state: &mut RunState) -> EventOutcome {
     if let Some(id) = crate::cards::spec_index::roll_infested_touch_core_card(state) {
         if let Some(card) = crate::cards::spec_index::card_pod_from_id(id, false) {
-            state.add_card_to_deck_with_hooks(card, sts2_core::relic_effects::AddSource::EventGain);
+            // The card is generated as a one-card offer, so relics that
+            // modify offered cards (Wing Charm's Swift) act on it.
+            for card in state.offer_card_slate(vec![card], false) {
+                state.add_card_to_deck_with_hooks(card, sts2_core::relic_effects::AddSource::EventGain);
+            }
         }
     }
     EventOutcome::finished("Gained a random 0-cost card.")

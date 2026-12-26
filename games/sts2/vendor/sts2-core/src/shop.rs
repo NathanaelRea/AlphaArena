@@ -48,23 +48,26 @@ pub const CARD_DEFAULT_BASE_COST: i32 = 50;
 /// Mirrors Python `COLORLESS_CARD_PRICE_MULTIPLIER = 1.15`.
 pub const COLORLESS_CARD_PRICE_MULTIPLIER: f64 = 1.15;
 
+// The game passes single-precision bounds to the range roll. Widen
+// those bounds before interpolating with the full RNG sample. Rounding
+// only the resulting factor can shift the price across a half-gold tie.
 /// Mirrors Python `MERCHANT_CARD_PRICE_VARIANCE = (0.95, 1.05)`. The
 /// inventory-roll generator (bead `sts2-rs-64mq2`) consumes this for
 /// `rng.next_float_range(MIN, MAX)`.
-pub const MERCHANT_CARD_PRICE_VARIANCE_MIN: f64 = 0.95;
+pub const MERCHANT_CARD_PRICE_VARIANCE_MIN: f64 = 0.95_f32 as f64;
 /// See [`MERCHANT_CARD_PRICE_VARIANCE_MIN`].
-pub const MERCHANT_CARD_PRICE_VARIANCE_MAX: f64 = 1.05;
+pub const MERCHANT_CARD_PRICE_VARIANCE_MAX: f64 = 1.05_f32 as f64;
 
 /// Mirrors Python `MERCHANT_POTION_PRICE_VARIANCE = (0.95, 1.05)`.
-pub const MERCHANT_POTION_PRICE_VARIANCE_MIN: f64 = 0.95;
+pub const MERCHANT_POTION_PRICE_VARIANCE_MIN: f64 = 0.95_f32 as f64;
 /// See [`MERCHANT_POTION_PRICE_VARIANCE_MIN`].
-pub const MERCHANT_POTION_PRICE_VARIANCE_MAX: f64 = 1.05;
+pub const MERCHANT_POTION_PRICE_VARIANCE_MAX: f64 = 1.05_f32 as f64;
 
 /// Mirrors Python `MERCHANT_RELIC_PRICE_VARIANCE = (0.85, 1.15)` —
 /// wider than card / potion variance.
-pub const MERCHANT_RELIC_PRICE_VARIANCE_MIN: f64 = 0.85;
+pub const MERCHANT_RELIC_PRICE_VARIANCE_MIN: f64 = 0.85_f32 as f64;
 /// See [`MERCHANT_RELIC_PRICE_VARIANCE_MIN`].
-pub const MERCHANT_RELIC_PRICE_VARIANCE_MAX: f64 = 1.15;
+pub const MERCHANT_RELIC_PRICE_VARIANCE_MAX: f64 = 1.15_f32 as f64;
 
 /// Mirrors Python `SALE_PRICE_DIVISOR = 2` — on-sale cards halve their
 /// rolled price (integer-divide).
@@ -244,6 +247,62 @@ pub fn merchant_price_with_modifiers(relics: &[crate::relics::RelicId], base_pri
     ((i64::from(base_price) * num) / den) as i32
 }
 
+// ── Fake merchant (event) ────────────────────────────────────────────
+
+/// The fake relics the `FakeMerchant` event can stock, in the order the
+/// event's shuffle starts from.
+pub const FAKE_MERCHANT_RELICS: [crate::relics::RelicId; 9] = {
+    use crate::relics::RelicId;
+    [
+        RelicId::FakeAnchor,
+        RelicId::FakeBloodVial,
+        RelicId::FakeHappyFlower,
+        RelicId::FakeLeesWaffle,
+        RelicId::FakeMango,
+        RelicId::FakeOrichalcum,
+        RelicId::FakeSneckoEye,
+        RelicId::FakeStrikeDummy,
+        RelicId::FakeVenerableTeaSet,
+    ]
+};
+
+/// Relics on the fake merchant's shelf.
+pub const FAKE_MERCHANT_STOCK_SIZE: usize = 6;
+
+/// Base price of a fake relic before the merchant's relic price jitter.
+pub const FAKE_MERCHANT_RELIC_BASE_COST: i32 = 50;
+
+/// The fake merchant's shelf, in display order: the event's own stream
+/// shuffles the nine fake relics and the first six are stocked.
+#[must_use]
+pub fn fake_merchant_stock(run_state: &crate::runstate::RunState) -> Vec<crate::relics::RelicId> {
+    let mut relics = FAKE_MERCHANT_RELICS.to_vec();
+    run_state.rng.named("FAKE_MERCHANT").shuffle(&mut relics);
+    relics.truncate(FAKE_MERCHANT_STOCK_SIZE);
+    relics
+}
+
+/// The fake merchant's shop screen: six fake relics, each priced at
+/// [`FAKE_MERCHANT_RELIC_BASE_COST`] with the usual relic jitter (one
+/// Shops read per relic, in shelf order); no cards, potions or removal.
+#[must_use]
+pub fn generate_fake_merchant_inventory(run_state: &mut crate::runstate::RunState) -> ShopInventory {
+    let mut inv = ShopInventory::empty();
+    inv.removal_used = true;
+    for relic_id in fake_merchant_stock(run_state) {
+        let factor = run_state.rng.shops.next_float_range(
+            MERCHANT_RELIC_PRICE_VARIANCE_MIN,
+            MERCHANT_RELIC_PRICE_VARIANCE_MAX,
+        );
+        inv.relics.push(ShopRelicEntry {
+            relic_rarity: ShopRelicRarity::Shop,
+            relic_id: Some(relic_id),
+            price: jittered_price(f64::from(FAKE_MERCHANT_RELIC_BASE_COST), factor),
+        });
+    }
+    inv
+}
+
 // ── Inventory PODs ───────────────────────────────────────────────────
 
 /// One card-slot entry in the merchant inventory. Mirrors Python's
@@ -325,6 +384,9 @@ pub struct ShopInventory {
     /// `true` iff the remove-card slot has been consumed this shop
     /// visit. Mirrors Python `ShopInventory.removal_used`.
     pub removal_used: bool,
+    /// Potions whose purchase was vetoed (Sozu), as `(index, price)`.
+    /// They are off the shelf until the next completed purchase.
+    pub vetoed_potions: Vec<(usize, i32)>,
 }
 
 impl ShopInventory {
@@ -341,6 +403,16 @@ impl ShopInventory {
             potions: Vec::new(),
             removal_cost: CARD_REMOVAL_BASE_COST,
             removal_used: false,
+            vetoed_potions: Vec::new(),
+        }
+    }
+
+    /// A completed purchase puts vetoed potions back on the shelf.
+    pub fn restock_vetoed_potions(&mut self) {
+        for (index, price) in std::mem::take(&mut self.vetoed_potions) {
+            if let Some(entry) = self.potions.get_mut(index) {
+                entry.price = price;
+            }
         }
     }
 }
@@ -394,6 +466,14 @@ pub fn roll_potion_rarity(rng: &mut crate::dotnet_rng::Rng) -> ShopPotionRarity 
     }
 }
 
+/// A base price times its rolled variance factor, rounded half to even.
+/// The game multiplies in single precision, so a product a hair under a
+/// half (167.4999982) lands on the half and rounds to the even neighbour.
+#[must_use]
+pub fn jittered_price(base: f64, factor: f64) -> i32 {
+    (base as f32 * factor as f32).round_ties_even() as i32
+}
+
 /// Rolled card price. Mirrors Python `card_price(rarity, rng,
 /// is_colorless, on_sale)` (`shop.py:52-60`). Advances RNG by exactly
 /// one `next_float_range` draw, after the colorless multiplier is
@@ -413,7 +493,7 @@ pub fn card_price(
         MERCHANT_CARD_PRICE_VARIANCE_MIN,
         MERCHANT_CARD_PRICE_VARIANCE_MAX,
     );
-    let mut cost = (base * factor).round_ties_even() as i32;
+    let mut cost = jittered_price(base, factor);
     if on_sale {
         cost /= SALE_PRICE_DIVISOR;
     }
@@ -429,7 +509,7 @@ pub fn potion_price(rarity: ShopPotionRarity, rng: &mut crate::dotnet_rng::Rng) 
         MERCHANT_POTION_PRICE_VARIANCE_MIN,
         MERCHANT_POTION_PRICE_VARIANCE_MAX,
     );
-    (base * factor).round_ties_even() as i32
+    jittered_price(base, factor)
 }
 
 /// Rolled relic price. Mirrors Python `relic_price(merchant_cost, rng)`
@@ -442,7 +522,7 @@ pub fn relic_price(rarity: ShopRelicRarity, rng: &mut crate::dotnet_rng::Rng) ->
         MERCHANT_RELIC_PRICE_VARIANCE_MIN,
         MERCHANT_RELIC_PRICE_VARIANCE_MAX,
     );
-    (base * factor).round_ties_even() as i32
+    jittered_price(base, factor)
 }
 
 // ── Inventory-roll generator (bead `sts2-rs-64mq2`) ──────────────────
@@ -612,7 +692,7 @@ pub fn purchase_card_removal(
     if inv.removal_used {
         return PurchaseCardRemovalResult::AlreadyUsed;
     }
-    let cost = merchant_price_with_modifiers(&run_state.active_relics(), inv.removal_cost);
+    let cost = run_state.shop_price(inv.removal_cost);
     if run_state.gold < cost {
         return PurchaseCardRemovalResult::InsufficientGold;
     }
@@ -629,6 +709,7 @@ pub fn purchase_card_removal(
     let card = run_state.master_deck.remove(deck_idx);
     run_state.card_shop_removals_used = run_state.card_shop_removals_used.saturating_add(1);
     inv.removal_used = true;
+    inv.restock_vetoed_potions();
     inv.removal_cost =
         card_removal_cost(run_state.card_shop_removals_used, run_state.ascension_level);
     PurchaseCardRemovalResult::Removed { card, gold_spent }
@@ -734,7 +815,7 @@ pub fn buy_card(
     if !is_shop_entry_available(entry.price) {
         return ShopPurchaseOutcome::SoldOut;
     }
-    let price = merchant_price_with_modifiers(&run_state.active_relics(), entry.price);
+    let price = run_state.shop_price(entry.price);
     if run_state.gold < price {
         return ShopPurchaseOutcome::CannotAfford;
     }
@@ -749,6 +830,7 @@ pub fn buy_card(
         &mut inv.colorless_cards[index - character_len]
     };
     entry.price = SHOP_ENTRY_SOLD_OUT_PRICE;
+    inv.restock_vetoed_potions();
     let _ = crate::run_effects::dispatch_on_item_purchased(run_state, price);
     ShopPurchaseOutcome::Bought
 }
@@ -782,7 +864,7 @@ pub fn buy_relic(
     if !is_shop_entry_available(entry.price) {
         return ShopPurchaseOutcome::SoldOut;
     }
-    let price = merchant_price_with_modifiers(&run_state.active_relics(), entry.price);
+    let price = run_state.shop_price(entry.price);
     if run_state.gold < price {
         return ShopPurchaseOutcome::CannotAfford;
     }
@@ -795,6 +877,7 @@ pub fn buy_relic(
     let _ = crate::run_effects::dispatch_after_obtained(run_state);
     run_state.last_obtained_relic = None;
     inv.relics[index].price = SHOP_ENTRY_SOLD_OUT_PRICE;
+    inv.restock_vetoed_potions();
     let _ = crate::run_effects::dispatch_on_item_purchased(run_state, price);
     ShopPurchaseOutcome::Bought
 }
@@ -826,7 +909,7 @@ pub fn buy_potion(
     if !is_shop_entry_available(entry.price) {
         return ShopPurchaseOutcome::SoldOut;
     }
-    let price = merchant_price_with_modifiers(&run_state.active_relics(), entry.price);
+    let price = run_state.shop_price(entry.price);
     if run_state.gold < price {
         return ShopPurchaseOutcome::CannotAfford;
     }
@@ -838,6 +921,11 @@ pub fn buy_potion(
         return ShopPurchaseOutcome::PotionBeltFull;
     }
     if !run_state.procure_potion(crate::runstate::PotionReward::with_kind(potion_kind)) {
+        // A procure veto (Sozu): the game takes the potion off the shelf
+        // without charging gold or granting it, until the next completed
+        // purchase puts it back.
+        inv.vetoed_potions.push((index, entry.price));
+        inv.potions[index].price = SHOP_ENTRY_SOLD_OUT_PRICE;
         return ShopPurchaseOutcome::PotionBeltFull;
     }
     run_state.gain_gold(-price);
@@ -1129,6 +1217,30 @@ mod tests {
             colorless > normal,
             "colorless {colorless} > normal {normal}"
         );
+    }
+
+    #[test]
+    fn merchant_prices_use_float_bounds_and_the_full_random_sample() {
+        // First-shop rolls near half-gold boundaries, checked on the game host.
+        let shops = |seed: &str, before| {
+            let version = crate::GameVersion::V0_111_0;
+            let mut rng = Rng::with_name_for(version, version.run_seed_hash(seed), "shops");
+            rng.fast_forward_counter(before);
+            rng
+        };
+        for (seed, before, expected) in [("PR238319", 27, 48), ("PR1254494", 25, 51)] {
+            let mut rng = shops(seed, before);
+            assert_eq!(potion_price(ShopPotionRarity::Common, &mut rng), expected);
+            assert_eq!(rng.counter(), before + 1);
+        }
+        let mut rng = shops("PR242165", 13);
+        assert_eq!(card_price(RewardRarity::Uncommon, &mut rng, true, false), 85);
+        let mut rng = shops("PR1644409", 18);
+        let factor = rng.next_float_range(
+            MERCHANT_RELIC_PRICE_VARIANCE_MIN,
+            MERCHANT_RELIC_PRICE_VARIANCE_MAX,
+        );
+        assert_eq!(jittered_price(200.0, factor), 212);
     }
 
     #[test]

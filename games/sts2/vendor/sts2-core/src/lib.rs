@@ -1598,6 +1598,10 @@ pub struct PlayerCombatState {
 
     pub powers: SmallVec<[PowerUid; 8]>,
 
+    /// Cards as selected, kept outside the arena until Nightmare fires so
+    /// playing the original and turn cleanup cannot change the copies.
+    pub nightmare_cards: Vec<(PowerUid, Card)>,
+
     /// Character identity for character-locked potion / card gating.
     /// `None` means "no gating" — the engine accepts every potion
     /// kind (used by fixtures / tests that don't care about
@@ -1927,6 +1931,8 @@ pub enum ChoiceKind {
     RetainAtTurnEnd,
     AutoPlaySkillFromHand,
     TransformFromHand,
+    /// Dual Wield: add a copy of the chosen hand card to the hand.
+    CopyInHand,
 }
 
 impl ChoiceKind {
@@ -1971,6 +1977,7 @@ impl ChoiceKind {
         Self::RetainAtTurnEnd,
         Self::AutoPlaySkillFromHand,
         Self::TransformFromHand,
+        Self::CopyInHand,
     ];
 
     /// This variant's position in [`Self::ALL`].
@@ -2012,6 +2019,7 @@ impl ChoiceKind {
             Self::RetainAtTurnEnd => 29,
             Self::AutoPlaySkillFromHand => 30,
             Self::TransformFromHand => 31,
+            Self::CopyInHand => 32,
         }
     }
 }
@@ -2082,7 +2090,12 @@ pub struct PendingChoice {
 pub enum PostChoiceEffect {
     GainStrength(i32),
     DrawCards(i32),
+    DiscardFromHand(u8),
     ApplyPlayerPower(PowerKind, i32),
+    /// Add `count` Shivs to the hand once the choice has resolved
+    /// (Hidden Daggers: the discard happens before the Shivs arrive).
+    AddShivsToHand { count: u8, upgraded: bool },
+    PutBackFromHand,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2111,6 +2124,11 @@ pub struct PendingDrawResume {
     /// draw completes, the remaining turn-setup steps
     /// (`combat_loop::finish_player_turn_setup`) must run.
     pub resume_turn_setup: bool,
+    /// The suspended draw belongs to Pillage: once it completes, keep
+    /// drawing while the last card drawn is an Attack.
+    pub until_non_attack: bool,
+    /// Run after the last draw, even if another choice interrupts the resume.
+    pub post_effect: Option<PostChoiceEffect>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -2209,6 +2227,14 @@ pub struct AutoPlayLoopCont {
     pub force_exhaust: bool,
 }
 
+impl AutoPlayLoopCont {
+    fn resume(self, state: &mut CombatState) {
+        let prev_inline = std::mem::replace(&mut state.autoplay_inline_resolve, true);
+        (self.resume_fn)(state, self.iters, &self.uids, self.force_exhaust);
+        state.autoplay_inline_resolve = prev_inline;
+    }
+}
+
 // `PartialEq`/`Eq` are hand-written rather than derived: deriving `==` over the
 // `resume_fn` field trips the `unpredictable_function_pointer_comparisons` lint
 // (fn addresses are not guaranteed unique across codegen units). Comparing the
@@ -2266,6 +2292,8 @@ pub struct TurnEvents {
     pub cards_exhausted_this_turn: u32,
     pub hp_lost_this_turn: u32,
     pub unblocked_damage_received_this_combat: u32,
+    /// Observation only. The existing counter above counts hits, not HP.
+    pub hp_lost_this_combat: u32,
     pub energy_spent_this_turn: i32,
     /// Zero-cost attacks before Feral plus its redirects this turn. Playing another
     /// zero-cost attack after the last charge leaves future stacks available.
@@ -2303,6 +2331,24 @@ pub struct TurnEvents {
 
     pub exhaust_sweep_ethereal: bool,
 
+    /// Set while one all-enemies hit is being applied target by target.
+    /// Transient: always false between actions.
+    pub aoe_hit_in_progress: bool,
+
+    /// Gremlin Horn draws owed for deaths inside the current all-enemies
+    /// hit; drawn once the hit has landed on every target.
+    pub aoe_deferred_horn_draws: u8,
+
+    /// Set while a relic's before-hand-draw choice (Toolbox) is open: the
+    /// position, in obtain order, of the first relic whose before-hand-draw
+    /// effect still has to run once the choice is made.
+    pub before_hand_draw_resume_from: Option<u8>,
+
+    /// Creatures that died inside the current all-enemies hit; the other
+    /// creatures' reactions to those deaths (Crab Rage) run once the hit
+    /// has landed on every target.
+    pub aoe_deferred_deaths: SmallVec<[(CreatureUid, Side); 2]>,
+
     pub joss_paper_ethereal_count: u32,
 
     pub last_attack_skill_played: Option<(crate::cards::CardId, bool, Option<crate::CardUid>)>,
@@ -2337,6 +2383,10 @@ pub struct TurnEvents {
     /// per combat, exactly like `record_card_play_log`.
     pub event_log: crate::event_log::EventLog,
     pub resolving_auto_play: bool,
+    /// Set while a relic or power reacts during a card play, so its
+    /// application is not attributed to that card (Unsettling Lamp only
+    /// doubles debuffs the card itself applies).
+    pub non_card_power_application: bool,
 }
 
 impl TurnEvents {
@@ -2449,6 +2499,9 @@ pub struct SwipeStolen {
     /// Upgrade flag of the stolen card, part of the master-deck pairing key.
     pub upgraded: bool,
     pub reclaimed: bool,
+    /// The stolen combat card, when known: it picks out which of several
+    /// identical deck cards was taken.
+    pub card_uid: Option<CardUid>,
 }
 
 /// Top-level combat state. Plain data over arena stores — no trait objects,
@@ -2610,6 +2663,10 @@ pub struct CombatState {
 
     pub is_boss: bool,
 
+    /// Fur Coat marked this combat's map node: every enemy, including ones
+    /// that join mid-combat, starts at 1 HP (max HP unchanged).
+    pub fur_coat_room: bool,
+
     /// Act index (1, 2, or 3) snapshotted from
     /// [`crate::runstate::RunState::act_index`] at combat setup, so
     /// combat-side hooks can act-gate without threading the run state
@@ -2709,6 +2766,7 @@ impl Default for CombatState {
             last_added_card: None,
             is_elite: false,
             is_boss: false,
+            fur_coat_room: false,
             act_index: 1,
             active_attack: None,
             energy_wasted: 0,
@@ -2818,6 +2876,54 @@ impl CombatState {
                 )
             {
                 crate::relic_effects::helpers::red_skull_check_hp(self);
+            }
+            // A shrinking maximum that lowers current HP counts as one loss
+            // for Spite and Tear Asunder, regardless of the amount lost.
+            if is_player && clamped_current_hp < before_current_hp {
+                let log = &mut self.combat_log;
+                log.hp_lost_this_turn = log.hp_lost_this_turn.saturating_add(1);
+                log.unblocked_damage_received_this_combat =
+                    log.unblocked_damage_received_this_combat.saturating_add(1);
+                log.hp_lost_this_combat = log
+                    .hp_lost_this_combat
+                    .saturating_add((before_current_hp - clamped_current_hp) as u32);
+            }
+            // Current HP pushed down by the shrinking maximum (Paper Cuts at
+            // full health) is an HP loss for Self-Forming Clay.
+            if is_player
+                && clamped_current_hp < before_current_hp
+                && crate::relic_effects::helpers::player_owns_relic(
+                    self,
+                    crate::RelicKind::SelfFormingClay,
+                )
+            {
+                crate::card_effects::apply_power_to_creature(
+                    self,
+                    owner,
+                    PowerKind::SelfFormingClay,
+                    3,
+                );
+            }
+            // The same HP loss (Brightest Flame at full health) feeds Rupture
+            // on the player's own turn and spends Centennial Puzzle's draw.
+            if is_player && clamped_current_hp < before_current_hp && clamped_current_hp > 0 {
+                if self.side == Side::Player {
+                    let rupture = self.player_power_amount(PowerKind::Rupture);
+                    if rupture > 0 {
+                        if self.player.play.is_empty() {
+                            crate::card_effects::apply_power_to_creature(
+                                self,
+                                owner,
+                                PowerKind::Strength,
+                                rupture,
+                            );
+                        } else {
+                            self.accumulate_rupture_deferred_strength(rupture);
+                        }
+                    }
+                }
+                crate::relic_effects::centennial_puzzle::on_player_hp_loss(self);
+                crate::hooks::inferno_on_player_hp_loss(self);
             }
         }
         delta
@@ -2947,6 +3053,11 @@ impl CombatState {
             })
             .collect();
         if alive.is_empty() {
+            return None;
+        }
+        // Once the fight is decided (only minions of a dead leader remain)
+        // the game picks no further random targets and rolls nothing.
+        if crate::combat_loop::combat_is_ending(self) {
             return None;
         }
         let idx = self
@@ -3321,12 +3432,16 @@ impl CombatState {
     /// bodies can scale follow-on effects (e.g. `cards/regent.py:548`
     /// `spend_stars(owner, hits)`).
     ///
-    /// Bead `sts2-rs-nrjb` (1h8q-tail ch.6). No card/relic callers
-    /// are wired at this pin — the function lands as the central
-    /// dispatch site so follow-up bodies (`ChildOfTheStars`,
-    /// `BlackHole`, `MiniRegent`, `GalacticDust`) can route through
-    /// it without re-shaping the call chain.
+    /// Card costs use [`Self::spend_stars_for_card`] to defer Black Hole.
     pub fn spend_stars(&mut self, amount: i32) -> i32 {
+        let spent = self.spend_stars_for_card(amount);
+        self.apply_black_hole_on_stars_event(spent);
+        spent
+    }
+
+    /// Pay immediately, including Child of the Stars block. The caller fires
+    /// Black Hole with the returned amount once the card finishes resolving.
+    pub fn spend_stars_for_card(&mut self, amount: i32) -> i32 {
         if amount <= 0 {
             return 0;
         }
@@ -3342,7 +3457,6 @@ impl CombatState {
         let ctx = crate::hooks::StarsSpentCtx { amount: spent };
         crate::hooks::dispatch_on_stars_spent(self, &ctx);
         let _ = crate::relic_effects::dispatch_on_stars_spent(self, &ctx);
-        self.apply_black_hole_on_stars_event(spent);
         self.apply_child_of_the_stars_on_stars_spent(spent);
         spent
     }
@@ -3368,6 +3482,8 @@ impl CombatState {
         if amount <= 0 {
             return;
         }
+        // Attacks that grant stars (e.g. Solar Strike) have already landed.
+        crate::hooks::grant_latched_skittish(self);
         crate::event_log::flash_player_power(self, PowerKind::BlackHole);
         self.deal_unpowered_damage_to_all_enemies(amount);
     }
@@ -3805,7 +3921,7 @@ impl CombatState {
     }
 
     pub fn doom_kill_doomed_enemies(&mut self) {
-        let victims: Vec<CreatureUid> = self
+        let effects: SmallVec<[hooks::Effect; 4]> = self
             .enemy_uids
             .iter()
             .copied()
@@ -3830,10 +3946,11 @@ impl CombatState {
                         doom > 0 && c.current_hp <= doom
                     })
             })
+            .map(|uid| hooks::Effect::DoomKill {
+                target: hooks::CreatureRef::Enemy(uid),
+            })
             .collect();
-        for uid in victims {
-            crate::hooks::doom_kill(self, crate::hooks::CreatureRef::Enemy(uid));
-        }
+        hooks::apply_doom_batch(self, &effects);
     }
 
     pub fn summon_pet(&mut self, species: MonsterKind, hp: i32) -> CreatureUid {
@@ -4073,7 +4190,25 @@ impl CombatState {
         // time. Empty for most species; non-empty for 5 act1/act2
         // monsters (see [`MonsterKind::on_spawn_self_buffs`]).
         self.apply_creature_spawn_buffs(uid);
+        // Philosopher's Stone also strengthens enemies that join mid-combat
+        // (summoned minions); the encounter's own enemies get it at combat start.
+        if self.phase != CombatPhase::Setup && self.relics.owns(RelicKind::PhilosophersStone) {
+            crate::card_effects::apply_power_to_creature(self, uid, PowerKind::Strength, 1);
+        }
+        self.apply_fur_coat_to(uid);
         uid
+    }
+
+    /// Drop a just-added enemy to 1 HP when Fur Coat marked this room.
+    pub fn apply_fur_coat_to(&mut self, uid: CreatureUid) {
+        if !self.fur_coat_room {
+            return;
+        }
+        if let Some(c) = self.creatures.iter_mut().find(|c| c.id == uid.0) {
+            if c.current_hp > 1 {
+                c.current_hp = 1;
+            }
+        }
     }
 
     /// Apply the static on-spawn self-buffs from
@@ -4204,6 +4339,7 @@ impl CombatState {
             ai: Some(ai),
         });
         self.enemy_uids.push(uid);
+        self.apply_fur_coat_to(uid);
         // Fire the spawn hook so listeners (e.g. relics / powers that
         // gate on creature additions) observe the new enemy. Python's
         // `add_enemy` only fires this when the combat has already
@@ -4457,6 +4593,14 @@ impl CombatState {
     }
 
     pub fn open_hand_choice(&mut self, pc: PendingChoice) {
+        crate::hooks::grant_latched_skittish(self);
+        crate::hooks::consume_latched_vigor(self);
+        crate::hooks::consume_spent_gigantification(self);
+        // A fight already decided asks for no choice: Brand's own HP loss
+        // can kill the last enemy through Inferno before its exhaust pick.
+        if self.is_over || crate::combat_loop::combat_is_ending(self) {
+            return;
+        }
         let auto = Self::kind_autoresolves_when_forced(pc.kind)
             && !pc.can_skip
             && pc.min_select >= 1
@@ -4481,6 +4625,8 @@ impl CombatState {
         can_skip: bool,
     ) {
         crate::hooks::grant_latched_skittish(self);
+        crate::hooks::consume_latched_vigor(self);
+        crate::hooks::consume_spent_gigantification(self);
         if options.is_empty() {
             return;
         }
@@ -4557,9 +4703,23 @@ impl CombatState {
         }
     }
 
+    /// Sozu refuses every potion gained during combat (Delicate Frond,
+    /// Petrified Toad, Alchemize, Entropic Brew), as it does outside combat.
+    pub fn can_procure_potion(&self) -> bool {
+        !self.relics.owns(crate::RelicKind::Sozu)
+    }
+
+    /// Puts a potion in the first free belt slot unless a relic refuses it.
+    pub fn procure_potion(&mut self, kind: crate::potions::PotionKind) -> bool {
+        self.can_procure_potion() && self.player.add_potion_first_free_slot(kind)
+    }
+
     pub fn procure_random_potion(&mut self) -> bool {
         use crate::potions::PotionKind;
 
+        if !self.can_procure_potion() {
+            return false;
+        }
         if self.player.potions.len() >= self.player.effective_potion_slots() {
             return false;
         }
@@ -4624,12 +4784,49 @@ impl CombatState {
             n
         };
         let hand_len_before = self.player.hand.len();
-        let (moved, shuffles) = crate::cards::draw_signaling(
+        // The game runs the after-shuffle relic effects (Biiig Hug's Soot)
+        // right after the reshuffle, before the rest of the draw: draw what
+        // the pile still holds, reshuffle, fire the relics, then draw the rest.
+        let before_shuffle = n.min(i32::try_from(self.player.draw.len()).unwrap_or(i32::MAX));
+        let mut moved = 0;
+        let mut rest = n;
+        if before_shuffle < n {
+            let (first, _) = crate::cards::draw_signaling(
+                &mut self.player,
+                before_shuffle,
+                &self.cards,
+                &mut self.run_rng.shuffle,
+            );
+            moved = first;
+            rest = n - before_shuffle;
+            if !crate::cards::is_hand_full(&self.player)
+                && crate::cards::discard_pile_into_draw_pile_signaling(
+                    &mut self.player,
+                    &self.cards,
+                    &mut self.run_rng.shuffle,
+                )
+            {
+                let mut buf = self.player.draw.clone();
+                crate::enchantment_hooks::dispatch_modify_shuffle_order(
+                    &mut self.player,
+                    &mut buf,
+                    false,
+                    &self.cards,
+                );
+                self.player.draw = buf;
+                let ctx = crate::relic_effects::ShuffleCtx {
+                    from_reshuffle: true,
+                };
+                let _ = crate::relic_effects::dispatch_after_shuffle_bus(self, &ctx);
+            }
+        }
+        let (later, shuffles) = crate::cards::draw_signaling(
             &mut self.player,
-            n,
+            rest,
             &self.cards,
             &mut self.run_rng.shuffle,
         );
+        let moved = moved + later;
         // bead sts2-rs-o05r: per-combat cards-drawn counter. Saturate
         // at `u16::MAX` so degenerate infinite-draw scenarios can't alias
         // small numbers; the eval term that consumes this (sts2-rs-95o9)
@@ -4639,6 +4836,16 @@ impl CombatState {
         } else {
             self.cards_drawn = u16::MAX;
         }
+        // Every card drawn outside the turn's hand draw counts as drawn this
+        // turn, whoever draws it (Iron Club's draw feeds Death March).
+        if !from_hand_draw {
+            if let Ok(moved_u32) = u32::try_from(moved) {
+                self.combat_log.cards_drawn_by_effect_this_turn = self
+                    .combat_log
+                    .cards_drawn_by_effect_this_turn
+                    .saturating_add(moved_u32);
+            }
+        }
         if shuffles > 0 {
             let ctx = crate::relic_effects::ShuffleCtx {
                 from_reshuffle: true,
@@ -4647,30 +4854,9 @@ impl CombatState {
                 let _ = crate::relic_effects::dispatch_after_shuffle_bus(self, &ctx);
             }
         }
-        // Bead `sts2-rs-6ynt.11`: enchantment `on_card_drawn` channel.
-        // Fires once per card actually moved into hand with
-        // `from_hand_draw = true` (this is the canonical hand-draw site
-        // — `try_add_to_hand` callers do NOT pass `from_hand_draw`).
-        // Empty-bus early-out lives inside the dispatcher.
         if moved > 0 {
-            let drawn: smallvec::SmallVec<[crate::CardUid; 8]> = self.player.hand
-                [hand_len_before..]
-                .iter()
-                .copied()
-                .collect();
-            for uid in drawn {
-                crate::enchantment_hooks::dispatch_on_card_drawn(self, uid, from_hand_draw);
-            }
+            self.invoke_batch_draw_hooks(hand_len_before, from_hand_draw);
         }
-        // Bead `sts2-rs-6ynt.3.2`: per-card on-draw effect for `CardId::Void`.
-        // Mirrors Python `CombatState._invoke_card_drawn` at
-        // `sts2-rl-agent@01c094d:sts2_env/core/combat.py:2322-2330`, which
-        // drains 1 energy (clamped to >=0) for every Void that lands in hand
-        // during a draw. The full `on_card_drawn` power-bus dispatch is
-        // deferred under `sts2-rs-h9u-8` (placeholder context); this special
-        // case restores Python parity in the meantime so MCTS can't exploit
-        // a cost-free Void.
-        self.invoke_card_drawn_for_newly_drawn(hand_len_before, from_hand_draw);
         moved
     }
 
@@ -4693,8 +4879,18 @@ impl CombatState {
     pub(crate) fn per_card_draw_loop_required(&self) -> bool {
         self.after_shuffle_choice_listener_active()
             || self.player_power_amount(PowerKind::Hellraiser) > 0
-            || (self.player_power_amount(PowerKind::Iteration) > 0
-                && self.player_power_amount(PowerKind::ChainsOfBinding) > 0)
+            || (self.player_power_amount(PowerKind::ChainsOfBinding) > 0
+                && (self.player_power_amount(PowerKind::Iteration) > 0
+                    || self.player_power_amount(PowerKind::Pagestorm) > 0))
+    }
+
+    fn triggers_before_chains(&self, kind: PowerKind) -> bool {
+        self.player_power_uids()
+            .iter()
+            .filter_map(|uid| self.powers.get_by_id(uid.0))
+            .filter(|p| p.kind == kind || p.kind == PowerKind::ChainsOfBinding)
+            .min_by_key(|p| p.id)
+            .is_some_and(|p| p.kind == kind)
     }
 
     pub(crate) fn draw_suspending(&mut self, n: i32, from_hand_draw: bool) -> usize {
@@ -4732,6 +4928,8 @@ impl CombatState {
                             remaining,
                             from_hand_draw,
                             resume_turn_setup: false,
+                            until_non_attack: false,
+                            post_effect: None,
                         });
                         return moved;
                     }
@@ -4758,8 +4956,26 @@ impl CombatState {
                     .cards_drawn_by_effect_this_turn
                     .saturating_add(1);
             }
-            crate::enchantment_hooks::dispatch_on_card_drawn(self, uid, from_hand_draw);
+            // A Strike that Hellraiser plays straight out of the draw never
+            // gets its enchantment's on-draw effect in the game (no Slither
+            // cost roll), so for those cards run the enchantment hook after
+            // the auto-play and only if the card stayed in hand.
+            let hellraiser_may_play = self.player_power_amount(PowerKind::Hellraiser) > 0
+                && self
+                    .cards
+                    .get(uid.0.get() as usize - 1)
+                    .is_some_and(|c| c.has_tag(crate::cards::CardTag::Strike));
+            if !hellraiser_may_play {
+                crate::enchantment_hooks::dispatch_on_card_drawn(self, uid, from_hand_draw);
+            }
             self.invoke_card_drawn_for_newly_drawn(hand_len_before, from_hand_draw);
+            if hellraiser_may_play && self.player.hand.contains(&uid) {
+                crate::enchantment_hooks::dispatch_on_card_drawn(self, uid, from_hand_draw);
+            }
+            // A draw made by what this card set off (a Pommel Strike that
+            // Hellraiser played) is not this draw's card: Pillage judges the
+            // card it drew itself.
+            self.last_drawn_card = Some(uid);
             if self.pending_choice.is_some() {
                 if let Some(inner) = self.pending_draw_resume.as_mut() {
                     // An inner draw opened a picker. Finish it before taking
@@ -4776,6 +4992,8 @@ impl CombatState {
                     remaining,
                     from_hand_draw,
                     resume_turn_setup: false,
+                    until_non_attack: false,
+                    post_effect: None,
                 });
                 return moved;
             }
@@ -4783,12 +5001,80 @@ impl CombatState {
         moved
     }
 
+    /// Pillage: draw cards one at a time until a non-Attack is drawn. If a
+    /// draw is suspended by a choice, the pending resume is marked so the
+    /// loop continues once the choice resolves.
+    pub fn draw_until_non_attack(&mut self) {
+        let enemy_hp_block_total = |s: &CombatState| -> i64 {
+            s.enemy_uids
+                .iter()
+                .filter_map(|u| s.creatures.iter().find(|c| c.id == u.0))
+                .map(|c| i64::from(c.current_hp) + i64::from(c.block))
+                .sum()
+        };
+        // One full recycle of the player's cards bounds a no-progress window: if
+        // that many draws deal nothing, the pool can only be cycling fruitlessly.
+        let stuck_limit = self.cards.len() + 16;
+        let mut prev_enemy_total = enemy_hp_block_total(self);
+        let mut stuck = 0usize;
+        loop {
+            let _ = crate::cards::draw_via_state(self, 1);
+            if let Some(pdr) = self.pending_draw_resume.as_mut() {
+                pdr.until_non_attack = true;
+                break;
+            }
+            let Some(drawn_uid) = self.last_drawn_card else {
+                break; // nothing drawn (both piles empty / NoDraw / hand full)
+            };
+            let drawn_idx = drawn_uid.0.get() as usize - 1;
+            if self.cards[drawn_idx].card_type != crate::cards::CardType::Attack {
+                break;
+            }
+            if self.player.hand.len() >= crate::cards::HAND_LIMIT {
+                break;
+            }
+            let now_enemy_total = enemy_hp_block_total(self);
+            if now_enemy_total < prev_enemy_total {
+                prev_enemy_total = now_enemy_total; // progress → keep going (may be a winning loop)
+                stuck = 0;
+            } else {
+                stuck += 1;
+                if stuck >= stuck_limit {
+                    break; // no-progress soft-lock (recycled all-Attack pool dealing nothing)
+                }
+            }
+        }
+    }
+
     pub(crate) fn resume_suspended_draw(&mut self, pdr: PendingDrawResume) -> Option<StepResult> {
+        if pdr.remaining > 0 {
+            self.last_drawn_card = None;
+        }
         let _ = self.draw_suspending(pdr.remaining, pdr.from_hand_draw);
         if let Some(again) = self.pending_draw_resume.as_mut() {
             again.outer_hand_draw += pdr.outer_hand_draw;
             again.resume_turn_setup |= pdr.resume_turn_setup;
+            again.until_non_attack |= pdr.until_non_attack;
+            again.post_effect = pdr.post_effect.or(again.post_effect);
             return Some(StepResult::PendingChoice);
+        }
+        apply_post_choice_effect(self, pdr.post_effect);
+        // A discard after the draw needs its own choice before the play can finish.
+        if self.pending_choice.is_some() {
+            return Some(StepResult::PendingChoice);
+        }
+        if pdr.until_non_attack {
+            // Pillage's draw was interrupted by a choice (Stratagem's pick
+            // on the reshuffle): it goes on drawing after the choice.
+            let last_was_attack = self.last_drawn_card.is_some_and(|uid| {
+                self.cards[uid.0.get() as usize - 1].card_type == crate::cards::CardType::Attack
+            });
+            if last_was_attack && self.player.hand.len() < crate::cards::HAND_LIMIT {
+                self.draw_until_non_attack();
+                if self.pending_draw_resume.is_some() {
+                    return Some(StepResult::PendingChoice);
+                }
+            }
         }
         if pdr.outer_hand_draw > 0 {
             let _ = self.draw_suspending(pdr.outer_hand_draw, true);
@@ -4854,6 +5140,36 @@ impl CombatState {
         hand_len_before: usize,
         from_hand_draw: bool,
     ) {
+        self.invoke_card_drawn_inner(hand_len_before, from_hand_draw, false);
+    }
+
+    fn invoke_batch_draw_hooks(&mut self, hand_len_before: usize, from_hand_draw: bool) {
+        // Under Confused the game handles the drawn cards one at a time:
+        // a Slither card takes its cost roll in its turn, between the
+        // Confused rolls of the cards drawn before and after it.
+        let enchant_per_card = self.player_power_amount(PowerKind::Confused) > 0;
+        if !enchant_per_card {
+            let drawn: smallvec::SmallVec<[crate::CardUid; 8]> = self.player.hand
+                [hand_len_before..]
+                .iter()
+                .copied()
+                .collect();
+            for uid in drawn {
+                crate::enchantment_hooks::dispatch_on_card_drawn(self, uid, from_hand_draw);
+            }
+        }
+        self.invoke_card_drawn_inner(hand_len_before, from_hand_draw, enchant_per_card);
+    }
+
+    /// `enchant_per_card`: also run each card's enchantment on-draw effect
+    /// (Slither's cost roll) here, just before its Confused roll, instead of
+    /// the caller running them for the whole batch beforehand.
+    fn invoke_card_drawn_inner(
+        &mut self,
+        hand_len_before: usize,
+        from_hand_draw: bool,
+        enchant_per_card: bool,
+    ) {
         let hand_len_after = self.player.hand.len();
         if hand_len_after <= hand_len_before {
             return;
@@ -4881,7 +5197,7 @@ impl CombatState {
             }
         }
 
-        let speedster_amount = if from_hand_draw {
+        let speedster_amount = if from_hand_draw || self.side != Side::Player {
             0
         } else {
             self.player_power_amount(PowerKind::Speedster).max(0)
@@ -4893,16 +5209,22 @@ impl CombatState {
         };
 
         let has_hellraiser = self.player_power_amount(PowerKind::Hellraiser) > 0;
+        // While the last enemy is down but will revive (Test Subject between
+        // phases) the fight is not ending: Hellraiser still plays the drawn
+        // Strike, which fizzles into the discard pile.
         let has_alive_enemy = has_hellraiser
-            && self.enemy_uids.iter().any(|uid| {
+            && (self.enemy_uids.iter().any(|uid| {
                 self.creatures
                     .iter()
                     .any(|c| c.id == uid.0 && c.current_hp > 0)
-            });
+            }) || !crate::combat_loop::combat_is_ending(self));
         let hellraiser_all_hittable_infinite =
             has_hellraiser && self.all_hittable_enemies_show_infinite_hp();
 
-        let confused = self.player_power_amount(PowerKind::Confused) > 0;
+        // Once the fight is decided the game no longer rolls a Confused
+        // cost for cards that are still being drawn (same as Slither).
+        let confused = self.player_power_amount(PowerKind::Confused) > 0
+            && !crate::combat_loop::combat_is_ending(self);
 
         let pagestorm_amount = self.player_power_amount(PowerKind::Pagestorm).max(0);
 
@@ -4950,6 +5272,13 @@ impl CombatState {
         const CACOPHONY_CARDS: i32 = 33;
 
         let mut auto_play_uids: smallvec::SmallVec<[CardUid; 4]> = smallvec::SmallVec::new();
+        // Hellraiser plays a drawn Strike before Confused re-rolls its cost:
+        // the play (and any copy made of the card, e.g. by Juggling) still
+        // sees the cost the card had in the draw pile, the cards that play
+        // draws take their random costs first, and a play that ends the
+        // fight leaves the roll unspent for the next one.
+        let mut confused_after_play: smallvec::SmallVec<[CardUid; 4]> =
+            smallvec::SmallVec::new();
         // Bead `sts2-rs-q6bix` (F-S): accumulated AutomationPower energy
         // gain, applied once after the per-card loop (deferred past the
         // `self.powers` borrow).
@@ -4969,6 +5298,17 @@ impl CombatState {
 
         for uid in drawn {
             let idx = (uid.get() as usize).saturating_sub(1);
+            // A Strike that Hellraiser may play takes the enchantment's
+            // effect only if it stays in hand (below).
+            let enchant_now = enchant_per_card
+                && !(has_hellraiser
+                    && self
+                        .cards
+                        .get(idx)
+                        .is_some_and(|c| c.has_tag(crate::cards::CardTag::Strike)));
+            if enchant_now {
+                crate::enchantment_hooks::dispatch_on_card_drawn(self, uid, from_hand_draw);
+            }
             let Some(card) = self.cards.get(idx) else {
                 continue;
             };
@@ -4980,9 +5320,9 @@ impl CombatState {
             // BEFORE the per-card predicate so the predicate (a pure read) is
             // only evaluated when its consumer below could act on it.
             let is_strike = has_hellraiser && card.has_tag(crate::cards::CardTag::Strike);
-            // Captured under the same immutable `card` borrow as `card_id`;
-            // consumed by the Pagestorm accumulation below (bead `sts2-rs-4wppb`).
-            let is_ethereal = pagestorm_amount > 0 && crate::card_effects::card_ethereal_inst(card);
+            // Pagestorm also sees Ethereal granted by Ghost Seed or Hex.
+            let is_ethereal =
+                pagestorm_amount > 0 && crate::combat_loop::card_is_ethereal_at_play(self, card);
             let canonical_cost = card.cost;
             let is_x_cost_card = card.is_x_cost();
             if card_id == crate::cards::CardId::Void {
@@ -4998,11 +5338,13 @@ impl CombatState {
                     c.base_damage = c.base_damage.saturating_add(inc);
                 }
             }
-            if confused && (canonical_cost >= 0 || is_x_cost_card) {
+            if confused && is_strike && canonical_cost >= 0 && !is_x_cost_card {
+                confused_after_play.push(uid);
+            } else if confused && (canonical_cost >= 0 || is_x_cost_card) {
                 let rolled = self.run_rng.combat_energy_costs.next_int(0, 3) as i8;
                 if let Some(c) = self.cards.get_mut(idx) {
                     if !is_x_cost_card {
-                        c.cost = rolled;
+                        c.set_drawn_cost(rolled, &self.combat_log);
                         c.set_combat_var(crate::cards::VarKey::StompCostReductionThisTurn, 0);
                         c.set_combat_var(crate::cards::VarKey::CostAbsolutelySet, 1);
                     }
@@ -5013,41 +5355,30 @@ impl CombatState {
                     c.cost = c.cost.saturating_sub(1).max(0);
                 }
             }
-            // If Iteration was applied before Chains, resolve its nested
-            // draws before the original Status can consume a binding slot.
+            // Draw powers acquired before Chains resolve their nested draws
+            // before the triggering card can consume a binding slot.
+            let pagestorm_first = is_ethereal && chains_stacks > 0
+                && self.triggers_before_chains(PowerKind::Pagestorm);
+            if pagestorm_first {
+                crate::event_log::flash_player_power(self, PowerKind::Pagestorm);
+                crate::cards::draw_via_state(self, pagestorm_amount);
+            }
             let iteration_first = iteration_amount > 0 && chains_stacks > 0
                 && card_type == crate::cards::CardType::Status
                 && self.combat_log.status_cards_drawn_this_turn == 0
-                && self.player_power_uids().iter()
-                    .filter_map(|uid| self.powers.get_by_id(uid.0))
-                    .filter(|p| matches!(p.kind, PowerKind::Iteration | PowerKind::ChainsOfBinding))
-                    .min_by_key(|p| p.id)
-                    .is_some_and(|p| p.kind == PowerKind::Iteration);
+                && self.triggers_before_chains(PowerKind::Iteration);
             if iteration_first {
                 self.combat_log.status_cards_drawn_this_turn = 1;
                 crate::event_log::flash_player_power(self, PowerKind::Iteration);
                 crate::cards::draw_via_state(self, iteration_amount);
             }
-            if chains_stacks > 0
-                && self.combat_log.bound_cards_afflicted_by_chains_this_turn < chains_stacks
-            {
-                if let Some(c) = self.cards.get_mut(idx) {
-                    if c.affliction.is_none()
-                        && crate::card_afflictions::CardAffliction::can_afflict_card_type(
-                            crate::card_afflictions::CardAfflictionKind::Bound,
-                            c.card_type,
-                        )
-                        && c.set_affliction(crate::card_afflictions::CardAffliction::new(
-                            crate::card_afflictions::CardAfflictionKind::Bound,
-                            1,
-                        ))
-                    {
-                        self.combat_log.bound_cards_afflicted_by_chains_this_turn = self
-                            .combat_log
-                            .bound_cards_afflicted_by_chains_this_turn
-                            .saturating_add(1);
-                    }
-                }
+            // A Strike that Hellraiser plays straight out of the draw is
+            // judged by Chains of Binding only once that play has finished:
+            // the cards the play draws (Pommel Strike, Iron Club) take the
+            // binding slots first.
+            let chains_after_play = is_strike && has_alive_enemy;
+            if !chains_after_play {
+                self.bind_drawn_card_with_chains(idx, chains_stacks);
             }
             if automation_present {
                 let seated = crate::coop::has_seats(self).then(|| self.player_power_uids());
@@ -5079,7 +5410,7 @@ impl CombatState {
                     }
                 }
             }
-            if pagestorm_amount > 0 && is_ethereal {
+            if is_ethereal && !pagestorm_first {
                 pagestorm_draws = pagestorm_draws.saturating_add(pagestorm_amount);
                 pagestorm_flashes = pagestorm_flashes.saturating_add(1);
             }
@@ -5100,6 +5431,23 @@ impl CombatState {
                 && has_alive_enemy
             {
                 auto_play_uids.push(uid);
+            } else {
+                if chains_after_play {
+                    self.bind_drawn_card_with_chains(idx, chains_stacks);
+                }
+                if enchant_per_card && !enchant_now {
+                    crate::enchantment_hooks::dispatch_on_card_drawn(self, uid, from_hand_draw);
+                }
+                if let Some(pos) = confused_after_play.iter().position(|u| *u == uid) {
+                    // Not played after all: Confused rolls its cost as for any draw.
+                    confused_after_play.remove(pos);
+                    let rolled = self.run_rng.combat_energy_costs.next_int(0, 3) as i8;
+                    if let Some(c) = self.cards.get_mut(idx) {
+                        c.set_drawn_cost(rolled, &self.combat_log);
+                        c.set_combat_var(crate::cards::VarKey::StompCostReductionThisTurn, 0);
+                        c.set_combat_var(crate::cards::VarKey::CostAbsolutelySet, 1);
+                    }
+                }
             }
         }
         for _ in 0..automation_flashes {
@@ -5154,12 +5502,73 @@ impl CombatState {
         }
 
         for uid in auto_play_uids {
+            let idx = (uid.get() as usize).saturating_sub(1);
+            let roll_after = confused_after_play.contains(&uid);
+            let mut played = false;
+            let mut resolved = false;
             if let Some(pos) = self.player.hand.iter().position(|u| *u == uid) {
                 self.player.hand.remove(pos);
                 self.player.play.push(uid);
+                let plays_started = self.player.card_plays_started_this_turn;
                 crate::combat_loop::resolve_auto_played_card(
                     self, uid, /*force_exhaust=*/ false,
                 );
+                played = true;
+                // A Strike that fizzled into its pile (no enemy to hit while
+                // Test Subject is down between phases) was not played.
+                resolved = self.player.card_plays_started_this_turn != plays_started;
+            }
+            if roll_after && !(played && crate::combat_loop::combat_is_ending(self)) {
+                let rolled = self.run_rng.combat_energy_costs.next_int(0, 3) as i8;
+                if let Some(c) = self.cards.get_mut(idx) {
+                    c.set_drawn_cost(rolled, &self.combat_log);
+                    c.set_combat_var(crate::cards::VarKey::StompCostReductionThisTurn, 0);
+                    c.set_combat_var(crate::cards::VarKey::CostAbsolutelySet, 1);
+                }
+            }
+            self.bind_drawn_card_with_chains(idx, chains_stacks);
+            if played && resolved {
+                // The auto-played Strike left the hand: during the play phase
+                // an emptied hand fires `after_hand_emptied` again (Unceasing
+                // Top draws once more). The turn-start hand draw does not,
+                // and neither does a Strike that fizzled without being played.
+                // While another card is still being played (Pillage's draw
+                // loop, or a Pommel Strike that drew this Strike) the check
+                // waits for that card to finish.
+                if self.phase == CombatPhase::PlayerPlayPhase
+                    && self.player.play.is_empty()
+                    && self.pending_choice.is_none()
+                    && !self.is_over
+                {
+                    crate::combat_loop::check_for_empty_hand(self);
+                }
+            }
+        }
+    }
+
+    /// Chains of Binding: afflict a just-drawn card with Bound while fewer
+    /// than `chains_stacks` cards have been bound this turn.
+    fn bind_drawn_card_with_chains(&mut self, idx: usize, chains_stacks: u32) {
+        if chains_stacks == 0
+            || self.combat_log.bound_cards_afflicted_by_chains_this_turn >= chains_stacks
+        {
+            return;
+        }
+        if let Some(c) = self.cards.get_mut(idx) {
+            if c.affliction.is_none()
+                && crate::card_afflictions::CardAffliction::can_afflict_card_type(
+                    crate::card_afflictions::CardAfflictionKind::Bound,
+                    c.card_type,
+                )
+                && c.set_affliction(crate::card_afflictions::CardAffliction::new(
+                    crate::card_afflictions::CardAfflictionKind::Bound,
+                    1,
+                ))
+            {
+                self.combat_log.bound_cards_afflicted_by_chains_this_turn = self
+                    .combat_log
+                    .bound_cards_afflicted_by_chains_this_turn
+                    .saturating_add(1);
             }
         }
     }
@@ -5191,11 +5600,22 @@ impl CombatState {
         card_id: crate::cards::CardId,
         upgraded: bool,
     ) {
+        self.record_swipe_steal_of(thief, card_id, upgraded, None);
+    }
+
+    pub fn record_swipe_steal_of(
+        &mut self,
+        thief: CreatureUid,
+        card_id: crate::cards::CardId,
+        upgraded: bool,
+        card_uid: Option<CardUid>,
+    ) {
         self.swipe_stolen.push(SwipeStolen {
             thief,
             card_id,
             upgraded,
             reclaimed: false,
+            card_uid,
         });
     }
 
@@ -5394,6 +5814,19 @@ impl CombatState {
             crate::cards::CardId::Stomp,
             crate::cards::VarKey::StompCostReductionThisTurn,
         );
+    }
+
+    /// Banshee's Cry costs 2 less for the rest of the combat each time an
+    /// Ethereal card is played, wherever the Banshee's Cry currently is.
+    pub fn discount_banshees_cry_on_ethereal_played(&mut self) {
+        for c in &mut self.cards {
+            if c.card_id == crate::cards::CardId::BansheesCry && c.cost > 0 {
+                let discount = c.cost.min(2);
+                c.cost -= discount;
+                let key = cards::VarKey::BansheesCryCostReduction;
+                c.set_combat_var(key, c.combat_var(key) + i32::from(discount));
+            }
+        }
     }
 
     fn discount_card_cost_on_play(&mut self, card_id: crate::cards::CardId, bank: cards::VarKey) {
@@ -5608,7 +6041,15 @@ impl CombatState {
             let roll = self.run_rng.combat_energy_costs.next_int(0, 3) as i8;
             if let Some(card) = self.cards.get_mut(idx) {
                 let delta = i32::from(roll) - i32::from(cur_cost);
-                card.cost = roll;
+                // Oil overrides earlier discounts only until the roll expires.
+                // A second Oil also suspends reductions earned since the first.
+                let active = card.combat_var(VarKey::CostReductionUntilPlayed);
+                if active > 0 {
+                    let suspended = card.combat_var(VarKey::SneckoSuspendedReduction);
+                    card.set_combat_var(VarKey::SneckoSuspendedReduction, suspended + active);
+                    card.combat_vars.zero(VarKey::CostReductionUntilPlayed);
+                }
+                card.set_random_cost(roll, &self.combat_log);
                 let banked = card.combat_var(VarKey::SneckoCostDeltaThisTurn);
                 card.set_combat_var(
                     VarKey::SneckoCostDeltaThisTurn,
@@ -5824,7 +6265,7 @@ fn rebank_wire_cost_after_edge(c: &mut crate::cards::Card, other: crate::cards::
         return;
     }
     let stable = c.combat_var(crate::cards::VarKey::WireCostStable);
-    c.set_combat_var(other, stable - i32::from(c.cost));
+    c.set_combat_var(other, stable - c.cost_before_play_discounts());
 }
 
 // ---------------------------------------------------------------------------
@@ -6226,6 +6667,11 @@ fn resolve_choice_atomic(
                 ChoiceKind::AutoPlaySkillFromHand => {
                     resolve_auto_play_skill_from_hand(state, &pc, selection);
                 }
+                ChoiceKind::CopyInHand => {
+                    if let Some(uid) = selected_card_uid(&pc, selection) {
+                        crate::card_effects::copy_for_dual_wield(state, uid);
+                    }
+                }
                 ChoiceKind::CardSelect
                 | ChoiceKind::ExhaustPile
                 | ChoiceKind::OrbSlot
@@ -6248,9 +6694,6 @@ fn resolve_choice_atomic(
                     // body documents that real handlers replace this arm.
                 }
             }
-    if state.pending_enemy_exec_resume.is_some() && state.pending_choice.is_none() {
-        return crate::combat_loop::resume_enemy_turn_exec(state);
-    }
     if state.pending_wlp_retain_resume && state.pending_choice.is_none() {
         state.pending_wlp_retain_resume = false;
         return crate::combat_loop::resume_wlp_retain_flush(state);
@@ -6260,6 +6703,11 @@ fn resolve_choice_atomic(
             return crate::combat_loop::resume_after_foregone_select(state, draw_count);
         }
         if let Some(draw_count) = state.pending_relic_hand_draw_resume.take() {
+            crate::relic_effects::resume_before_hand_draw(state);
+            if state.pending_choice.is_some() {
+                state.pending_relic_hand_draw_resume = Some(draw_count);
+                return crate::StepResult::PendingChoice;
+            }
             return crate::combat_loop::resume_after_relic_hand_draw_select(state, draw_count);
         }
     }
@@ -6269,6 +6717,11 @@ fn resolve_choice_atomic(
             if let Some(r) = state.resume_suspended_draw(pdr) {
                 return r;
             }
+        }
+        // Finish the draw triggered by damage before the next monster
+        // acts or the next player turn draws its hand.
+        if state.pending_enemy_exec_resume.is_some() {
+            return crate::combat_loop::resume_enemy_turn_exec(state);
         }
     }
     if flush_played && state.pending_choice.is_none() && state.pending_autoplay_resume.is_none() {
@@ -6315,49 +6768,67 @@ fn resolve_choice_atomic(
                 continuation,
                 parent_chain,
             } = resume;
-            let prev_inline = state.autoplay_inline_resolve;
-            crate::combat_loop::finish_auto_played_card(state, finish);
-            if let Some(replay) = state.pending_autoplay_resume.as_mut() {
-                replay.remaining = remaining;
-                replay.force_exhaust = force_exhaust;
-                replay.continuation = continuation;
-                replay.parent_chain = parent_chain;
-                return StepResult::PendingChoice;
-            }
-            state.autoplay_inline_resolve = true;
-            // Play the remaining collected cards (Cascade-for-N where the
-            // surfacing card was not the last). Each runs with inline-resolve on
-            // so its own choices drain rather than re-surface.
-            for uid in remaining {
-                if state.is_over {
-                    break;
-                }
-                crate::combat_loop::resolve_auto_played_card(state, uid, force_exhaust);
-            }
-            for frame in parent_chain {
-                if state.is_over {
-                    break;
-                }
-                if let Some(cont) = frame.continuation {
-                    (cont.resume_fn)(state, cont.iters, &cont.uids, cont.force_exhaust);
+            // Finish the innermost play first. Every enclosing play can
+            // have its own repeats and batch siblings that ask for a choice.
+            let first = combat_loop::AutoPlayParentFrame {
+                finish,
+                remaining,
+                force_exhaust,
+                continuation: None,
+            };
+            let mut frames = std::iter::once(first).chain(parent_chain);
+            while let Some(mut frame) = frames.next() {
+                if let Some(cont) = frame.continuation.take() {
+                    cont.resume(state);
+                    if let Some(inner) = state.pending_autoplay_resume.as_mut() {
+                        frame.continuation = inner.continuation.take();
+                        inner.parent_chain.push(frame);
+                        inner.parent_chain.extend(frames);
+                        inner.continuation = continuation;
+                        return StepResult::PendingChoice;
+                    }
                     if state.is_over {
                         break;
                     }
                 }
-                crate::combat_loop::finish_auto_played_card(state, frame.finish);
-                for uid in frame.remaining {
+                combat_loop::finish_auto_played_card(state, frame.finish);
+                if let Some(replay) = state.pending_autoplay_resume.as_mut() {
+                    replay.remaining = frame.remaining;
+                    replay.force_exhaust = frame.force_exhaust;
+                    replay.continuation = continuation;
+                    replay.parent_chain.extend(frames);
+                    return StepResult::PendingChoice;
+                }
+                let mut rest = frame.remaining.into_iter();
+                for uid in rest.by_ref() {
                     if state.is_over {
                         break;
                     }
-                    crate::combat_loop::resolve_auto_played_card(state, uid, frame.force_exhaust);
+                    combat_loop::resolve_auto_played_card(state, uid, frame.force_exhaust);
+                    if let Some(replay) = state.pending_autoplay_resume.as_mut() {
+                        if let Some(parent) = replay.parent_chain.last_mut() {
+                            parent.remaining = rest.collect();
+                            parent.force_exhaust = frame.force_exhaust;
+                        } else {
+                            replay.remaining = rest.collect();
+                            replay.force_exhaust = frame.force_exhaust;
+                        }
+                        replay.parent_chain.extend(frames);
+                        if replay.continuation.is_none() {
+                            replay.continuation = continuation;
+                        }
+                        return StepResult::PendingChoice;
+                    }
+                }
+                if state.is_over {
+                    break;
                 }
             }
             if let Some(cont) = continuation {
                 if !state.is_over {
-                    (cont.resume_fn)(state, cont.iters, &cont.uids, cont.force_exhaust);
+                    cont.resume(state);
                 }
             }
-            state.autoplay_inline_resolve = prev_inline;
             if state.pending_choice.is_none() {
                 if let Some(pdr) = state.pending_draw_resume.take() {
                     if let Some(r) = state.resume_suspended_draw(pdr) {
@@ -6744,13 +7215,95 @@ fn resolve_auto_play_skill_from_hand(
     pc: &PendingChoice,
     selection: &[u8],
 ) {
-    const REPEAT: usize = 3;
     let Some(uid) = selected_card_uid(pc, selection) else {
         return;
     };
-    for _ in 0..REPEAT {
-        crate::combat_loop::auto_play_specific_card_from_discard(state, uid, false);
+    with_nested_auto_play(state, |state| auto_play_skill_three_times(state, uid));
+}
+
+// When a choice made during an auto-play triggers another play, finish
+// the inner card and its remaining plays before resuming the parent.
+fn with_nested_auto_play(state: &mut CombatState, play: impl FnOnce(&mut CombatState)) {
+    let outer = state.pending_autoplay_resume.take();
+    play(state);
+    if let Some(parent) = outer {
+        if let Some(inner) = state.pending_autoplay_resume.as_mut() {
+            inner.parent_chain.push(combat_loop::AutoPlayParentFrame {
+                finish: parent.finish,
+                remaining: parent.remaining,
+                force_exhaust: parent.force_exhaust,
+                continuation: inner.continuation.take(),
+            });
+            inner.parent_chain.extend(parent.parent_chain);
+            inner.continuation = parent.continuation;
+        } else {
+            state.pending_autoplay_resume = Some(parent);
+        }
     }
+}
+
+fn auto_play_sly_discards(state: &mut CombatState, cards: &[CardUid]) {
+    if cards.is_empty() {
+        return;
+    }
+    with_nested_auto_play(state, |state| {
+        for (i, &uid) in cards.iter().enumerate() {
+            if state.is_over {
+                break;
+            }
+            combat_loop::auto_play_specific_card_from_discard(state, uid, false);
+            if let Some(resume) = state.pending_autoplay_resume.as_mut() {
+                // The remaining discards still need to move into Play, unlike
+                // the already collected siblings in PendingAutoplayResume.
+                if i + 1 < cards.len() {
+                    resume.continuation = Some(AutoPlayLoopCont {
+                        resume_fn: resume_sly_discards,
+                        iters: 0,
+                        uids: cards[i + 1..].iter().copied().collect(),
+                        force_exhaust: false,
+                    });
+                }
+                break;
+            }
+        }
+    });
+}
+
+fn resume_sly_discards(state: &mut CombatState, _: u32, cards: &[CardUid], _: bool) {
+    let prev_inline = std::mem::replace(&mut state.autoplay_inline_resolve, false);
+    auto_play_sly_discards(state, cards);
+    state.autoplay_inline_resolve = prev_inline;
+}
+
+/// Decisions, Decisions makes three separate plays, each with its own
+/// selections, replay modifiers and destination pile.
+pub fn auto_play_skill_three_times(state: &mut CombatState, uid: CardUid) {
+    repeat_skill(state, uid, 3);
+}
+
+fn repeat_skill(state: &mut CombatState, uid: CardUid, count: u32) {
+    for left in (0..count).rev() {
+        if state.is_over || !combat_loop::auto_play_specific_card_from_discard(state, uid, false) {
+            break;
+        }
+        if let Some(resume) = state.pending_autoplay_resume.as_mut() {
+            if left > 0 {
+                resume.continuation = Some(AutoPlayLoopCont {
+                    resume_fn: resume_repeat_skill,
+                    iters: left,
+                    uids: [uid].into_iter().collect(),
+                    force_exhaust: false,
+                });
+            }
+            break;
+        }
+    }
+}
+
+fn resume_repeat_skill(state: &mut CombatState, left: u32, uids: &[CardUid], _: bool) {
+    let prev_inline = std::mem::replace(&mut state.autoplay_inline_resolve, false);
+    repeat_skill(state, uids[0], left);
+    state.autoplay_inline_resolve = prev_inline;
 }
 
 fn resolve_transform_draw_card_to_soul(
@@ -6779,11 +7332,22 @@ fn resolve_clone_chosen_card_next_turn(
         return;
     };
     apply_post_choice_effect(state, pc.post_effect);
-    let stash = i32::try_from(uid.0.get()).unwrap_or(i32::MAX);
-    for power in state.powers.iter_mut().rev() {
-        if power.kind == PowerKind::Nightmare {
-            power.counter = stash;
-            break;
+    state.stash_nightmare_card(uid);
+}
+
+impl CombatState {
+    pub fn stash_nightmare_card(&mut self, uid: CardUid) {
+        let Some(power) = self
+            .powers
+            .iter_mut()
+            .rev()
+            .find(|p| p.kind == PowerKind::Nightmare)
+        else {
+            return;
+        };
+        power.counter = i32::try_from(uid.get()).unwrap_or(i32::MAX);
+        if let Some(card) = card_by_uid(&self.cards, uid) {
+            self.player.nightmare_cards.push((PowerUid(power.id), *card));
         }
     }
 }
@@ -6826,19 +7390,7 @@ fn resolve_foregone_conclusion_from_draw(
             let _ = crate::cards::try_add_to_hand(&mut state.player, card);
         }
     }
-    let seated = state.player_power_uids();
-    let foregone_ids: Vec<_> = state
-        .powers
-        .iter()
-        .filter(|p| {
-            p.kind == crate::powers::PowerKind::ForegoneConclusion
-                && seated.contains(&PowerUid(p.id))
-        })
-        .map(|p| p.id)
-        .collect();
-    for pid in foregone_ids {
-        state.drop_power(pid);
-    }
+    crate::hooks::resume_after_foregone_choice(state);
 }
 
 fn resolve_exhaust_from_hand(state: &mut CombatState, pc: &PendingChoice, selection: &[u8]) {
@@ -6925,11 +7477,32 @@ fn apply_post_choice_effect(state: &mut CombatState, effect: Option<PostChoiceEf
         Some(PostChoiceEffect::DrawCards(count)) if count > 0 => {
             let _ = crate::cards::draw_via_state(state, count);
         }
+        Some(PostChoiceEffect::DiscardFromHand(count)) => {
+            crate::card_effects::request_discard_from_hand(state, usize::from(count));
+        }
+        Some(PostChoiceEffect::PutBackFromHand) if !state.player.hand.is_empty() => {
+            crate::card_effects::request_hand_selection(state, ChoiceKind::PutBack, 1);
+        }
         Some(PostChoiceEffect::ApplyPlayerPower(kind, amount)) if amount > 0 => {
             if let Some(uid) = state.player.creature_uid {
                 crate::card_effects::apply_power_to_creature(state, uid, kind, amount);
             } else {
                 apply_player_power_legacy(state, kind, amount);
+            }
+        }
+        Some(PostChoiceEffect::AddShivsToHand { count, upgraded }) => {
+            for _ in 0..count {
+                let Some(card) =
+                    build_card_for_version(crate::cards::CardId::Shiv, upgraded, state.game_version)
+                else {
+                    break;
+                };
+                let _ = crate::card_effects::spawn_card_into_pile_with_origin(
+                    state,
+                    card,
+                    crate::card_effects::PileKind::Hand,
+                    true,
+                );
             }
         }
         // Non-positive magnitudes and `None` are no-ops.
@@ -6981,6 +7554,7 @@ fn resolve_discard_from_hand(state: &mut CombatState, pc: &PendingChoice, select
         })
         .collect();
     let _ = crate::card_effects::discard_hand_cards_with_hooks(state, &uids);
+    apply_post_choice_effect(state, pc.post_effect);
 }
 
 fn resolve_discard_from_hand_and_draw(
@@ -7026,9 +7600,7 @@ fn resolve_discard_from_hand_and_draw(
     if discarded > 0 {
         let _ = state.draw_into_hand_card_effect(discarded);
     }
-    for uid in sly {
-        let _ = crate::combat_loop::auto_play_specific_card_from_discard(state, uid, false);
-    }
+    auto_play_sly_discards(state, &sly);
 }
 
 fn resolve_make_free_in_hand(state: &mut CombatState, pc: &PendingChoice, selection: &[u8]) {
@@ -7040,6 +7612,10 @@ fn resolve_make_free_in_hand(state: &mut CombatState, pc: &PendingChoice, select
         c.cost = 0;
         c.set_combat_var(crate::cards::VarKey::StarCostFreeThisCombat, 1);
         c.set_combat_var(crate::cards::VarKey::CostAbsolutelySet, 1);
+        // The card stays free: a discount banked this turn (Stomp,
+        // Pinpoint) must not be added back at the next turn start.
+        c.set_combat_var(crate::cards::VarKey::StompCostReductionThisTurn, 0);
+        c.set_combat_var(crate::cards::VarKey::PinpointCostReductionThisTurn, 0);
     }
 }
 
@@ -9149,6 +9725,15 @@ pub fn effective_star_cost_in_combat(state: &CombatState, card: &crate::cards::C
     } else {
         base
     };
+    // Brilliant Scarf's free fifth card is free of its star cost too, as of
+    // its energy cost (`hooks::effective_card_cost_inst_with_mask`).
+    if state
+        .relics
+        .iter()
+        .any(|r| !r.is_melted && r.kind == RelicKind::BrilliantScarf && r.counter == 4)
+    {
+        return 0;
+    }
     let vf_amount = state.player_power_amount(crate::powers::PowerKind::VoidForm);
     if vf_amount > 0 {
         let played = crate::combat_loop::void_form_cards_played_this_turn(state);
@@ -9161,6 +9746,17 @@ pub fn effective_star_cost_in_combat(state: &CombatState, card: &crate::cards::C
 
 #[inline]
 pub(crate) fn push_card_play_actions(state: &CombatState, out: &mut SmallVec<[Action; 16]>) {
+    push_card_play_actions_with(state, out, false);
+}
+
+/// `targetless_enemy_plays`: also emit an untargeted play for an
+/// `Enemy`-target card when no enemy is alive (Whispering Earring keeps
+/// auto-playing onto a corpse that is about to revive).
+pub(crate) fn push_card_play_actions_with(
+    state: &CombatState,
+    out: &mut SmallVec<[Action; 16]>,
+    targetless_enemy_plays: bool,
+) {
     // Player card plays.
     let alive_enemies: SmallVec<[u8; 8]> = state
         .enemy_uids
@@ -9388,6 +9984,12 @@ pub(crate) fn push_card_play_actions(state: &CombatState, out: &mut SmallVec<[Ac
         match effective_target {
             cards::TargetType::Enemy => {
                 if alive_enemies.is_empty() {
+                    if targetless_enemy_plays {
+                        out.push(Action::PlayCard {
+                            hand_index: hi_u8,
+                            target: None,
+                        });
+                    }
                 } else {
                     for ei in &alive_enemies {
                         out.push(Action::PlayCard {
@@ -12555,6 +13157,7 @@ mod tests {
     #[test]
     fn apply_post_choice_effect_draw_cards_positive_and_nonpositive() {
         let mut state = CombatState::default();
+        state.player.current_hp = 10;
         for n in 1u32..=5 {
             state.player.draw.push(CardUid::new(n).expect("non-zero"));
         }
@@ -13106,6 +13709,21 @@ mod tests {
     }
 
     #[test]
+    fn creature_lose_max_hp_counts_only_the_clamped_hp_as_one_loss() {
+        let uid = CreatureUid::new(1).expect("non-zero");
+        for (hp, lost) in [(50, 2), (49, 1), (48, 0), (30, 0)] {
+            let mut s = CombatState::default();
+            s.player.creature_uid = Some(uid);
+            s.creatures.push(mg_creature(uid.0, hp, 50));
+            s.creature_lose_max_hp(uid, 2);
+            let hits = u32::from(lost > 0);
+            assert_eq!(s.combat_log.hp_lost_this_turn, hits);
+            assert_eq!(s.combat_log.unblocked_damage_received_this_combat, hits);
+            assert_eq!(s.combat_log.hp_lost_this_combat, lost);
+        }
+    }
+
+    #[test]
     fn creature_lose_max_hp_below_max_leaves_current() {
         let mut c = mg_creature(NonZeroU32::new(1).expect("non-zero"), 20, 50);
         let delta = c.lose_max_hp(10);
@@ -13117,6 +13735,8 @@ mod tests {
     #[test]
     fn open_hand_choice_autoresolves_forced_single_option() {
         let mut s = CombatState::default();
+        // A living player: a decided fight opens no choice at all.
+        s.player.current_hp = 1;
         let pc = PendingChoice {
             kind: ChoiceKind::ExhaustFromHand,
             options: vec![ChoiceOption {
@@ -13141,6 +13761,8 @@ mod tests {
     #[test]
     fn open_hand_choice_skippable_single_option_surfaces() {
         let mut s = CombatState::default();
+        // A living player: a decided fight opens no choice at all.
+        s.player.current_hp = 1;
         let pc = PendingChoice {
             kind: ChoiceKind::ExhaustFromHand,
             options: vec![ChoiceOption {
@@ -13165,6 +13787,8 @@ mod tests {
     #[test]
     fn open_hand_choice_non_fromhand_kind_surfaces() {
         let mut s = CombatState::default();
+        // A living player: a decided fight opens no choice at all.
+        s.player.current_hp = 1;
         let pc = PendingChoice {
             kind: ChoiceKind::CardSelect,
             options: vec![ChoiceOption {
@@ -15100,6 +15724,62 @@ mod tests {
     }
 
     #[test]
+    fn pagestorm_draws_again_for_ethereal_granted_this_combat() {
+        let mut state = CombatState::default();
+        state.player.current_hp = 10;
+        apply_player_power_legacy(&mut state, PowerKind::Pagestorm, 1);
+        let first = push_draw_test_card(&mut state);
+        let second = push_draw_test_card(&mut state);
+        let third = push_draw_test_card(&mut state);
+        state.cards[0].set_combat_var(crate::cards::VarKey::EtherealThisCombat, 1);
+
+        state.draw_into_hand(1);
+        assert_eq!(state.player.hand.as_slice(), &[first, second]);
+        assert_eq!(state.player.draw.as_slice(), &[third]);
+    }
+
+    #[test]
+    fn pagestorm_and_chains_of_binding_resolve_in_power_order() {
+        for pagestorm_first in [true, false] {
+            let mut state = CombatState::default();
+            state.player.current_hp = 10;
+            let mut powers = [(PowerKind::Pagestorm, 1), (PowerKind::ChainsOfBinding, 3)];
+            if !pagestorm_first {
+                powers.reverse();
+            }
+            for (kind, amount) in powers {
+                apply_player_power_legacy(&mut state, kind, amount);
+            }
+            for _ in 0..6 {
+                push_draw_test_card(&mut state);
+            }
+            // The third card is Ethereal. Its extra draw competes with it
+            // for the last binding slot, before the hand draw continues.
+            state.cards[2].set_combat_var(crate::cards::VarKey::EtherealThisCombat, 1);
+            state.draw_into_hand(5);
+            assert_eq!(state.player.hand.len(), 6);
+            let bound: Vec<_> = state.cards.iter().enumerate()
+                .filter_map(|(i, c)| c.affliction.is_some().then_some(i))
+                .collect();
+            assert_eq!(bound, [0, 1, if pagestorm_first { 3 } else { 2 }]);
+        }
+    }
+
+    #[test]
+    fn pagestorm_chains_draws_under_hex() {
+        let mut state = CombatState::default();
+        state.player.current_hp = 10;
+        apply_player_power_legacy(&mut state, PowerKind::Pagestorm, 1);
+        apply_player_power_legacy(&mut state, PowerKind::Hex, 2);
+        for _ in 0..3 {
+            push_draw_test_card(&mut state);
+        }
+
+        state.draw_into_hand(1);
+        assert_eq!(state.player.hand.len(), 3);
+    }
+
+    #[test]
     fn automation_grants_energy_every_tenth_card_drawn() {
         use crate::cards::{CardId, CardType, TargetType};
 
@@ -15253,6 +15933,51 @@ mod tests {
     }
 
     // ---- exhaust_from_draw_pile (bead sts2-rs-6ynt.6.8.1) ------------
+
+    #[test]
+    fn effect_draw_interleaves_slither_and_confused_rolls() {
+        let mut state = CombatState::default();
+        state.player.current_hp = 30;
+        let player = state.init_player_creature();
+        give_power(&mut state, player, PowerKind::Confused, 1);
+        push_draw_test_card(&mut state);
+        push_draw_test_card(&mut state);
+        state.cards[1].set_enchantment(cards::EnchantmentId::Slither, 1);
+
+        let mut rng = state.run_rng.combat_energy_costs.clone();
+        let first = rng.next_int(0, 3) as i8;
+        let _slither = rng.next_int(0, 3);
+        let second = rng.next_int(0, 3) as i8;
+        assert_eq!(cards::draw_via_state(&mut state, 2), 2);
+        assert_eq!([state.cards[0].cost, state.cards[1].cost], [first, second]);
+        assert_eq!(state.run_rng.combat_energy_costs.counter(), rng.counter());
+    }
+
+    #[test]
+    fn confused_and_slither_replace_prior_rocket_punch_reductions() {
+        use crate::cards::{CardId, EnchantmentId, VarKey};
+        for slither in [false, true] {
+            let mut state = CombatState::default();
+            state.player.current_hp = 30;
+            let uid = push_draw_test_card(&mut state);
+            state.cards[0].card_id = CardId::RocketPunch;
+            state.cards[0].cost = 2;
+            state.cards[0].set_combat_var(VarKey::CostReductionUntilPlayed, 1);
+            if slither {
+                state.cards[0].set_enchantment(EnchantmentId::Slither, 1);
+            } else {
+                let player = state.init_player_creature();
+                give_power(&mut state, player, PowerKind::Confused, 1);
+            }
+
+            let before = state.run_rng.combat_energy_costs.counter();
+            assert_eq!(cards::draw_via_state(&mut state, 1), 1);
+            assert_eq!(state.run_rng.combat_energy_costs.counter(), before + 1);
+            assert_eq!(state.cards[0].combat_var(VarKey::CostReductionUntilPlayed), 0);
+            let rolled = i32::from(state.cards[0].cost);
+            assert_eq!(hooks::effective_card_cost(&state, uid), rolled);
+        }
+    }
 
     /// Test helper: push a Strike-Ironclad-shaped [`Card`] onto the
     /// draw pile and return its uid. Mirrors the construction in the

@@ -2328,17 +2328,23 @@ fn shadow_skipped_steps<F: Copy, A: Copy + PartialEq + std::fmt::Debug>(
     }
 }
 
-/// Dispatch `before_combat_start` to every registered listener.
+/// Dispatch combat-start effects in acquisition order. Ruined Helmet doubles
+/// the first Strength gain, so the order of relics like Vajra and Red Skull matters.
 pub fn dispatch_before_combat_start(state: &mut CombatState) -> EffectResult {
     if is_empty_before_combat_start() {
         return EffectResult::NotImplemented;
     }
-    let listeners = listeners_before_combat_start();
+    let mut listeners = collect_equip_order_listeners(registry_before_combat_start(), state);
+    // Delicate Frond fills the belt first, then Petrified Toad gets a spare
+    // slot. Both precede Belt Buckle's empty-belt check regardless of order.
+    listeners.sort_by_key(|&(_, id, _)| match id {
+        RelicId::DelicateFrond => 0,
+        RelicId::PetrifiedToad => 1,
+        _ => 2,
+    });
     let mut any_resolved = false;
-    for (_id, f) in listeners {
-        if f(state) == EffectResult::Resolved {
-            any_resolved = true;
-        }
+    for (_, _, f) in listeners {
+        any_resolved |= f(state) == EffectResult::Resolved;
     }
     if any_resolved {
         EffectResult::Resolved
@@ -2352,12 +2358,55 @@ pub fn dispatch_before_hand_draw(state: &mut CombatState) -> EffectResult {
     if is_empty_before_hand_draw() {
         return EffectResult::NotImplemented;
     }
+    // Opening cards enter the hand in obtain order. Toolbox pauses the
+    // walk, including any later Ninja Scroll or Radiant Pearl.
+    if state.turn_number() == 1
+        && state.relics.iter().any(|r| {
+            !r.is_melted
+                && matches!(
+                    r.kind,
+                    crate::RelicKind::Toolbox
+                        | crate::RelicKind::NinjaScroll
+                        | crate::RelicKind::RadiantPearl
+                )
+        })
+    {
+        return before_hand_draw_in_obtain_order(state, 0);
+    }
     walk_guarded_event(
         registry_before_hand_draw(),
         GuardedChannel::BeforeHandDraw,
         state,
         |f, state| f(state),
     )
+}
+
+fn before_hand_draw_in_obtain_order(state: &mut CombatState, from: usize) -> EffectResult {
+    let owned = collect_equip_order_listeners(registry_before_hand_draw(), state);
+    let mut any_resolved = false;
+    for (i, (_, _, f)) in owned.iter().enumerate().skip(from) {
+        let had_choice = state.pending_choice.is_some();
+        any_resolved |= f(state) == EffectResult::Resolved;
+        if !had_choice && state.pending_choice.is_some() {
+            if i + 1 < owned.len() {
+                state.combat_log.before_hand_draw_resume_from = u8::try_from(i + 1).ok();
+            }
+            break;
+        }
+    }
+    if any_resolved {
+        EffectResult::Resolved
+    } else {
+        EffectResult::NotImplemented
+    }
+}
+
+/// Run the before-hand-draw effects a relic's choice held back (see
+/// [`dispatch_before_hand_draw`]).
+pub fn resume_before_hand_draw(state: &mut CombatState) {
+    if let Some(from) = state.combat_log.before_hand_draw_resume_from.take() {
+        let _ = before_hand_draw_in_obtain_order(state, usize::from(from));
+    }
 }
 
 /// Dispatch `after_side_turn_start` to every OWNED relic's listener, in
@@ -2516,6 +2565,9 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardEventCtx) -
     if state.relics.is_empty() {
         return EffectResult::NotImplemented;
     }
+    // Skittish block earned by a hit of this card is up before relics that
+    // react to the finished play (e.g. Letter Opener) deal damage.
+    crate::hooks::grant_latched_skittish(state);
     let mut any_resolved = false;
     for (_, _, f) in collect_equip_order_listeners(registry_after_card_played(), state) {
         if f(state, ctx) == EffectResult::Resolved {
@@ -2564,6 +2616,9 @@ pub fn dispatch_after_card_exhausted(state: &mut CombatState, ctx: &CardEventCtx
     if is_empty_after_card_exhausted() || crate::combat_loop::combat_is_ending(state) {
         return EffectResult::NotImplemented;
     }
+    // See `hooks::dispatch_after_card_exhausted`: Skittish block from an
+    // earlier hit of this card is up before exhaust relics deal damage.
+    crate::hooks::grant_latched_skittish(state);
     walk_guarded_event(
         registry_after_card_exhausted(),
         GuardedChannel::AfterCardExhausted,
@@ -2667,6 +2722,9 @@ pub fn dispatch_after_combat_victory(state: &mut CombatState) -> EffectResult {
     if is_empty_after_combat_victory() {
         return EffectResult::NotImplemented;
     }
+    // Meat on the Bone reads the hp the combat ended with, so it goes
+    // before the other victory heals instead of at its relic-id position.
+    super::meat_on_the_bone::heal_at_combat_victory(state);
     walk_guarded_event(
         registry_after_combat_victory(),
         GuardedChannel::AfterCombatVictory,

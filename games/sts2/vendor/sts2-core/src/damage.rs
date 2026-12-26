@@ -14,7 +14,7 @@
 //!      Buffer / `HardenedShell` / `TungstenRod` arms slot in without
 //!      breaking byte-equality.
 //!   5. HP loss on the target.
-//!   6. `after_damage_received` + `after_damage_given` event hooks.
+//!   6. `after_damage_given` + `after_damage_received` event hooks.
 //!
 //! Bead sts2-rs-5if (VTHIN-2) shipped this primitive with the
 //! `modify_damage` pipeline + block + HP write but NO HP-loss chain; bead
@@ -370,8 +370,9 @@ pub fn compute_modified_damage(
     } else {
         0
     };
-    let raw_damage_with_relic_additive = raw_damage.saturating_add(relic_additive);
-    hooks::modify_damage(state, raw_damage_with_relic_additive, &ctx)
+    // The relic bonus is added after the played card's enchantment multiplier:
+    // an Instinct Strike with Strike Dummy deals 6 x 2 + 3.
+    hooks::modify_damage_with_additive(state, raw_damage, relic_additive, &ctx)
 }
 
 pub fn compute_modified_damage_flashing(
@@ -478,6 +479,18 @@ fn apply_damage_with_final_impl(
     props: ValueProps,
     bypass_hp_loss_cap: bool,
 ) -> DamageOutcome {
+    // A hit aimed at a creature that is already dead does nothing: the later
+    // hits of a multi-hit attack whose earlier hit killed the target do not
+    // set off its Thorns or any other on-damage reaction.
+    if state.creatures[creature_index_for(state, target)].current_hp <= 0 {
+        return DamageOutcome {
+            hp_loss: 0,
+            blocked: 0,
+            overkill: 0,
+            total_damage: 0,
+            was_target_killed: false,
+        };
+    }
     let target_ref = CreatureRef::Enemy(target);
     let ctx = DamageCtx {
         dealer,
@@ -519,18 +532,28 @@ fn apply_damage_with_final_impl(
     // re-resolving it per step was three identical linear scans per hit.
     let creature_idx = creature_index_for(state, target);
 
+    // Direct hits on Osty (e.g. Thorns on an Unleash attack) spend the
+    // player's block. Only Osty takes the remaining damage, even on overkill.
+    let hits_osty = state.player.pet_uid == Some(target);
     let (unblocked, target_fully_blocked_arm) = {
-        let creature = &mut state.creatures[creature_idx];
+        let block = if hits_osty {
+            &mut state.player.block
+        } else {
+            &mut state.creatures[creature_idx].block
+        };
         let unblockable = props.contains(hooks::ValueProps::UNBLOCKABLE);
         let absorbed = if unblockable {
             0
         } else {
-            final_damage.min(creature.block).max(0)
+            final_damage.min(*block).max(0)
         };
-        creature.block -= absorbed;
-        let fully_blocked_arm = !unblockable && (absorbed > 0 || creature.block > 0);
+        let fully_blocked_arm = !unblockable && *block > 0;
+        *block -= absorbed;
         ((final_damage - absorbed).max(0), fully_blocked_arm)
     };
+    if hits_osty {
+        state.sync_creature_block_from_player();
+    }
 
     // Step 4: modify_hp_lost pipeline. Mirrors Python's guarded call at
     // damage.py:140-141 (`if combat is not None and remaining > 0`); the
@@ -630,6 +653,9 @@ fn apply_damage_with_final_impl(
             },
         );
     }
+    if hp_loss > 0 {
+        hooks::dispatch_after_current_hp_changed(state, target, -hp_loss);
+    }
     if just_died
         && state.player.creature_uid != Some(target)
         && !state.combat_log.newly_dead_this_turn.contains(&target)
@@ -657,7 +683,6 @@ fn apply_damage_with_final_impl(
         remove_shrink_from_dead_applier(state, target);
         remove_hex_from_dead_applier(state, target);
         remove_dampen_from_dead_applier(state, target);
-        remove_debuffs_from_dead_illusion(state, target);
         arm_illusion_revive_telegraph(state, target);
         strip_powers_on_adaptable_death(state, target);
         arm_adaptable_respawn_telegraph(state, target);
@@ -665,13 +690,20 @@ fn apply_damage_with_final_impl(
         // Bead `sts2-rs-ybtmu`: cross-creature power `AfterDeath` witness
         // dispatch (CrabRagePower / SurroundedPower). Fired from the same
         // death-record chokepoint so it triggers on every kill path.
-        hooks::dispatch_after_death(
-            state,
-            &hooks::AfterDeathCtx {
-                dead: target,
-                dead_side,
-            },
-        );
+        if state.combat_log.aoe_hit_in_progress {
+            // An all-enemies hit lands on every target before the survivors
+            // react to a death (a Crab Rage arm takes the hit first, then
+            // gains its block).
+            state.combat_log.aoe_deferred_deaths.push((target, dead_side));
+        } else {
+            hooks::dispatch_after_death(
+                state,
+                &hooks::AfterDeathCtx {
+                    dead: target,
+                    dead_side,
+                },
+            );
+        }
         if dead_side == crate::Side::Enemy {
             death_power_fired = crate::enemy_death_effects::fire_for_owner(state, target);
         }
@@ -683,20 +715,19 @@ fn apply_damage_with_final_impl(
     // block-break on `after_damage_given`.
     state.record_attack_hit(target, blocked, hp_loss);
 
-    let was_block_broken = if blocked > 0 {
-        state.creatures[creature_idx].block <= 0
+    let was_block_broken = if hits_osty {
+        blocked > 0 && state.player.block <= 0
     } else {
-        false
+        blocked > 0 && state.creatures[creature_idx].block <= 0
     };
     if was_block_broken {
         let breaker = dealer.to_creature_uid(state);
-        hooks::dispatch_after_block_broken(
-            state,
-            &hooks::AfterBlockBrokenCtx {
-                broken: target,
-                breaker,
-            },
-        );
+        let broken = if hits_osty {
+            state.player.creature_uid.unwrap_or(target)
+        } else {
+            target
+        };
+        hooks::dispatch_after_block_broken(state, &hooks::AfterBlockBrokenCtx { broken, breaker });
     }
 
     // Bead `sts2-rs-jm6e` (ozy.4-rider): tally a player-as-dealer
@@ -732,16 +763,12 @@ fn apply_damage_with_final_impl(
     }
 
     if let (CreatureRef::Enemy(dealer_uid), Some(pet_uid)) = (dealer, state.player.pet_uid) {
-        if dealer_uid == pet_uid {
-            state.combat_log.osty_attacks_this_turn =
-                state.combat_log.osty_attacks_this_turn.saturating_add(1);
-            if props.is_powered() {
-                let tally = &mut state.combat_log.osty_powered_hits_by_target_this_turn;
-                if let Some(entry) = tally.iter_mut().find(|(uid, _)| *uid == target) {
-                    entry.1 = entry.1.saturating_add(1);
-                } else {
-                    tally.push((target, 1));
-                }
+        if dealer_uid == pet_uid && props.is_powered() {
+            let tally = &mut state.combat_log.osty_powered_hits_by_target_this_turn;
+            if let Some(entry) = tally.iter_mut().find(|(uid, _)| *uid == target) {
+                entry.1 = entry.1.saturating_add(1);
+            } else {
+                tally.push((target, 1));
             }
         }
     }
@@ -752,9 +779,8 @@ fn apply_damage_with_final_impl(
         .iter()
         .find(|c| c.id == target.0)
         .is_some_and(|c| c.current_hp <= 0);
-    if !(just_died && target_still_dead) {
-        hooks::dispatch_after_damage_received_enemy_target(state, &ctx, hp_loss);
-    }
+    // Resolve the dealer's powers first. Plow clears the Strength loss
+    // from Monarch's Gaze on the stunning hit, even mid-attack.
     hooks::dispatch_after_damage_given_enemy_target(
         state,
         &ctx,
@@ -762,6 +788,14 @@ fn apply_damage_with_final_impl(
         blocked.saturating_add(hp_loss),
         was_fully_blocked,
     );
+    // A lethal hit still triggers marks such as Sic 'Em. Illusion
+    // cleanses its debuffs only after the dealer's hit effects resolve.
+    if just_died {
+        remove_debuffs_from_dead_illusion(state, target);
+    }
+    if !(just_died && target_still_dead) {
+        hooks::dispatch_after_damage_received_enemy_target(state, &ctx, hp_loss);
+    }
 
     // Bead `sts2-rs-6jk` (j87-a): parallel relic_effects channel. The
     // `DamageGivenCtx` payload uses non-optional `CreatureUid` for both
@@ -864,8 +898,7 @@ pub fn compute_modified_damage_frac(
     } else {
         0
     };
-    let base_num = base_num.saturating_add(i64::from(relic_additive).saturating_mul(base_den));
-    hooks::modify_damage_frac(state, base_num, base_den, &ctx)
+    hooks::modify_damage_frac_with_additive(state, base_num, base_den, relic_additive, &ctx)
 }
 
 /// Fractional-base twin of [`apply_damage_full`]: composes
@@ -1624,6 +1657,45 @@ mod tests {
             50 - 3,
             "player takes 3 HP-loss from Thorns reflection"
         );
+    }
+
+    #[test]
+    fn thorns_on_osty_spends_player_block_and_reflects_only_hp_lost() {
+        for (block, remaining_block, osty_hp) in [(8, 3, 2), (5, 0, 2), (4, 0, 1), (0, 0, 0)] {
+            let mut state = CombatState::default();
+            state.player.current_hp = 50;
+            state.player.max_hp = 50;
+            state.player.block = block;
+            let player = state.init_player_creature();
+            let osty = state.summon_osty(2).expect("Osty");
+            let enemy = state.spawn_enemy(MonsterKind::Nibbit);
+            crate::card_effects::apply_power_to_creature(&mut state, enemy, PowerKind::Thorns, 5);
+
+            crate::card_effects::apply_power_to_creature(
+                &mut state,
+                player,
+                PowerKind::NecroMastery,
+                1,
+            );
+            let before = state.creatures[creature_index_for(&state, enemy)].current_hp;
+
+            crate::card_effects::deal_damage_from_osty_to_enemy(&mut state, enemy, 8);
+
+            assert_eq!(
+                state.creatures[creature_index_for(&state, enemy)].current_hp,
+                before - 8 - (2 - osty_hp)
+            );
+            assert_eq!(state.player.block, remaining_block);
+            assert_eq!(
+                state.creatures[creature_index_for(&state, player)].block,
+                remaining_block
+            );
+            assert_eq!(
+                state.creatures[creature_index_for(&state, osty)].current_hp,
+                osty_hp
+            );
+            assert_eq!(state.player.current_hp, 50);
+        }
     }
 
     /// **Thorns recursion termination**: even when the attacker also has
@@ -2955,6 +3027,26 @@ mod tests {
     }
 
     #[test]
+    fn lethal_osty_hit_triggers_sic_em_before_illusion_cleanses_it() {
+        let mut state = CombatState::default();
+        let target = cuid(1);
+        state
+            .creatures
+            .push(bystander(1, smallvec::smallvec![puid(1), puid(2)]));
+        state.enemy_uids.push(target);
+        state.powers.push(mk_power(1, PowerKind::Illusion, None));
+        state.powers.push(mk_power(2, PowerKind::SicEmPower, None));
+        let pet = state.summon_osty(5).unwrap();
+
+        crate::card_effects::deal_damage_from_osty_to_enemy(&mut state, target, 10);
+
+        assert_eq!(state.creatures[0].current_hp, 0);
+        assert_eq!(state.creatures[0].powers.as_slice(), &[puid(1)]);
+        let osty = state.creatures.iter().find(|c| c.id == pet.0).unwrap();
+        assert_eq!((osty.current_hp, osty.max_hp), (6, 6));
+    }
+
+    #[test]
     fn dead_illusion_telegraphs_its_revive() {
         let dead = cuid(1);
         let mut state = CombatState::default();
@@ -3377,25 +3469,20 @@ mod tests {
         );
     }
 
-    /// An Osty-as-dealer attack bumps `osty_attacks_this_turn` (Necrobinder
-    /// Rattle scaling). Pins the `dealer_uid == pet_uid` equality.
     #[test]
-    fn osty_attack_increments_counter_when_pet_is_dealer() {
+    fn osty_multi_hit_attack_counts_each_powered_hit_but_only_one_attack() {
         let mut state = enemy_target_state(50, 0, SmallVec::new());
-        state.player.pet_uid = Some(cuid(2));
-        assert_eq!(state.combat_log.osty_attacks_this_turn, 0);
+        state.summon_osty(10).unwrap();
 
-        let _ = apply_damage_with_final(
-            &mut state,
-            CreatureRef::Enemy(cuid(2)),
-            cuid(1),
-            6,
-            ValueProps::MOVE,
-        );
+        crate::card_effects::resolve_osty_attack(&mut state, &[cuid(1)], 6, 2);
 
+        assert_eq!(state.combat_log.osty_attacks_this_turn, 1);
         assert_eq!(
-            state.combat_log.osty_attacks_this_turn, 1,
-            "a pet-dealer attack increments the Osty attack counter"
+            state
+                .combat_log
+                .osty_powered_hits_by_target_this_turn
+                .as_slice(),
+            &[(cuid(1), 2)]
         );
     }
 

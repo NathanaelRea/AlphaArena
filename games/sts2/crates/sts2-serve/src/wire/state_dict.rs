@@ -49,7 +49,11 @@ pub const fn var_key_wire_name(k: VarKey) -> &'static str {
         VarKey::WireCostExpiringOnPlay => "wire_cost_expiring_on_play",
         VarKey::WireCostStable => "wire_cost_stable",
         VarKey::Generic => "generic",
+        VarKey::SneckoSuspendedReduction => "snecko_suspended_reduction",
         VarKey::SneckoRollLive => "snecko_roll_live",
         VarKey::CostReductionUntilPlayed => "cost_reduction_until_played",
+        VarKey::BansheesCryCostReduction => "banshees_cry_cost_reduction",
+        VarKey::BansheesCryExcessAtRoll => "banshees_cry_excess_at_roll",
+        VarKey::OstyAttacksAtCostRoll => "osty_attacks_at_cost_roll",
     }
 }

@@ -9,7 +9,7 @@ pub(crate) fn play_nightmare(state: &mut CombatState, _t: Option<CreatureUid>) -
         [] => {}
         &[uid] => {
             apply_power_to_player(state, PowerKind::Nightmare, 3);
-            stash_nightmare_card(state, uid);
+            state.stash_nightmare_card(uid);
         }
         _ => {
             let options: Vec<sts2_core::ChoiceOption> = state
@@ -43,16 +43,6 @@ pub(crate) fn play_nightmare(state: &mut CombatState, _t: Option<CreatureUid>) -
         }
     }
     EffectResult::Resolved
-}
-
-fn stash_nightmare_card(state: &mut CombatState, uid: sts2_core::CardUid) {
-    let stash = i32::try_from(uid.0.get()).unwrap_or(i32::MAX);
-    for power in state.powers.iter_mut().rev() {
-        if power.kind == PowerKind::Nightmare {
-            power.counter = stash;
-            break;
-        }
-    }
 }
 
 #[must_use]

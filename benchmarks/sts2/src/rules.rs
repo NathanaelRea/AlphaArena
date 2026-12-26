@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use sts2_core::{CombatState, card_by_uid, creature_by_id};
-use sts2_serve::obs::{self, Tok, Zone, vocab};
+use sts2_serve::obs::{self, vocab};
 
 use super::Sts2;
 
@@ -126,17 +126,7 @@ impl Sts2 {
         {
             let view = self.observation();
             let frame = &view.frame;
-            let safe = frame
-                .ti
-                .as_chunks::<{ obs::TOK_INTS }>()
-                .0
-                .iter()
-                .enumerate()
-                .any(|(i, t)| {
-                    t[0] == Tok::Creature as i32
-                        && t[2] == Zone::Ally as i32
-                        && frame.tf[i * obs::TOK_FEATS + 17] <= 0.0
-                });
+            let safe = obs::combat::covered_at_end_turn(st);
             if !grew || safe {
                 limits.end_turn = frame
                     .ci

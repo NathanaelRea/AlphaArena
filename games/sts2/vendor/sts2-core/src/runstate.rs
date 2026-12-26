@@ -242,6 +242,34 @@ pub struct CardReward {
     /// `modify_card_reward_options_late` listeners, e.g. SilverCrucible).
     pub upgraded: Vec<bool>,
     pub enchantments: Vec<crate::cards::CardEnchantments>,
+    /// How the options were rolled, so Driftwood can roll them again.
+    pub reroll: CardRewardReroll,
+}
+
+/// The generator behind a card reward, for Driftwood's reroll.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CardRewardReroll {
+    /// A fixed or special slate, or a reward that was already rolled again.
+    #[default]
+    None,
+    /// The combat-room reward generator.
+    Combat,
+    /// The out-of-combat reward generator.
+    NonCombat,
+    /// A reward a relic adds, rolled on the rewards stream with the given
+    /// rarity odds ("regular", "boss"): Dream Catcher, Prayer Wheel, White Star.
+    Context(&'static str),
+    /// Three cards of one rarity on the event's own stream
+    /// ([`RunState::sls2_event_reward_rng`]), as Crystal Sphere offers.
+    EventRarity(crate::card_rewards::RewardRarity),
+    /// Three cards of one rarity from one character's pool on the rewards
+    /// stream, as Colorful Philosophers offers.
+    PoolRarity(crate::potions::CharacterId, crate::card_rewards::RewardRarity),
+    /// Three upgraded cards of one type and rarity on the rewards stream, as
+    /// The Future of Potions offers.
+    UpgradedTypeRarity(crate::cards::CardType, crate::card_rewards::RewardRarity),
+    /// An event's card reward at base odds without upgrades, as Trial offers.
+    EventBaseOdds,
 }
 
 impl CardReward {
@@ -252,6 +280,7 @@ impl CardReward {
             options: Vec::new(),
             upgraded: Vec::new(),
             enchantments: Vec::new(),
+            reroll: CardRewardReroll::None,
         }
     }
 
@@ -262,6 +291,7 @@ impl CardReward {
             options,
             upgraded: Vec::new(),
             enchantments: Vec::new(),
+            reroll: CardRewardReroll::None,
         }
     }
 
@@ -273,6 +303,7 @@ impl CardReward {
             options: cards.iter().map(|c| c.card_id).collect(),
             upgraded: cards.iter().map(|c| c.upgraded).collect(),
             enchantments: cards.iter().map(|c| c.enchantments).collect(),
+            reroll: CardRewardReroll::None,
         }
     }
 }
@@ -329,6 +360,9 @@ impl PendingCardSelect {
 pub struct PendingCardGrant {
     pub options: Vec<Card>,
     pub pick: usize,
+    /// "Choose up to `pick`": the selection may be confirmed with fewer
+    /// cards (or none) taken.
+    pub optional: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -561,6 +595,8 @@ pub struct PendingDeckTransform {
     pub fixed_target: Option<Card>,
     pub event_stream_roll: Option<(&'static str, u32)>,
     pub post_hp_loss: i32,
+    /// Upgrade the rolled replacement before it joins the deck (Astrolabe).
+    pub upgrade_result: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -700,6 +736,8 @@ pub enum RestSiteActionOutcome {
     /// move the v0.107.1 baseline).
     Cooked,
     Dug,
+    /// `Clone` selected: every Clone-enchanted deck card was duplicated.
+    Cloned,
     /// The chosen option's [`RestSiteOption::enabled`] is `false`,
     /// or a pre-existing pending-choice blocked the request. No
     /// state mutation occurred.
@@ -837,13 +875,33 @@ pub struct RunState {
     /// 正式模式下由 `offer_combat_room_rewards` 在房间基础奖励之后按顺序生成。
     pub sls2_modify_rewards: Vec<Reward>,
     pub sls2_special_card_rewards: Vec<crate::cards::Card>,
+    /// Optional removals earned in combat, claimed on the rewards screen.
+    pub sls2_card_removal_rewards: u32,
     pub sls2_spoils_coord: Option<crate::map::MapCoord>,
     pub sls2_extra_gold_reward_draws: u8,
     pub sls2_pending_amalgamate: Option<crate::cards::CardTag>,
     pub sls2_crystal_sphere: Option<(crate::dotnet_rng::Rng, u32)>,
+    /// Extra card rewards the fight just won adds to its reward screen
+    /// (The Hunt's fatal blows), rolled after the room's own rewards.
+    pub sls2_extra_card_rewards: u8,
+    /// Claws: how many deck cards the player may still pick to turn into
+    /// Maul (an "up to N" selection, resolved by the decision layer).
+    pub sls2_pending_claws: u8,
+    /// The stream an event rolled its rewards on, kept while its reward
+    /// screen is open so a rerolled card reward continues it.
+    pub sls2_event_reward_rng: Option<crate::dotnet_rng::Rng>,
     pub sls2_real_mode: bool,
     pub sls2_rewards_no_skip: bool,
     pub sls2_event_layout_hps: Option<Vec<i32>>,
+    /// Gold held on walking into the current event room, before room-entered
+    /// relics (Maw Bank) paid out. An event fixes its first page of options
+    /// at that moment, so a gold-gated option is judged against this amount.
+    /// Cleared once an option is taken (later pages read the live gold).
+    pub event_entry_gold: Option<i32>,
+    /// HP on walking into the current event room, before room-entered relics
+    /// (Planisphere's heal) acted. The game picks which event the room holds
+    /// at that moment, so event eligibility is judged against it.
+    pub event_entry_hp: Option<i32>,
 
     pub pending_card_selects: Vec<PendingCardSelect>,
 
@@ -1055,6 +1113,12 @@ pub struct RunState {
 
     pub bowler_hat_applying_bonus: bool,
 
+    /// Fractional part of the gold amount currently being gained via
+    /// [`RunState::gain_gold_fractional`]; zero otherwise. The game keeps
+    /// event gold rolls unrounded until after gold multipliers (Bowler Hat)
+    /// apply, so `floor(35.97 * 1.25) = 44`, not `35 + floor(35 * 0.25) = 43`.
+    pub gold_gain_fraction: f64,
+
     /// Re-entry guard set during pickup-time reward consumption.
     /// Mirrors Python `RunState.defer_followup_rewards: bool`
     /// (`sts2-rl-agent@01c094d:sts2_env/run/run_state.py:1415`). When
@@ -1144,6 +1208,11 @@ pub struct RunState {
     pub pending_deck_transforms: Vec<PendingDeckTransform>,
 
     pub pending_deck_enchants: Vec<PendingDeckEnchant>,
+
+    /// The queued enchant picks are an "up to N" selection (Kifuda,
+    /// Gnarled Hammer, Beautiful Bracelet): the player may confirm with
+    /// fewer cards picked, which drops the rest of the queue.
+    pub pending_deck_enchants_optional: bool,
 
     pub interactive_potion_swap: bool,
 
@@ -1385,12 +1454,18 @@ impl Default for RunState {
             sls2_extra_random_relics: 0,
             sls2_modify_rewards: Vec::new(),
             sls2_special_card_rewards: Vec::new(),
+            sls2_card_removal_rewards: 0,
             sls2_spoils_coord: None,
             sls2_extra_gold_reward_draws: 0,
             sls2_pending_amalgamate: None,
             sls2_crystal_sphere: None,
+            sls2_extra_card_rewards: 0,
+            sls2_pending_claws: 0,
+            sls2_event_reward_rng: None,
             sls2_rewards_no_skip: false,
             sls2_event_layout_hps: None,
+            event_entry_gold: None,
+            event_entry_hp: None,
             sls2_real_mode: false,
             pending_card_selects: Vec::new(),
             pending_card_grants: Vec::new(),
@@ -1432,6 +1507,7 @@ impl Default for RunState {
             winged_boots_off_path_used: 0,
             // Bead `sts2-rs-b31s6`: BowlerHat re-entry guard, clear at run-start.
             bowler_hat_applying_bonus: false,
+            gold_gain_fraction: 0.0,
             // Bead `sts2-rs-w785o`: pickup-time reward-redemption guard,
             // matches Python `run_state.py:1415` default.
             defer_followup_rewards: false,
@@ -1458,6 +1534,7 @@ impl Default for RunState {
             interactive_card_transform: false,
             pending_deck_transforms: Vec::new(),
             pending_deck_enchants: Vec::new(),
+            pending_deck_enchants_optional: false,
             interactive_potion_swap: false,
             pending_potion_swaps: Vec::new(),
             potions_overflow_dropped: 0,
@@ -1740,6 +1817,17 @@ impl RunState {
         roll_relic_rarity(&mut self.rng.rewards)
     }
 
+    /// What a shop entry listed at `base_price` costs this player: the
+    /// merchant's price after The Courier and Membership Card. The Fake
+    /// Merchant event's shelf is not a merchant's and charges the listed price.
+    #[must_use]
+    pub fn shop_price(&self, base_price: i32) -> i32 {
+        if self.current_event == Some(crate::events::EventId::FakeMerchant) {
+            return base_price;
+        }
+        crate::shop::merchant_price_with_modifiers(&self.active_relics(), base_price)
+    }
+
     pub fn lose_relic(&mut self, relic_id: RelicId) -> bool {
         let Some(idx) = self.relics.iter().position(|&r| r == relic_id) else {
             return false;
@@ -1845,6 +1933,27 @@ impl RunState {
         true
     }
 
+    /// Put a potion into belt slot `slot` when that slot is free (Alchemical
+    /// Coffer fills the slots it adds); otherwise into the first free slot.
+    pub fn add_potion_to_belt_slot(&mut self, kind: crate::potions::PotionKind, slot: u8) -> bool {
+        let cap = (self.max_potion_slots.max(0) as usize).min(crate::potions::MAX_POTIONS);
+        self.sync_potion_slot_indices();
+        if self.potions.len() >= cap
+            || usize::from(slot) >= cap
+            || self.potion_slot_indices.contains(&slot)
+        {
+            return self.add_potion_to_belt(kind);
+        }
+        let pos = self
+            .potion_slot_indices
+            .iter()
+            .position(|&s| s > slot)
+            .unwrap_or(self.potions.len());
+        self.potions.insert(pos, kind);
+        self.potion_slot_indices.insert(pos, slot);
+        true
+    }
+
     pub fn remove_potion_from_belt(&mut self, idx: usize) -> crate::potions::PotionKind {
         self.sync_potion_slot_indices();
         self.potion_slot_indices.remove(idx);
@@ -1861,6 +1970,11 @@ impl RunState {
     }
 
     pub fn claim_potion_reward(&mut self, kind: crate::potions::PotionKind) -> bool {
+        // Sozu: the reward can still be taken off the screen, but the potion
+        // is lost instead of entering the belt.
+        if !crate::run_effects::dispatch_should_procure_potion(self) {
+            return false;
+        }
         if self.add_potion_to_belt(kind) {
             return true;
         }
@@ -1903,6 +2017,8 @@ impl RunState {
             let _ = self.add_visited_coord(coord, Some(mpt), Some(room_type));
         }
         self.current_room = Some(room);
+        self.event_entry_gold = (room_type == RoomType::Event).then_some(self.gold);
+        self.event_entry_hp = (room_type == RoomType::Event).then_some(self.current_hp);
         let _ = crate::run_effects::dispatch_after_room_entered(self, room_type);
     }
 
@@ -2110,6 +2226,12 @@ impl RunState {
     pub fn obtain_relic(&mut self, relic_id: RelicId) {
         self.relics.push(relic_id);
         self.remove_relic_from_shared_grab_bag(relic_id);
+        // An obtained relic leaves the player's own pool as well, however it
+        // was granted: losing it later (Relic Trader) does not bring it back.
+        for bucket in self.relic_grab_bag_by_rarity.values_mut() {
+            bucket.retain(|&r| r != relic_id);
+        }
+        self.relic_grab_bag.retain(|&r| r != relic_id);
         if let Some(kind) = relic_id.to_relic_kind() {
             let initial = kind.initial_counter();
             if initial != 0 {
@@ -2473,7 +2595,13 @@ impl RunState {
             .iter()
             .any(|c| c.card_id == crate::cards::CardId::ByrdonisEgg)
         {
-            options.push(RestSiteOption::Hatch);
+            // The game lists Hatch right after Smith, ahead of the options
+            // relics add (Dig, Lift, Kindle).
+            let at = options
+                .iter()
+                .position(|o| matches!(o, RestSiteOption::Smith { .. }))
+                .map_or(options.len(), |i| i + 1);
+            options.insert(at, RestSiteOption::Hatch);
         }
         options
     }
@@ -2569,6 +2697,23 @@ impl RunState {
                     self.obtain_relic(id);
                 }
                 RestSiteActionOutcome::Dug
+            }
+            RestSiteOption::Clone if self.sls2_real_mode => {
+                // Each Clone-enchanted card gains a copy at the end of the
+                // deck; the copy keeps the enchantment. No random numbers.
+                // The copy is a card added to the deck like any other:
+                // Molten Egg upgrades it, Lucky Fysh pays for it.
+                let copies: Vec<Card> = self
+                    .master_deck
+                    .iter()
+                    .filter(|c| c.has_enchantment(crate::cards::EnchantmentId::Clone))
+                    .cloned()
+                    .collect();
+                self.add_cards_to_deck_with_hooks(
+                    copies,
+                    crate::relic_effects::AddSource::Other,
+                );
+                RestSiteActionOutcome::Cloned
             }
             RestSiteOption::Dig
             | RestSiteOption::Cook { .. }
@@ -2936,6 +3081,50 @@ impl RunState {
     /// the `is_allowed` content-gate (no `RelicInstance::is_allowed`
     /// in Rust at this pin; reintroduce when relic-prerequisite
     /// modeling lands).
+    /// Whether a relic pull may still return `id` at this point of the run.
+    ///
+    /// From the game's floor 41 on, the game drops the relics that only pay
+    /// off over many more floors (gold, shop, rest-site, card-reward,
+    /// potion-reward and "?"-room relics) from a pool the first time it pulls
+    /// from it, whatever the pull is for (treasure, elite, event, merchant).
+    /// Earlier pulls still return them.
+    ///
+    /// The cutoff counts floors climbed, not the map row. On the standard maps
+    /// floor 41 is map row 7 of act 3 (the row of its treasure room); after
+    /// Golden Compass's longer act 2 it comes two rows sooner. The game's
+    /// floor number also counts the three Ancient rooms, which
+    /// [`Self::total_floor`] does not, so floor 41 is `total_floor == 38`.
+    #[must_use]
+    pub fn relic_pull_allowed(&self, id: RelicId) -> bool {
+        use RelicId::{
+            AmethystAubergine, BookOfFiveRings, BowlerHat, DragonFruit, FrozenEgg, Girya,
+            JuzuBracelet, LastingCandy, LuckyFysh, MealTicket, MoltenEgg, OldCoin, Planisphere,
+            Shovel, ToxicEgg, WhiteBeastStatue, WhiteStar,
+        };
+        let late = self.total_floor >= 38;
+        !(late
+            && matches!(
+                id,
+                AmethystAubergine
+                    | BookOfFiveRings
+                    | BowlerHat
+                    | DragonFruit
+                    | FrozenEgg
+                    | Girya
+                    | JuzuBracelet
+                    | LastingCandy
+                    | LuckyFysh
+                    | MealTicket
+                    | MoltenEgg
+                    | OldCoin
+                    | Planisphere
+                    | Shovel
+                    | ToxicEgg
+                    | WhiteBeastStatue
+                    | WhiteStar
+            ))
+    }
+
     pub fn pop_relic_from_grab_bag(&mut self, rarity: RelicRarity) -> Option<RelicId> {
         self.pop_relic_from_grab_bag_where(rarity, |_| true)
     }
@@ -2998,7 +3187,12 @@ impl RunState {
         excluded: &[RelicId],
     ) -> Option<(Option<RelicRarity>, usize, RelicId)> {
         let owned: std::collections::BTreeSet<RelicId> = self.relics.iter().copied().collect();
-        let eligible = |id: &RelicId| !owned.contains(id) && !excluded.contains(id) && filter(*id);
+        let eligible = |id: &RelicId| {
+            !owned.contains(id)
+                && !excluded.contains(id)
+                && self.relic_pull_allowed(*id)
+                && filter(*id)
+        };
         for &candidate_rarity in rarity.fallback_order() {
             let Some(bucket) = self.relic_grab_bag_by_rarity.get(&candidate_rarity) else {
                 continue;
@@ -3020,14 +3214,17 @@ impl RunState {
     pub fn pop_relic_from_shared_grab_bag(&mut self, rarity: RelicRarity) -> Option<RelicId> {
         let owned: std::collections::BTreeSet<RelicId> = self.relics.iter().copied().collect();
         for &candidate_rarity in rarity.fallback_order() {
-            let Some(bucket) = self
-                .shared_relic_grab_bag_by_rarity
-                .get_mut(&candidate_rarity)
-            else {
+            let Some(bucket) = self.shared_relic_grab_bag_by_rarity.get(&candidate_rarity) else {
                 continue;
             };
-            if let Some(idx) = bucket.iter().position(|id| !owned.contains(id)) {
-                return Some(bucket.remove(idx));
+            let found = bucket
+                .iter()
+                .position(|id| !owned.contains(id) && self.relic_pull_allowed(*id));
+            if let Some(idx) = found {
+                return self
+                    .shared_relic_grab_bag_by_rarity
+                    .get_mut(&candidate_rarity)
+                    .map(|b| b.remove(idx));
             }
         }
         None
@@ -3040,24 +3237,25 @@ impl RunState {
     ) -> Option<(RelicId, RelicRarity)> {
         let owned: std::collections::BTreeSet<RelicId> = self.relics.iter().copied().collect();
         for &candidate_rarity in rarity.fallback_order() {
-            let Some(bucket) = self.relic_grab_bag_by_rarity.get_mut(&candidate_rarity) else {
+            let Some(bucket) = self.relic_grab_bag_by_rarity.get(&candidate_rarity) else {
                 continue;
             };
-            if let Some(idx) = bucket
-                .iter()
-                .rposition(|id| !owned.contains(id) && filter(*id))
-            {
-                let picked = bucket.remove(idx);
+            let found = bucket.iter().rposition(|id| {
+                !owned.contains(id) && self.relic_pull_allowed(*id) && filter(*id)
+            });
+            if let Some(idx) = found {
+                let picked = self
+                    .relic_grab_bag_by_rarity
+                    .get_mut(&candidate_rarity)
+                    .map(|b| b.remove(idx))?;
                 self.relic_grab_bag.retain(|&r| r != picked);
                 self.remove_relic_from_shared_grab_bag(picked);
                 return Some((picked, candidate_rarity));
             }
         }
-        if let Some(idx) = self
-            .relic_grab_bag_fallback
-            .iter()
-            .rposition(|id| !owned.contains(id) && filter(*id))
-        {
+        if let Some(idx) = self.relic_grab_bag_fallback.iter().rposition(|id| {
+            !owned.contains(id) && self.relic_pull_allowed(*id) && filter(*id)
+        }) {
             let picked = self.relic_grab_bag_fallback.remove(idx);
             self.relic_grab_bag.retain(|&r| r != picked);
             self.remove_relic_from_shared_grab_bag(picked);
@@ -3129,6 +3327,22 @@ impl RunState {
         crate::boss_ancient_offers::roll_offers_for(self.game_version, ancient, &mut rng, &cond)
     }
 
+    /// Deck index and replacement shared by Orobas's offer and Archaic Tooth's effect.
+    #[must_use]
+    pub fn archaic_tooth_target(&self) -> Option<(usize, CardId)> {
+        self.master_deck.iter().enumerate().find_map(|(i, card)| {
+            let replacement = match card.card_id {
+                CardId::Bash => CardId::Break,
+                CardId::Neutralize => CardId::Suppress,
+                CardId::Unleash => CardId::Protector,
+                CardId::FallingStar => CardId::MeteorShower,
+                CardId::Dualcast => CardId::Quadcast,
+                _ => return None,
+            };
+            Some((i, replacement))
+        })
+    }
+
     /// Deck/run predicates the Ancient `GenerateInitialOptions` methods read.
     /// `act_index_0based` is the next act's `CurrentActIndex` (Darv gate).
     fn compute_ancient_conditions(
@@ -3163,18 +3377,27 @@ impl RunState {
             c.tags.contains(CardTag::Strike)
                 && rank.is_none_or(|f| f(c.card_id, self.game_version) == 1)
         });
+        let mut orobas_pool3 = vec![RelicId::TouchOfOrobas];
+        if self.archaic_tooth_target().is_some() {
+            orobas_pool3.push(RelicId::ArchaicTooth);
+        }
         crate::boss_ancient_offers::AncientConditions {
             act_index: act_index_0based,
             goopy_eligible_count: goopy,
             removable_count: self.removable_deck_card_count(),
-            // Ironclad never holds an event pet at this pin.
-            has_event_pet: false,
+            // The Byrdonis Egg in the deck counts as an event pet, as does
+            // the Byrdpip it hatches into: Pael then leaves Pael's Legion out.
+            has_event_pet: self.relics.contains(&RelicId::Byrdpip)
+                || self
+                    .master_deck
+                    .iter()
+                    .any(|c| c.card_id == crate::cards::CardId::ByrdonisEgg),
             instinct_eligible_count: instinct,
             swift_eligible_count: swift,
             // Headless `UnlockState.all` exposes all 5 characters; the
             // SeaGlass pick draws from the 4 that aren't the player's.
             num_other_characters: 4,
-            orobas_pool3: vec![RelicId::TouchOfOrobas, RelicId::ArchaicTooth],
+            orobas_pool3,
             // Standard runs carry no deck-clearing modifier.
             pandoras_allowed: true,
             tezcatara_basic_strike,
@@ -3387,6 +3610,13 @@ impl RunState {
         let mut added: Vec<crate::run_effects::CardAddedRunCtx> = Vec::new();
         for mut card in cards {
             self.modify_card_being_added_to_deck(&mut card);
+            // A card Bing Bong created is never copied again, however it
+            // comes back to the deck.
+            let source = if card.tags.contains(crate::cards::CardTag::BingBongCopy) {
+                crate::relic_effects::AddSource::BingBongDuplicate
+            } else {
+                source
+            };
             added.push(crate::run_effects::CardAddedRunCtx {
                 card_id: card.card_id,
                 card_type: card.card_type,
@@ -3480,6 +3710,15 @@ impl RunState {
     /// `gain_gold` has the same `if amount <= 0: return` guard at line
     /// 121, so the relic hooks never fire on debits. Bead `sts2-rs-xqvn`
     /// (initial surface), `sts2-rs-wag75` (gain-hook pipeline).
+    /// Gain an unrounded, positive gold amount. The player is credited
+    /// `floor(amount)`, but gold multipliers see the unrounded amount.
+    pub fn gain_gold_fractional(&mut self, amount: f64) {
+        let whole = amount.floor();
+        self.gold_gain_fraction = (amount - whole).max(0.0);
+        self.gain_gold(whole as i32);
+        self.gold_gain_fraction = 0.0;
+    }
+
     pub fn gain_gold(&mut self, delta: i32) {
         // Bead `sts2-rs-w9vpp`: saturating_add at both the negative-delta
         // short-circuit and the post-`should_gain_gold` credit. No
@@ -3584,7 +3823,9 @@ impl RunState {
         }
         let len = self.master_deck.len() as i32;
         let idx = self.rng.rewards.next_int_exclusive(0, len) as usize;
-        let clone = self.master_deck[idx];
+        let mut clone = self.master_deck[idx];
+        // A duplicate is a new card, so Bing Bong copies it.
+        clone.tags = clone.tags.without(crate::cards::CardTag::BingBongCopy);
         self.add_card_to_deck_with_hooks(clone, crate::relic_effects::AddSource::RelicGain);
         true
     }
@@ -3635,6 +3876,18 @@ impl RunState {
             current_hp_delta: -applied,
         };
         let _ = crate::run_effects::dispatch_after_max_hp_changed(self, &ctx);
+        // Event damage can also trigger a Fairy. Report the HP lost before
+        // the separate heal, and preserve the slots of the remaining potions.
+        if before > 0 && self.current_hp == 0 {
+            if let Some(slot) = self
+                .potions
+                .iter()
+                .position(|&p| p == crate::potions::PotionKind::FairyInABottle)
+            {
+                self.remove_potion_from_belt(slot);
+                self.heal((self.max_hp.saturating_mul(30) / 100).max(1));
+            }
+        }
         applied
     }
 
@@ -6106,6 +6359,28 @@ mod tests {
     }
 
     #[test]
+    fn lose_hp_triggers_one_fairy_only_on_lethal_damage() {
+        use crate::potions::PotionKind::{FairyInABottle, RegenPotion};
+        let mut rs = RunState::new();
+        rs.max_hp = 111;
+        rs.current_hp = 10;
+        for potion in [RegenPotion, FairyInABottle, FairyInABottle] {
+            assert!(rs.add_potion_to_belt(potion));
+        }
+        assert_eq!(rs.lose_hp(1), 1);
+        assert_eq!(rs.current_hp, 9);
+        assert_eq!(rs.take_damage(15), 9);
+        assert_eq!(rs.current_hp, 33);
+        assert_eq!(rs.potions, [RegenPotion, FairyInABottle]);
+        assert_eq!(rs.potion_slot_indices, [0, 2]);
+        assert_eq!(rs.lose_hp(33), 33);
+        assert_eq!(rs.current_hp, 33);
+        assert_eq!(rs.potions, [RegenPotion]);
+        assert_eq!(rs.lose_hp(33), 33);
+        assert_eq!(rs.current_hp, 0);
+    }
+
+    #[test]
     fn potion_belt_add_fills_first_empty_slot_in_slot_order() {
         use crate::potions::PotionKind;
         let mut rs = RunState::new();
@@ -6578,6 +6853,22 @@ mod tests {
         c.card_id = card_id;
         c.upgraded = upgraded;
         c
+    }
+
+    #[test]
+    fn orobas_only_offers_archaic_tooth_with_a_transformable_starter() {
+        let mut rs = RunState::new();
+        rs.relics.push(RelicId::BoundPhylactery);
+        rs.master_deck.push(mk_deck_card(CardId::Bodyguard, false));
+        assert_eq!(
+            rs.compute_ancient_conditions(1).orobas_pool3,
+            vec![RelicId::TouchOfOrobas]
+        );
+        rs.master_deck.push(mk_deck_card(CardId::Unleash, true));
+        assert_eq!(
+            rs.compute_ancient_conditions(1).orobas_pool3,
+            vec![RelicId::TouchOfOrobas, RelicId::ArchaicTooth]
+        );
     }
 
     /// `upgrade_random_cards` with a 5-card master deck of

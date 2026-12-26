@@ -3,6 +3,15 @@ use super::prelude::*;
 
 pub(crate) fn play_void_form(state: &mut CombatState, _t: Option<CreatureUid>) -> EffectResult {
     apply_power_to_player(state, PowerKind::VoidForm, 2);
+    // Playing or stacking Void Form leaves no free plays until the
+    // next player turn resets the tally, even during enemy choices.
+    for uid in state.player_power_uids() {
+        if let Some(power) = state.powers.get_mut_by_id(uid.0) {
+            if power.kind == PowerKind::VoidForm {
+                power.counter = power.amount;
+            }
+        }
+    }
     state.player.request_end_turn_after_play = true;
     EffectResult::Resolved
 }

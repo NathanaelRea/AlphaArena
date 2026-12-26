@@ -509,8 +509,8 @@ fn battery_kinds(regs: &[Registration]) -> Vec<K> {
 /// Census of the guarded channels after the content install: each fits the
 /// per-combat plan (at most 32 handlers, so none silently falls back to the
 /// full walk), every `Owned` guard declares its own `RelicId`'s kind, and
-/// the only production handler left `Always` is JossPaper's combat-end
-/// reset, which writes `combat_log` whatever the relics.
+/// only JossPaper's unconditional combat-end reset and PaperPhrog's
+/// Vulnerable bonus (which survives melting) need `Always`.
 #[test]
 fn guarded_channels_are_declared_and_planned() {
     install();
@@ -527,10 +527,14 @@ fn guarded_channels_are_declared_and_planned() {
                 r.channel,
                 r.id
             ),
-            RelicGuard::Always => assert_eq!(
-                (r.channel, r.id),
-                ("listeners_after_combat_end", RelicId::JossPaper),
-                "a production handler without a declared guard (register_owned_*)"
+            RelicGuard::Always => assert!(
+                matches!(
+                    (r.channel, r.id),
+                    ("listeners_after_combat_end", RelicId::JossPaper)
+                        | ("listeners_modify_vulnerable_multiplier", RelicId::PaperPhrog)
+                ),
+                "unexpected unguarded handler: {} {:?}",
+                r.channel, r.id
             ),
         }
     }

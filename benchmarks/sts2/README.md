@@ -1,7 +1,10 @@
 # Native STS2 simulator for AlphaArena
 
-This optional simulator runs Ironclad Ascension 10 from the start of a run. It also
-supports combat practice from a saved player, including two consecutive Act 3 bosses.
+Full runs support all five characters at ascensions 0–10. The default is Ironclad at
+ascension 10. The training config samples `character` and `ascension` independently.
+For a single evaluation use e.g. `--settings character=SILENT --settings ascension=0`.
+Combat practice uses the saved character, deck and relics. The selected character
+is the fallback when neither the spec nor the player snapshot names one.
 The training process loads a Rust library directly. Only the differential tests need
 the installed game and the .NET host.
 
@@ -59,6 +62,21 @@ target/release/alphaarena train benchmarks/speed/sts2.toml \
   --set train.steps_per_update=128 --set train.minibatch=64 \
   --set model.d_model=32 --set model.head_hidden=32 --set model.n_layers=1
 ```
+
+For the long run over all ascensions, `train_loop.sh RUN_DIR` (from the repository
+root) trains [train.toml](train.toml) and keeps it running. It takes the ascension
+mix from `curriculum.py`, which reads the run's own win rates. The frontier is the
+highest ascension won at least 20% of the time. Games are spread over it and every
+harder ascension, most just above the frontier, and easier ascensions keep 4-5% each.
+`RUN_DIR/curriculum.json` records when the frontier moved. The loop checks every 10 minutes and restarts the trainer from
+its checkpoint when the mix changes. `python3 curriculum.py RUN_DIR --report` shows
+the win rates and shares; `touch RUN_DIR/STOP` ends the loop.
+
+The long-run recipe uses four logical actors in two processes. Each process
+shares inference across two sets of 32 games. Keep `n_actors` even, or set
+`train.pair_actors=false` to run one process per actor. The
+[performance log](../../docs/performance-log.md) tracks throughput, memory
+costs and rejected experiments across all three training comparisons.
 
 For practice, set `AA_STS2_PRACTICE` to an absolute path to a training JSON file
 and add `--set settings.train.mode=practice`. The file has the shape
@@ -193,9 +211,58 @@ turn-start effects.
 
 The comparison excludes exact move names, non-attack intent labels, complete relic
 and RNG internals, and most numerical policy previews. The Rust projection has
-its own schema `sts2_rust/0.111-aa1` with 20 public and two critic-only token
+its own schema `sts2_rust/0.111-aa2` with 26 public and two critic-only token
 features plus eight action previews. Format 28 has 22 public features and 14
 previews. Use fresh weights with this backend. The format-28 Python configuration
 remains available. The run comparison checks normalized out-of-combat choices
 and player state. It does not establish exhaustive campaign parity or cover newer
 game versions.
+
+### Parity checks, automatic fixes and the dashboard
+
+`parity_loop.sh RUN_DIR PARITY_DIR [HOURS] [AUTOFIX_DIR]` runs `parity.py` on a schedule: it records games
+with the run's latest checkpoint across all five characters at every ascension (by default,
+30 greedy and 30 sampled games per character per level), replays them on the real game with `verify.py`
+(every game that reached Act 3 or won, plus a sample of the rest), and writes a summary per cycle.
+With an `AUTOFIX_DIR` it then runs `autofix.py`, which starts one headless agent per kind of difference in
+its own worktree and cherry-picks a fix onto the current branch only if it builds, passes the adapter
+tests, fixes its game and leaves no other game of the cycle newly different; rejected fixes stay on their
+`autofix/...` branch. `dashboard.py RUN_DIR --parity PARITY_DIR --autofix AUTOFIX_DIR` serves one page
+with the run's progress and all of the above.
+
+### Reading the live dashboard
+
+Run `python3 benchmarks/sts2/dashboard.py RUN_DIR --parity PARITY_DIR --autofix AUTOFIX_DIR`
+and open `http://127.0.0.1:8377/`. The last two flags are optional. The server reads the run
+and serves its own HTML plus `/data.json`. A visible page checks for changes every 15 seconds.
+It never loads a checkpoint or starts a GPU job.
+
+- **Overview** shows the last 1,000 updates by ascension and character, with the history of
+  each over the run. Select a level to highlight it among the others. The curriculum makes
+  its decisions on its own 500-update window.
+- **Learning** plots full 100-update windows against updates or cumulative fresh decisions.
+  The headline figures use a rolling 100 updates. Losses, entropy, approximate KL, clip
+  fraction and gradient norm weight each update by accepted minibatches. Speed divides total
+  fresh steps by total update time, including pauses inside updates. The latest learning rate
+  is the last logged setting. Discarded steps and skipped minibatches are separate counts.
+- **Generalization** shows optional, dated offline evaluations. The matched games chart
+  compares familiar and unseen seeds with identical character and ascension. The teacher
+  transfer chart measures student error on familiar and held-out teacher positions. Check
+  the held-out curve alongside the gap. A small gap also occurs when both scores are poor.
+- **Parity** retains replay coverage, mismatches, automatic fixes and the last 12 cycles.
+
+For a diagnostic refresh, run the exporter with NumPy installed. Supply the directory of
+paired `vNNNNNN.json` game panels from the STS2 seen-start probe and/or the JSONL log from
+the teacher-transfer probe. Each study needs initialization and at least one complete later
+snapshot. The exporter validates matching cohorts and atomically replaces the previous
+aggregate only if all inputs pass. List every study you want to keep on each refresh.
+
+```sh
+python3 benchmarks/speed/sts2_diagnostics.py \
+  --seen 'Long run' runs/bench/seen-v3 \
+  --transfer 'Teacher positions' runs/transfer/strong.log \
+  --output RUN_DIR/diagnostics.json
+```
+
+The dashboard reads the new aggregate on its next refresh. Raw game records and checkpoint
+paths stay in the offline workspace. Omit the diagnostic file for live training metrics alone.

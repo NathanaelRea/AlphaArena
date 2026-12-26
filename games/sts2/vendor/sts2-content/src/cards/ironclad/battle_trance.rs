@@ -11,8 +11,11 @@ use super::prelude::*;
 /// still increments the counter, even though its draw is suppressed.
 pub(crate) fn play_battle_trance(state: &mut CombatState, _t: Option<CreatureUid>) -> EffectResult {
     let cards = if current_upgraded(state) { 4 } else { 3 };
-    let _ = sts2_core::cards::draw_via_state(state, cards);
-    apply_power_to_player(state, PowerKind::NoDraw, 1);
+    sts2_core::cards::draw_then(
+        state,
+        cards,
+        sts2_core::PostChoiceEffect::ApplyPlayerPower(PowerKind::NoDraw, 1),
+    );
     EffectResult::Resolved
 }
 

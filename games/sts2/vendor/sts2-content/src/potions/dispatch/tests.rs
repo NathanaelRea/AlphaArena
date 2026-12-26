@@ -154,6 +154,23 @@ fn energy_potion_adds_two_energy() {
 }
 
 #[test]
+fn star_potion_triggers_black_hole_once_for_three_stars() {
+    ensure_installed();
+    let mut state = fresh_state_with_player(80, 80);
+    let player = state.player.creature_uid.unwrap();
+    push_enemy(&mut state, 2, 40);
+    push_enemy(&mut state, 3, 50);
+    apply_power_to_creature(&mut state, player, PowerKind::BlackHole, 3);
+
+    dispatch(&mut state, PotionKind::StarPotion, None);
+
+    assert_eq!(state.player.stars, 3);
+    assert_eq!(state.player.stars_gained_this_turn, 3);
+    assert_eq!(state.creatures[1].current_hp, 37);
+    assert_eq!(state.creatures[2].current_hp, 47);
+}
+
+#[test]
 fn block_potion_gives_twelve_block() {
     ensure_installed();
     let mut state = fresh_state_with_player(50, 80);
@@ -1453,6 +1470,30 @@ fn snecko_oil_preserves_x_cost_sentinel() {
 }
 
 #[test]
+fn snecko_oil_temporarily_overrides_existing_rocket_punch_discount() {
+    use sts2_core::cards::{Card, CardId, VarKey};
+    ensure_installed();
+    let mut state = fresh_state_with_player(50, 50);
+    let mut card = Card::pod_defaults();
+    card.uid = sts2_core::CardUid::new(1).unwrap();
+    card.card_id = CardId::RocketPunch;
+    card.cost = 2;
+    let key = VarKey::CostReductionUntilPlayed;
+    card.set_combat_var(key, 1);
+    state.cards.push(card);
+    state.player.hand.push(card.uid);
+
+    let _ = dispatch(&mut state, PotionKind::SneckoOil, None);
+    assert_eq!(state.cards[0].combat_var(key), 0);
+    // Another status after the roll reduces the rolled cost and stacks
+    // with the original discount once the roll expires.
+    state.cards[0].set_combat_var(key, 1);
+    state.restore_snecko_costs_for_turn_start();
+    assert_eq!(state.cards[0].cost, 2);
+    assert_eq!(state.cards[0].combat_var(key), 2);
+}
+
+#[test]
 fn snecko_oil_cost_randomization_reverts_at_turn_start() {
     use sts2_core::cards::{Card, VarKey};
     ensure_installed();
@@ -1802,6 +1843,22 @@ fn touch_of_insanity_opens_make_free_choice_then_resolves() {
     );
 }
 
+#[test]
+fn touch_of_insanity_offers_zero_cost_attacks_under_tangled() {
+    ensure_installed();
+    let mut state = fresh_state_with_player(80, 80);
+    let player = state.player.creature_uid.unwrap();
+    apply_power_to_creature(&mut state, player, PowerKind::Tangled, 1);
+    let attack = push_test_card(&mut state, 1, 0, false);
+    state.cards[0].card_type = sts2_core::cards::CardType::Attack;
+    let paid = push_test_card(&mut state, 2, 1, false);
+    state.player.hand.extend([attack, paid]);
+    dispatch(&mut state, PotionKind::TouchOfInsanity, None);
+    let choice = state.pending_choice.expect("both cards cost energy");
+    assert_eq!(choice.options.len(), 2);
+    assert_eq!(choice.options[0].card_uid, Some(attack));
+}
+
 /// Bead `sts2-rs-1xmxp`: a single cost-bearing card → FirstOrDefault
 /// auto-free, no prompt.
 #[test]
@@ -2089,6 +2146,42 @@ fn shackling_potion_applies_seven_to_all_alive_enemies() {
     );
 }
 
+#[test]
+fn shackling_potion_when_sleight_of_flesh_breaks_plow() {
+    ensure_installed();
+    for (stacking, restored) in [(false, 7), (true, 0)] {
+        let mut state = fresh_state_with_player(80, 80);
+        let player = state.player.creature_uid.unwrap();
+        let enemy = push_enemy(&mut state, 2, 153);
+        let mut ai = crate::monsters::act1_overgrowth::create_ceremonial_beast_ai();
+        ai.set_owner(enemy);
+        state.creatures[1].species = Some(sts2_core::MonsterKind::CeremonialBeast);
+        state.creatures[1].ai = Some(ai);
+        apply_power_to_creature(&mut state, enemy, PowerKind::Plow, 150);
+        apply_power_to_creature(&mut state, enemy, PowerKind::Strength, 4);
+        if stacking {
+            dispatch(&mut state, PotionKind::ShacklingPotion, None);
+        }
+        apply_power_to_creature(&mut state, player, PowerKind::SleightOfFlesh, 9);
+
+        dispatch(&mut state, PotionKind::ShacklingPotion, None);
+
+        assert_eq!(state.creatures[1].current_hp, 144);
+        assert_eq!(power_amount_on(&state, enemy, PowerKind::Plow), 0);
+        assert_eq!(power_amount_on(&state, enemy, PowerKind::Strength), 0);
+        assert_eq!(power_amount_on(&state, enemy, PowerKind::ShacklingPotion), restored);
+
+        hooks::dispatch_after_turn_end(
+            &mut state,
+            &hooks::TurnSideCtx {
+                side: sts2_core::Side::Enemy,
+            },
+        );
+        assert_eq!(power_amount_on(&state, enemy, PowerKind::ShacklingPotion), 0);
+        assert_eq!(power_amount_on(&state, enemy, PowerKind::Strength), restored);
+    }
+}
+
 /// CosmicConcoction: generates up to 3 distinct Colorless modifier
 /// cards into hand and flips each to upgraded.
 #[test]
@@ -2110,6 +2203,11 @@ fn cosmic_concoction_spawns_three_upgraded_colorless_into_hand() {
     for uid in state.player.hand.iter().skip(hand_before) {
         let idx = uid.0.get() as usize - 1;
         let card = &state.cards[idx];
+        assert_eq!(
+            card.combat_var(sts2_core::cards::VarKey::GeneratedInCombat),
+            1,
+            "Thieving Hopper must skip Cosmic Concoction cards"
+        );
         assert!(
             card.upgraded,
             "CosmicConcoction-generated card {:?} ({:?}) must be upgraded",

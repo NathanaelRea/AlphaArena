@@ -246,14 +246,18 @@ struct GpuOptimizer(Movable):
             engine.host_transposes.unsafe_ptr() if slot
             == 1 else engine.host_grads.unsafe_ptr()
         )
-        for i in range(engine.total):
-            dst[unsafe_offset=i] = 0
+        var cursor = 0
         for p in range(len(self.owned)):
-            if not self.owned[p]:
-                continue
+            var off = engine.offsets[p]
+            while cursor < off:
+                dst[unsafe_offset=cursor] = 0
+                cursor += 1
             var size = engine.plan.sizes[p]
-            var at = dst.unsafe_offset(engine.offsets[p])
-            if what == O_VALUE:
+            var at = dst.unsafe_offset(off)
+            if not self.owned[p]:
+                for i in range(size):
+                    at[unsafe_offset=i] = 0
+            elif what == O_VALUE:
                 host_copy(at, params[p].value.unsafe_ptr(), size)
             elif what == O_FIRST:
                 host_copy(at, params[p].first.unsafe_ptr(), size)
@@ -261,6 +265,10 @@ struct GpuOptimizer(Movable):
                 host_copy(at, params[p].second.unsafe_ptr(), size)
             else:
                 host_copy(at, vectors[p].unsafe_ptr(), size)
+            cursor = off + size
+        while cursor < engine.total:
+            dst[unsafe_offset=cursor] = 0
+            cursor += 1
 
     def upload(
         self, engine: GpuEngine, params: List[Parameter], ema: List[Vec]

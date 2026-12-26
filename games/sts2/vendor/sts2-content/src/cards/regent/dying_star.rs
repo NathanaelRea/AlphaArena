@@ -11,10 +11,13 @@ pub(crate) fn play_dying_star(state: &mut CombatState, _t: Option<CreatureUid>) 
             .iter()
             .any(|c| c.id == uid.0 && c.current_hp > 0)
         {
-            let warded = enemy_has_artifact(state, uid);
+            // The Strength loss is what the power actually gained: Artifact can
+            // block it and Unsettling Lamp can double it.
+            let before = enemy_power_amount(state, uid, PowerKind::DyingStar);
             apply_power_to_enemy(state, uid, PowerKind::DyingStar, strength_loss);
-            if !warded {
-                add_power_to_enemy_signed(state, uid, PowerKind::Strength, -strength_loss);
+            let applied = enemy_power_amount(state, uid, PowerKind::DyingStar) - before;
+            if applied > 0 {
+                add_power_to_enemy_signed(state, uid, PowerKind::Strength, -applied);
             }
         }
     }

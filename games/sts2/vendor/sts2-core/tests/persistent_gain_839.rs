@@ -21,6 +21,7 @@ fn root() -> CombatState {
     let mut s = CombatState {
         act_index: 1,
         is_boss: false,
+        fur_coat_room: false,
         gold: 100,
         cards: vec![
             card(CardId::GeneticAlgorithm, 0, 1),

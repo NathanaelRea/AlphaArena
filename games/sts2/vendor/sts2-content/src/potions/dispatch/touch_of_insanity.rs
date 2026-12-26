@@ -16,7 +16,11 @@ pub(crate) fn drink_touch_of_insanity(
             if c.combat_var(sts2_core::cards::VarKey::FreeThisTurn) != 0 {
                 return false;
             }
-            c.cost > 0 || sts2_core::effective_star_cost(c) > 0
+            // A surcharge can make a zero-cost card eligible. Cards with a
+            // cost of their own remain candidates even under Void Form.
+            c.cost > 0
+                || sts2_core::effective_star_cost(c) > 0
+                || (c.cost == 0 && hooks::effective_card_cost(state, *uid) > 0)
         })
         .collect();
     match candidates.as_slice() {
@@ -27,6 +31,10 @@ pub(crate) fn drink_touch_of_insanity(
             state.cards[idx].cost = 0;
             state.cards[idx].set_combat_var(sts2_core::cards::VarKey::StarCostFreeThisCombat, 1);
             state.cards[idx].set_combat_var(sts2_core::cards::VarKey::CostAbsolutelySet, 1);
+            state.cards[idx]
+                .set_combat_var(sts2_core::cards::VarKey::StompCostReductionThisTurn, 0);
+            state.cards[idx]
+                .set_combat_var(sts2_core::cards::VarKey::PinpointCostReductionThisTurn, 0);
         }
         _ => {
             let options: Vec<sts2_core::ChoiceOption> = candidates

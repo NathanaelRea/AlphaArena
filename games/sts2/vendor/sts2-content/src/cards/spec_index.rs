@@ -833,6 +833,32 @@ pub fn roll_character_reward_options_no_upgrade(rs: &mut RunState, count: usize)
     roll_reward_options_base_odds(rs, count, false, &[character], false)
 }
 
+/// The cards of a card reward an event hands out at base odds, without
+/// upgrades. It is still a card reward: relics reshape its pool (Dingy Rug
+/// adds the colorless cards, Prismatic Gem the other characters' cards).
+pub fn roll_event_card_reward_options_no_upgrade(rs: &mut RunState, count: usize) -> Vec<CardId> {
+    let opts =
+        rs.modify_card_reward_creation_options(sts2_core::runstate::CardRewardGenerationOptions {
+            card_creation_source: "other",
+            ..sts2_core::runstate::CardRewardGenerationOptions::default()
+        });
+    if opts.has_custom_card_pool {
+        return roll_reward_options_base_odds_in(rs, count, false, |rarity, version| {
+            opts.custom_card_ids
+                .iter()
+                .copied()
+                .filter(|&id| rarity_for_card_id_in(id, version) == Some(rarity))
+                .collect()
+        });
+    }
+    let characters = if opts.character_ids.is_empty() {
+        vec![rs.character_id]
+    } else {
+        opts.character_ids
+    };
+    roll_reward_options_base_odds(rs, count, false, &characters, opts.include_colorless)
+}
+
 fn roll_filtered_character_reward_id(
     rs: &mut RunState,
     predicate: fn(&CardSpec) -> bool,
@@ -1038,6 +1064,24 @@ pub fn roll_gorge_common_cards(rs: &mut RunState, count: usize) -> Vec<sts2_core
     out
 }
 
+/// Sea Glass: `per_rarity` distinct commons, then uncommons, then rares
+/// from another character's pool, drawn on the rewards stream. None is
+/// upgraded and no upgrade roll is consumed.
+pub fn roll_sea_glass_cards(
+    rs: &mut RunState,
+    character: CharacterId,
+    per_rarity: usize,
+) -> Vec<sts2_core::cards::Card> {
+    let version = rs.game_version;
+    let mut out = Vec::with_capacity(per_rarity * 3);
+    for rarity in [CardRarity::Common, CardRarity::Uncommon, CardRarity::Rare] {
+        for id in sample_distinct_cards_of_rarity(rs, character, rarity, per_rarity) {
+            out.extend(super::v0111::card_pod_for(id, false, version));
+        }
+    }
+    out
+}
+
 pub fn roll_uniform_rarity_reward_cards(
     rs: &mut RunState,
     pool: CharacterId,
@@ -1127,6 +1171,19 @@ fn roll_reward_options_base_odds(
     character_ids: &[CharacterId],
     include_colorless: bool,
 ) -> Vec<CardId> {
+    roll_reward_options_base_odds_in(rs, count, consume_upgrade_roll, |rarity, version| {
+        eligible_ids_for_rarity_in(character_ids, include_colorless, rarity, version)
+    })
+}
+
+/// [`roll_reward_options_base_odds`] over any pool: `pool` lists the cards of
+/// a rarity, in pool order.
+fn roll_reward_options_base_odds_in(
+    rs: &mut RunState,
+    count: usize,
+    consume_upgrade_roll: bool,
+    pool: impl Fn(CardRarity, sts2_core::GameVersion) -> Vec<CardId>,
+) -> Vec<CardId> {
     use sts2_core::card_rewards::{
         combat_card_upgrade_base_chance, roll_for_upgrade_with_dotnet, RarityContext,
     };
@@ -1142,12 +1199,7 @@ fn roll_reward_options_base_odds(
         );
         let mut candidates: Vec<CardId>;
         loop {
-            candidates = eligible_ids_for_rarity_in(
-                character_ids,
-                include_colorless,
-                reward_rarity_to_card_rarity(rarity),
-                rs.game_version,
-            );
+            candidates = pool(reward_rarity_to_card_rarity(rarity), rs.game_version);
             candidates.retain(|id| !chosen.contains(id));
             if !candidates.is_empty() {
                 break;
@@ -1178,12 +1230,42 @@ fn roll_reward_options_base_odds(
     chosen
 }
 
+/// The curses a transformed curse can become, in the game's pool order.
+pub(crate) const TRANSFORM_CURSE_POOL: [CardId; 18] = [
+    CardId::AscendersBane,
+    CardId::BadLuck,
+    CardId::Clumsy,
+    CardId::CurseOfTheBell,
+    CardId::Debt,
+    CardId::Decay,
+    CardId::Doubt,
+    CardId::Enthralled,
+    CardId::Folly,
+    CardId::Greed,
+    CardId::Guilty,
+    CardId::Injury,
+    CardId::Normality,
+    CardId::PoorSleep,
+    CardId::Regret,
+    CardId::Shame,
+    CardId::SporeMind,
+    CardId::Writhe,
+];
+
 fn transform_replacement_pool(
     _character: CharacterId,
     original_id: CardId,
     version: sts2_core::GameVersion,
 ) -> Vec<CardId> {
     let original_rarity = rarity_for_card_id_in(original_id, version);
+    // Deck transforms can roll Ascender's Bane. Only combat filters it out in v0.111.
+    if matches!(original_rarity, Some(CardRarity::Curse)) {
+        return TRANSFORM_CURSE_POOL
+            .iter()
+            .copied()
+            .filter(|&id| id != original_id)
+            .collect();
+    }
     let forces_colorless = matches!(
         original_rarity,
         Some(CardRarity::Event | CardRarity::Ancient | CardRarity::Token | CardRarity::Quest)
@@ -1590,6 +1672,14 @@ pub fn card_is_removable_csharp(card_id: CardId) -> bool {
 /// (via the registered card factory) at runtime. Bead `sts2-rs-vd6pf`.
 pub fn apply_spec_upgrade(card: &mut sts2_core::cards::Card) {
     if let Some(delta) = super::card_upgrades_generated::upgrade_delta(card.card_id) {
+        apply_upgrade_delta(card, delta);
+    }
+}
+
+/// [`apply_spec_upgrade`] with the upgraded values of game build `version`
+/// (v0.111 changed some upgraded numbers, e.g. Colossus+ 8 -> 7 Block).
+pub fn apply_spec_upgrade_for(card: &mut sts2_core::cards::Card, version: sts2_core::GameVersion) {
+    if let Some(delta) = super::v0111::upgrade_delta_for(card.card_id, version) {
         apply_upgrade_delta(card, delta);
     }
 }
@@ -2364,7 +2454,8 @@ fn merchant_roll_relic_slot(
         Some((id, bucket_rarity)) => (Some(id), bucket_rarity),
         None => (None, slot_rarity),
     };
-    let price = (f64::from(merchant_relic_cost(cost_rarity)) * jitter).round_ties_even() as i32;
+    let price =
+        sts2_core::shop::jittered_price(f64::from(merchant_relic_cost(cost_rarity)), jitter);
     ShopRelicEntry {
         relic_rarity: relic_rarity_to_shop(slot_rarity),
         relic_id,
@@ -2512,10 +2603,17 @@ pub fn restock_shop_entry(
                 PotionRarity::Uncommon => ShopPotionRarity::Uncommon,
                 _ => ShopPotionRarity::Common,
             };
+            // Same pricing as the initial potion row: the real game rolls
+            // the cost jitter (one Shops read) for a restocked potion too.
+            let price = if rs.sls2_real_mode {
+                sts2_core::shop::potion_price(shop_rarity, &mut rs.rng.shops)
+            } else {
+                potion_base_cost(shop_rarity)
+            };
             inv.potions[idx] = ShopPotionEntry {
                 potion_rarity: shop_rarity,
                 potion_kind: Some(kind),
-                price: potion_base_cost(shop_rarity),
+                price,
             };
         }
     }
@@ -3347,6 +3445,27 @@ mod tests {
     // ── mutation-coverage tests for the card-pool / transform / sampling
     //    helpers (cargo-mutants survivors on this file). Each pins a
     //    function's observable contract under a known input. ──
+
+    #[test]
+    fn event_curse_transforms_can_roll_ascenders_bane() {
+        let version = sts2_core::GameVersion::V0_111_0;
+        let mut rs = RunState::new();
+        rs.game_version = version;
+        for (seed, event, skip, expected) in [
+            ("AA55670", "MORPHIC_GROVE", 0, CardId::AscendersBane),
+            ("AA56250", "ENDLESS_CONVEYOR", 4, CardId::Clumsy),
+        ] {
+            rs.rng = sts2_core::RunRngSet::new_for(version, version.run_seed_hash(seed));
+            let replacement = roll_transform_replacement_event_stream(
+                &rs,
+                CharacterId::Silent,
+                CardId::Guilty,
+                event,
+                skip,
+            );
+            assert_eq!(replacement, Some(expected));
+        }
+    }
 
     /// `transform_replacement_pool` keeps only {Common, Uncommon, Rare}, drops
     /// `MultiplayerOnly` cards, and excludes the original. Kills the

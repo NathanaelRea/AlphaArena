@@ -7,9 +7,6 @@ pub(crate) fn play_seeker_strike(
 ) -> EffectResult {
     let t = target.expect("SeekerStrike: Enemy-targeted");
     let _ = deal_damage_player_to_enemy(state, t, current_damage(state));
-    if sts2_core::combat_loop::combat_is_ending(state) {
-        return EffectResult::Resolved;
-    }
     if state.player.draw.is_empty() {
         return EffectResult::Resolved;
     }
@@ -26,6 +23,10 @@ pub(crate) fn play_seeker_strike(
         .run_rng
         .combat_card_selection
         .stable_shuffle_by(shuffled.as_mut_slice(), &cmp);
+    // A lethal hit still shuffles the candidates and advances the selection stream.
+    if sts2_core::combat_loop::combat_is_ending(state) {
+        return EffectResult::Resolved;
+    }
     let offered: SmallVec<[CardUid; 3]> = SmallVec::from_slice(&shuffled[..shuffled.len().min(3)]);
     let mut subset: SmallVec<[CardUid; 3]> = state
         .player

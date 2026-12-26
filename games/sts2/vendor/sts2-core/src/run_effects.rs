@@ -774,7 +774,12 @@ pub fn dispatch_modify_rest_site_heal_rewards(
     if is_empty_modify_rest_site_heal_rewards() {
         return EffectResult::NotImplemented;
     }
-    let listeners = listeners_modify_rest_site_heal_rewards();
+    let mut listeners: Vec<_> = listeners_modify_rest_site_heal_rewards().into_iter().collect();
+    if run_state.sls2_real_mode {
+        // Relics add (and roll) their rewards in the order they were obtained.
+        let pos = |id: &RelicId| run_state.relics.iter().position(|r| r == id).unwrap_or(usize::MAX);
+        listeners.sort_by_key(|(id, _)| pos(id));
+    }
     let mut any_resolved = false;
     for (_id, f) in listeners {
         if f(run_state, rewards) == EffectResult::Resolved {
@@ -1286,7 +1291,15 @@ pub fn dispatch_modify_rest_site_options(
     if is_empty_modify_rest_site_options() {
         return EffectResult::NotImplemented;
     }
-    let listeners = listeners_modify_rest_site_options();
+    // Relics add their options in the order the player picked them up.
+    let mut listeners: Vec<_> = listeners_modify_rest_site_options().into_iter().collect();
+    listeners.sort_by_key(|(id, _)| {
+        run_state
+            .relics
+            .iter()
+            .position(|r| r == id)
+            .unwrap_or(usize::MAX)
+    });
     let mut any_resolved = false;
     for (_id, f) in listeners {
         if f(run_state, options) == EffectResult::Resolved {

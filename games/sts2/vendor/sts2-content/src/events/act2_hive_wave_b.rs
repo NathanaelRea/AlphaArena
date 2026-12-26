@@ -31,7 +31,7 @@ fn relic_trader_owned(state: &RunState) -> Vec<RelicId> {
         .relics
         .iter()
         .copied()
-        .filter(|&id| crate::relics::tradable::relic_is_tradable(id))
+        .filter(|&id| super::relic_trader_can_take(state, id))
         .collect();
     let mut rng = state.rng.named(RELIC_TRADER_STREAM);
     rng.stable_shuffle_by(&mut valid, &|a: RelicId, b: RelicId| {
@@ -470,9 +470,15 @@ fn stone_lift(state: &mut RunState) -> EventOutcome {
 
 fn stone_push(state: &mut RunState) -> EventOutcome {
     let lost = state.lose_hp(STONE_PUSH_DAMAGE);
-    // Python enchants a deck card with Vigorous +8. Enchant deferred.
+    // The game then opens a selection over the deck's attacks.
+    state.pending_deck_enchants.push(sts2_core::PendingDeckEnchant {
+        enchantment: sts2_core::cards::EnchantmentId::Vigorous,
+        amount: 8,
+        type_restriction: Some(sts2_core::cards::CardType::Attack),
+        secondary_type: None,
+    });
     EventOutcome::finished(format!(
-        "Took {lost} damage — Vigorous +8 enchant deferred."
+        "Took {lost} damage; pick an Attack to enchant with Vigorous +8."
     ))
 }
 
@@ -531,8 +537,7 @@ pub const STONE_OF_ALL_TIME: EventSpec = EventSpec {
 const SYMBIOTE_STREAM: &str = "SYMBIOTE";
 
 fn symbiote_can_enchant(c: &sts2_core::cards::Card) -> bool {
-    use sts2_core::cards::CardType;
-    !matches!(c.card_type, CardType::Status | CardType::Curse)
+    c.card_type == CardType::Attack
         && c.enchantments.is_empty()
         && (c.cost >= 0 || c.is_x_cost())
 }
@@ -550,7 +555,7 @@ fn symbiote_approach(state: &mut RunState) -> EventOutcome {
             .push(sts2_core::PendingDeckEnchant {
                 enchantment: EnchantmentId::Corrupted,
                 amount: 1,
-                type_restriction: None,
+                type_restriction: Some(CardType::Attack),
                 secondary_type: None,
             });
         EventOutcome::finished("Pick a card to enchant with Corrupted.")
@@ -690,6 +695,38 @@ fn the_future_of_potions_trade(state: &mut RunState, slot: usize) -> EventOutcom
     let card_type = future_of_potions_card_types(state)[slot];
     state.remove_potion_from_belt(slot);
 
+    let reward_rarity = match rarity {
+        CardRarity::Rare => sts2_core::card_rewards::RewardRarity::Rare,
+        CardRarity::Uncommon => sts2_core::card_rewards::RewardRarity::Uncommon,
+        _ => sts2_core::card_rewards::RewardRarity::Common,
+    };
+    let cards = future_of_potions_roll(state, card_type, reward_rarity);
+    if cards.is_empty() {
+        return EventOutcome::finished("The machine had nothing to give.");
+    }
+    let count = cards.len();
+    let mut reward = sts2_core::runstate::CardReward::from_cards(&cards);
+    // Driftwood rolls the same kind of cards again.
+    reward.reroll = sts2_core::runstate::CardRewardReroll::UpgradedTypeRarity(card_type, reward_rarity);
+    state.pending_rewards.push(sts2_core::runstate::Reward::Card(reward));
+    EventOutcome::finished(format!(
+        "Fed the machine a potion for {count} upgraded cards to choose from."
+    ))
+}
+
+/// The Future of Potions' card reward: three upgraded cards of one type and
+/// rarity from the character's pool, rolled on the rewards stream.
+pub fn future_of_potions_roll(
+    state: &mut RunState,
+    card_type: CardType,
+    rarity: sts2_core::card_rewards::RewardRarity,
+) -> Vec<sts2_core::cards::Card> {
+    use sts2_core::card_rewards::RewardRarity as R;
+    let rarity = match rarity {
+        R::Common => CardRarity::Common,
+        R::Uncommon => CardRarity::Uncommon,
+        R::Rare => CardRarity::Rare,
+    };
     let mut pool = future_of_potions_pool(state, rarity, card_type);
     let mut cards: Vec<sts2_core::cards::Card> = Vec::with_capacity(3);
     for _ in 0..3 {
@@ -704,9 +741,6 @@ fn the_future_of_potions_trade(state: &mut RunState, slot: usize) -> EventOutcom
         }
     }
     let mut cards = state.offer_card_slate(cards, true);
-    if cards.is_empty() {
-        return EventOutcome::finished("The machine had nothing to give.");
-    }
     for c in &mut cards {
         if c.is_upgradable() {
             if let Some(up) = crate::cards::v0111::card_pod_for(c.card_id, true, state.game_version) {
@@ -716,13 +750,7 @@ fn the_future_of_potions_trade(state: &mut RunState, slot: usize) -> EventOutcom
             }
         }
     }
-    let count = cards.len();
-    state
-        .pending_rewards
-        .push(sts2_core::runstate::Reward::Card(sts2_core::runstate::CardReward::from_cards(&cards)));
-    EventOutcome::finished(format!(
-        "Fed the machine a potion for {count} upgraded cards to choose from."
-    ))
+    cards
 }
 
 fn future_of_potions_vars(
@@ -784,6 +812,7 @@ fn card_type_word(card_type: CardType) -> &'static str {
         CardType::Power => "Power",
         CardType::Status => "Status",
         CardType::Curse => "Curse",
+        CardType::Quest => "Quest",
     }
 }
 
@@ -1498,6 +1527,23 @@ mod tests {
     }
 
     #[test]
+    fn symbiote_approach_auto_enchants_the_only_attack() {
+        use crate::cards::spec_index::card_pod_from_id;
+        use sts2_core::cards::EnchantmentId;
+        let mut rs = fresh();
+        rs.interactive_card_transform = true;
+        for id in [CardId::DefendIronclad, CardId::StrikeIronclad] {
+            rs.master_deck.push(card_pod_from_id(id, false).unwrap());
+        }
+
+        run(&SYMBIOTE, "approach", &mut rs);
+
+        assert!(rs.pending_deck_enchants.is_empty());
+        assert!(rs.master_deck[0].enchantments.is_empty());
+        assert!(rs.master_deck[1].has_enchantment(EnchantmentId::Corrupted));
+    }
+
+    #[test]
     fn symbiote_both_options_open_deck_card_selects() {
         crate::cards::dispatch::ensure_installed();
         use sts2_core::cards::{CardId, EnchantmentId};
@@ -1514,6 +1560,10 @@ mod tests {
             rs.pending_deck_enchants[0].enchantment,
             EnchantmentId::Corrupted
         );
+        assert_eq!(
+            rs.pending_deck_enchants[0].type_restriction,
+            Some(CardType::Attack)
+        );
         run(&SYMBIOTE, "kill_fire", &mut rs);
         assert_eq!(rs.pending_deck_transforms.len(), 1);
         assert_eq!(
@@ -1522,6 +1572,22 @@ mod tests {
         );
         // No reward-queue placeholder — these are deck card_selects, not rewards.
         assert!(rs.pending_rewards.is_empty());
+    }
+
+    #[test]
+    fn symbiote_auto_enchants_the_only_attack_even_with_skills() {
+        use crate::cards::spec_index::card_pod_from_id;
+        use sts2_core::cards::EnchantmentId;
+        crate::cards::dispatch::ensure_installed();
+        let mut rs = fresh();
+        rs.interactive_card_transform = true;
+        for id in [CardId::DefendIronclad, CardId::StrikeIronclad] {
+            rs.master_deck.push(card_pod_from_id(id, false).unwrap());
+        }
+        run(&SYMBIOTE, "approach", &mut rs);
+        assert!(rs.pending_deck_enchants.is_empty());
+        assert!(rs.master_deck[0].enchantments.is_empty());
+        assert!(rs.master_deck[1].has_enchantment(EnchantmentId::Corrupted));
     }
 
     /// The machine EATS the potion and pays in upgraded cards of one matched

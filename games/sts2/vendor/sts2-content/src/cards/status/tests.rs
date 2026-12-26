@@ -88,6 +88,25 @@ fn install_pool_registers_every_status_card() {
     }
 }
 
+#[test]
+fn sweeping_gaze_triggers_bone_flute_without_a_living_target() {
+    let mut state = CombatState::default();
+    state.player.current_hp = 80;
+    state.player.max_hp = 80;
+    state.summon_osty(10).expect("Osty summoned");
+    state.relics.push(sts2_core::Relic::new(
+        std::num::NonZeroU32::MIN,
+        sts2_core::RelicKind::BoneFlute,
+    ));
+    let before = state.run_rng.combat_targets.counter();
+
+    play_sweeping_gaze(&mut state, None);
+
+    assert_eq!(state.player.block, 2);
+    assert_eq!(state.combat_log.osty_attacks_this_turn, 1);
+    assert_eq!(state.run_rng.combat_targets.counter(), before);
+}
+
 /// Rip and Tear hits the same target twice for `base_damage` each
 /// time. With base_damage=7 the 100-HP enemy drops to 86.
 #[test]
@@ -97,6 +116,11 @@ fn play_rip_and_tear_hits_target_twice() {
     use sts2_core::{Creature, IntentHistory, MonsterId, MonsterKind};
     install_pool();
     let mut state = CombatState::default();
+    // A bare fixture's player defaults to 0 HP, which the engine reads as a
+    // lost fight (`combat_is_ending`); a decided fight resolves no auto-plays
+    // and picks no random targets. Keep the player alive.
+    state.player.current_hp = 80;
+    state.player.max_hp = 80;
     let enemy_id = NonZeroU32::new(1).expect("nz");
     state.creatures.push(Creature {
         id: enemy_id,
@@ -352,6 +376,7 @@ fn slimed_costs_1_and_exhausts() {
     assert_eq!(r, EffectResult::Resolved);
     // Play with 3 cards in draw — hand grows by 1.
     let mut state = CombatState::default();
+    state.player.current_hp = 10;
     for n in 1..=3u32 {
         state
             .player

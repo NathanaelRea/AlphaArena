@@ -138,11 +138,12 @@ struct Worker(Movable):
     var t_hints: Float64
     """Seconds of the current job spent in the simulator and in lookahead hints (metrics only)."""
 
-    def __init__(out self, cfg: Json) raises:
+    def __init__(out self, cfg: Json, paired: Bool = False) raises:
         self.t_sim = 0
         self.t_hints = 0
         self.cfg = cfg.copy()
-        self.sim = Sim(cfg, cfg.path("train.envs_per_actor").i())
+        var envs = cfg.path("train.envs_per_actor").i()
+        self.sim = Sim(cfg, 2 * envs if paired else envs)
         self.schema = model_schema(self.sim.schema, cfg)
         limit_device_memory(cfg.path("train.actor_device_memory_mb").i(512))
         self.policy = Net(
@@ -227,10 +228,10 @@ struct Worker(Movable):
                     slots.append(i)
             var first = 0
             while first < len(pointers):
-                var end = (
-                    self.policy.batch_end(pointers, first) if current else self.past.value().batch_end(
-                        pointers, first
-                    )
+                var end = self.policy.batch_end(
+                    pointers, first, record=False
+                ) if current else self.past.value().batch_end(
+                    pointers, first, policy_only=True
                 )
                 var part = List[FramePointer]()
                 for j in range(first, end):
@@ -429,12 +430,20 @@ struct Worker(Movable):
         return max(1, num_logical_cores() // max(1, self.cfg.path("train.n_actors").i()))
 
     def collect(mut self, job: Json) raises -> Batch:
+        var batches = self.collect_jobs(job)
+        return batches.pop()
+
+    def collect_jobs(
+        mut self, job: Json, second_target: Int = 0
+    ) raises -> List[Batch]:
+        """Adjacent actors can share a GPU pass. Keep their seed streams, reset
+        decisions, error accounting and output order independent."""
         var began = now()
         self.t_sim = 0
         self.t_hints = 0
         var t_infer = Float64(0)
         var version = job["version"].i()
-        var metadata = self.policy.load(job["weights"].s(), False)
+        var metadata = self.policy.load_weights(job["weights"].s(), False)
         if metadata["version"].i(-1) != version:
             raise Error("actor received the wrong policy version")
         var snapshot = job["snapshot"].s()
@@ -445,25 +454,38 @@ struct Worker(Movable):
                     self.cfg,
                     self.cfg.path("train.actor_device").s(),
                 )
-            _ = self.past.value().load(snapshot, False)
+            _ = self.past.value().load_weights(snapshot, False)
         var loaded = now()
-        var seed = job["start"].i()
+        var start = job["start"].i()
+        var seeds = [start, start + 1]
         var target = job["target"].i()
         var stride = job["stride"].i()
         var limit = self.cfg.path("train.max_game_steps").i()
         if target <= 0 or stride <= 0:
             raise Error("invalid actor job")
-        var batch = Batch()
+        var batches: List[Batch] = [Batch()]
+        var targets = [target, second_target]
+        var collected = [0, 0]
         var table = Table(self.cfg, job)
         if lookahead_on(self.cfg):
             self.hints = LookaheadHints(self.cfg, self.sim.schema)
         # Stop starting games as soon as enough decisions are in flight.
-        var width = min(self.sim.n_envs, max(1, target // 16))
+        var envs = self.cfg.path("train.envs_per_actor").i()
+        var split = min(envs, max(1, target // 16))
+        var width = split
+        if second_target:
+            if (
+                second_target < 0 or self.sim.n_envs < 2 * envs
+                or not self.grouped() or self.cfg.path("train.reset_overlap").i()
+                or self.sim.schema.path("players.max").i(1) != 1 or snapshot
+            ):
+                raise Error("invalid paired actor job")
+            width += min(envs, max(1, second_target // 16))
+            batches.append(Batch())
         var games = List[Game]()
         for _ in range(width):
             games.append(Game())
         var live = 0
-        var collected = 0
         var threads = self.threads()
         var grouped = self.grouped()
         var single = self.sim.schema.path("players.max").i(1) == 1
@@ -472,7 +494,10 @@ struct Worker(Movable):
         var turn = 0
         var logits = List[List[Float32]]()
         var values = List[Float32]()
-        while live or collected < target:
+        while (
+            live or collected[0] < target
+            or (second_target and collected[1] < second_target)
+        ):
             # Each round every live env makes one decision. Games start and frames are read in
             # env order, the network seats' forward passes run together, then each env samples
             # and steps in order. A game starts only while the decisions recorded so far, counting
@@ -480,14 +505,14 @@ struct Worker(Movable):
             var frames = List[Frame](capacity=width)
             var queries = List[Int](capacity=width)
             var active = List[Int](capacity=width)
-            var projected = collected
+            var projected = collected[0]
             # Near the end of a multiplayer job, whether we may reset another
             # game depends on which earlier seats belong to the current policy.
             # Only batch resets when all possible seat assignments agree.
             var bulk = grouped and (
                 single
-                or collected + width <= target
-                or collected >= target
+                or collected[0] + width <= target
+                or collected[0] >= target
                 or live == width
             )
             if bulk:
@@ -498,16 +523,20 @@ struct Worker(Movable):
                 var wait = delay if live else 0
                 var earliest = turn + wait
                 for env in range(width):
+                    var actor = Int(env >= split)
+                    if env == split:
+                        projected = collected[actor]
                     ref game = games[env]
                     if not game.active:
-                        if projected >= target:
+                        if projected >= targets[actor]:
                             continue
+                        var seed = seeds[actor]
                         var settings = game.prepare(
                             self.sim.schema, seed, self.cfg, table
                         )
                         resets.add(env, seed, settings)
-                        batch.next_seed = seed + 1
-                        seed += stride
+                        batches[actor].next_seed = seed + 1
+                        seeds[actor] += stride
                         live += 1
                         pending[env] = turn + wait
                     if pending[env] <= turn:
@@ -549,10 +578,10 @@ struct Worker(Movable):
                             frames.append(Frame())
                             continue
                         var tick = now()
-                        game.start(self.sim, env, seed, self.cfg, table)
+                        game.start(self.sim, env, seeds[0], self.cfg, table)
                         self.t_sim += now() - tick
-                        batch.next_seed = seed + 1
-                        seed += stride
+                        batches[0].next_seed = seeds[0] + 1
+                        seeds[0] += stride
                         live += 1
                     var frame = self.observe(env, game)
                     active.append(env)
@@ -609,7 +638,7 @@ struct Worker(Movable):
                 var action = self.choose(
                     game, frame^, scores, value, version, reference
                 )
-                collected += Int(kind == CURRENT)
+                collected[Int(env >= split)] += Int(kind == CURRENT)
                 if bulk:
                     seats.append(seat)
                     actions.append(action)
@@ -617,28 +646,32 @@ struct Worker(Movable):
                     var tick = now()
                     var outcome = self.sim.step(env, action)
                     self.t_sim += now() - tick
-                    collected -= self.settle(
-                        env, game, seat, outcome, limit, batch
+                    collected[0] -= self.settle(
+                        env, game, seat, outcome, limit, batches[0]
                     )
                     if not game.active:
                         live -= 1
-                    self.discard_check(batch)
+                    self.discard_check(batches[0])
             if bulk:
                 var tick = now()
                 var outcomes = self.sim.step_many(active, actions)
                 self.t_sim += now() - tick
                 for i in range(len(active)):
                     var env = active[i]
-                    collected -= self.settle(
-                        env, games[env], seats[i], outcomes[i], limit, batch
+                    var actor = Int(env >= split)
+                    collected[actor] -= self.settle(
+                        env, games[env], seats[i], outcomes[i], limit, batches[actor]
                     )
                     if not games[env].active:
                         live -= 1
-                    self.discard_check(batch)
+                    self.discard_check(batches[actor])
         if self.hints:
-            batch.hints = self.hints.value().stats()
+            batches[0].hints = self.hints.value().stats()
         var total = now() - began
-        batch.timing = [
-            total, loaded - began, self.t_sim, self.t_hints, t_infer, total
-        ]
-        return batch^
+        # The two logical jobs share one load and one elapsed time. Report
+        # that time for each so averaging over the logical actors stays valid.
+        for i in range(len(batches)):
+            batches[i].timing = [
+                total, loaded - began, self.t_sim, self.t_hints, t_infer, total
+            ]
+        return batches^

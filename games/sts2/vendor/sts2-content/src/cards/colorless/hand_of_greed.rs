@@ -15,7 +15,9 @@ pub(crate) fn play_hand_of_greed(
         } else {
             HAND_OF_GREED_GOLD
         };
-        gain_player_gold(gold);
+        // Goes through the relics that react to a gold gain (Bowler Hat,
+        // Dragon Fruit).
+        sts2_core::card_effects::gain_gold_in_combat(state, gold);
     }
     EffectResult::Resolved
 }

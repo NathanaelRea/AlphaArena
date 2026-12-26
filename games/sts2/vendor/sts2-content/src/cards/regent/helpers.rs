@@ -302,6 +302,21 @@ pub const CRESCENT_SPEAR_EXTRA_DAMAGE: i32 = 2;
 
 pub const CRESCENT_SPEAR_EXTRA_DAMAGE_UPGRADED: i32 = 3;
 
+/// Current amount of `kind` on the enemy, or 0 without it.
+pub(crate) fn enemy_power_amount(state: &CombatState, uid: CreatureUid, kind: PowerKind) -> i32 {
+    state
+        .creatures
+        .iter()
+        .find(|c| c.id == uid.0)
+        .and_then(|c| {
+            c.powers
+                .iter()
+                .filter_map(|id| state.powers.get_by_id(id.0))
+                .find(|power| power.kind == kind)
+        })
+        .map_or(0, |power| power.amount)
+}
+
 pub(crate) fn add_power_to_enemy_signed(
     state: &mut CombatState,
     target_uid: CreatureUid,

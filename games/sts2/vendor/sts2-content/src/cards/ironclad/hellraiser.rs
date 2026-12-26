@@ -118,6 +118,60 @@ mod tests {
     }
 
     #[test]
+    fn dark_embrace_autoplay_respects_setup_strike_expiry_order() {
+        use sts2_core::hooks::{
+            dispatch_after_card_exhausted, dispatch_after_turn_end, CardCtx, TurnSideCtx,
+        };
+        use sts2_core::PowerKind::{DarkEmbrace, SetupStrike, Strength};
+        use sts2_core::Side;
+
+        let cases: &[(&[(PowerKind, i32)], i32, i32)] = &[
+            (&[(DarkEmbrace, 1), (SetupStrike, 3), (Strength, 3)], 90, 0),
+            (&[(SetupStrike, 3), (Strength, 3), (DarkEmbrace, 1)], 93, 3),
+            (&[(DarkEmbrace, 1)], 93, 3),
+        ];
+        for &(powers, expected_hp, expected_strength) in cases {
+            let (mut state, _) = state_with_enemy_and_player_mirror(100);
+            state.game_version = sts2_core::GameVersion::V0_111_0;
+            let player = state.player.creature_uid.unwrap();
+            apply_power_to_creature(&mut state, player, PowerKind::Hellraiser, 1);
+            for &(kind, amount) in powers {
+                apply_power_to_creature(&mut state, player, kind, amount);
+            }
+            let strike = push_strike_in_draw(&mut state);
+            state.cards[0].card_id = CardId::SetupStrikeCard;
+            state.cards[0].base_damage = 7;
+            dispatch_after_card_exhausted(&mut state, &CardCtx::default(), true);
+            dispatch_after_turn_end(&mut state, &TurnSideCtx { side: Side::Player });
+
+            assert!(state.player.discard.contains(&strike));
+            assert_eq!(state.creatures[0].current_hp, expected_hp);
+            assert_eq!(state.player_power_amount(Strength), expected_strength);
+            assert_eq!(state.player_power_amount(SetupStrike), expected_strength);
+        }
+    }
+
+    #[test]
+    fn nostalgia_redirects_the_first_hellraiser_strike_on_the_enemy_turn() {
+        let (mut state, _) = state_with_enemy_and_player_mirror(100);
+        let player = state.player.creature_uid.unwrap();
+        apply_power_to_creature(&mut state, player, PowerKind::Hellraiser, 1);
+        apply_power_to_creature(&mut state, player, PowerKind::Nostalgia, 1);
+        let strike = push_strike_in_draw(&mut state);
+        state.player.cards_played_this_turn[CardType::Attack.index()] = 1;
+        state.phase = CombatPhase::EnemyTurnStart;
+        let _ = sts2_core::combat_loop::enemy_turn_start(&mut state);
+
+        // Centennial Puzzle draws one card at a time during the enemy attack.
+        state.draw_into_hand_card_effect(1);
+        assert_eq!(state.player.draw.first(), Some(&strike));
+        state.draw_into_hand_card_effect(1);
+        assert!(state.player.discard.contains(&strike));
+        assert_eq!(state.creatures[0].current_hp, 88);
+        assert_eq!(state.run_rng.combat_targets.counter(), 2);
+    }
+
+    #[test]
     fn bsj93_hellraiser_via_mirror_path_autoplays_strike_on_draw() {
         let (mut state, enemy_uid) = state_with_enemy_and_player_mirror(100);
 

@@ -13,7 +13,7 @@ pub(crate) fn play_shared_fate(
 
     let enemy_loss = if current_card_upgraded(state) { 3 } else { 2 };
     let t = target.expect("SharedFate: Enemy-targeted");
-    apply_power_signed_to_creature(state, t, PowerKind::Strength, -enemy_loss);
+    lose_enemy_strength_as_debuff(state, t, enemy_loss);
 
     EffectResult::Resolved
 }

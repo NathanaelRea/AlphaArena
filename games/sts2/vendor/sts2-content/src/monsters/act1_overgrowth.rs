@@ -2153,6 +2153,28 @@ mod tests {
     }
 
     #[test]
+    fn plow_clears_monarchs_gaze_on_the_stunning_hit_only() {
+        use sts2_core::card_effects::{apply_power_to_creature, deal_damage_player_to_enemy};
+
+        install_plow_handlers();
+        let (mut combat, owner) = beast_combat(156, 150, 6);
+        combat.player.current_hp = 80;
+        combat.player.max_hp = 80;
+        let player = combat.init_player_creature();
+        apply_power_to_creature(&mut combat, player, PowerKind::MonarchsGaze, 1);
+
+        deal_damage_player_to_enemy(&mut combat, owner, 6);
+        assert!(combat.creatures[0].powers.is_empty());
+
+        deal_damage_player_to_enemy(&mut combat, owner, 6);
+        assert_eq!(self_power_amount(&combat, 1, PowerKind::Strength), -1);
+        assert_eq!(
+            self_power_amount(&combat, 1, PowerKind::MonarchsGazeStrengthDown),
+            1
+        );
+    }
+
+    #[test]
     fn plow_after_damage_ignores_fully_blocked_hits() {
         let (mut combat, owner) = beast_combat(149, 150, 6);
         let has = |c: &sts2_core::CombatState, k: PowerKind| {

@@ -117,6 +117,7 @@ def device_loss(
     value_coef: Float64,
     value_scale: Float64,
     mut acc: Array[Float64, 5],
+    more_batches: Bool,
 ) raises -> Bool:
     var n = engine.frames
     var io = engine.host(H_LOSS).unsafe_bitcast[Float64]()
@@ -156,19 +157,30 @@ def device_loss(
         block_dim=BLOCK,
     )
     engine.download(F_LOSS, H_LOSS, 10 * n)
+    # The loss copy is the last use of host staging memory. When another
+    # batch follows, release the CPU to stage it during this backward pass.
+    # Net.stage waits before the next batch overwrites device buffers.
+    if more_batches:
+        var wait_start = now()
+        engine.ctx.synchronize()
+        engine.seconds[5] += now() - wait_start
     var h = now()
     head.backward(engine, True)
     var b = now()
     engine.seconds[4] += b - h
-    engine.backward(True)
+    if more_batches:
+        engine.enqueue_backward(True)
+    else:
+        engine.backward(True)
     engine.seconds[5] += now() - b
-    # The final backward fence also completes the statistics download.
     for i in range(n):
         if io[unsafe_offset=i * 5 + 4] < 0:
+            engine.ctx.synchronize()
             raise Error("non-finite action logit")
         for j in range(5):
             var value = io[unsafe_offset=i * 5 + j]
             if not isfinite(value):
+                engine.ctx.synchronize()
                 return False
             acc[j] += value
     return True

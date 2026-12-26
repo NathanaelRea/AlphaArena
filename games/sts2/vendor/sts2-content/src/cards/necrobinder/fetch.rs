@@ -8,10 +8,13 @@ pub(crate) fn play_fetch(state: &mut CombatState, target: Option<CreatureUid>) -
     // OstyAttack cards (poke/sic_em/unleash/bone_shards). No-op if the Osty is
     // missing (deal_damage_from_osty_to_enemy resolves to a no-op).
     let dmg = if current_card_upgraded(state) { 6 } else { 3 };
+    // Osty only has to be there when the card is played: the draw still
+    // happens if the hit kills it (Thorns on the target).
+    let osty_present = osty_dealer_ref(state).is_some();
     deal_damage_from_osty_to_enemy(state, t, dmg);
 
     let this_card = sts2_core::card_effects::resolving_card_uid(state);
-    if osty_dealer_ref(state).is_some() {
+    if osty_present {
         let played_before =
             this_card.is_some_and(|uid| state.combat_log.fetch_played_this_turn.contains(&uid));
         if !played_before {

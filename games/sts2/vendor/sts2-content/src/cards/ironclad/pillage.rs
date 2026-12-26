@@ -4,42 +4,7 @@ use super::prelude::*;
 pub(crate) fn play_pillage(state: &mut CombatState, target: Option<CreatureUid>) -> EffectResult {
     let t = target.expect("Pillage: Enemy-targeted");
     let _ = deal_damage_player_to_enemy(state, t, current_damage(state));
-    let enemy_hp_block_total = |s: &CombatState| -> i64 {
-        s.enemy_uids
-            .iter()
-            .filter_map(|u| s.creatures.iter().find(|c| c.id == u.0))
-            .map(|c| i64::from(c.current_hp) + i64::from(c.block))
-            .sum()
-    };
-    // One full recycle of the player's cards bounds a no-progress window: if
-    // that many draws deal nothing, the pool can only be cycling fruitlessly.
-    let stuck_limit = state.cards.len() + 16;
-    let mut prev_enemy_total = enemy_hp_block_total(state);
-    let mut stuck = 0usize;
-    loop {
-        let _ = sts2_core::cards::draw_via_state(state, 1);
-        let Some(drawn_uid) = state.last_drawn_card else {
-            break; // nothing drawn (both piles empty / NoDraw / hand full)
-        };
-        let drawn_idx = drawn_uid.0.get() as usize - 1;
-        let is_attack = state.cards[drawn_idx].card_type == CardType::Attack;
-        if !is_attack {
-            break;
-        }
-        if state.player.hand.len() >= 10 {
-            break;
-        }
-        let now_enemy_total = enemy_hp_block_total(state);
-        if now_enemy_total < prev_enemy_total {
-            prev_enemy_total = now_enemy_total; // progress → keep going (may be a winning loop)
-            stuck = 0;
-        } else {
-            stuck += 1;
-            if stuck >= stuck_limit {
-                break; // no-progress soft-lock (recycled all-Attack pool dealing nothing)
-            }
-        }
-    }
+    state.draw_until_non_attack();
     EffectResult::Resolved
 }
 

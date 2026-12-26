@@ -272,8 +272,23 @@ fn upgrade_card_of_type(card: &mut Card, ct: CardType, rs: &RunState) -> bool {
     card.card_type == ct && card.is_upgradable() && card.upgrade_for(rs.game_version)
 }
 
+/// The eggs upgrade the cards of their type in an offer the player picks
+/// from outside a card reward (Sea Glass), as the game shows them.
+pub(crate) fn upgrade_offer_for_eggs(rs: &RunState, cards: &mut [Card]) {
+    for (egg, ct) in [
+        (RelicId::MoltenEgg, CardType::Attack),
+        (RelicId::ToxicEgg, CardType::Skill),
+        (RelicId::FrozenEgg, CardType::Power),
+    ] {
+        if run_owns_rare(rs, egg) {
+            upgrade_cards_of_type(cards, ct, rs);
+        }
+    }
+}
+
 fn run_owns_rare(rs: &RunState, id: RelicId) -> bool {
-    rs.relics.contains(&id)
+    // Toy Box's wax eggs stay in the inventory after melting.
+    rs.owns_active_relic(id)
 }
 
 /// `FrozenEgg.modify_card_reward_options_late` — upgrade every Power
@@ -2044,6 +2059,22 @@ mod tests {
         let _ = dispatch_modify_card_reward_options_late(&mut rs, &mut options);
         assert!(options[0].upgraded, "owned FrozenEgg upgrades Power option");
         assert!(!options[1].upgraded, "Attack option untouched");
+    }
+
+    #[test]
+    fn melted_frozen_egg_stops_upgrading_power_rewards_and_deck_additions() {
+        use sts2_core::run_effects::dispatch_modify_card_reward_options_late;
+        crate::relics::dispatch::ensure_installed();
+        let mut rs = RunState::new();
+        rs.relics.push(RelicId::FrozenEgg);
+        rs.wax_relics.insert(RelicId::FrozenEgg);
+        assert_eq!(rs.melt_next_wax_relic(), Some(RelicId::FrozenEgg));
+
+        let mut options = vec![egg_test_card(51_000, CardType::Power)];
+        let _ = dispatch_modify_card_reward_options_late(&mut rs, &mut options);
+        assert!(!options[0].upgraded);
+        rs.modify_card_being_added_to_deck(&mut options[0]);
+        assert!(!options[0].upgraded);
     }
 
     #[test]

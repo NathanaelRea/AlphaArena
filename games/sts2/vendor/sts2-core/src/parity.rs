@@ -318,6 +318,7 @@ pub fn pending_choice_to_bridge_value(pc: &PendingChoice, cards: &[Card]) -> Val
         crate::ChoiceKind::CloneChosenCardNextTurn => "clone_chosen_card_next_turn",
         crate::ChoiceKind::RetainAtTurnEnd => "retain_at_turn_end",
         crate::ChoiceKind::AutoPlaySkillFromHand => "auto_play_skill_from_hand",
+        crate::ChoiceKind::CopyInHand => "copy_in_hand",
     };
     json!({
         "type": "card_select",
@@ -358,6 +359,7 @@ const fn card_type_python_name(t: CardType) -> &'static str {
         CardType::Power => "Power",
         CardType::Status => "Status",
         CardType::Curse => "Curse",
+        CardType::Quest => "Quest",
     }
 }
 

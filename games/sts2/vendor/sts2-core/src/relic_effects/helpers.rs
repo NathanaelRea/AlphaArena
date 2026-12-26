@@ -362,7 +362,14 @@ pub(crate) fn unsettling_lamp_eligible(ctx: &crate::hooks::PowerAmountCtx) -> bo
     from_a_card
         && applier_ok
         && target_is_enemy
-        && crate::afflictions::classify(ctx.power_kind).is_debuff()
+        && (crate::afflictions::classify(ctx.power_kind).is_debuff()
+            // A negative amount of an attribute power (Shared Fate's and
+            // Malaise's Strength loss) is a debuff too.
+            || (ctx.amount < 0
+                && matches!(
+                    ctx.power_kind,
+                    PowerKind::Strength | PowerKind::Dexterity | PowerKind::Focus
+                )))
 }
 
 /// `Metronome.on_orb_channeled` — increment the running orbs-channeled
@@ -464,6 +471,12 @@ pub(crate) fn red_skull_relic_mut(state: &mut CombatState) -> Option<&mut crate:
 pub(crate) fn red_skull_check_hp(state: &mut CombatState) {
     let cur = state.player.current_hp;
     let max = state.player.max_hp;
+    // A player at 0 HP cannot take the Strength, so marking it applied here
+    // would lose it for good: a lethal hit from above the threshold that
+    // Lizard Tail or Fairy in a Bottle undoes re-checks after the revive.
+    if cur <= 0 {
+        return;
+    }
     // Python uses `max_hp * 50 // 100` — integer division.
     let threshold = max.saturating_mul(RED_SKULL_HP_THRESHOLD_PCT) / 100;
     let low_hp = cur <= threshold;
@@ -477,61 +490,18 @@ pub(crate) fn red_skull_check_hp(state: &mut CombatState) {
         }
     } else if !low_hp && applied {
         if let Some(player_uid) = state.player.creature_uid {
-            adjust_player_strength(state, player_uid, -RED_SKULL_STRENGTH);
+            // Other effects can drain Strength while Red Skull is active.
+            crate::card_effects::apply_signed_attr_power(
+                state,
+                player_uid,
+                PowerKind::Strength,
+                -RED_SKULL_STRENGTH,
+            );
         }
         if let Some(r) = red_skull_relic_mut(state) {
             r.counter = 0;
         }
     }
-}
-
-/// Apply a signed delta to the player's `Strength` power stack,
-/// removing the `Power` entry entirely if the resulting amount
-/// would saturate to 0 or below. Mirrors Python's
-/// `owner.apply_power(STRENGTH, -3)` semantics for RedSkull —
-/// `apply_power_to_creature` rejects non-positive deltas so this
-/// targeted helper performs the direct mutation. Bead `sts2-rs-aqnv`.
-pub(crate) fn adjust_player_strength(
-    state: &mut CombatState,
-    player_uid: crate::CreatureUid,
-    delta: i32,
-) {
-    if delta == 0 {
-        return;
-    }
-    let Some(creature_idx) = state.creatures.iter().position(|c| c.id == player_uid.0) else {
-        return;
-    };
-    let power_uid = state.creatures[creature_idx]
-        .powers
-        .iter()
-        .copied()
-        .find(|uid| {
-            state
-                .powers
-                .iter()
-                .any(|p| p.id == uid.0 && p.kind == PowerKind::Strength)
-        });
-    if let Some(uid) = power_uid {
-        let new_amount = state
-            .powers
-            .iter()
-            .find(|p| p.id == uid.0)
-            .map_or(0, |p| p.amount.saturating_add(delta));
-        if new_amount > 0 {
-            if let Some(p) = state.powers.get_mut_by_id(uid.0) {
-                p.amount = new_amount;
-            }
-        } else {
-            // Drop the Power instance — mirrors Python where Strength at
-            // amount 0 is removed from `creature.powers`.
-            state.powers.retain(|p| p.id != uid.0);
-            state.creatures[creature_idx].powers.retain(|u| *u != uid);
-        }
-    } else if delta > 0 {
-        apply_power_to_creature(state, player_uid, PowerKind::Strength, delta);
-    }
-    // delta < 0 with no existing Strength → no-op (mirrors Python).
 }
 
 /// Mut ref to the player's CentennialPuzzle relic (if owned). Helper

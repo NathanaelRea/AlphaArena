@@ -141,6 +141,27 @@ fn skittish_grants_block_once_per_turn_after_the_card_resolves() {
 }
 
 #[test]
+fn capture_spirit_leaves_skittish_ready_for_the_next_attack() {
+    use sts2_content::cards::{spec_index::spec_for_card_id, status::card_from_spec};
+    use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+
+    let mut state = gardener_state(0);
+    for id in [CardId::CaptureSpirit, CardId::StrikeNecrobinder] {
+        let card = card_from_spec(&spec_for_card_id(id).unwrap());
+        spawn_card_into_pile(&mut state, card, PileKind::Hand);
+    }
+
+    play(&mut state, 0);
+    assert_eq!(state.creatures[0].current_hp, 197);
+    assert_eq!(state.creatures[0].block, 0);
+    assert_eq!(skittish_counter(&state), 0);
+
+    play(&mut state, 0);
+    assert_eq!(state.creatures[0].current_hp, 191);
+    assert_eq!(state.creatures[0].block, 6);
+}
+
+#[test]
 fn skittish_ignores_a_fully_blocked_attack() {
     let mut state = gardener_state(30);
 

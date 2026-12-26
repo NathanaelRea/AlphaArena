@@ -13,7 +13,13 @@ pub(crate) fn on_after_death_gremlin_horn(
     }
     state.gain_energy(GREMLIN_HORN_ENERGY);
     // A draw after the last kill must not consume next combat's random costs.
-    if !crate::combat_loop::combat_is_ending(state) {
+    if state.combat_log.aoe_hit_in_progress {
+        // An all-enemies hit lands on every target before the game reacts
+        // to the deaths, so the draw waits (and is dropped if that hit
+        // ends the fight).
+        state.combat_log.aoe_deferred_horn_draws =
+            state.combat_log.aoe_deferred_horn_draws.saturating_add(1);
+    } else if !crate::combat_loop::combat_is_ending(state) {
         let _ = crate::cards::draw_via_state(state, GREMLIN_HORN_CARDS);
     }
     EffectResult::Resolved

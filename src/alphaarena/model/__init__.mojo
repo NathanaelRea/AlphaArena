@@ -26,7 +26,14 @@ from .gpu import (
 )
 from .gpu_optimizer import GpuOptimizer, optimizer_floats
 from .gpu_embed import Embeddings, FM, put as put_field
-from .gpu_value import VALUE_SHARE, GpuValue, ValuePlan, ValueType, ValueField
+from .gpu_value import (
+    MAX_VALUE_CATEGORIES,
+    VALUE_SHARE,
+    GpuValue,
+    ValuePlan,
+    ValueType,
+    ValueField,
+)
 from .checkpoint import Stream, temp_checkpoint, replace_checkpoint, remove_temp
 from .tape import Tape, Vec, Parameter, zeros, transpose_into, add_into
 
@@ -59,13 +66,59 @@ struct FieldInput(Copyable, Movable):
 
 
 @fieldwise_init
+struct FastField(Copyable, Movable):
+    """Pre-decoded public non-reference field for fast embedding preparation."""
+
+    var column: Int
+    var is_cat: Bool
+    var scaled: Bool
+    var logarithm: Bool
+    var scale: Float32
+    var param: Int
+    var rows: List[Int]
+
+
+@fieldwise_init
+struct FastRef(ImplicitlyCopyable, Movable):
+    """Pre-decoded public reference field for fast batch layout."""
+
+    var ty: Int
+    var column: Int
+    var target: Int
+    var slot: Int
+
+
+@fieldwise_init
 struct Owner(Copyable, Movable):
     var tag: Int
     var names: List[Int]
     var width: Int
     var fields: List[FieldInput]
+    var pub_fields: List[FastField]
     var slots: List[FieldInput]
     var private_bias: Int
+
+
+def compile_pub_fields(fields: List[FieldInput]) -> List[FastField]:
+    var out = List[FastField]()
+    for field in fields:
+        if field.privileged or field.kind == "ref":
+            continue
+        var is_cat = field.kind == "cat"
+        if is_cat and len(field.rows) == 0:
+            continue
+        out.append(
+            FastField(
+                field.column,
+                is_cat,
+                field.norm != "none",
+                field.norm == "log1p" or field.norm == "symlog",
+                field.scale,
+                field.projection.w,
+                field.rows.copy(),
+            )
+        )
+    return out^
 
 
 def device_embeddings(
@@ -141,16 +194,21 @@ def encode_row(
     if len(owner.names):
         var id = min(max(0, name), len(owner.names) - 1)
         plan.term(x, at, count, owner.names[id], 1)
-    for field in owner.fields:
-        if field.privileged or field.kind == "ref":
-            continue
-        var v = raw[i * owner.width + field.column]
-        if field.kind == "cat":
-            if len(field.rows):
-                var id = min(max(0, Int(round(v))), len(field.rows) - 1)
-                plan.term(x, at, count, field.rows[id], 1)
+    var base = i * owner.width
+    var rp = raw.unsafe_ptr()
+    for f in range(len(owner.pub_fields)):
+        ref field = owner.pub_fields[f]
+        var v = rp[unsafe_offset=base + field.column]
+        if field.is_cat:
+            var id = min(max(0, Int(round(v))), len(field.rows) - 1)
+            plan.term(x, at, count, field.rows[id], 1)
         elif v != 0:
-            plan.term(x, at, count, field.projection.w, field.normalized(v))
+            if field.scaled:
+                v /= field.scale
+            if field.logarithm:
+                var sign: Float32 = -1 if v < 0 else 1
+                v = sign * log(1 + abs(v))
+            plan.term(x, at, count, field.param, v)
     put_field(x, at, count)
 
 
@@ -168,18 +226,21 @@ def encode_row_norecord(
     if len(owner.names):
         var id = min(max(0, name), len(owner.names) - 1)
         plan.term_norecord(x, at, count, owner.names[id], 1)
-    for field in owner.fields:
-        if field.privileged or field.kind == "ref":
-            continue
-        var v = raw[i * owner.width + field.column]
-        if field.kind == "cat":
-            if len(field.rows):
-                var id = min(max(0, Int(round(v))), len(field.rows) - 1)
-                plan.term_norecord(x, at, count, field.rows[id], 1)
+    var base = i * owner.width
+    var rp = raw.unsafe_ptr()
+    for f in range(len(owner.pub_fields)):
+        ref field = owner.pub_fields[f]
+        var v = rp[unsafe_offset=base + field.column]
+        if field.is_cat:
+            var id = min(max(0, Int(round(v))), len(field.rows) - 1)
+            plan.term_norecord(x, at, count, field.rows[id], 1)
         elif v != 0:
-            plan.term_norecord(
-                x, at, count, field.projection.w, field.normalized(v)
-            )
+            if field.scaled:
+                v /= field.scale
+            if field.logarithm:
+                var sign: Float32 = -1 if v < 0 else 1
+                v = sign * log(1 + abs(v))
+            plan.term_norecord(x, at, count, field.param, v)
     put_field(x, at, count)
 
 
@@ -198,18 +259,21 @@ def encode_row_into(
     if len(owner.names):
         var id = min(max(0, name), len(owner.names) - 1)
         plan.term_into(x, at, count, owner.names[id], 1, local_edges)
-    for field in owner.fields:
-        if field.privileged or field.kind == "ref":
-            continue
-        var v = raw[i * owner.width + field.column]
-        if field.kind == "cat":
-            if len(field.rows):
-                var id = min(max(0, Int(round(v))), len(field.rows) - 1)
-                plan.term_into(x, at, count, field.rows[id], 1, local_edges)
+    var base = i * owner.width
+    var rp = raw.unsafe_ptr()
+    for f in range(len(owner.pub_fields)):
+        ref field = owner.pub_fields[f]
+        var v = rp[unsafe_offset=base + field.column]
+        if field.is_cat:
+            var id = min(max(0, Int(round(v))), len(field.rows) - 1)
+            plan.term_into(x, at, count, field.rows[id], 1, local_edges)
         elif v != 0:
-            plan.term_into(
-                x, at, count, field.projection.w, field.normalized(v), local_edges
-            )
+            if field.scaled:
+                v /= field.scale
+            if field.logarithm:
+                var sign: Float32 = -1 if v < 0 else 1
+                v = sign * log(1 + abs(v))
+            plan.term_into(x, at, count, field.param, v, local_edges)
     put_field(x, at, count)
 
 
@@ -281,6 +345,16 @@ struct StagedFrame(Copyable, Movable):
     var value: Int
 
 
+@fieldwise_init
+struct BatchShape(ImplicitlyCopyable, Movable):
+    """Cumulative sizes used to test a prefix of frames against device limits."""
+
+    var tokens: Int
+    var actions: Int
+    var probs: Int
+    var rows: Int
+
+
 struct Staged(Movable):
     """The result of `Net.forward_batch`."""
 
@@ -289,10 +363,16 @@ struct Staged(Movable):
     var values: List[Float32]
     var value_scale: Float32
 
-    def __init__(out self, count: Int, policy_only: Bool = False):
+    def __init__(
+        out self,
+        count: Int,
+        policy_only: Bool = False,
+        keep_frames: Bool = True,
+    ):
         var full = 0 if policy_only else count
+        var n_frames = full if keep_frames else 0
         self.frames = List[StagedFrame](
-            length=full, fill=StagedFrame(Tape(False), [], 0, 0, -1, 0, 0)
+            length=n_frames, fill=StagedFrame(Tape(False), [], 0, 0, -1, 0, 0)
         )
         self.logits = List[List[Float32]](length=count, fill=List[Float32]())
         self.values = List[Float32](length=full, fill=0)
@@ -323,6 +403,9 @@ struct Net(Movable):
     var step_token: Int
     var entities: List[Owner]
     var actions: List[Owner]
+    var action_slot_base: List[Int]
+    var public_refs: List[FastRef]
+    var transposed_dirty: Bool
     var layers: List[Layer]
     var norm: Projection
     var entity_name_proj: Projection
@@ -406,6 +489,9 @@ struct Net(Movable):
         self.step_token = -1
         self.entities = []
         self.actions = []
+        self.action_slot_base = []
+        self.public_refs = []
+        self.transposed_dirty = False
         self.layers = []
         self.norm = Projection(-1, -1)
         self.entity_name_proj = Projection(-1, -1)
@@ -482,7 +568,10 @@ struct Net(Movable):
                 if fields[j].privileged:
                     p = self.param("private_bias:" + name, d)
                     break
-            self.entities.append(Owner(tag, ids^, len(raw), fields^, [], p))
+            var pub_fields = compile_pub_fields(fields)
+            self.entities.append(
+                Owner(tag, ids^, len(raw), fields^, pub_fields^, [], p)
+            )
         if grouping:
             if self.group_type < 0:
                 raise Error("Unknown model.token_group: " + grouping)
@@ -496,6 +585,8 @@ struct Net(Movable):
             overrides,
             seen,
         )
+        var act_pub_fields = compile_pub_fields(act_fields)
+        var slot_cursor = 0
         for i in range(len(raw_actions)):
             var row = raw_actions[i]
             var name = row["name"].s()
@@ -524,11 +615,28 @@ struct Net(Movable):
                         Projection(-1, -1),
                     )
                 )
+            self.action_slot_base.append(slot_cursor)
+            slot_cursor += len(slots)
             self.actions.append(
                 Owner(
-                    tag, ids^, len(action_fields), act_fields.copy(), slots^, -1
+                    tag,
+                    ids^,
+                    len(action_fields),
+                    act_fields.copy(),
+                    act_pub_fields.copy(),
+                    slots^,
+                    -1,
                 )
             )
+        var ref_slot = slot_cursor
+        for ty in range(len(self.entities)):
+            for f in range(len(self.entities[ty].fields)):
+                ref field = self.entities[ty].fields[f]
+                if field.kind == "ref" and not field.privileged:
+                    self.public_refs.append(
+                        FastRef(ty, field.column, field.target, ref_slot)
+                    )
+                    ref_slot += 1
         for key in overrides.keys():
             if key not in seen and not key.startswith("actions.la_"):
                 raise Error("Unknown model field " + key)
@@ -632,8 +740,42 @@ struct Net(Movable):
                     cols,
                     self.transposed[i],
                 )
+        self.transposed_dirty = False
         if self.gpu and not self.device_optimizer:
             self.gpu.value().dirty = True
+
+    def refresh_for_gpu(mut self):
+        """Recompute CPU transposes only for matrices the GPU does not pack in BF16."""
+        if not self.gpu or not self.gpu.value().bf16:
+            self.refresh()
+            return
+        ref engine = self.gpu.value()
+        for i in range(len(self.params)):
+            var cols = self.widths[i]
+            if cols > 0 and not engine.packed(i):
+                transpose_into(
+                    self.params[i].value,
+                    len(self.params[i].value) // cols,
+                    cols,
+                    self.transposed[i],
+                )
+        self.transposed_dirty = True
+        if not self.device_optimizer:
+            self.gpu.value().dirty = True
+
+    def ensure_transposed(mut self):
+        if not self.transposed_dirty:
+            return
+        for i in range(len(self.params)):
+            var cols = self.widths[i]
+            if cols > 0:
+                transpose_into(
+                    self.params[i].value,
+                    len(self.params[i].value) // cols,
+                    cols,
+                    self.transposed[i],
+                )
+        self.transposed_dirty = False
 
     def value_stats(self) -> Tuple[Float64, Float64, Float64]:
         """The value head's target mean, standard deviation and update count."""
@@ -1018,13 +1160,13 @@ struct Net(Movable):
         var rows = t.pack([mixed, step]) if total > 0 else step
         return (initial, rows)
 
-    def token_groups(
-        self, frame: Frame, mut mapping: List[Int], offset: Int
+    def token_groups_with_scratch(
+        self,
+        frame: Frame,
+        mut mapping: List[Int],
+        offset: Int,
+        mut seen: List[Int],
     ) raises -> Int:
-        """Append a compact row per token. Positive equal IDs share a
-        row within one frame. Zero keeps the token separate. The step
-        token and other entity types always keep their own rows.
-        """
         var count = 0
         for ty in range(len(frame.entities)):
             ref e = frame.entities[ty]
@@ -1037,15 +1179,19 @@ struct Net(Movable):
             var width = self.entities[ty].width
             if len(e.fields) != n * width:
                 raise Error("Frame entity fields do not match model schema")
-            var seen = List[Int](length=n + 1, fill=-1)
+            if len(seen) <= n:
+                seen.resize(n + 1, -1)
+            var fp = e.fields.unsafe_ptr()
             for i in range(n):
-                var raw = e.fields[i * width + self.group_column]
+                var raw = fp[unsafe_offset=i * width + self.group_column]
                 if (
                     not isfinite(raw)
                     or raw < 0
                     or raw > Float32(n)
                     or round(raw) != raw
                 ):
+                    for k in range(n + 1):
+                        seen[k] = -1
                     raise Error(
                         "Token group must be an integer in [0, entity count]"
                     )
@@ -1054,8 +1200,59 @@ struct Net(Movable):
                     seen[group] = count
                     count += 1
                 mapping.append(offset + seen[group])
+            for i in range(n):
+                var group = Int(fp[unsafe_offset=i * width + self.group_column])
+                seen[group] = -1
         mapping.append(offset + count)
         return count + 1
+
+    def token_group_count(
+        self, frame: Frame, mut seen: List[Int]
+    ) raises -> Int:
+        var count = 0
+        for ty in range(len(frame.entities)):
+            ref e = frame.entities[ty]
+            var n = len(e.ids)
+            if ty != self.group_type:
+                count += n
+                continue
+            var width = self.entities[ty].width
+            if len(e.fields) != n * width:
+                raise Error("Frame entity fields do not match model schema")
+            if len(seen) <= n:
+                seen.resize(n + 1, -1)
+            var fp = e.fields.unsafe_ptr()
+            for i in range(n):
+                var raw = fp[unsafe_offset=i * width + self.group_column]
+                if (
+                    not isfinite(raw)
+                    or raw < 0
+                    or raw > Float32(n)
+                    or round(raw) != raw
+                ):
+                    for k in range(n + 1):
+                        seen[k] = -1
+                    raise Error(
+                        "Token group must be an integer in [0, entity count]"
+                    )
+                var group = Int(raw)
+                if group == 0 or seen[group] < 0:
+                    seen[group] = count
+                    count += 1
+            for i in range(n):
+                var group = Int(fp[unsafe_offset=i * width + self.group_column])
+                seen[group] = -1
+        return count + 1
+
+    def token_groups(
+        self, frame: Frame, mut mapping: List[Int], offset: Int
+    ) raises -> Int:
+        """Append a compact row per token. Positive equal IDs share a
+        row within one frame. Zero keeps the token separate. The step
+        token and other entity types always keep their own rows.
+        """
+        var seen = List[Int]()
+        return self.token_groups_with_scratch(frame, mapping, offset, seen)
 
     def grouped_trunk(
         self, frame: Frame, mut t: Tape, input: Int
@@ -1099,6 +1296,86 @@ struct Net(Movable):
             or len(frame.action_fields) != count * self.action_width
         ):
             raise Error("Frame actions do not match model schema")
+
+    def fill_embedding_inputs(
+        self,
+        mut plan: Embeddings,
+        x: FM,
+        frame: Frame,
+        var token: Int,
+        action: Int,
+        nt: Int,
+    ) raises:
+        var base = plan.base()
+        var ts = plan.token_stride
+        var as_ = plan.action_stride
+        var act_base = base + nt * ts
+        for ty in range(len(frame.entities)):
+            ref e = frame.entities[ty]
+            ref owner = self.entities[ty]
+            if len(e.fields) != len(e.ids) * owner.width:
+                raise Error("Frame entity fields do not match model schema")
+            for i in range(len(e.ids)):
+                encode_row(plan, x, base + token * ts, owner, e.ids[i], e.fields, i)
+                token += 1
+        var at = base + token * ts
+        var count = 0
+        plan.term(x, at, count, self.step_token, 1)
+        put_field(x, at, count)
+        for i in range(len(frame.action_type)):
+            var ty = frame.action_type[i]
+            if ty < 0 or ty >= len(self.actions):
+                raise Error("Invalid action type")
+            encode_row(
+                plan,
+                x,
+                act_base + (action + i) * as_,
+                self.actions[ty],
+                frame.action_id[i],
+                frame.action_fields,
+                i,
+            )
+
+    def fill_embedding_inputs_norecord(
+        self,
+        plan: Embeddings,
+        x: FM,
+        frame: Frame,
+        var token: Int,
+        action: Int,
+        nt: Int,
+    ) raises:
+        var base = plan.base()
+        var ts = plan.token_stride
+        var as_ = plan.action_stride
+        var act_base = base + nt * ts
+        for ty in range(len(frame.entities)):
+            ref e = frame.entities[ty]
+            ref owner = self.entities[ty]
+            if len(e.fields) != len(e.ids) * owner.width:
+                raise Error("Frame entity fields do not match model schema")
+            for i in range(len(e.ids)):
+                encode_row_norecord(
+                    plan, x, base + token * ts, owner, e.ids[i], e.fields, i
+                )
+                token += 1
+        var at = base + token * ts
+        var count = 0
+        plan.term_norecord(x, at, count, self.step_token, 1)
+        put_field(x, at, count)
+        for i in range(len(frame.action_type)):
+            var ty = frame.action_type[i]
+            if ty < 0 or ty >= len(self.actions):
+                raise Error("Invalid action type")
+            encode_row_norecord(
+                plan,
+                x,
+                act_base + (action + i) * as_,
+                self.actions[ty],
+                frame.action_id[i],
+                frame.action_fields,
+                i,
+            )
 
     def embedding_inputs(
         self,
@@ -1514,6 +1791,7 @@ struct Net(Movable):
     ) raises -> Forward:
         """One frame's forward pass, on the CPU whatever the network's device: the device runs
         batches only (`forward_batch`)."""
+        self.ensure_transposed()
         return self.forward_cpu(frame, record, training)
 
     def forward_cpu(
@@ -1578,9 +1856,10 @@ struct Net(Movable):
         t.backward(self.params, grads)
 
     def value_plan(self, enabled: Bool) -> ValuePlan:
-        """What the device value head (`GpuValue`) runs. It is on when `enabled` and every
-        privileged field is numeric: a privileged categorical or reference field keeps the
-        whole value head on the CPU."""
+        """Build coefficient columns for the pooled critic. A category
+        contributes a one-hot vector, with a separate learned row per label.
+        Keep references and large private vocabularies on the CPU."""
+        var categories = 0
         var types = List[ValueType]()
         var on = enabled
         var first = 0
@@ -1589,15 +1868,21 @@ struct Net(Movable):
             if owner.private_bias < 0:
                 continue
             var fields = List[ValueField]()
+            var columns = 1
             for field in owner.fields:
                 if not field.privileged:
                     continue
-                if (
-                    field.kind == "cat"
-                    or field.kind == "ref"
-                    or field.projection.b >= 0
-                ):
+                if field.kind == "ref" or field.projection.b >= 0:
                     on = False
+                    continue
+                if field.kind == "cat":
+                    if not len(field.rows):
+                        continue
+                    categories += len(field.rows)
+                    if categories > MAX_VALUE_CATEGORIES:
+                        on = False
+                        continue
+                columns += max(len(field.rows), 1)
                 fields.append(
                     ValueField(
                         field.column,
@@ -1605,16 +1890,17 @@ struct Net(Movable):
                         field.norm == "log1p" or field.norm == "symlog",
                         field.scale,
                         field.projection.w,
+                        field.rows.copy(),
                     )
                 )
-            var columns = len(fields) + 1
             types.append(
-                ValueType(ty, owner.width, owner.private_bias, fields^, first)
+                ValueType(ty, owner.width, owner.private_bias, fields^, first, columns)
             )
             first += columns
         return ValuePlan(
             on,
             types^,
+            self.cat_width,
             self.gate.w,
             self.gate.b,
             self.private_out.w,
@@ -1680,10 +1966,15 @@ struct Net(Movable):
         )
 
     def batch_end(
-        self, frames: List[FramePointer], start: Int, policy_only: Bool = False
+        self,
+        frames: List[FramePointer],
+        start: Int,
+        policy_only: Bool = False,
+        record: Bool = True,
     ) raises -> Int:
         """The end of the largest run of `frames` from `start` that fits one device batch (at
-        least one frame)."""
+        least one frame). With `record=False`, reserve one layer of scratch for
+        inference while still accounting for the value head unless `policy_only`."""
         var end = start
         if not self.gpu:
             return len(frames)
@@ -1692,7 +1983,16 @@ struct Net(Movable):
         var actions = 0
         var probs = 0
         var rows = 0
-        var scratch = List[Int]()
+        var seen = List[Int]()
+        # Each additional frame can only increase arena usage. Check a
+        # group at once and bisect only the group that crosses the limit.
+        comptime CHUNK = 32
+        var prefix = Array[BatchShape, CHUNK](fill=BatchShape(0, 0, 0, 0))
+        var links = len(engine.plan.links) // 2
+        # Probe short prefixes first so a small arena does not repeatedly
+        # scan whole groups that belong to future batches.
+        var span = 2
+        var first = start
         while end < len(frames):
             ref frame = frames[end][]
             var n = 1
@@ -1702,25 +2002,41 @@ struct Net(Movable):
             actions += len(frame.action_type)
             var attend = n
             if self.group_type >= 0:
-                scratch.clear()
-                attend = self.token_groups(frame, scratch, 0)
+                attend = self.token_group_count(frame, seen)
             rows += attend
             probs += engine.score_floats(attend)
-            if end > start and not policy_only and not self.gpu_value.value().fits(
-                engine.capacity, end - start + 1, tokens
-            ):
-                break
-            if end > start and not engine.fits(
-                end - start + 1,
-                tokens,
-                actions,
-                probs,
-                actions * self.slots + tokens * (len(engine.plan.links) // 2),
-                rows,
-                policy_only,
-            ):
-                break
+            prefix[end - first] = BatchShape(tokens, actions, probs, rows)
             end += 1
+            if end < len(frames) and end - first < span:
+                continue
+            var lo = first
+            var hi = end
+            var probe = end
+            while lo < hi:
+                var shape = prefix[probe - first - 1]
+                var count = probe - start
+                if count == 1 or (
+                    (policy_only or self.gpu_value.value().fits(
+                        engine.capacity, count, shape.tokens
+                    )) and engine.fits(
+                        count,
+                        shape.tokens,
+                        shape.actions,
+                        shape.probs,
+                        shape.actions * self.slots + shape.tokens * links,
+                        shape.rows,
+                        policy_only,
+                        record,
+                    )
+                ):
+                    lo = probe
+                else:
+                    hi = probe - 1
+                probe = (lo + hi + 1) // 2
+            if lo < end:
+                return lo
+            first = end
+            span = min(CHUNK, span * 2)
         return end
 
     def forward_batch(
@@ -1799,7 +2115,9 @@ struct Net(Movable):
         var trunk_at = 0
         var action_at = 0
         var has_slots = len(engine.plan.slots) > 0
-        var has_links = len(engine.plan.links) > 0
+        var has_links = len(self.public_refs) > 0
+        var starts = List[Int](length=len(self.entities), fill=0)
+        var seen = List[Int]()
         for i in range(count):
             ref frame = frames[i][]
             if len(frame.entities) != len(self.entities):
@@ -1807,61 +2125,57 @@ struct Net(Movable):
             self.check_actions(frame)
             var total = 0
             if has_slots or has_links:
-                var starts = List[Int]()
-                for e in frame.entities:
-                    starts.append(total)
-                    total += len(e.ids)
+                for ty in range(len(self.entities)):
+                    starts[ty] = total
+                    total += len(frame.entities[ty].ids)
                 var actions = len(frame.action_type)
-                var slot = 0
                 if has_slots:
-                    for ty in range(len(self.actions)):
+                    for a in range(actions):
+                        var ty = frame.action_type[a]
                         ref owner = self.actions[ty]
+                        var base_slot = self.action_slot_base[ty]
+                        var slot_row = a * self.slots
                         for j in range(len(owner.slots)):
                             var target = owner.slots[j].target
-                            for a in range(actions):
-                                if frame.action_type[a] != ty:
-                                    continue
-                                var id = frame.action_slots[a * self.slots + j]
-                                if id < 0 or id >= len(frame.entities[target].ids):
-                                    continue
-                                layout.targets[slot].append(action_at + a)
-                                layout.sources[slot].append(
-                                    token_at + starts[target] + id
-                                )
-                            slot += 1
+                            var id = frame.action_slots[slot_row + j]
+                            if id < 0 or id >= len(frame.entities[target].ids):
+                                continue
+                            layout.targets[base_slot + j].append(action_at + a)
+                            layout.sources[base_slot + j].append(
+                                token_at + starts[target] + id
+                            )
                 # Reference fields: the target's projection is added to the source, and the
                 # source's reverse projection to the target (`entity_rows`).
                 if has_links:
-                    for ty in range(len(self.entities)):
-                        ref e = frame.entities[ty]
-                        ref owner = self.entities[ty]
-                        for field in owner.fields:
-                            if field.kind != "ref" or field.privileged:
+                    for r in range(len(self.public_refs)):
+                        var pr = self.public_refs[r]
+                        ref e = frame.entities[pr.ty]
+                        var width = self.entities[pr.ty].width
+                        var n_ids = len(e.ids)
+                        if len(e.fields) != n_ids * width:
+                            raise Error(
+                                "Frame entity fields do not match model schema"
+                            )
+                        var n_target = len(frame.entities[pr.target].ids)
+                        var fp = e.fields.unsafe_ptr()
+                        var src_base = token_at + starts[pr.ty]
+                        var tgt_base = token_at + starts[pr.target]
+                        for k in range(n_ids):
+                            var id = Int(
+                                round(fp[unsafe_offset=k * width + pr.column])
+                            )
+                            if id < 0 or id >= n_target:
                                 continue
-                            if len(e.fields) != len(e.ids) * owner.width:
-                                raise Error(
-                                    "Frame entity fields do not match model schema"
-                                )
-                            for k in range(len(e.ids)):
-                                var id = Int(
-                                    round(e.fields[k * owner.width + field.column])
-                                )
-                                if id < 0 or id >= len(
-                                    frame.entities[field.target].ids
-                                ):
-                                    continue
-                                var source = token_at + starts[ty] + k
-                                var target = token_at + starts[field.target] + id
-                                layout.targets[slot].append(source)
-                                layout.sources[slot].append(target)
-                            # The reverse projection reads this same list with the sides swapped.
-                            slot += 1
+                            layout.targets[pr.slot].append(src_base + k)
+                            layout.sources[pr.slot].append(tgt_base + id)
             else:
                 for e in frame.entities:
                     total += len(e.ids)
             var actions = len(frame.action_type)
             if self.group_type >= 0:
-                var groups = self.token_groups(frame, layout.mapping, trunk_at)
+                var groups = self.token_groups_with_scratch(
+                    frame, layout.mapping, trunk_at, seen
+                )
                 layout.rows.append(groups)
                 trunk_at += groups
             else:
@@ -1870,13 +2184,19 @@ struct Net(Movable):
             layout.actions.append(actions)
             token_at += total + 1
             action_at += actions
-        engine.begin(layout, policy_only)
+        var indices = engine.begin(layout, policy_only, record)
+        var value_indices = 0
         var device_value = device_head.on() and not policy_only
         if device_value:
-            device_head.begin(engine, frames)
+            value_indices = device_head.begin(engine, frames)
         engine.seconds[0] += now() - tick
         tick = now()
-        var staged = Staged(0 if device_loss else count, policy_only)
+        var keep_frames = not device_loss and not policy_only and (
+            record or not device_value
+        )
+        var staged = Staged(
+            0 if device_loss else count, policy_only, keep_frames
+        )
         ref stats = self.params[self.value_norm].value
         staged.value_scale = stats[1]
         var shift = stats[0]
@@ -1897,7 +2217,7 @@ struct Net(Movable):
             var x0,
             var act,
             var record,
-            var policy_only,
+            var keep_frames,
             var device_value,
             var d,
         }:
@@ -1924,7 +2244,7 @@ struct Net(Movable):
                         tape.nodes[actions].value.unsafe_ptr(),
                         len(tape.nodes[actions].value),
                     )
-                if not policy_only:
+                if keep_frames:
                     staged.frames[i] = StagedFrame(
                         tape^, starts^, stream[0], stream[1], actions, 0, 0
                     )
@@ -1950,9 +2270,8 @@ struct Net(Movable):
                     mut errors,
                     var x,
                     var record,
-                    var policy_only,
+                    var keep_frames,
                     var device_value,
-                    var device_loss,
                     var chunk,
                     var count,
                     var nt,
@@ -1984,7 +2303,7 @@ struct Net(Movable):
                                 )
                             if device_value:
                                 device_head.fill(frame, engine.token_at[i])
-                            if not device_loss and not policy_only:
+                            if keep_frames:
                                 staged.frames[i] = StagedFrame(
                                     Tape(record), starts^, -1, -1, -1, 0, 0
                                 )
@@ -1999,20 +2318,38 @@ struct Net(Movable):
                 engine.embedding.begin(x, record)
                 for i in range(count):
                     ref frame = frames[i][]
-                    var starts = self.embedding_inputs(
-                        engine.embedding,
-                        x,
-                        frame,
-                        engine.token_at[i],
-                        engine.action_at[i],
-                        engine.tokens,
-                    )
-                    if device_value:
-                        device_head.fill(frame, engine.token_at[i])
-                    if not device_loss and not policy_only:
+                    if keep_frames:
+                        var starts = self.embedding_inputs(
+                            engine.embedding,
+                            x,
+                            frame,
+                            engine.token_at[i],
+                            engine.action_at[i],
+                            engine.tokens,
+                        )
                         staged.frames[i] = StagedFrame(
                             Tape(record), starts^, -1, -1, -1, 0, 0
                         )
+                    elif record:
+                        self.fill_embedding_inputs(
+                            engine.embedding,
+                            x,
+                            frame,
+                            engine.token_at[i],
+                            engine.action_at[i],
+                            engine.tokens,
+                        )
+                    else:
+                        self.fill_embedding_inputs_norecord(
+                            engine.embedding,
+                            x,
+                            frame,
+                            engine.token_at[i],
+                            engine.action_at[i],
+                            engine.tokens,
+                        )
+                    if device_value:
+                        device_head.fill(frame, engine.token_at[i])
                 engine.embedding.finish(x, engine.tokens, engine.actions)
         elif threads > 1 and count > 1:
             parallelize(embed, count, min(count, threads))
@@ -2024,10 +2361,17 @@ struct Net(Movable):
                 raise Error(error)
         engine.seconds[1] += now() - tick
         tick = now()
-        engine.forward(device_loss, policy_only)
+        # The preceding batch may still read these device arenas. Finish
+        # all CPU staging before waiting to reuse their indices and features.
+        if device_loss:
+            engine.ctx.synchronize()
+        engine.upload_indices(indices)
+        if value_indices:
+            device_head.upload_indices(engine, value_indices)
+        engine.forward(device_loss, policy_only, record)
         if device_value:
             # The value head on the device, from the final tokens and pooled rows there.
-            device_head.forward(engine, device_loss)
+            device_head.forward(engine, device_loss, record)
         engine.seconds[2] += now() - tick
         if device_loss:
             return staged^
@@ -2055,7 +2399,7 @@ struct Net(Movable):
             var scale,
         }:
             var actions = engine.action_at[i + 1] - engine.action_at[i]
-            var out = zeros(actions)
+            var out = List[Float32](unsafe_uninit_length=actions)
             host_copy(
                 out.unsafe_ptr(),
                 logits.unsafe_offset(engine.action_at[i]),
@@ -2068,8 +2412,9 @@ struct Net(Movable):
             var output: Float32
             if device_value:
                 # No value head on the tape: the whole tape is the frame's embeddings.
-                staged.frames[i].leaf = len(staged.frames[i].tape.nodes)
-                staged.frames[i].value = -1
+                if len(staged.frames) > 0:
+                    staged.frames[i].leaf = len(staged.frames[i].tape.nodes)
+                    staged.frames[i].value = -1
                 output = outputs[unsafe_offset=i]
             else:
                 var size = (engine.token_at[i + 1] - engine.token_at[i]) * d
@@ -2294,6 +2639,26 @@ struct Net(Movable):
                 raise error
             self.gpu = engine^
 
+    def zero_host_grads(mut self):
+        """Zero only parameters not owned by the device optimizer."""
+        if not self.device_optimizer:
+            self.zero_grad()
+            return
+        ref owned = self.optimizer.value().owned
+        comptime W = simd_width_of[DType.float32]()
+        for i in range(len(self.grads)):
+            if owned[i]:
+                continue
+            var ptr = self.grads[i].unsafe_ptr()
+            var n = len(self.grads[i])
+            var j = 0
+            while j + W <= n:
+                ptr.unsafe_store(j, SIMD[DType.float32, W](0))
+                j += W
+            while j < n:
+                ptr[unsafe_offset=j] = 0
+                j += 1
+
     def zero_grad(mut self):
         comptime W = simd_width_of[DType.float32]()
         for i in range(len(self.grads)):
@@ -2459,10 +2824,26 @@ struct Net(Movable):
                 raise error
             self.gpu = engine^
         self.device_optimizer = False
-        self.refresh()
+        self.refresh_for_gpu()
         comptime if has_accelerator():
             # The device already holds exactly these weights and their transposes.
             self.gpu.value().dirty = False
+
+    def update_device_resident(
+        mut self, lr: Float64, max_grad_norm: Float64
+    ) raises -> Float64:
+        """`update_device` when all owned host gradients are known to be zero."""
+        comptime if has_accelerator():
+            var engine = self.gpu.take()
+            try:
+                var norm = self.step_device(engine, lr, max_grad_norm, False)
+                self.gpu = engine^
+                return norm
+            except error:
+                self.gpu = engine^
+                raise error
+        else:
+            raise Error(CPU_ONLY)
 
     def update_device(
         mut self, lr: Float64, max_grad_norm: Float64
@@ -2474,7 +2855,7 @@ struct Net(Movable):
         comptime if has_accelerator():
             var engine = self.gpu.take()
             try:
-                var norm = self.step_device(engine, lr, max_grad_norm)
+                var norm = self.step_device(engine, lr, max_grad_norm, True)
                 self.gpu = engine^
                 return norm
             except error:
@@ -2484,7 +2865,11 @@ struct Net(Movable):
             raise Error(CPU_ONLY)
 
     def step_device(
-        mut self, engine: GpuEngine, lr: Float64, max_grad_norm: Float64
+        mut self,
+        engine: GpuEngine,
+        lr: Float64,
+        max_grad_norm: Float64,
+        check_stray: Bool = True,
     ) raises -> Float64:
         var owned = self.optimizer.value().owned.copy()
         var sum: Float64 = 0
@@ -2494,7 +2879,7 @@ struct Net(Movable):
             var n = len(self.grads[i])
             var ptr = self.grads[i].unsafe_ptr()
             if owned[i]:
-                if not stray:
+                if check_stray and not stray:
                     var j = 0
                     while j + W <= n:
                         if ptr.unsafe_load[width=W](j).ne(0).reduce_or():
@@ -2600,6 +2985,86 @@ struct Net(Movable):
         except error:
             remove_temp(temp)
             raise error
+
+    def load_weights(mut self, path: String, use_ema: Bool) raises -> Json:
+        """Load only parameter values (or EMA) for inference workers, skipping optimizer state."""
+        self.end_device_optimizer()
+        var stream = Stream(path, "rb")
+        if stream.get_text() != "AlphaArena Mojo 1":
+            raise Error("Unsupported checkpoint format")
+        if stream.get_text() != self.shape:
+            raise Error("Checkpoint model dimensions do not match")
+        var previous = Json.parse(stream.get_text())
+        for key in self.signatures.keys():
+            if (
+                previous.has(key)
+                and previous[key].dump() != self.signatures[key].dump()
+            ):
+                raise Error("Incompatible checkpoint input " + key)
+        var metadata = Json.parse(stream.get_text())
+        var step = stream.get_int()
+        var rng = UInt64(stream.get_int())
+        var count = stream.get_int()
+        if step < 0 or count < 0 or count > 10000000:
+            raise Error("Invalid checkpoint header")
+        var indices = Dict[String, Int]()
+        for i in range(len(self.params)):
+            indices[self.params[i].name] = i
+        var present = List[Bool](length=len(self.params), fill=False)
+        for _ in range(count):
+            var name = stream.get_text()
+            var size = stream.get_int()
+            if size < 1 or size > 16000000:
+                raise Error("Invalid checkpoint parameter size")
+            var idx = indices.get(name, -1)
+            if idx >= 0 and (len(self.params[idx].value) != size or present[idx]):
+                raise Error("Invalid or repeated checkpoint parameter " + name)
+            if idx >= 0:
+                present[idx] = True
+                if use_ema:
+                    stream.skip_vec(size)
+                    stream.read_vec_into(self.params[idx].value, size)
+                    stream.skip_vec(size)
+                    stream.skip_vec(size)
+                else:
+                    stream.read_vec_into(self.params[idx].value, size)
+                    stream.skip_vec(size)
+                    stream.skip_vec(size)
+                    stream.skip_vec(size)
+            else:
+                stream.skip_vec(size * 4)
+        stream.finish_read()
+        for i in range(len(self.params)):
+            if present[i]:
+                continue
+            var name = self.params[i].name.copy()
+            if (
+                name.startswith("layer.")
+                or name.startswith("norm.")
+                or name.startswith("value.")
+                or name.startswith("policy.")
+                or name == "step_token"
+                or name.startswith("priv_gate.")
+                or name.startswith("priv_out.")
+                or name.startswith("entity_name_proj.")
+                or name.startswith("action_name_proj.")
+            ):
+                raise Error(
+                    "Checkpoint is missing structural parameter " + name
+                )
+            var categorical_row = name.startswith("field:") and "=" in name
+            var initialize_zero = True
+            if categorical_row:
+                var key = String(name.split("=")[0])
+                initialize_zero = previous.has(key)
+            if initialize_zero:
+                self.params[i].value = zeros(len(self.params[i].value))
+            if name == "value_norm":
+                self.params[i].value[1] = 1
+        self.refresh_for_gpu()
+        self.step_count = step
+        self.rng.state = rng
+        return metadata^
 
     def load(mut self, path: String, use_ema: Bool) raises -> Json:
         self.end_device_optimizer()

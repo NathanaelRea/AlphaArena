@@ -5,9 +5,9 @@ use super::helpers::*;
 use super::prelude::*;
 use super::{
     akabeko::*, anchor::*, art_of_war::*, bag_of_marbles::*, bag_of_preparation::*,
-    beating_remnant::*, big_hat::*, big_mushroom::*, black_blood::*, blood_vial::*, bone_flute::*,
+    beating_remnant::*, big_hat::*, big_mushroom::*, black_blood::*, blood_vial::*,
     book_repair_knife::*, bookmark::*, booming_conch::*, bound_phylactery::*, brimstone::*,
-    bronze_scales::*, burning_blood::*, candelabra::*, captains_wheel::*, centennial_puzzle::*,
+    bronze_scales::*, burning_blood::*, candelabra::*, captains_wheel::*,
     chandelier::*, charons_ashes::*, cloak_clasp::*, cracked_core::*, data_disk::*,
     demon_tongue::*, divine_destiny::*, divine_right::*, emotion_chip::*, fake_anchor::*,
     fake_blood_vial::*, festive_popper::*, fiddle::*, galactic_dust::*, gambling_chip::*,
@@ -160,6 +160,7 @@ fn before_combat_start_register_and_dispatch_roundtrip() {
         h_before_combat_start as BeforeCombatStartFn,
     );
     let mut state = CombatState::default();
+    give_player_relic(&mut state, RelicKind::EmberTea);
     let result = dispatch_before_combat_start(&mut state);
     assert_eq!(result, EffectResult::Resolved);
     assert!(C_BEFORE_COMBAT_START.load(Ordering::SeqCst) >= 1);
@@ -2452,6 +2453,28 @@ fn give_player_relic(state: &mut CombatState, kind: RelicKind) {
 }
 
 #[test]
+fn lunar_pastry_triggers_black_hole_once_at_player_turn_end() {
+    let mut state = fresh_state_with_player(70, 70);
+    give_player_relic(&mut state, RelicKind::LunarPastry);
+    let player = state.player.creature_uid.unwrap();
+    crate::card_effects::apply_power_to_creature(
+        &mut state,
+        player,
+        crate::PowerKind::BlackHole,
+        4,
+    );
+    let enemy = push_enemy(&mut state, 2, 53);
+
+    on_after_turn_end_lunar_pastry(&mut state, Side::Player);
+    on_after_turn_end_lunar_pastry(&mut state, Side::Enemy);
+
+    assert_eq!(state.player.stars, 1);
+    assert_eq!(state.player.stars_gained_this_turn, 1);
+    let target = crate::creature_by_id(&state.creatures, enemy.0).unwrap();
+    assert_eq!(target.current_hp, 49);
+}
+
+#[test]
 #[serial_test::serial(global_registry)]
 fn burning_blood_heals_six_after_combat_victory() {
     ensure_installed();
@@ -2870,35 +2893,37 @@ fn bound_phylactery_after_energy_reset_fires_round_2_plus() {
 }
 
 // -----------------------------------------------------------------
-// P10/nax2l — BoneFlute: Osty-dealt damage → +2 player block.
+// Bone Flute grants block once per Osty attack.
 // -----------------------------------------------------------------
 
 #[test]
 #[serial_test::serial(global_registry)]
-fn bone_flute_fires_when_dealer_is_osty() {
+fn bone_flute_fires_once_for_an_osty_attack_against_multiple_enemies() {
     ensure_installed();
     let mut state = fresh_state_with_player(70, 70);
     give_player_relic(&mut state, RelicKind::BoneFlute);
-    // Summon an Osty so we have an Osty UID to fire from.
-    let _ = state.summon_osty(1);
-    let osty_uid = state
-        .creatures
-        .iter()
-        .find(|c| c.species == Some(crate::MonsterKind::Osty))
-        .expect("Osty present")
-        .id;
-    let player_uid = state.player.creature_uid.unwrap();
-    let ctx = DamageGivenCtx {
-        dealer: crate::CreatureUid(osty_uid),
-        target: player_uid,
-        damage: 5,
-        props: crate::hooks::ValueProps::NONE,
-        was_block_broken: false,
-    };
-    let result = on_after_damage_given_bone_flute(&mut state, &ctx);
-    assert_eq!(result, EffectResult::Resolved);
-    // Block gained on the player (BONE_FLUTE_BLOCK=2).
+    state.summon_osty(10).unwrap();
+    state.spawn_enemy(crate::MonsterKind::Nibbit);
+    state.spawn_enemy(crate::MonsterKind::Nibbit);
+
+    let damage = crate::card_effects::deal_damage_from_osty_to_all_alive_enemies(&mut state, 5);
+    assert_eq!(damage, 10);
     assert_eq!(state.player.block, 2);
+    assert_eq!(state.combat_log.osty_attacks_this_turn, 1);
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
+fn bone_flute_counts_an_osty_attack_with_no_living_targets() {
+    ensure_installed();
+    let mut state = fresh_state_with_player(70, 70);
+    give_player_relic(&mut state, RelicKind::BoneFlute);
+    state.summon_osty(10).unwrap();
+
+    let damage = crate::card_effects::deal_damage_from_osty_to_all_alive_enemies(&mut state, 5);
+    assert_eq!(damage, 0);
+    assert_eq!(state.player.block, 2);
+    assert_eq!(state.combat_log.osty_attacks_this_turn, 1);
 }
 
 #[test]
@@ -2907,23 +2932,13 @@ fn bone_flute_does_not_fire_when_dealer_is_not_osty() {
     ensure_installed();
     let mut state = fresh_state_with_player(70, 70);
     give_player_relic(&mut state, RelicKind::BoneFlute);
-    let player_uid = state.player.creature_uid.unwrap();
-    // Dealer is the player (no Osty species).
-    let ctx = DamageGivenCtx {
-        dealer: player_uid,
-        target: player_uid,
-        damage: 5,
-        props: crate::hooks::ValueProps::NONE,
-        was_block_broken: false,
-    };
-    let result = on_after_damage_given_bone_flute(&mut state, &ctx);
-    assert_eq!(result, EffectResult::NotImplemented);
+    let enemy = state.spawn_enemy(crate::MonsterKind::Nibbit);
+    crate::card_effects::deal_damage_player_to_enemy(&mut state, enemy, 5);
     assert_eq!(state.player.block, 0);
 }
 
 // -----------------------------------------------------------------
-// vd0qn — BookRepairKnife: heal +3 per non-player creature killed by a
-// Doom tick, consumed off the faithful `after_died_to_doom` bus.
+// BookRepairKnife: heal +3 for each Doom kill eligible for Fatal.
 // -----------------------------------------------------------------
 
 #[test]
@@ -2940,6 +2955,58 @@ fn book_repair_knife_heals_on_enemy_doom_death() {
         state.player.current_hp, 53,
         "enemy doom-death heals the player +3"
     );
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
+fn book_repair_knife_skips_nonfatal_doom_kills() {
+    use crate::MonsterKind;
+
+    ensure_installed();
+    let mut state = fresh_state_with_player(70, 50);
+    give_player_relic(&mut state, RelicKind::BookRepairKnife);
+    let minion = state.spawn_enemy(MonsterKind::KinFollower);
+    let front = state.spawn_enemy(MonsterKind::DecimillipedeSegmentFront);
+    let back = state.spawn_enemy(MonsterKind::DecimillipedeSegmentBack);
+    for victim in [minion, front] {
+        crate::card_effects::apply_power_to_enemy(&mut state, victim, crate::PowerKind::Doom, 100);
+        state.doom_kill_doomed_enemies();
+        assert_eq!(state.player.current_hp, 50);
+    }
+    crate::card_effects::apply_power_to_enemy(&mut state, back, crate::PowerKind::Doom, 100);
+    state.doom_kill_doomed_enemies();
+    assert_eq!(state.player.current_hp, 53, "only the last segment is fatal");
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
+fn book_repair_knife_counts_all_segments_doomed_together() {
+    use crate::MonsterKind;
+
+    ensure_installed();
+    for end_turn in [false, true] {
+        let mut state = fresh_state_with_player(70, 50);
+        give_player_relic(&mut state, RelicKind::BookRepairKnife);
+        for kind in [
+            MonsterKind::DecimillipedeSegmentFront,
+            MonsterKind::DecimillipedeSegmentMiddle,
+            MonsterKind::DecimillipedeSegmentBack,
+        ] {
+            let uid = state.spawn_enemy(kind);
+            crate::card_effects::apply_power_to_enemy(&mut state, uid, crate::PowerKind::Doom, 100);
+        }
+        if end_turn {
+            crate::hooks::dispatch_before_turn_end(
+                &mut state,
+                &crate::hooks::TurnSideCtx {
+                    side: crate::Side::Enemy,
+                },
+            );
+        } else {
+            state.doom_kill_doomed_enemies();
+        }
+        assert_eq!(state.player.current_hp, 59);
+    }
 }
 
 #[test]
@@ -3824,15 +3891,49 @@ fn letter_opener_after_side_turn_start_resets_counter() {
 
 #[test]
 #[serial_test::serial(global_registry)]
+fn serpent_form_rolls_before_letter_opener_can_kill_its_target() {
+    ensure_installed();
+    for with_survivor in [false, true] {
+        let mut state = fresh_state_with_player(70, 70);
+        give_player_relic(&mut state, RelicKind::LetterOpener);
+        set_letter_opener_counter(&mut state, 2);
+        let player = state.player.creature_uid.unwrap();
+        crate::card_effects::apply_power_to_creature(
+            &mut state,
+            player,
+            crate::PowerKind::SerpentForm,
+            4,
+        );
+        let survivor = with_survivor.then(|| push_enemy(&mut state, 2, 30));
+        let fragile = push_enemy(&mut state, 3, 4);
+        state.run_rng.combat_targets = crate::dotnet_rng::Rng::new(0);
+        assert_eq!(state.clone().get_random_enemy(), Some(fragile));
+
+        let uid = push_card(&mut state, 1, crate::cards::CardType::Skill);
+        state.cards[0].card_id = crate::cards::CardId::Deflect;
+        state.cards[0].target_type = crate::cards::TargetType::Self_;
+        state.cards[0].cost = 0;
+        state.player.hand.push(uid);
+        state.phase = crate::CombatPhase::PlayerPlayPhase;
+        let _ = crate::combat_loop::play_card(&mut state, 0, None);
+
+        assert_eq!(state.run_rng.combat_targets.counter(), 1);
+        if let Some(uid) = survivor {
+            let enemy = crate::creature_by_id(&state.creatures, uid.0).unwrap();
+            assert_eq!(enemy.current_hp, 25, "only Letter Opener hits the survivor");
+        }
+    }
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
 fn letter_opener_aoe_on_third_skill() {
     ensure_installed();
     let mut state = fresh_state_with_player(70, 70);
     give_player_relic(&mut state, RelicKind::LetterOpener);
     let enemy = push_enemy(&mut state, 20, 30);
     set_letter_opener_counter(&mut state, 2);
-    let uid = push_card(&mut state, 50, crate::cards::CardType::Skill);
-    let ctx = make_card_ctx(uid);
-    let _ = dispatch_after_card_played(&mut state, &ctx);
+    finish_card_of_type(&mut state, crate::cards::CardType::Skill);
     assert_eq!(letter_opener_counter(&state), 3);
     let hp = state
         .creatures
@@ -3850,9 +3951,7 @@ fn letter_opener_no_aoe_on_first_skill() {
     let mut state = fresh_state_with_player(70, 70);
     give_player_relic(&mut state, RelicKind::LetterOpener);
     let enemy = push_enemy(&mut state, 21, 30);
-    let uid = push_card(&mut state, 51, crate::cards::CardType::Skill);
-    let ctx = make_card_ctx(uid);
-    let _ = dispatch_after_card_played(&mut state, &ctx);
+    finish_card_of_type(&mut state, crate::cards::CardType::Skill);
     assert_eq!(letter_opener_counter(&state), 1);
     let hp = state
         .creatures
@@ -3870,9 +3969,7 @@ fn letter_opener_inert_on_attack_card() {
     let mut state = fresh_state_with_player(70, 70);
     give_player_relic(&mut state, RelicKind::LetterOpener);
     let _ = push_enemy(&mut state, 22, 30);
-    let uid = push_card(&mut state, 52, crate::cards::CardType::Attack);
-    let ctx = make_card_ctx(uid);
-    let _ = dispatch_after_card_played(&mut state, &ctx);
+    finish_card_of_type(&mut state, crate::cards::CardType::Attack);
     assert_eq!(
         letter_opener_counter(&state),
         0,
@@ -4369,6 +4466,44 @@ fn set_kusarigama_counter(state: &mut CombatState, value: i32) {
     }
 }
 
+fn finish_card_of_type(state: &mut CombatState, card_type: crate::cards::CardType) {
+    let ctx = crate::hooks::CardCtx {
+        card_type: Some(card_type),
+        ..Default::default()
+    };
+    crate::hooks::dispatch_after_card_played(state, &ctx);
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
+fn serpent_form_hits_before_kusarigama_picks_a_target() {
+    ensure_installed();
+    let mut state = fresh_state_with_player(70, 70);
+    give_player_relic(&mut state, RelicKind::Kusarigama);
+    set_kusarigama_counter(&mut state, 2);
+    let player = state.player.creature_uid.unwrap();
+    crate::card_effects::apply_power_to_creature(
+        &mut state,
+        player,
+        crate::PowerKind::SerpentForm,
+        4,
+    );
+    // The first target roll picks the second enemy. Serpent Form
+    // kills it, leaving only the first enemy for Kusarigama's six damage.
+    let survivor = push_enemy(&mut state, 2, 30);
+    let first = push_enemy(&mut state, 3, 4);
+    state.run_rng.combat_targets = crate::dotnet_rng::Rng::new(0);
+    assert_eq!(state.clone().get_random_enemy(), Some(first));
+    let uid = push_card(&mut state, 1, crate::cards::CardType::Attack);
+    state.cards[0].cost = 0;
+    state.player.hand.push(uid);
+    state.phase = crate::CombatPhase::PlayerPlayPhase;
+    let _ = crate::combat_loop::play_card(&mut state, 0, Some(0));
+    assert_eq!(kusarigama_counter(&state), 3);
+    let enemy = crate::creature_by_id(&state.creatures, survivor.0).unwrap();
+    assert_eq!(enemy.current_hp, 24);
+}
+
 #[test]
 #[serial_test::serial(global_registry)]
 fn kusarigama_third_attack_deals_six_to_only_enemy() {
@@ -4377,9 +4512,7 @@ fn kusarigama_third_attack_deals_six_to_only_enemy() {
     give_player_relic(&mut state, RelicKind::Kusarigama);
     let enemy = push_enemy(&mut state, 800, 30);
     set_kusarigama_counter(&mut state, 2);
-    let uid = push_card(&mut state, 800, crate::cards::CardType::Attack);
-    let ctx = make_card_ctx(uid);
-    let _ = dispatch_after_card_played(&mut state, &ctx);
+    finish_card_of_type(&mut state, crate::cards::CardType::Attack);
     assert_eq!(kusarigama_counter(&state), 3);
     let hp = state
         .creatures
@@ -4397,10 +4530,8 @@ fn kusarigama_no_damage_on_first_two_attacks() {
     let mut state = fresh_state_with_player(70, 70);
     give_player_relic(&mut state, RelicKind::Kusarigama);
     let enemy = push_enemy(&mut state, 801, 30);
-    for raw in 801..803 {
-        let uid = push_card(&mut state, raw, crate::cards::CardType::Attack);
-        let ctx = make_card_ctx(uid);
-        let _ = dispatch_after_card_played(&mut state, &ctx);
+    for _ in 0..2 {
+        finish_card_of_type(&mut state, crate::cards::CardType::Attack);
     }
     assert_eq!(kusarigama_counter(&state), 2);
     let hp = state
@@ -4419,10 +4550,8 @@ fn kusarigama_skill_and_power_do_not_increment() {
     let mut state = fresh_state_with_player(70, 70);
     give_player_relic(&mut state, RelicKind::Kusarigama);
     let enemy = push_enemy(&mut state, 810, 30);
-    let skl = push_card(&mut state, 810, crate::cards::CardType::Skill);
-    let _ = dispatch_after_card_played(&mut state, &make_card_ctx(skl));
-    let pow = push_card(&mut state, 811, crate::cards::CardType::Power);
-    let _ = dispatch_after_card_played(&mut state, &make_card_ctx(pow));
+    finish_card_of_type(&mut state, crate::cards::CardType::Skill);
+    finish_card_of_type(&mut state, crate::cards::CardType::Power);
     assert_eq!(kusarigama_counter(&state), 0);
     let hp = state
         .creatures
@@ -4435,13 +4564,19 @@ fn kusarigama_skill_and_power_do_not_increment() {
 
 #[test]
 #[serial_test::serial(global_registry)]
-fn kusarigama_before_side_turn_start_resets_counter() {
+fn kusarigama_resets_at_player_turn_end_even_before_an_extra_turn() {
     ensure_installed();
     let mut state = fresh_state_with_player(70, 70);
     give_player_relic(&mut state, RelicKind::Kusarigama);
     set_kusarigama_counter(&mut state, 2);
-    let _ = dispatch_before_side_turn_start(&mut state, Side::Player);
+    let _ = dispatch_after_turn_end(&mut state, Side::Player);
     assert_eq!(kusarigama_counter(&state), 0);
+
+    // Attacks auto-played during the enemy turn count toward the next turn.
+    set_kusarigama_counter(&mut state, 1);
+    let _ = dispatch_after_turn_end(&mut state, Side::Enemy);
+    let _ = dispatch_before_side_turn_start(&mut state, Side::Player);
+    assert_eq!(kusarigama_counter(&state), 1);
 }
 
 #[test]
@@ -4601,6 +4736,29 @@ fn br_ctx(target: CreatureUid) -> ModifyHpLostCtx {
         dealer: None,
         props: crate::hooks::ValueProps::NONE,
     }
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
+fn beating_remnant_does_not_prevent_doom_from_triggering_the_fairy() {
+    ensure_installed();
+    let mut state = fresh_state_with_player(66, 21);
+    state.game_version = crate::GameVersion::V0_111_0;
+    give_player_relic(&mut state, RelicKind::BeatingRemnant);
+    state
+        .player
+        .potions
+        .push(crate::potions::PotionKind::FairyInABottle);
+    let player = state.player.creature_uid.unwrap();
+    crate::card_effects::apply_power_to_creature(&mut state, player, crate::PowerKind::Doom, 21);
+
+    let ctx = crate::hooks::TurnSideCtx { side: Side::Player };
+    crate::hooks::dispatch_after_turn_end(&mut state, &ctx);
+
+    assert!(state.player.potions.is_empty());
+    assert_eq!(state.player.current_hp, 19);
+    assert_eq!(state.combat_log.unblocked_damage_received_this_combat, 0);
+    assert!(!state.is_over);
 }
 
 #[test]
@@ -5156,6 +5314,77 @@ fn red_skull_counter(state: &CombatState) -> i32 {
 
 #[test]
 #[serial_test::serial(global_registry)]
+fn red_skull_checks_damage_before_paper_cuts_changes_max_hp() {
+    ensure_installed();
+    let mut state = fresh_state_with_player(100, 55);
+    give_player_relic(&mut state, RelicKind::RedSkull);
+    let _ = dispatch_before_combat_start(&mut state);
+    let scroll = push_enemy(&mut state, 2, 30);
+    apply_power_to_creature(&mut state, scroll, PowerKind::PaperCuts, 2);
+
+    crate::combat_loop::apply_damage_to_player(
+        &mut state,
+        CreatureRef::Enemy(scroll),
+        5,
+        ValueProps::MOVE,
+        None,
+    );
+    assert_eq!((state.player.current_hp, state.player.max_hp), (50, 98));
+    assert_eq!(red_skull_player_strength(&state), 3);
+
+    // The next attack benefits from the bonus until the enemy loses HP.
+    let damage = crate::damage::apply_damage(
+        &mut state,
+        CreatureRef::Player,
+        scroll,
+        6,
+        ValueProps::MOVE,
+        None,
+    );
+    assert_eq!(damage, 9);
+    assert_eq!(red_skull_player_strength(&state), 0);
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
+fn red_skull_healing_preserves_strength_lost_to_tender() {
+    ensure_installed();
+    for plays in [1, 3, 4] {
+        let mut state = fresh_state_with_player(80, 36);
+        give_player_relic(&mut state, RelicKind::RedSkull);
+        let _ = dispatch_before_combat_start(&mut state);
+        let player = state.player.creature_uid.unwrap();
+        apply_power_to_creature(&mut state, player, PowerKind::Tender, 1);
+        for _ in 0..plays {
+            hooks::dispatch_after_card_played(&mut state, &hooks::CardCtx::default());
+        }
+        assert_eq!(red_skull_player_strength(&state), 3 - plays);
+        state.creature_heal(player, 16);
+        assert_eq!(red_skull_player_strength(&state), -plays);
+    }
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
+fn ruined_helmet_doubles_first_combat_start_strength_in_relic_order() {
+    ensure_installed();
+    // Other registry tests replace and remove the helmet's power hooks.
+    super::ruined_helmet::install();
+    for (first, second, expected) in [
+        (RelicKind::Vajra, RelicKind::RedSkull, 2 + 3),
+        (RelicKind::RedSkull, RelicKind::Vajra, 6 + 1),
+    ] {
+        let mut state = fresh_state_with_player(80, 36);
+        give_player_relic(&mut state, first);
+        give_player_relic(&mut state, second);
+        give_player_relic(&mut state, RelicKind::RuinedHelmet);
+        let _ = dispatch_before_combat_start(&mut state);
+        assert_eq!(red_skull_player_strength(&state), expected, "{first:?} first");
+    }
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
 fn red_skull_low_hp_combat_start_grants_three_strength() {
     ensure_installed();
     // 30/100 HP → low_hp = true (threshold = 50).
@@ -5187,13 +5416,13 @@ fn red_skull_crossing_below_threshold_mid_combat_arms() {
     let _ = dispatch_before_combat_start(&mut state);
     assert_eq!(red_skull_player_strength(&state), 0);
     // Mid-combat drop to 40/100 — under threshold (50).
-    state.player.current_hp = 40;
-    let ctx = crate::hooks::DamageCtx {
-        dealer: crate::hooks::CreatureRef::Player,
-        target: crate::hooks::CreatureRef::Player,
-        props: crate::hooks::ValueProps::NONE,
-    };
-    let _ = dispatch_after_damage_received(&mut state, &ctx, 40);
+    crate::combat_loop::apply_damage_to_player(
+        &mut state,
+        CreatureRef::Player,
+        40,
+        ValueProps::NONE,
+        None,
+    );
     assert_eq!(
         red_skull_player_strength(&state),
         3,
@@ -5212,35 +5441,43 @@ fn red_skull_crossing_back_above_threshold_removes_strength() {
     let _ = dispatch_before_combat_start(&mut state);
     assert_eq!(red_skull_player_strength(&state), 3);
     // Heal back to 80/100 — above threshold.
-    state.player.current_hp = 80;
-    let ctx = crate::hooks::DamageCtx {
-        dealer: crate::hooks::CreatureRef::Player,
-        target: crate::hooks::CreatureRef::Player,
-        props: crate::hooks::ValueProps::NONE,
-    };
-    let _ = dispatch_after_damage_received(&mut state, &ctx, 0);
+    let player = state.player.creature_uid.unwrap();
+    state.creature_heal(player, 50);
     assert_eq!(red_skull_player_strength(&state), 0, "STR removed on rise");
     assert_eq!(red_skull_counter(&state), 0);
 }
 
 #[test]
 #[serial_test::serial(global_registry)]
-fn red_skull_enemy_damage_does_not_re_probe() {
+fn red_skull_enemy_hp_loss_re_probes_but_blocked_hit_does_not() {
     ensure_installed();
     let mut state = fresh_state_with_player(100, 80);
     give_player_relic(&mut state, RelicKind::RedSkull);
     let _ = dispatch_before_combat_start(&mut state);
-    // Mid-combat enemy takes damage — RedSkull only arms on PLAYER damage.
-    state.player.current_hp = 30; // pretend low but probe shouldn't fire
-    let enemy_uid = push_enemy(&mut state, 90, 20);
-    let ctx = crate::hooks::DamageCtx {
-        dealer: crate::hooks::CreatureRef::Player,
-        target: crate::hooks::CreatureRef::Enemy(enemy_uid),
-        props: crate::hooks::ValueProps::NONE,
+    // The game re-checks Red Skull when any creature loses HP; a fully
+    // blocked hit (0 HP lost) does not re-check.
+    state.player.current_hp = 30;
+    state.sync_creature_current_hp_from_player();
+    let enemy_uid = push_enemy(&mut state, 90, 1);
+    crate::creature_by_id_mut(&mut state.creatures, enemy_uid.0)
+        .unwrap()
+        .block = 1;
+    let hit = |state: &mut CombatState| {
+        crate::damage::apply_damage(
+            state,
+            CreatureRef::Player,
+            enemy_uid,
+            1,
+            ValueProps::MOVE,
+            None,
+        )
     };
-    let _ = dispatch_after_damage_received(&mut state, &ctx, 10);
-    assert_eq!(red_skull_player_strength(&state), 0, "enemy damage inert");
+    assert_eq!(hit(&mut state), 0);
+    assert_eq!(red_skull_player_strength(&state), 0, "blocked hit inert");
     assert_eq!(red_skull_counter(&state), 0);
+    assert_eq!(hit(&mut state), 1);
+    assert_eq!(red_skull_player_strength(&state), 3, "enemy HP loss re-probes");
+    assert_eq!(red_skull_counter(&state), 1);
 }
 
 #[test]
@@ -5494,36 +5731,82 @@ fn centennial_puzzle_state_with_draw_pile(n_cards: usize) -> CombatState {
     state
 }
 
-fn centennial_player_damage_ctx(_state: &CombatState) -> crate::hooks::DamageCtx {
-    // The listener only gates on `target == Player` + `damage > 0`;
-    // dealer is unused. `target` defaults to `Player` via
-    // `CreatureRef::default`, but set it explicitly for clarity.
-    crate::hooks::DamageCtx {
-        target: crate::hooks::CreatureRef::Player,
-        ..crate::hooks::DamageCtx::default()
+#[test]
+#[serial_test::serial(global_registry)]
+fn centennial_puzzle_reshuffles_before_painful_stabs_adds_a_wound() {
+    ensure_installed();
+    let mut state = centennial_puzzle_state_with_draw_pile(0);
+    let enemy = push_enemy(&mut state, 2, 30);
+    apply_power_to_creature(&mut state, enemy, PowerKind::PainfulStabs, 1);
+    for id in 1..=3 {
+        let uid = push_card(&mut state, id, crate::cards::CardType::Skill);
+        state.player.discard.push(uid);
     }
+
+    crate::combat_loop::apply_damage_to_player(
+        &mut state,
+        CreatureRef::Enemy(enemy),
+        5,
+        ValueProps::MOVE,
+        None,
+    );
+    assert_eq!(state.player.hand.len(), 3);
+    assert!(state.player.draw.is_empty());
+    assert_eq!(state.player.discard.len(), 1);
+    assert_eq!(state.player.discard[0], state.cards[3].uid);
+    assert_eq!(state.cards[3].card_id, crate::cards::CardId::Wound);
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
+fn centennial_puzzle_stratagem_pauses_draw_and_enemy_turn() {
+    ensure_installed();
+    let mut state = centennial_puzzle_state_with_draw_pile(0);
+    let player = state.player.creature_uid.unwrap();
+    apply_power_to_creature(&mut state, player, PowerKind::Stratagem, 1);
+    for id in 1..=10 {
+        let uid = push_card(&mut state, id, crate::cards::CardType::Skill);
+        state.player.discard.push(uid);
+    }
+    state.player.draw.push(state.player.discard.pop().unwrap());
+    for id in 2..=3 {
+        push_enemy(&mut state, id, 30);
+        state.creatures.last_mut().unwrap().intent = Some(crate::Intent::Attack { damage: 5 });
+    }
+    state.side = Side::Enemy;
+    state.phase = crate::CombatPhase::EnemyTurnExec;
+
+    let result = crate::combat_loop::enemy_turn_exec(&mut state);
+    assert_eq!(state.player.hand.len(), 1, "only the pre-shuffle draw");
+    assert_eq!(result, crate::StepResult::PendingChoice);
+    assert_eq!(state.player.current_hp, 55, "second attacker must wait");
+    assert_eq!(state.round, 1);
+    let choice = state.pending_choice.as_ref().unwrap();
+    assert_eq!(choice.kind, crate::ChoiceKind::AddFromDrawToHand);
+    let picked = choice.options[8].card_uid.unwrap();
+
+    let _ = crate::apply(
+        &mut state,
+        crate::Action::ResolveChoice {
+            selection: smallvec::smallvec![8],
+        },
+    );
+    assert_eq!(state.player.hand[1], picked);
+    assert_eq!(state.player.hand.len(), 9, "3 from Puzzle, 1 pick, 5 for the turn");
+    assert_eq!(state.player.current_hp, 50);
+    assert_eq!(state.round, 2);
+    assert_eq!(state.phase, crate::CombatPhase::PlayerPlayPhase);
 }
 
 #[test]
 #[serial_test::serial(global_registry)]
 fn centennial_puzzle_first_damage_draws_three() {
-    // Defensive re-installation — the
-    // `after_damage_received_register_and_dispatch_roundtrip`
-    // smoke probe registers a counter-only handler against
-    // `RelicId::CentennialPuzzle`, overwriting the production
-    // draw-3 listener. Re-install restores the real arm so this
-    // ownership-gated test sees draw_pile shrink by 3.
-    register_after_damage_received(
-        RelicId::CentennialPuzzle,
-        on_after_damage_received_centennial_puzzle as AfterDamageReceivedFn,
-    );
     ensure_installed();
     let mut state = centennial_puzzle_state_with_draw_pile(5);
     assert_eq!(centennial_puzzle_counter(&state), 0, "ready");
     let starting_hand = state.player.hand.len();
-    let ctx = centennial_player_damage_ctx(&state);
-    let result = dispatch_after_damage_received(&mut state, &ctx, 5);
-    assert_eq!(result, EffectResult::Resolved);
+    let player = state.player.creature_uid.unwrap();
+    crate::hooks::dispatch_after_current_hp_changed(&mut state, player, -5);
     assert_eq!(
         state.player.hand.len(),
         starting_hand + 3,
@@ -5539,8 +5822,8 @@ fn centennial_puzzle_second_damage_inert() {
     let mut state = centennial_puzzle_state_with_draw_pile(5);
     set_centennial_puzzle_counter(&mut state, 1);
     let starting_hand = state.player.hand.len();
-    let ctx = centennial_player_damage_ctx(&state);
-    let _ = dispatch_after_damage_received(&mut state, &ctx, 5);
+    let player = state.player.creature_uid.unwrap();
+    crate::hooks::dispatch_after_current_hp_changed(&mut state, player, -5);
     assert_eq!(
         state.player.hand.len(),
         starting_hand,
@@ -5555,8 +5838,8 @@ fn centennial_puzzle_zero_damage_does_not_arm() {
     ensure_installed();
     let mut state = centennial_puzzle_state_with_draw_pile(5);
     let starting_hand = state.player.hand.len();
-    let ctx = centennial_player_damage_ctx(&state);
-    let _ = dispatch_after_damage_received(&mut state, &ctx, 0);
+    let player = state.player.creature_uid.unwrap();
+    crate::hooks::dispatch_after_current_hp_changed(&mut state, player, 0);
     assert_eq!(
         state.player.hand.len(),
         starting_hand,
@@ -6511,6 +6794,30 @@ fn unsettling_lamp_ignores_a_potions_debuff_and_keeps_its_trigger() {
         Some(UNSETTLING_LAMP_CAPTURED),
         "the card is what spent the trigger"
     );
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
+fn unsettling_lamp_doubles_only_the_cards_own_doom_with_reaper_form() {
+    use crate::card_effects::deal_damage_player_to_enemy;
+
+    ensure_installed();
+    super::unsettling_lamp::install();
+    let mut state = fresh_state_with_player(80, 80);
+    let player = state.player.creature_uid.unwrap();
+    let enemy = push_enemy(&mut state, 2, 50);
+    give_player_relic(&mut state, RelicKind::UnsettlingLamp);
+    apply_power_to_creature(&mut state, player, PowerKind::ReaperForm, 1);
+
+    push_resolving_card(&mut state);
+    deal_damage_player_to_enemy(&mut state, enemy, 9);
+    assert_eq!(enemy_power_amount(&state, enemy, PowerKind::Doom), 9);
+    assert_eq!(unsettling_lamp_state(&state), Some(UNSETTLING_LAMP_ARMED));
+
+    // The same attack applies its own Doom after the damage hook returns.
+    apply_power_to_enemy(&mut state, enemy, PowerKind::Doom, 9);
+    assert_eq!(enemy_power_amount(&state, enemy, PowerKind::Doom), 27);
+    assert_eq!(unsettling_lamp_state(&state), Some(UNSETTLING_LAMP_CAPTURED));
 }
 
 fn push_resolving_card(state: &mut CombatState) -> crate::CardUid {
@@ -7952,6 +8259,33 @@ fn the_courier_inert_without_relic() {
 
 #[test]
 #[serial_test::serial(global_registry)]
+fn emotion_chip_counts_buffered_hits_only_without_block() {
+    ensure_installed();
+    for (block, expected) in [(0, 2), (1, 0), (10, 0)] {
+        let mut state = fresh_state_with_player(80, 80);
+        give_player_relic(&mut state, RelicKind::EmotionChip);
+        state.player.orbs = crate::orbs::OrbSlots::with_default_capacity();
+        crate::orbs::channel_orb(&mut state, crate::orbs::Orb::frost());
+        let player = state.player.creature_uid.unwrap();
+        apply_power_to_creature(&mut state, player, PowerKind::Buffer, 1);
+        let enemy = push_enemy(&mut state, 2, 50);
+        state.player.block = block;
+        crate::combat_loop::apply_damage_to_player(
+            &mut state,
+            crate::hooks::CreatureRef::Enemy(enemy),
+            10,
+            crate::hooks::ValueProps::MOVE,
+            None,
+        );
+        assert_eq!(state.player.current_hp, 80);
+        state.round += 1;
+        let _ = dispatch_after_player_turn_start(&mut state);
+        assert_eq!(state.player.block, expected, "initial block {block}");
+    }
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
 fn emotion_chip_triggers_passive_on_prior_hp_loss() {
     ensure_installed();
     let mut state = fresh_state_with_player(80, 80);
@@ -8954,6 +9288,15 @@ fn infused_core_lightning_orb_plus_one() {
             .unwrap()
             .current_hp;
     assert_eq!(dmg, 4, "InfusedCore Lightning passive = 3 + 1");
+
+    // Three Hyperbeams reduce both base values below zero.
+    let player = state.player.creature_uid.unwrap();
+    crate::card_effects::apply_signed_attr_power(&mut state, player, PowerKind::Focus, -9);
+    let hp = |s: &CombatState| s.creatures.iter().find(|c| c.id == e1.0).unwrap().current_hp;
+    crate::orbs::passive_tick(&mut state);
+    assert_eq!(hp(&state), 45, "passive retains the relic bonus");
+    crate::orbs::evoke_front(&mut state);
+    assert_eq!(hp(&state), 44, "evoke retains the relic bonus");
 }
 
 /// `MummifiedHand` (v0.107.1 multi-pool) frees a hand card on a Power
@@ -8979,6 +9322,30 @@ fn mummified_hand_frees_favorable_hand_card() {
         .unwrap()
         .combat_var(crate::cards::VarKey::FreeThisTurn);
     assert_eq!(freed, 1, "the 1-cost hand card was made free this turn");
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
+fn mummified_hand_void_form_waives_stars_and_energy_for_selection() {
+    ensure_installed();
+    let mut state = fresh_state_with_player(70, 70);
+    give_player_relic(&mut state, RelicKind::MummifiedHand);
+    let player = state.player.creature_uid.unwrap();
+    apply_power_to_creature(&mut state, player, crate::PowerKind::VoidForm, 2);
+    let energy = push_card(&mut state, 1, crate::cards::CardType::Attack);
+    let stars = push_card(&mut state, 2, crate::cards::CardType::Attack);
+    state.cards[0].card_id = crate::cards::CardId::SovereignBlade;
+    state.cards[0].cost = 2;
+    state.cards[1].card_id = crate::cards::CardId::FallingStar;
+    state.cards[1].cost = 0;
+    let power = push_card(&mut state, 3, crate::cards::CardType::Power);
+    // Put the blade at the next random index in the two-card fallback pool.
+    let mut rng = state.run_rng.combat_card_selection.clone();
+    let index = rng.next_int_exclusive(0, 2) as usize;
+    state.player.hand.push(stars);
+    state.player.hand.insert(index, energy);
+    let _ = dispatch_after_card_played(&mut state, &make_card_ctx(power));
+    assert_eq!(state.cards[0].combat_var(crate::cards::VarKey::FreeThisTurn), 1);
 }
 
 /// `MummifiedHand` multi-pool fallback: when no hand card currently
@@ -9023,15 +9390,15 @@ fn bookmark_reduces_one_retained_card_cost() {
     ensure_installed();
     let mut state = fresh_state_with_player(70, 70);
     give_player_relic(&mut state, RelicKind::Bookmark);
-    let a = push_card(&mut state, 80, crate::cards::CardType::Attack);
-    let b = push_card(&mut state, 81, crate::cards::CardType::Attack);
+    let a = push_card(&mut state, 1, crate::cards::CardType::Attack);
+    let b = push_card(&mut state, 2, crate::cards::CardType::Attack);
     for uid in [a, b] {
         state.cards.iter_mut().find(|c| c.uid == uid).unwrap().cost = 2;
         state.player.hand.push(uid);
     }
     let _ = dispatch_after_turn_end(&mut state, Side::Player);
-    let cost_a = state.cards.iter().find(|c| c.uid == a).unwrap().cost;
-    let cost_b = state.cards.iter().find(|c| c.uid == b).unwrap().cost;
+    let cost_a = hooks::effective_card_cost(&state, a);
+    let cost_b = hooks::effective_card_cost(&state, b);
     assert_eq!(
         cost_a + cost_b,
         3,
@@ -9041,6 +9408,26 @@ fn bookmark_reduces_one_retained_card_cost() {
         (cost_a == 1 && cost_b == 2) || (cost_a == 2 && cost_b == 1),
         "one card at 1, the other still at 2 (got {cost_a},{cost_b})"
     );
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
+fn bookmark_discounts_stack_until_the_card_is_played() {
+    ensure_installed();
+    let mut state = fresh_state_with_player(70, 70);
+    give_player_relic(&mut state, RelicKind::Bookmark);
+    state.spawn_enemy(crate::MonsterKind::Nibbit);
+    let uid = push_card(&mut state, 1, crate::cards::CardType::Attack);
+    state.cards[0].cost = 2;
+    state.player.hand.push(uid);
+    for expected in [1, 0] {
+        let _ = dispatch_after_turn_end(&mut state, Side::Player);
+        assert_eq!(hooks::effective_card_cost(&state, uid), expected);
+    }
+    state.phase = crate::CombatPhase::PlayerPlayPhase;
+    let _ = crate::combat_loop::play_card(&mut state, 0, Some(0));
+    assert!(state.player.discard.contains(&uid));
+    assert_eq!(hooks::effective_card_cost(&state, uid), 2);
 }
 
 /// `Bookmark` is a no-op when no retained hand card costs energy

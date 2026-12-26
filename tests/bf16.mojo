@@ -5,6 +5,7 @@ from alphaarena.model.bf16 import fused_grad, pack_weights
 from alphaarena.model.gpu import (
     DeviceContext,
     linear,
+    k_norm_warp,
     weight_grad,
     segment_floats,
     limit_device_memory,
@@ -73,7 +74,7 @@ def check(ctx: DeviceContext, m: Int, n: Int, k: Int) raises:
                 raise Error("Packed tiles changed the BF16 product")
     if k % 128 == 0 and n % 128 == 0:
         var bias_parts = ctx.enqueue_create_buffer[DType.float32](
-            ((m + 63) // 64) * k
+            ((m + 63) // 64) * max(n, k)
         )
         var db = ctx.enqueue_create_buffer[DType.float32](k)
         var hdb = ctx.enqueue_create_host_buffer[DType.float32](k)
@@ -87,6 +88,81 @@ def check(ctx: DeviceContext, m: Int, n: Int, k: Int) raises:
             for h in range(m):
                 acc += hx.unsafe_ptr()[unsafe_offset=h * k + i]
             near(hdb.unsafe_ptr()[unsafe_offset=i], 0.25 + 2 * acc)
+        if m > 32:
+            # Model the FF1 -> FF2 path and compare both consumers of the
+            # post-GELU activation to the original FP32 tape, element for element.
+            var act = ctx.enqueue_create_buffer[DType.float32](m * n)
+            var pre = ctx.enqueue_create_buffer[DType.float32](m * n)
+            var result = ctx.enqueue_create_buffer[DType.float32](m * k)
+            var hout = ctx.enqueue_create_host_buffer[DType.float32](m * k)
+            var ref_out = ctx.enqueue_create_host_buffer[DType.float32](m * k)
+            var ref_dw = ctx.enqueue_create_host_buffer[DType.float32](k * n)
+            var tiles = ctx.enqueue_create_buffer[DType.float32](k * n)
+            pack_weights(ctx, tiles, w, k, n)
+            var wt = tiles.create_sub_buffer[DType.float32](k * n // 2, k * n // 2)
+            var grad = ctx.enqueue_create_buffer[DType.float32](k * n)
+            var h = ctx.enqueue_create_buffer[DType.float32](m * k)
+            var db1 = ctx.enqueue_create_buffer[DType.float32](n)
+            db1.enqueue_fill(0)
+            var ref_dw1 = ctx.enqueue_create_host_buffer[DType.float32](k * n)
+            var hdw1 = ctx.enqueue_create_host_buffer[DType.float32](k * n)
+            for narrow in [False, True]:
+                # Compare the full norm -> FF1 -> FF2 chain to the FP32
+                # tapes. Non-specialized normalization widths keep FP32.
+                var bf16_norm = narrow and (k == 128 or k == 256 or k == 512)
+                if k == 128 or k == 256 or k == 512:
+                    comptime for E in [4, 8, 16]:
+                        comptime for N in [False, True]:
+                            if k == E * 32 and bf16_norm == N:
+                                ctx.enqueue_function[k_norm_warp[E, False, N]](
+                                    h, h, h, x, w, w, Int32(m),
+                                    grid_dim=(m + 3) // 4, block_dim=128,
+                                )
+                else:
+                    ctx.enqueue_copy(h, x)
+                # FF1 keeps its pre-activation on training passes only.
+                var mode = 4 if m <= 128 else 5
+                linear(
+                    ctx, act, h, wt, w, pre, n, k, m, mode, True, True,
+                    narrow, bf16_norm,
+                )
+                linear(ctx, result, act, tiles, w, x, k, n, m, 3, True, True, narrow)
+                grad.enqueue_fill(0)
+                fused_grad(
+                    ctx, grad, db, partial, bias_parts, x, act, k, n, m, narrow
+                )
+                if narrow:
+                    ctx.enqueue_copy(hout, result)
+                    ctx.enqueue_copy(hdw, grad)
+                else:
+                    ctx.enqueue_copy(ref_out, result)
+                    ctx.enqueue_copy(ref_dw, grad)
+                grad.enqueue_fill(0)
+                fused_grad(
+                    ctx, grad, db1, partial, bias_parts, dy, h, n, k, m, bf16_norm
+                )
+                if narrow:
+                    ctx.enqueue_copy(hdw1, grad)
+                else:
+                    ctx.enqueue_copy(ref_dw1, grad)
+            ctx.synchronize()
+            for i in range(m * k):
+                if (
+                    hout.unsafe_ptr()[unsafe_offset=i]
+                    != ref_out.unsafe_ptr()[unsafe_offset=i]
+                ):
+                    raise Error("BF16 activation changed FF2 output")
+            for i in range(k * n):
+                if (
+                    hdw.unsafe_ptr()[unsafe_offset=i]
+                    != ref_dw.unsafe_ptr()[unsafe_offset=i]
+                ):
+                    raise Error("BF16 activation changed FF2 weight gradient")
+                if (
+                    hdw1.unsafe_ptr()[unsafe_offset=i]
+                    != ref_dw1.unsafe_ptr()[unsafe_offset=i]
+                ):
+                    raise Error("BF16 normalization changed FF1 weight gradient")
     else:
         for _ in range(2):
             weight_grad(ctx, dw, partial, x, dy, k, n, m, True)
@@ -127,21 +203,31 @@ def main() raises:
         check(ctx, 63, 128, 256)
         check(ctx, 129, 256, 128)
         check(ctx, 443, 128, 128)
-        check(ctx, 1037, 256, 256)
+        # Every specialized weight-gradient stride, including short last
+        # tiles in either half of the final 32-row segment.
+        check(ctx, 3085, 256, 256)
+        check(ctx, 131, 256, 768)
+        check(ctx, 153, 1024, 256)
+        check(ctx, 129, 256, 1024)
+        check(ctx, 127, 512, 256)
+        check(ctx, 33, 128, 512)
         var schema = Json.parse(PARITY_SCHEMA)
-        for d in [64, 20, 128]:
+        for shape in [(64, 4), (20, 4), (128, 4), (256, 4), (128, 1)]:
+            var d = shape[0]
             var cfg = Json.parse(
                 String(
                     '{"model":{"bf16":true,"d_model":',
                     d,
-                    ',"n_heads":4,"n_layers":2,"head_hidden":64}}',
+                    ',"n_heads":',
+                    shape[1],
+                    ',"n_layers":2,"head_hidden":64}}',
                 )
             )
             var cpu = Net(schema, cfg, "cpu")
             var gpu = Net(schema, cfg, "gpu")
             if not gpu.gpu.value().bf16:
                 raise Error("model.bf16 was not applied")
-            var frames = parity_frames([13, 1, 37, 9, 4, 1])
+            var frames = parity_frames([13, 1, 37, 9, 4, 1, 2, 3, 5, 6, 7, 8])
             var result = parity(cpu, gpu, frames, 3)
             print(
                 "model width",

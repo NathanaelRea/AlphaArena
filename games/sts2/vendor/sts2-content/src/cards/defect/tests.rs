@@ -120,6 +120,26 @@ fn j0wn5_momentum_strike_sets_own_cost_to_zero() {
         "MomentumStrike sets its own cost to 0 for this combat"
     );
 }
+
+#[test]
+fn momentum_strike_stays_free_after_snecko_oil_expires() {
+    install_pool();
+    for seed in 0..8 {
+        let (mut state, _) = fresh_state(CardId::MomentumStrike, 10, 0);
+        state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+        state.player.energy = 3;
+        let uid = state.player.play.pop().unwrap();
+        state.player.hand.push(uid);
+        state.run_rng.combat_energy_costs = sts2_core::DotNetRng::new(seed);
+        state.snecko_randomize_hand_costs();
+        let rolled = state.cards[0].cost;
+
+        let _ = sts2_core::combat_loop::play_card(&mut state, 0, Some(0));
+        assert!(state.player.discard.contains(&uid));
+        assert_eq!(state.cards[0].cost, 0, "Snecko Oil rolled {rolled}");
+    }
+}
+
 pin_registered!(pin_sweeping_beam, SweepingBeam);
 pin_registered!(pin_turbo, Turbo);
 pin_registered!(pin_uproar, Uproar);
@@ -167,6 +187,34 @@ pin_registered!(pin_refract, Refract);
 pin_registered!(pin_rocket_punch, RocketPunch);
 pin_registered!(pin_scavenge, Scavenge);
 pin_registered!(pin_scrape, Scrape);
+
+#[test]
+fn scrape_discards_hellraiser_strike_in_draw_order_but_keeps_its_nested_draw() {
+    use crate::cards::ironclad;
+    use sts2_core::card_effects::spawn_card_into_pile;
+
+    install_pool();
+    ironclad::install_pool();
+    let (mut state, enemy) = fresh_state(CardId::Scrape, 7, 0);
+    state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+    apply_power_to_player(&mut state, PowerKind::Hellraiser, 1);
+
+    let defend = card_from_spec(&defend_defect::spec());
+    let pommel = card_from_spec(&ironclad::pommel_strike::spec());
+    // Each spawn pushes onto the top of the draw pile.
+    let [last, third, nested, strike, first] = [defend, defend, defend, pommel, defend]
+        .map(|card| spawn_card_into_pile(&mut state, card, PileKind::Draw));
+
+    let _ = play_scrape(&mut state, Some(enemy));
+    assert_eq!(state.player.hand.as_slice(), &[nested]);
+    assert_eq!(
+        state.player.discard.as_slice(),
+        &[first, strike, third, last]
+    );
+    assert_eq!(state.combat_log.cards_discarded_this_turn, 4);
+    assert_eq!(state.run_rng.combat_targets.counter(), 1);
+}
+
 pin_registered!(pin_shadow_shield, ShadowShield);
 pin_registered!(pin_skim, Skim);
 pin_registered!(pin_smokestack, Smokestack);
@@ -181,6 +229,65 @@ pin_registered!(pin_thunder, ThunderCard);
 pin_registered!(pin_white_noise, WhiteNoise);
 pin_registered!(pin_adaptive_strike, AdaptiveStrike);
 pin_registered!(pin_all_for_one, AllForOne);
+
+#[test]
+fn adaptive_strike_copy_stays_free_after_snecko_oil_expires() {
+    let (mut state, enemy) = fresh_state(CardId::AdaptiveStrike, 18, 0);
+    // Oil rolled zero on the two-cost original.
+    state.cards[0].cost = 0;
+    state.cards[0].set_combat_var(VarKey::SneckoCostDeltaThisTurn, -2);
+    state.cards[0].set_combat_var(VarKey::SneckoRollLive, 1);
+    let _ = play_adaptive_strike(&mut state, Some(enemy));
+    state.restore_snecko_costs_for_turn_start();
+    assert_eq!(state.cards[0].cost, 2);
+    assert_eq!(state.cards[1].cost, 0);
+}
+
+#[test]
+fn adaptive_strike_copy_stays_free_after_enlightenment_expires() {
+    for played in [false, true] {
+        let (mut state, enemy) = fresh_state(CardId::AdaptiveStrike, 18, 0);
+        state.cards[0].cost = 1;
+        state.cards[0].set_combat_var(VarKey::WireCostStable, 2);
+        state.cards[0].set_combat_var(VarKey::WireTransientCostThisTurn, 1);
+        state.cards[0].set_combat_var(VarKey::WireCostExpiringOnPlay, 1);
+        let _ = play_adaptive_strike(&mut state, Some(enemy));
+        if played {
+            state.restore_wire_cost_expiring_on_play(state.cards[1].uid);
+            assert_eq!(state.cards[1].cost, 0);
+        }
+        state.restore_wire_transient_costs_for_turn_start();
+        assert_eq!(state.cards[0].cost, 2);
+        assert_eq!(state.cards[1].cost, 0);
+    }
+}
+
+#[test]
+fn all_for_one_returns_effectively_free_cards_in_discard_order() {
+    use sts2_core::card_effects::spawn_card_into_pile;
+
+    let (mut state, enemy) = fresh_state(CardId::AllForOne, 10, 0);
+    apply_power_to_player(&mut state, PowerKind::Corruption, 1);
+    apply_power_to_player(&mut state, PowerKind::FreePower, 1);
+    let mut rocket = card_from_spec(&rocket_punch::spec());
+    rocket.set_combat_var(VarKey::CostReductionUntilPlayed, 2);
+    let mut partial = rocket;
+    partial.set_combat_var(VarKey::CostReductionUntilPlayed, 1);
+    let [claw, discounted, paid, skill, x, power] = [
+        card_from_spec(&claw::spec()),
+        rocket,
+        partial,
+        card_from_spec(&defend_defect::spec()),
+        card_from_spec(&tempest::spec()),
+        card_from_spec(&creative_ai::spec()),
+    ]
+    .map(|card| spawn_card_into_pile(&mut state, card, PileKind::Discard));
+
+    let _ = play_all_for_one(&mut state, Some(enemy));
+    assert_eq!(state.player.hand.as_slice(), &[claw, discounted, skill]);
+    assert_eq!(state.player.discard.as_slice(), &[paid, x, power]);
+}
+
 pin_registered!(pin_buffer, BufferCard);
 pin_registered!(pin_consuming_shadow, ConsumingShadow);
 pin_registered!(pin_coolant, Coolant);
@@ -310,6 +417,27 @@ fn sunder_grants_energy_only_on_the_killing_blow_not_a_corpse() {
 }
 
 #[test]
+fn ball_lightning_killing_last_primary_skips_minion_target_roll() {
+    install_pool();
+    let (mut state, primary) = fresh_state(CardId::BallLightning, 7, 0);
+    let mut minion = state.creatures[0].clone();
+    minion.id = NonZeroU32::new(2).unwrap();
+    let uid = CreatureUid(minion.id);
+    state.creatures.push(minion);
+    state.enemy_uids.push(uid);
+    apply_power_to_enemy(&mut state, uid, PowerKind::Minion, 1);
+    state.creatures[0].current_hp = 7;
+    for _ in 0..3 {
+        orbs::channel_orb(&mut state, Orb::lightning());
+    }
+
+    let before = state.run_rng.combat_targets.counter();
+    let _ = play_ball_lightning(&mut state, Some(primary));
+    assert_eq!(state.creatures[0].current_hp, 0);
+    assert_eq!(state.run_rng.combat_targets.counter(), before);
+}
+
+#[test]
 fn play_uproar_deals_two_hits_single_target() {
     install_pool();
     let (mut state, euid) = fresh_state(CardId::Uproar, 6, 0);
@@ -378,6 +506,110 @@ fn play_uproar_auto_plays_an_attack_from_draw_not_a_skill() {
     assert!(
         state.player.draw.contains(&skill_uid),
         "the Skill was not eligible and stays in the draw pile"
+    );
+}
+
+#[test]
+fn uproar_replay_faces_its_living_target_after_a_nested_strike() {
+    use sts2_core::combat_loop::{effective_intent_damage, play_card};
+
+    install_pool();
+    for (power, left_hp, expected_damage) in [
+        (PowerKind::EchoForm, 100, 15),
+        (PowerKind::Duplication, 100, 15),
+        (PowerKind::EchoForm, 12, 10),
+    ] {
+        let (mut state, left) = fresh_state(CardId::Uproar, 6, 0);
+        let right = CreatureUid::new(2).unwrap();
+        let mut attacker = state.creatures[0].clone();
+        attacker.id = right.0;
+        attacker.intent = Some(Intent::Attack { damage: 10 });
+        state.creatures.push(attacker);
+        state.enemy_uids.push(right);
+        state.creatures[0].current_hp = left_hp;
+        apply_power_to_enemy(&mut state, left, PowerKind::BackAttackLeft, 1);
+        apply_power_to_enemy(&mut state, right, PowerKind::BackAttackRight, 1);
+        apply_power_to_player(&mut state, PowerKind::Surrounded, 1);
+        apply_power_to_player(&mut state, power, 1);
+
+        state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+        state.player.energy = 3;
+        let uproar = state.player.play.pop().unwrap();
+        state.player.hand.push(uproar);
+        state.add_card_to_draw_pile(card_from_spec(&strike_defect::spec()));
+        state.run_rng.combat_targets = sts2_core::DotNetRng::new(0);
+
+        let _ = play_card(&mut state, 0, Some(0));
+        assert_eq!(state.creatures[1].current_hp, 94, "Strike hit the right arm");
+        assert_eq!(state.run_rng.combat_targets.counter(), 1);
+        assert_eq!(
+            effective_intent_damage(&state, right),
+            Some((expected_damage, 1))
+        );
+    }
+}
+
+#[test]
+fn auto_played_uproar_spends_rebound_before_its_nested_attack() {
+    install_pool();
+    let (mut state, _) = fresh_state(CardId::Uproar, 6, 0);
+    apply_power_to_player(&mut state, PowerKind::Rebound, 1);
+    let uproar = state.player.play.pop().unwrap();
+    let strike = sts2_core::CardUid::new(2).unwrap();
+    state.cards.push(Card {
+        uid: strike,
+        card_id: CardId::StrikeDefect,
+        card_type: CardType::Attack,
+        target_type: TargetType::Enemy,
+        base_damage: 6,
+        ..Card::pod_defaults()
+    });
+    state.player.draw.extend([uproar, strike]);
+
+    assert!(sts2_core::combat_loop::auto_play_specific_card(
+        &mut state, uproar, false
+    ));
+    assert_eq!(state.player.draw.as_slice(), &[uproar]);
+    assert_eq!(state.player.discard.as_slice(), &[strike]);
+    assert_eq!(state.player_power_amount(PowerKind::Rebound), 0);
+}
+
+fn uproar_with_strike_damage(power: PowerKind, amount: i32) -> i32 {
+    install_pool();
+    let (mut state, euid) = fresh_state(CardId::Uproar, 6, 0);
+    apply_power_to_player(&mut state, power, amount);
+    let uid = sts2_core::CardUid::new(2).unwrap();
+    state.cards.push(Card {
+        uid,
+        card_id: CardId::StrikeDefect,
+        card_type: CardType::Attack,
+        target_type: TargetType::Enemy,
+        base_damage: 6,
+        ..Card::pod_defaults()
+    });
+    state.player.draw.push(uid);
+
+    let _ = play_uproar(&mut state, Some(euid));
+    100 - state.creatures[0].current_hp
+}
+
+#[test]
+fn lethality_boosts_both_uproar_hits_but_not_its_auto_played_strike() {
+    assert_eq!(
+        uproar_with_strike_damage(PowerKind::Lethality, 50),
+        2 * 9 + 6
+    );
+}
+
+#[test]
+fn gigantification_boosts_both_uproar_hits_but_not_its_auto_played_strike() {
+    assert_eq!(
+        uproar_with_strike_damage(PowerKind::Gigantification, 1),
+        2 * 18 + 6
+    );
+    assert_eq!(
+        uproar_with_strike_damage(PowerKind::Gigantification, 2),
+        2 * 18 + 18
     );
 }
 
@@ -1310,6 +1542,43 @@ fn l0be_trash_to_treasure_grants_one_trash_to_treasure() {
 }
 
 #[test]
+fn boost_away_skips_dazed_when_juggernaut_ends_combat() {
+    install_pool();
+    for (hp, expected_rolls) in [(8, 0), (9, 1)] {
+        let (mut state, _) = fresh_state(CardId::BoostAway, 0, 6);
+        state.creatures[0].current_hp = hp;
+        apply_power_to_player(&mut state, PowerKind::Juggernaut, 8);
+        apply_power_to_player(&mut state, PowerKind::TrashToTreasure, 1);
+        let before = state.run_rng.combat_orbs.counter();
+
+        let _ = play_boost_away(&mut state, None);
+
+        assert_eq!(state.creatures[0].current_hp, hp - 8);
+        assert_eq!(state.run_rng.combat_orbs.counter() - before, expected_rolls);
+        assert_eq!(state.player.discard.len(), expected_rolls as usize);
+    }
+}
+
+#[test]
+fn gunk_up_skips_trash_to_treasure_only_if_combat_ends_before_slimed() {
+    install_pool();
+    // At 13 HP the three hits leave 1 HP. Smokestack then kills the enemy,
+    // but Trash to Treasure still gets its roll for the same Slimed.
+    for (hp, expected_rolls) in [(12, 0), (13, 1)] {
+        let (mut state, enemy) = fresh_state(CardId::GunkUp, 4, 0);
+        state.creatures[0].current_hp = hp;
+        apply_power_to_player(&mut state, PowerKind::Smokestack, 5);
+        apply_power_to_player(&mut state, PowerKind::TrashToTreasure, 1);
+        let before = state.run_rng.combat_orbs.counter();
+
+        let _ = play_gunk_up(&mut state, Some(enemy));
+
+        assert_eq!(state.creatures[0].current_hp, 0);
+        assert_eq!(state.run_rng.combat_orbs.counter() - before, expected_rolls);
+    }
+}
+
+#[test]
 fn gh639_trash_to_treasure_power_channels_an_orb_on_a_generated_status() {
     let mut state = run_self_card(CardId::TrashToTreasure);
     assert_player_power(&state, PowerKind::TrashToTreasure, 1);
@@ -1455,6 +1724,50 @@ fn voltaic_channels_lightning_equal_to_prior_lightning_count() {
 }
 
 #[test]
+fn mummified_hand_prefers_base_costs_after_enchantments_over_combat_costs() {
+    use sts2_core::card_effects::spawn_card_into_pile;
+
+    install_pool();
+    crate::relics::dispatch::ensure_installed();
+    for (other, mut changed, expected) in [
+        (cold_snap::spec(), card_from_spec(&modded::spec()), 1),
+        (claw::spec(), card_from_spec(&modded::spec()), 0),
+        (hailstorm::spec(), card_from_spec(&strike_defect::spec()), 3),
+    ] {
+        let (mut state, _) = fresh_state(CardId::Defragment, 0, 0);
+        state.cards[0].card_type = CardType::Power;
+        state.cards[0].target_type = TargetType::Self_;
+        state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+        state.player.energy = 3;
+        state.relics.push(sts2_core::Relic {
+            id: NonZeroU32::new(1).unwrap(),
+            kind: sts2_core::RelicKind::MummifiedHand,
+            counter: 0,
+            is_wax: false,
+            is_melted: false,
+        });
+        state.run_rng.combat_card_selection = sts2_core::DotNetRng::new(0);
+        let power = state.player.play.pop().unwrap();
+        state.player.hand.push(power);
+        let other = spawn_card_into_pile(&mut state, card_from_spec(&other), PileKind::Hand);
+        if changed.card_id == CardId::StrikeDefect {
+            changed.set_enchantment(sts2_core::cards::EnchantmentId::TezcatarasEmber, 1);
+            changed.cost = 3; // Confused rolled above the enchanted base cost of zero.
+        } else {
+            changed.cost = 1; // Modded was played earlier in combat.
+        }
+        let changed = spawn_card_into_pile(&mut state, changed, PileKind::Hand);
+        let _ = sts2_core::combat_loop::play_card(&mut state, 0, None);
+        assert_eq!(sts2_core::hooks::effective_card_cost(&state, other), 0);
+        assert_eq!(
+            sts2_core::hooks::effective_card_cost(&state, changed),
+            expected
+        );
+        assert_eq!(state.run_rng.combat_card_selection.counter(), 1);
+    }
+}
+
+#[test]
 fn e0vm_modded_draws_and_bumps_slot_and_cost() {
     install_pool();
     let f = lookup(CardId::Modded).expect("registered");
@@ -1491,8 +1804,8 @@ fn e0vm_modded_draws_and_bumps_slot_and_cost() {
     assert_eq!(state.player.hand.len(), hand_before + 1, "draw 1");
     assert_eq!(
         state.player.orbs.capacity(),
-        4,
-        "Modded on a fresh belt establishes the 3-slot Defect base + 1"
+        1,
+        "a player with no orb slots ends up with exactly one (the Defect's 3 base slots are not granted first)"
     );
     assert_eq!(
         state.cards[played_idx].cost,
@@ -1500,13 +1813,23 @@ fn e0vm_modded_draws_and_bumps_slot_and_cost() {
         "Modded's persistent cost bumps by 1"
     );
 
-    // Playing MODDED again on the now-established belt stacks +1 (4 -> 5).
+    // Playing MODDED again on the now-established belt stacks +1 (1 -> 2).
     state.player.play.push(played_uid);
     let _ = f(&mut state, None);
     assert_eq!(
         state.player.orbs.capacity(),
-        5,
+        2,
         "a second Modded stacks +1 on the established belt"
+    );
+
+    // The Defect starts combat with 3 slots, so Modded takes it to 4.
+    let (mut defect, _) = fresh_state(CardId::Modded, 0, 0);
+    defect.player.orbs = sts2_core::orbs::OrbSlots::with_default_capacity();
+    let _ = f(&mut defect, None);
+    assert_eq!(
+        defect.player.orbs.capacity(),
+        4,
+        "Modded on the Defect's 3-slot belt adds one"
     );
 }
 

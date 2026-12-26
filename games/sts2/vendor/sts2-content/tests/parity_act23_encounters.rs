@@ -361,6 +361,7 @@ fn build_state(fixture_initial: &Value, encounter: &str, seed: u64) -> CombatSta
         last_added_card: None,
         is_elite: false,
         is_boss: false,
+        fur_coat_room: false,
         act_index: 1,
         active_attack: None,
         energy_wasted: 0,

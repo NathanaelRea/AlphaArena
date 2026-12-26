@@ -140,7 +140,7 @@ pub fn spec_for(id: EventId) -> &'static EventSpec {
 pub fn present(state: &RunState) -> Option<Vec<EventOptionInfo>> {
     let id = state.current_event?;
     let spec = spec_for(id);
-    let mut opts = (spec.generate_options)(state, spec);
+    let mut opts = generate_options(state, spec);
     // Backfill the localized-template values from the spec. Roughly half the
     // events present themselves with a hand-written `generate_options` that
     // builds `EventOptionInfo` literals directly — those never see
@@ -160,6 +160,20 @@ pub fn present(state: &RunState) -> Option<Vec<EventOptionInfo>> {
     Some(opts)
 }
 
+/// The event's current option list. The first page is fixed on walking into
+/// the room, before room-entered relics (Maw Bank's gold) pay out, so until
+/// an option is taken its gold gates read the gold held at entry.
+fn generate_options(state: &RunState, spec: &'static EventSpec) -> Vec<EventOptionInfo> {
+    match state.event_entry_gold {
+        Some(gold) if gold != state.gold => {
+            let mut at_entry = state.clone();
+            at_entry.gold = gold;
+            (spec.generate_options)(&at_entry, spec)
+        }
+        _ => (spec.generate_options)(state, spec),
+    }
+}
+
 /// Resolve a choice for the event currently active in
 /// [`RunState::current_event`] by `option_id`. Applies the matching
 /// handler, clears `current_event` on a finished outcome, and
@@ -171,6 +185,8 @@ pub fn resolve(state: &mut RunState, option_id: &str) -> Option<EventOutcome> {
     let id = state.current_event?;
     let spec = spec_for(id);
     let opt = spec.options.iter().find(|o| o.option_id == option_id)?;
+    state.event_entry_gold = None;
+    state.event_entry_hp = None;
     let outcome = (opt.handler)(state);
     // Bead sts2-rs-bv816: declarative effects fire BEFORE the
     // current_event slot is cleared so a hypothetical mid-chain
@@ -195,12 +211,14 @@ pub fn resolve_by_index(state: &mut RunState, option_idx: usize) -> Option<Event
     // presents `spec.options` in order, so this is identical. The presented
     // `option_id` then keys the handler in the static list. Bead
     // `sts2-rs-2guyj`.
-    let presented = (spec.generate_options)(state, spec);
+    let presented = generate_options(state, spec);
     let info = presented.get(option_idx)?;
     let opt = spec
         .options
         .iter()
         .find(|o| o.option_id == info.option_id)?;
+    state.event_entry_gold = None;
+    state.event_entry_hp = None;
     let outcome = (opt.handler)(state);
     apply_event_effects(state, &outcome.effects);
     if outcome.finished {
@@ -417,11 +435,25 @@ pub fn pick_event(state: &mut RunState, pool: Option<&[&str]>) -> Option<EventId
         0
     };
 
+    // The game picks the room's event on walking in, before room-entered
+    // relics act (Planisphere's heal, Maw Bank's gold): eligibility reads the
+    // HP and gold held at that moment.
+    let entry_hp = state.event_entry_hp.unwrap_or(state.current_hp);
+    let entry_gold = state.event_entry_gold.unwrap_or(state.gold);
+    let at_entry = (entry_hp != state.current_hp || entry_gold != state.gold).then(|| {
+        let mut at_entry = state.clone();
+        at_entry.current_hp = entry_hp;
+        at_entry.gold = entry_gold;
+        at_entry
+    });
+    let eligibility = at_entry.as_ref().unwrap_or(state);
+
     let mut event_index = start;
     let mut picked: Option<EventId> = None;
     for _ in 0..pool_ids.len() {
         let candidate = pool_ids[event_index % pool_ids.len()];
-        if !state.visited_event_ids.contains(&candidate) && (spec_for(candidate).is_allowed)(state)
+        if !state.visited_event_ids.contains(&candidate)
+            && (spec_for(candidate).is_allowed)(eligibility)
         {
             picked = Some(candidate);
             break;

@@ -255,6 +255,10 @@ pub fn install_pool() {
         RelicId::DingyRug,
         listener_dingy_rug as ModifyCardRewardCreationOptionsRunFn,
     );
+    register_modify_card_reward_creation_options(
+        RelicId::PrismaticGem,
+        listener_prismatic_gem as ModifyCardRewardCreationOptionsRunFn,
+    );
     register_after_obtained(RelicId::Orrery, listener_orrery as AfterObtainedRunFn);
     // Bead `sts2-rs-beda`: real `after_obtained` listener for
     // `LeafyPoultice::MAX_HP_LOSS = 10` (Python
@@ -343,24 +347,20 @@ pub fn install_pool() {
         RelicKind::BiiigHug,
         listener_biiig_hug_shuffle as AfterShuffleFn,
     );
-    // Bead `sts2-rs-70anj.4` — NinjaScroll: round-1 player side-turn
-    // start spawns 3 Shivs into the player's hand. Uses
-    // `before_side_turn_start` channel + standard hand-cap overflow
-    // semantics via `spawn_card_into_hand`.
-    register_before_side_turn_start(
+    // These opening cards share Toolbox's before-draw timing and obtain order.
+    register_owned_before_hand_draw(
         RelicId::NinjaScroll,
-        listener_ninja_scroll as BeforeSideTurnStartFn,
+        RelicKind::NinjaScroll,
+        listener_ninja_scroll as BeforeHandDrawFn,
     );
     register_after_obtained(
         RelicId::ElectricShrymp,
         listener_electric_shrymp as AfterObtainedRunFn,
     );
-    // Bead `sts2-rs-70anj.4` — RadiantPearl: round-1 player side-turn
-    // start spawns 1 Luminesce into hand. Same channel + idiom as
-    // NinjaScroll, but 1 card and CardType::Skill (Luminesce).
-    register_before_side_turn_start(
+    register_owned_before_hand_draw(
         RelicId::RadiantPearl,
-        listener_radiant_pearl as BeforeSideTurnStartFn,
+        RelicKind::RadiantPearl,
+        listener_radiant_pearl as BeforeHandDrawFn,
     );
     // Bead `sts2-rs-70anj.4` (Wave 4 body-fill, batch 5):
     // ToyBox / PaelsClaw / WingCharm.
@@ -376,6 +376,10 @@ pub fn install_pool() {
     register_after_obtained(
         RelicId::PaelsGrowth,
         listener_paels_growth as AfterObtainedRunFn,
+    );
+    register_modify_rest_site_options(
+        RelicId::PaelsGrowth,
+        listener_paels_growth_rest_site_options as ModifyRestSiteOptionsRunFn,
     );
     // Bead `sts2-rs-70anj.4` (Wave 4 body-fill, batch 7):
     // Ectoplasm — should_gain_gold returns False, vetoing every
@@ -688,7 +692,7 @@ pub fn install_pool() {
     //     functionally equivalent `after_card_played` because the
     //     relic-side bus exposes it as `&mut state` and there is no
     //     `before_card_played` relic channel at this pin).
-    //   - `before_side_turn_start` (PLAYER) → clear bit 1.
+    //   - `before_side_turn_start` (PLAYER) → reset bit 1 for the turn.
     //   - `before_turn_end` (PLAYER) → exhaust the entire hand when
     //     extra-turn conditions hold.
     register_after_card_played(
@@ -1436,7 +1440,7 @@ fn listener_iron_club(state: &mut CombatState, _ctx: &CardEventCtx) -> EffectRes
         }
     }
     if should_draw {
-        let _ = state.draw_into_hand(1);
+        let _ = state.draw_into_hand_card_effect(1);
         EffectResult::Resolved
     } else {
         EffectResult::NotImplemented
@@ -1612,6 +1616,9 @@ fn listener_burning_sticks(state: &mut CombatState, ctx: &CardEventCtx) -> Effec
     // invalidated any prior borrow) and clone it into hand.
     let cloned = state.cards[idx];
     spawn_card_into_hand(state, cloned);
+    // A Joss Paper obtained after this relic draws for the same exhaust
+    // only now (it left the draw to us; a no-op in every other case).
+    sts2_core::relic_effects::joss_paper::joss_paper_draw_if_threshold_met(state);
     EffectResult::Resolved
 }
 
@@ -1639,10 +1646,15 @@ fn listener_mystic_lighter(state: &CombatState, ctx: &ModifyDamageCtx) -> i32 {
     let Some(card_id) = ctx.card else {
         return 0;
     };
+    // Enchantments belong to one card instance, so look the card up by uid:
+    // matching on `CardId` would read the first copy of that card instead.
     let is_enchanted_attack = state
         .cards
         .iter()
-        .find(|c| c.card_id == card_id)
+        .find(|c| match ctx.card_uid {
+            Some(uid) => c.uid == uid,
+            None => c.card_id == card_id,
+        })
         .is_some_and(|c| c.card_type == CardType::Attack && !c.enchantments.is_empty());
     if is_enchanted_attack {
         MYSTIC_LIGHTER_EXTRA_DAMAGE
@@ -1784,7 +1796,9 @@ fn listener_delicate_frond_combat_start(state: &mut CombatState) -> EffectResult
     let Some(character) = state.player.character else {
         return EffectResult::NotImplemented;
     };
-    while state.player.potions.len() < state.player.effective_potion_slots() {
+    while state.can_procure_potion()
+        && state.player.potions.len() < state.player.effective_potion_slots()
+    {
         let Some(&kind) = crate::potions::all::create_random_potions_out_of_combat(
             &mut state.run_rng.combat_potion_generation,
             character,
@@ -1887,6 +1901,11 @@ fn listener_blessed_antler(state: &mut CombatState) -> EffectResult {
 /// turn-end (after both fire), so the swap is semantically lossless.
 /// Bead `sts2-rs-vfzgs`.
 fn listener_paels_eye_card_played(state: &mut CombatState, _ctx: &CardEventCtx) -> EffectResult {
+    // Only cards the player plays count: an auto-played card (Hellraiser,
+    // Distilled Chaos) leaves the extra turn available.
+    if state.combat_log.resolving_auto_play {
+        return EffectResult::NotImplemented;
+    }
     for relic in &mut state.relics {
         if relic.is_melted {
             continue;
@@ -1899,20 +1918,22 @@ fn listener_paels_eye_card_played(state: &mut CombatState, _ctx: &CardEventCtx) 
     EffectResult::NotImplemented
 }
 
-/// `PaelsEye::before_side_turn_start` — `if side == PLAYER:
-/// self._any_cards_played = False` (Python pin same class). Clears
-/// bit 1 of `Relic.counter` on every player side-turn-start. Bead
-/// `sts2-rs-vfzgs`.
+/// Whispering Earring controls the opening turn even with no playable cards.
+/// Block both the hand exhaust and extra turn without consuming Pael's Eye.
 fn listener_paels_eye_side_turn_start(state: &mut CombatState, side: Side) -> EffectResult {
     if side != Side::Player {
         return EffectResult::NotImplemented;
     }
+    let earring_turn = state.turn_number() == 1 && state.relics.owns(RelicKind::WhisperingEarring);
     for relic in &mut state.relics {
         if relic.is_melted {
             continue;
         }
         if relic.kind == RelicKind::PaelsEye {
             relic.counter &= !0b10;
+            if earring_turn {
+                relic.counter |= 0b10;
+            }
             return EffectResult::Resolved;
         }
     }
@@ -2153,6 +2174,30 @@ fn listener_pumpkin_candle_rest_site_options(
     EffectResult::Resolved
 }
 
+/// Prismatic Gem: card rewards draw from every character's pool.
+fn listener_prismatic_gem(
+    rs: &mut RunState,
+    opts: &mut CardRewardGenerationOptions,
+) -> EffectResult {
+    if !rs.owns_active_relic(RelicId::PrismaticGem) {
+        return EffectResult::NotImplemented;
+    }
+    if !opts.allow_card_pool_modifications || opts.has_custom_card_pool {
+        return EffectResult::NotImplemented;
+    }
+    opts.character_ids = PRISMATIC_GEM_CHARACTERS.to_vec();
+    EffectResult::Resolved
+}
+
+/// Pool order of the widened card reward (it fixes which card a draw lands on).
+const PRISMATIC_GEM_CHARACTERS: [sts2_core::CharacterId; 5] = [
+    sts2_core::CharacterId::Ironclad,
+    sts2_core::CharacterId::Silent,
+    sts2_core::CharacterId::Regent,
+    sts2_core::CharacterId::Necrobinder,
+    sts2_core::CharacterId::Defect,
+];
+
 /// `DingyRug::modify_card_reward_creation_options` — replace the
 /// implicit character pool with an explicit `custom_card_ids` slate
 /// that unions the character pool with the colorless pool, then
@@ -2206,10 +2251,25 @@ fn listener_dingy_rug(rs: &mut RunState, opts: &mut CardRewardGenerationOptions)
 
     // The run's game build decides each card's rarity (GH #793).
     let version = rs.game_version;
-    for spec in crate::cards::spec_index::specs_in(specs_for_character(rs.character_id), version) {
-        if seen.insert(spec.id) {
-            combined.push(spec.id);
-            character_rarities.insert(spec.rarity);
+    // Multiplayer-only cards are never offered in a single-player run, with
+    // or without the rug.
+    let multiplayer_only = crate::cards::spec_index::is_multiplayer_only;
+    // The colorless pool is added after the character pools the reward draws
+    // from: all five with Prismatic Gem (this listener runs before the gem's,
+    // which then leaves the finished slate alone).
+    let characters = if rs.owns_active_relic(RelicId::PrismaticGem) {
+        PRISMATIC_GEM_CHARACTERS.to_vec()
+    } else if opts.character_ids.is_empty() {
+        vec![rs.character_id]
+    } else {
+        opts.character_ids.clone()
+    };
+    for character in characters {
+        for spec in crate::cards::spec_index::specs_in(specs_for_character(character), version) {
+            if !multiplayer_only(spec.id) && seen.insert(spec.id) {
+                combined.push(spec.id);
+                character_rarities.insert(spec.rarity);
+            }
         }
     }
 
@@ -2218,7 +2278,7 @@ fn listener_dingy_rug(rs: &mut RunState, opts: &mut CardRewardGenerationOptions)
         if rarity_gated && !character_rarities.contains(&spec.rarity) {
             continue;
         }
-        if seen.insert(spec.id) {
+        if !multiplayer_only(spec.id) && seen.insert(spec.id) {
             combined.push(spec.id);
         }
     }
@@ -2367,8 +2427,20 @@ fn listener_glass_eye(rs: &mut RunState) -> EffectResult {
     if rs.last_obtained_relic != Some(RelicId::GlassEye) {
         return EffectResult::NotImplemented;
     }
-    for _ in 0..GLASS_EYE_CARDS {
-        rs.pending_rewards.push(Reward::Card(CardReward::empty()));
+    // Five card rewards of fixed rarity from the player's own pool: two of
+    // commons, two of uncommons, one of rares. No upgrade is rolled.
+    use crate::cards::CardRarity::{Common, Rare, Uncommon};
+    let character = rs.character_id;
+    let version = rs.game_version;
+    for rarity in [Common, Common, Uncommon, Uncommon, Rare] {
+        let cards: Vec<sts2_core::cards::Card> =
+            crate::cards::spec_index::sample_distinct_cards_of_rarity(rs, character, rarity, 3)
+                .into_iter()
+                .filter_map(|id| crate::cards::v0111::card_pod_for(id, false, version))
+                .collect();
+        let cards = rs.offer_card_slate(cards, true);
+        rs.pending_rewards
+            .push(Reward::Card(CardReward::from_cards(&cards)));
     }
     EffectResult::Resolved
 }
@@ -2397,9 +2469,22 @@ fn listener_kaleidoscope(rs: &mut RunState) -> EffectResult {
     }
     let owner = rs.character_id;
     let rewards = crate::cards::spec_index::roll_kaleidoscope_card_rewards(rs, owner);
+    // These are ordinary card rewards: relics that change a card reward's
+    // options (Silken Tress enchanting the next one with Glam) apply.
+    let version = rs.game_version;
     for reward in rewards {
-        rs.pending_rewards
-            .push(Reward::Card(CardReward::from_options(reward)));
+        let cards: Vec<sts2_core::cards::Card> = reward
+            .iter()
+            .filter_map(|id| crate::cards::v0111::card_pod_for(*id, false, version))
+            .collect();
+        if cards.len() == reward.len() {
+            let cards = rs.offer_card_slate(cards, true);
+            rs.pending_rewards
+                .push(Reward::Card(CardReward::from_cards(&cards)));
+        } else {
+            rs.pending_rewards
+                .push(Reward::Card(CardReward::from_options(reward)));
+        }
     }
     EffectResult::Resolved
 }
@@ -2438,6 +2523,11 @@ fn listener_scroll_boxes(rs: &mut RunState) -> EffectResult {
 /// and downstream gates like RoyalStamp's `card_type in {Attack,
 /// Skill}` filter work).
 fn push_deck_card(rs: &mut RunState, card_id: sts2_core::cards::CardId) {
+    let card = deck_card(card_id);
+    rs.add_card_to_deck_with_hooks(card, sts2_core::relic_effects::AddSource::RelicGain);
+}
+
+fn deck_card(card_id: sts2_core::cards::CardId) -> sts2_core::cards::Card {
     let mut card = sts2_core::cards::Card::pod_defaults();
     card.card_id = card_id;
     if let Some(spec) = crate::names::deck_card_spec_pool()
@@ -2450,7 +2540,7 @@ fn push_deck_card(rs: &mut RunState, card_id: sts2_core::cards::CardId) {
         card.base_block = spec.base_block;
         card.target_type = spec.target_type;
     }
-    rs.add_card_to_deck_with_hooks(card, sts2_core::relic_effects::AddSource::RelicGain);
+    card
 }
 
 /// Enchant up to `max_count` eligible cards in `rs.master_deck` with
@@ -2477,12 +2567,13 @@ fn enchantable_candidate_card_ids(
     rs: &RunState,
     ench: sts2_core::cards::EnchantmentId,
 ) -> Vec<sts2_core::cards::CardId> {
-    let pool = crate::names::deck_card_spec_pool();
     rs.master_deck
         .iter()
         .filter_map(|card| {
-            let spec = pool.iter().find(|s| s.id == card.card_id)?;
-            crate::enchantments::can_enchant_card(spec, card, ench).then_some(card.card_id)
+            // The sampling pool omits v0.111 cards such as Sidestep. They
+            // still participate in Royal Stamp's shuffle and selection.
+            let spec = crate::cards::spec_index::spec_for_card_id(card.card_id)?;
+            crate::enchantments::can_enchant_card(&spec, card, ench).then_some(card.card_id)
         })
         .collect()
 }
@@ -2496,16 +2587,15 @@ fn enchant_eligible_deck_cards(
     if max_count == 0 || rs.master_deck.is_empty() {
         return 0;
     }
-    let pool = crate::names::deck_card_spec_pool();
     let mut applied = 0;
     for card in &mut rs.master_deck {
         if applied >= max_count {
             break;
         }
-        let Some(spec) = pool.iter().find(|s| s.id == card.card_id) else {
+        let Some(spec) = crate::cards::spec_index::spec_for_card_id(card.card_id) else {
             continue;
         };
-        if !crate::enchantments::can_enchant_card(spec, card, ench) {
+        if !crate::enchantments::can_enchant_card(&spec, card, ench) {
             continue;
         }
         let _ = crate::enchantments::apply_static_enchantment(card, ench, amount);
@@ -2532,7 +2622,9 @@ fn enchant_card_type_restriction(
     use sts2_core::cards::{CardType, EnchantmentId};
     match ench {
         // Attack-only (Sharp/Momentum/… group in `can_enchant_card`).
-        EnchantmentId::Sharp | EnchantmentId::Momentum => (Some(CardType::Attack), None),
+        EnchantmentId::Sharp | EnchantmentId::Momentum | EnchantmentId::Instinct => {
+            (Some(CardType::Attack), None)
+        }
         // Skill-only.
         EnchantmentId::Imbued => (Some(CardType::Skill), None),
         // Attack OR Skill — RoyalStamp's RoyallyApproved.
@@ -2565,6 +2657,9 @@ fn try_queue_interactive_enchant(
                 secondary_type,
             });
     }
+    // The three-card relics read "up to 3": the game's selection can be
+    // confirmed with fewer (or no) cards picked. Single-card picks cannot.
+    rs.pending_deck_enchants_optional = count > 1;
     true
 }
 
@@ -2723,7 +2818,10 @@ fn beautiful_bracelet_v0111(rs: &mut RunState) {
         .enumerate()
         .filter_map(|(i, card)| {
             let spec = pool.iter().find(|s| s.id == card.card_id)?;
-            crate::enchantments::can_enchant_card(spec, card, ench).then_some(i)
+            // A card that is already Swift (Wing Charm) is not picked again.
+            (!card.has_enchantment(ench)
+                && crate::enchantments::can_enchant_card(spec, card, ench))
+            .then_some(i)
         })
         .collect();
     rs.rng.niche.shuffle(&mut eligible);
@@ -2740,6 +2838,12 @@ fn listener_royal_stamp(rs: &mut RunState) -> EffectResult {
     if rs.last_obtained_relic != Some(RelicId::RoyalStamp) {
         return EffectResult::NotImplemented;
     }
+    // The game shuffles the eligible cards on the niche stream before it asks
+    // which one to stamp. The order is not shown, but the draws shift every
+    // later niche roll (monster HP), so spend them here.
+    let mut eligible =
+        enchantable_candidate_card_ids(rs, sts2_core::cards::EnchantmentId::RoyallyApproved);
+    rs.rng.niche.shuffle(&mut eligible);
     if try_queue_interactive_enchant(rs, sts2_core::cards::EnchantmentId::RoyallyApproved, 1, 1) {
         return EffectResult::Resolved;
     }
@@ -2772,16 +2876,7 @@ fn listener_electric_shrymp(rs: &mut RunState) -> EffectResult {
     EffectResult::Resolved
 }
 
-/// `RadiantPearl::before_side_turn_start` — on the round-1 player
-/// side-turn start, generate 1 Luminesce card into the player's hand
-/// (Python `shop_event.py::RadiantPearl.before_side_turn_start`:
-/// `combat.create_card_in_hand(owner, "Luminesce")`). Luminesce is
-/// `CardType::Skill`, cost 0, target Self_, EXHAUST+RETAIN — pinned
-/// from `status_specs_generated::luminesce`. Bead `sts2-rs-70anj.4`.
-fn listener_radiant_pearl(state: &mut CombatState, side: Side) -> EffectResult {
-    if side != Side::Player {
-        return EffectResult::NotImplemented;
-    }
+fn listener_radiant_pearl(state: &mut CombatState) -> EffectResult {
     if state.turn_number() != 1 {
         return EffectResult::NotImplemented;
     }
@@ -3069,6 +3164,18 @@ fn listener_astrolabe(rs: &mut RunState) -> EffectResult {
     if rs.master_deck.is_empty() {
         return EffectResult::Resolved;
     }
+    if rs.interactive_card_transform {
+        // The game opens a "choose 3 cards to transform" selection over the
+        // deck; each pick becomes a random card, upgraded.
+        for _ in 0..ASTROLABE_CARDS {
+            rs.pending_deck_transforms
+                .push(sts2_core::PendingDeckTransform {
+                    upgrade_result: true,
+                    ..Default::default()
+                });
+        }
+        return EffectResult::Resolved;
+    }
     // Candidate set: deck indices whose cards are transformable.
     // Python skips curses/statuses; the Rust master_deck does not
     // currently hold curses, so the filter degrades to "all indices"
@@ -3302,7 +3409,28 @@ fn listener_paels_growth(rs: &mut RunState) -> EffectResult {
     if rs.last_obtained_relic != Some(RelicId::PaelsGrowth) {
         return EffectResult::NotImplemented;
     }
+    // The player picks the card when there is a choice to make.
+    if try_queue_interactive_enchant(rs, sts2_core::cards::EnchantmentId::Clone, 4, 1) {
+        return EffectResult::Resolved;
+    }
     let _ = enchant_eligible_deck_cards(rs, sts2_core::cards::EnchantmentId::Clone, 4, 1);
+    EffectResult::Resolved
+}
+
+/// Pael's Growth adds the Clone option at rest sites.
+fn listener_paels_growth_rest_site_options(
+    rs: &RunState,
+    options: &mut Vec<RestSiteOption>,
+) -> EffectResult {
+    if !rs.sls2_real_mode || !rs.owns_active_relic(RelicId::PaelsGrowth) {
+        return EffectResult::NotImplemented;
+    }
+    // The option stays even when no card in the deck carries Clone any more
+    // (the enchanted card was removed or combined away).
+    if options.iter().any(|opt| opt.option_id() == "CLONE") {
+        return EffectResult::NotImplemented;
+    }
+    options.push(RestSiteOption::Clone);
     EffectResult::Resolved
 }
 
@@ -3317,9 +3445,9 @@ fn listener_wing_charm_card_reward(
     if cards.is_empty() {
         return EffectResult::NotImplemented;
     }
-    // Bead `sts2-rs-hm2eb` (943w7 Stage 3): dotnet `RunRngSet` reward
-    // stream, not the legacy Xoshiro `rewards_rng()` shim.
-    let idx = rs.rng.rewards.next_int_exclusive(0, cards.len() as i32) as usize;
+    // The card is picked on the Niche stream; the Rewards stream is left
+    // alone, so later reward rolls are unaffected by the relic.
+    let idx = rs.rng.niche.next_int_exclusive(0, cards.len() as i32) as usize;
     cards[idx].add_enchantment(EnchantmentId::Swift, WING_CHARM_SWIFT);
     EffectResult::Resolved
 }
@@ -3350,20 +3478,7 @@ fn listener_biiig_hug_shuffle(state: &mut CombatState, _ctx: &ShuffleCtx) -> Eff
     EffectResult::Resolved
 }
 
-/// `NinjaScroll::before_side_turn_start` — on the round-1 player
-/// side-turn start, generate `NINJA_SCROLL_SHIVS = 3` Shivs into the
-/// player's hand (Python `shop_event.py::NinjaScroll.before_side_turn_start`:
-/// `combat.create_shivs_in_hand(owner, SHIVS = 3)` /
-/// `add_shivs_to_hand` fallback). Each Shiv is `Attack`, cost 0,
-/// damage 4, Enemy target, EXHAUST — pinned from
-/// `sts2-content::cards::status_specs_generated::shiv`. Routes through
-/// [`crate::card_effects::spawn_card_into_hand`] so hand-cap overflow
-/// (>10 cards) sends Shivs to discard instead of crashing. Bead
-/// `sts2-rs-70anj.4`.
-fn listener_ninja_scroll(state: &mut CombatState, side: Side) -> EffectResult {
-    if side != Side::Player {
-        return EffectResult::NotImplemented;
-    }
+fn listener_ninja_scroll(state: &mut CombatState) -> EffectResult {
     if state.turn_number() != 1 {
         return EffectResult::NotImplemented;
     }
@@ -3386,6 +3501,17 @@ fn listener_ninja_scroll(state: &mut CombatState, side: Side) -> EffectResult {
 fn listener_tri_boomerang(rs: &mut RunState) -> EffectResult {
     if rs.last_obtained_relic != Some(RelicId::TriBoomerang) {
         return EffectResult::NotImplemented;
+    }
+    // The player picks the cards when there is a choice to make.
+    if try_queue_interactive_enchant(
+        rs,
+        sts2_core::cards::EnchantmentId::Instinct,
+        1,
+        TRI_BOOMERANG_CARDS,
+    ) {
+        // Exactly three: the game's selection has no early confirm.
+        rs.pending_deck_enchants_optional = false;
+        return EffectResult::Resolved;
     }
     let _ = enchant_eligible_deck_cards(
         rs,
@@ -3482,9 +3608,36 @@ fn listener_sea_glass(rs: &mut RunState) -> EffectResult {
     if rs.last_obtained_relic != Some(RelicId::SeaGlass) {
         return EffectResult::NotImplemented;
     }
-    for _ in 0..SEA_GLASS_CARDS {
-        rs.pending_rewards.push(Reward::Card(CardReward::empty()));
+    // The other character was picked by the first draw of Orobas's own
+    // option stream, when the offer was generated.
+    let others: Vec<sts2_core::CharacterId> = SEA_GLASS_CHARACTERS
+        .iter()
+        .copied()
+        .filter(|c| *c != rs.character_id)
+        .collect();
+    let mut rng = sts2_core::boss_ancient_offers::event_rng_for(
+        &rs.rng,
+        sts2_core::run_room_gen::AncientId::Orobas,
+    );
+    let idx = rng.next_int_exclusive(0, others.len() as i32) as usize;
+    let per_rarity = SEA_GLASS_CARDS / 3;
+    let rolled = crate::cards::spec_index::roll_sea_glass_cards(rs, others[idx], per_rarity);
+    // Each rarity's cards are one card reward to the relics that modify
+    // reward options: Wing Charm gives Swift to one card of each rarity.
+    let mut options = Vec::with_capacity(rolled.len());
+    for group in rolled.chunks(per_rarity) {
+        let mut group = group.to_vec();
+        let _ = sts2_core::run_effects::dispatch_modify_card_reward_options_late(rs, &mut group);
+        options.append(&mut group);
     }
+    super::rare::upgrade_offer_for_eggs(rs, &mut options);
+    let pick = options.len();
+    rs.pending_card_grants
+        .push(sts2_core::runstate::PendingCardGrant {
+            options,
+            pick,
+            optional: true,
+        });
     EffectResult::Resolved
 }
 
@@ -3546,73 +3699,93 @@ fn listener_preserved_fog(rs: &mut RunState) -> EffectResult {
         return EffectResult::NotImplemented;
     }
     rs.remove_cards_from_deck(PRESERVED_FOG_CARDS);
-    push_deck_card(rs, sts2_core::cards::CardId::Folly);
+    // The curse arrives once the player has chosen the cards to remove.
+    if rs.pending_deck_removals > 0 {
+        rs.pending_post_removal_cards
+            .push(deck_card(sts2_core::cards::CardId::Folly));
+    } else {
+        push_deck_card(rs, sts2_core::cards::CardId::Folly);
+    }
     EffectResult::Resolved
 }
 
-/// `ArchaicTooth::after_obtained` — find the first card in
-/// `rs.master_deck` whose `card_id` matches a starter→ancient mapping
-/// entry and rewrite its `card_id` to the ancient version, preserving
-/// upgrade + enchantment state (Python
-/// `shop_event.py::ArchaicTooth.after_obtained`, lines 682-746 at pin
-/// `01c094d`).
-///
-/// Mapping:
-/// * `Bash` → `Break`
-/// * `Neutralize` → `Suppress`
-/// * `Unleash` → `Protector`
-/// * `FallingStar` → `MeteorShower`
-/// * `Dualcast` → `Quadcast`
-///
-/// Python's two-phase design (`setup_for_player` picks the starter
-/// type at character creation; `after_obtained` consults that
-/// recorded type first) is collapsed to a single pass here. The
-/// recorded-starter-id path only differs from the fallback if the
-/// deck has been mutated to hold multiple starter types between
-/// character creation and relic obtain — that's not a path the
-/// engine takes at the current pin. The fallback's "find first
-/// matching card in deck order" gives the same result for normal
-/// runs.
-///
-/// `preserve_upgrades=True` + `preserve_enchantments=True` in Python
-/// are honored automatically by mutating `card.card_id` in place
-/// without touching `card.upgraded` or `card.enchantments`.
-/// Bead `sts2-rs-rvwas`.
+/// Transform the first eligible starter, preserving upgrades and enchantments.
 fn listener_archaic_tooth(rs: &mut RunState) -> EffectResult {
-    use sts2_core::cards::CardId;
     if rs.last_obtained_relic != Some(RelicId::ArchaicTooth) {
         return EffectResult::NotImplemented;
     }
-    let mapping = |id: CardId| -> Option<CardId> {
-        match id {
-            CardId::Bash => Some(CardId::Break),
-            CardId::Neutralize => Some(CardId::Suppress),
-            CardId::Unleash => Some(CardId::Protector),
-            CardId::FallingStar => Some(CardId::MeteorShower),
-            CardId::Dualcast => Some(CardId::Quadcast),
-            _ => None,
-        }
-    };
-    for card in &mut rs.master_deck {
-        if let Some(target) = mapping(card.card_id) {
-            card.card_id = target;
-            break;
-        }
+    // The game takes the starter card out and adds its replacement as a new
+    // card, so the replacement sits at the end of the deck. Rebuild it from
+    // its own spec (a bare id flip would keep the starter's cost and damage),
+    // carrying over the upgrade and enchantments.
+    if let Some((idx, target)) = rs.archaic_tooth_target() {
+        let old = rs.master_deck[idx];
+        let mut new = crate::cards::spec_index::card_pod_from_id(target, old.upgraded)
+            .unwrap_or_else(|| {
+                let mut c = old;
+                c.card_id = target;
+                c
+            });
+        new.uid = old.uid;
+        new.enchantments = old.enchantments;
+        rs.master_deck.remove(idx);
+        // The replacement goes in through the normal "card added to the deck"
+        // path, as every other transform does: the game fires the card-gain
+        // relics for it (Lucky Fysh's gold, Book of Five Rings' heal counter).
+        rs.add_card_to_deck_with_hooks(new, sts2_core::relic_effects::AddSource::Other);
     }
     EffectResult::Resolved
 }
 
-/// `Claws::after_obtained` — rewrite the `card_id` of up to
-/// `CLAWS_CARDS = 6` deck cards to `CardId::Maul`, preserving upgrade
-/// + enchantment state (Python `shop_event.py::Claws.after_obtained`,
-/// lines 1057-1072 at pin `01c094d`). Uses the in-place direct-
-/// mutation pattern from ArchaicTooth so other POD fields stay
-/// untouched. Walks the deck in order; only mutates cards that
-/// aren't already Maul. Bead `sts2-rs-w9vf8`.
+/// Claws keeps the upgrade and only enchantments that can apply to Maul.
+/// In particular, Goopy on a Defend must not give the new attack Exhaust.
+fn claws_maul(
+    old: &sts2_core::cards::Card,
+    version: sts2_core::GameVersion,
+) -> Option<sts2_core::cards::Card> {
+    let spec = crate::cards::status_specs_generated::maul();
+    let mut maul = crate::cards::spec_index::card_pod_from_id(spec.id, old.upgraded)?;
+    for &(id, amount) in old.enchantments.as_slice() {
+        if crate::enchantments::can_enchant_card_in(&spec, &maul, id, version) {
+            maul.set_enchantment(id, amount);
+        }
+    }
+    Some(maul)
+}
+
+/// Claws, player-picked: the chosen deck cards leave the deck and a Maul for
+/// each joins it at the end, in the order given. The Mauls count as cards added
+/// to the deck.
+pub fn claws_transform(rs: &mut RunState, deck_indices: &[usize]) {
+    rs.sls2_pending_claws = 0;
+    let mut mauls = Vec::new();
+    for &i in deck_indices {
+        let Some(old) = rs.master_deck.get(i) else { continue };
+        if let Some(maul) = claws_maul(old, rs.game_version) {
+            mauls.push(maul);
+        }
+    }
+    let mut gone: Vec<usize> = deck_indices.iter().copied().filter(|&i| i < rs.master_deck.len()).collect();
+    gone.sort_unstable();
+    gone.dedup();
+    for i in gone.into_iter().rev() {
+        rs.master_deck.remove(i);
+    }
+    for maul in mauls {
+        rs.add_card_to_deck_with_hooks(maul, sts2_core::relic_effects::AddSource::Other);
+    }
+}
+
+/// Without an interactive selection, transform up to six non-Mauls in deck order.
 fn listener_claws(rs: &mut RunState) -> EffectResult {
     use sts2_core::cards::CardId;
     if rs.last_obtained_relic != Some(RelicId::Claws) {
         return EffectResult::NotImplemented;
+    }
+    // The player picks up to `CLAWS_CARDS` cards; see `claws_transform`.
+    if rs.interactive_card_transform {
+        rs.sls2_pending_claws = CLAWS_CARDS as u8;
+        return EffectResult::Resolved;
     }
     let mut transformed = 0_usize;
     for card in &mut rs.master_deck {
@@ -3620,22 +3793,8 @@ fn listener_claws(rs: &mut RunState) -> EffectResult {
             break;
         }
         if card.card_id != CardId::Maul {
-            // Rebuild the instance from Maul's spec instead of only flipping
-            // `card_id`. A `Card` stores its combat fields per-instance
-            // (`target_type`, `base_damage`, `cost`, `card_type`), so a bare
-            // `card_id = Maul` left a malformed card carrying the ORIGINAL
-            // card's stats: a non-Enemy source (e.g. a Defend, target_type
-            // None) became a Maul that `play_card` dispatched untargeted →
-            // `play_maul`'s `target.expect` panicked (bead sts2-rs-scds8), and
-            // a 0-damage source dealt 0 even when played correctly. Preserve
-            // only upgrade + enchantment state, matching the Python pin
-            // (`shop_event.py::Claws.after_obtained`).
-            if let Some(mut maul) =
-                crate::cards::spec_index::card_pod_from_id(CardId::Maul, card.upgraded)
-            {
+            if let Some(mut maul) = claws_maul(card, rs.game_version) {
                 maul.uid = card.uid;
-                // Move (not clone) — `*card` is overwritten immediately below.
-                maul.enchantments = std::mem::take(&mut card.enchantments);
                 *card = maul;
                 transformed += 1;
             }
@@ -3682,13 +3841,8 @@ fn listener_nutritious_soup(rs: &mut RunState) -> EffectResult {
     EffectResult::Resolved
 }
 
-/// `Glitter::modify_card_reward_options_late` — add `Glam = 1` to
-/// every option in the card-reward list as it's generated (Python
-/// `shop_event.py::Glitter.modify_card_reward_options_late`, lines
-/// 1605-1621 at pin `01c094d`). Same channel + idiom as FresnelLens
-/// (`Nimble`) and the rare-tier eggs (rarity-specific upgrades).
-/// Listener iterates `cards: &mut Vec<Card>` and calls
-/// `add_enchantment(Glam, 1)` per option. Bead `sts2-rs-5xg1w`.
+/// Glitter grants Glam only to unenchanted rewards. An earlier enchantment
+/// such as Wing Charm's Swift keeps its slot and the card does not replay.
 fn listener_glitter_card_reward(
     rs: &mut RunState,
     cards: &mut Vec<sts2_core::cards::Card>,
@@ -3701,7 +3855,9 @@ fn listener_glitter_card_reward(
         return EffectResult::NotImplemented;
     }
     for card in cards {
-        card.add_enchantment(EnchantmentId::Glam, 1);
+        if card.enchantments.is_empty() {
+            card.add_enchantment(EnchantmentId::Glam, 1);
+        }
     }
     EffectResult::Resolved
 }
@@ -3710,14 +3866,17 @@ fn listener_alchemical_coffer(rs: &mut RunState) -> EffectResult {
     if rs.last_obtained_relic != Some(RelicId::AlchemicalCoffer) {
         return EffectResult::NotImplemented;
     }
+    // The new potions go into the slots the coffer adds, after the old ones.
+    let first_new = u8::try_from(rs.max_potion_slots.max(0)).unwrap_or(u8::MAX);
     rs.gain_potion_slots(ALCHEMICAL_COFFER_POTION_SLOTS);
     let kinds = crate::potions::all::create_random_potions_out_of_combat(
         &mut rs.rng.combat_potion_generation,
         rs.character_id,
         ALCHEMICAL_COFFER_POTION_SLOTS as usize,
     );
-    for kind in kinds {
-        if !rs.add_potion_to_belt(kind) {
+    for (i, kind) in kinds.into_iter().enumerate() {
+        let slot = first_new.saturating_add(u8::try_from(i).unwrap_or(u8::MAX));
+        if !rs.add_potion_to_belt_slot(kind, slot) {
             rs.potions_overflow_dropped += 1;
         }
     }
@@ -3750,8 +3909,46 @@ fn listener_fur_coat_after_obtained(rs: &mut RunState) -> EffectResult {
     }
     if rs.fur_coat_act_index.is_none() {
         rs.fur_coat_act_index = Some(rs.act_index);
+        // The rooms are picked on pickup, from the current act's map.
+        if let Some(mut act_map) = rs.current_act_map.take() {
+            fur_coat_mark_rooms(rs, &mut act_map);
+            rs.current_act_map = Some(act_map);
+        }
     }
     EffectResult::Resolved
+}
+
+/// Mark Fur Coat's rooms: the act's Monster and Elite nodes in column-then-row
+/// order, shuffled by a fresh stream seeded from the run seed and the relic's
+/// id, first `fur_coat_combats` taken. No persistent RNG stream advances.
+fn fur_coat_mark_rooms(rs: &RunState, act_map: &mut sts2_core::map::ActMap) {
+    use sts2_core::map::{MapCoord, MapPointType};
+    let combats = fur_coat_combats(rs.game_version);
+    let existing_marks = act_map.marked_coords_for(RelicId::FurCoat).len();
+    if existing_marks >= combats {
+        return;
+    }
+    // The live nodes are the grid's (the arena also keeps pruned ones), and
+    // the grid is ordered by column, then row.
+    let special = [act_map.start, act_map.boss, act_map.second_boss];
+    let mut candidates: Vec<MapCoord> = act_map
+        .grid
+        .iter()
+        .filter(|&(_, idx)| !special.contains(&Some(*idx)))
+        .filter(|&(_, idx)| {
+            matches!(
+                act_map.point(*idx).point_type,
+                MapPointType::Monster | MapPointType::Elite
+            )
+        })
+        .map(|(coord, _)| *coord)
+        .collect();
+    candidates.sort_by_key(|c| (c.col, c.row));
+    let mut rng = rs.rng.named("FUR_COAT");
+    rng.shuffle(&mut candidates);
+    let needed = combats.saturating_sub(existing_marks);
+    let to_mark: Vec<MapCoord> = candidates.into_iter().take(needed).collect();
+    act_map.mark_rooms(to_mark, RelicId::FurCoat);
 }
 
 fn listener_fur_coat_modify_generated_map_late(
@@ -3759,34 +3956,13 @@ fn listener_fur_coat_modify_generated_map_late(
     act_map: &mut sts2_core::map::ActMap,
     act_index: u8,
 ) -> EffectResult {
-    use sts2_core::map::{MapCoord, MapPointType};
-
     if !rs.owns_active_relic(RelicId::FurCoat) {
         return EffectResult::NotImplemented;
     }
     if rs.fur_coat_act_index != Some(act_index) {
         return EffectResult::NotImplemented;
     }
-    // Idempotency: already marked the full quota on this map?
-    let combats = fur_coat_combats(rs.game_version);
-    let existing_marks = act_map.marked_coords_for(RelicId::FurCoat).len();
-    if existing_marks >= combats {
-        return EffectResult::Resolved;
-    }
-    let mut candidates: Vec<MapCoord> = act_map
-        .room_points()
-        .iter()
-        .filter(|p| matches!(p.point_type, MapPointType::Monster | MapPointType::Elite))
-        .map(|p| MapCoord::new(p.col(), p.row()))
-        .collect();
-    if candidates.is_empty() {
-        return EffectResult::NotImplemented;
-    }
-    let mut rng = rs.rng.named("FurCoat");
-    rng.shuffle(&mut candidates);
-    let needed = combats.saturating_sub(existing_marks);
-    let to_mark: Vec<MapCoord> = candidates.into_iter().take(needed).collect();
-    act_map.mark_rooms(to_mark, RelicId::FurCoat);
+    fur_coat_mark_rooms(rs, act_map);
     EffectResult::Resolved
 }
 
@@ -3837,7 +4013,12 @@ fn listener_pandoras_box(rs: &mut RunState) -> EffectResult {
         .master_deck
         .iter()
         .enumerate()
-        .filter(|(_, card)| card.card_id == strike_id || card.card_id == defend_id)
+        // An Eternal basic (a Strike carrying Tezcatara's Ember) cannot be
+        // transformed: the box leaves it in the deck and rolls nothing for it.
+        .filter(|(_, card)| {
+            (card.card_id == strike_id || card.card_id == defend_id)
+                && crate::cards::spec_index::card_is_removable_instance(card)
+        })
         .map(|(idx, _)| idx)
         .collect();
     if indices.is_empty() {
@@ -4262,6 +4443,13 @@ pub const PAELS_HORN_CARDS: usize = 2;
 pub const LEAD_PAPERWEIGHT_CARDS: usize = 2;
 
 pub const SEA_GLASS_CARDS: usize = 15;
+const SEA_GLASS_CHARACTERS: [sts2_core::CharacterId; 5] = [
+    sts2_core::CharacterId::Ironclad,
+    sts2_core::CharacterId::Silent,
+    sts2_core::CharacterId::Regent,
+    sts2_core::CharacterId::Necrobinder,
+    sts2_core::CharacterId::Defect,
+];
 
 pub const YUMMY_COOKIE_CARDS: usize = 4;
 
@@ -5062,7 +5250,7 @@ mod tests {
         use smallvec::SmallVec;
         use std::num::NonZeroU32;
         use sts2_core::card_effects::EffectResult;
-        use sts2_core::relic_effects::dispatch_before_side_turn_start;
+        use sts2_core::relic_effects::dispatch_after_side_turn_start;
         use sts2_core::{
             Creature, CreatureUid, IntentHistory, MonsterId, MonsterKind, PowerKind, Relic,
             RelicKind, Side,
@@ -5110,9 +5298,10 @@ mod tests {
             is_melted: false,
         });
 
-        // Fire the listener on the player side-turn-start.
+        // Fire the listener on the player side-turn-start. Brimstone sits on
+        // the AFTER channel: it applies after the player's turn-start choices.
         assert_eq!(
-            dispatch_before_side_turn_start(&mut state, Side::Player),
+            dispatch_after_side_turn_start(&mut state, Side::Player),
             EffectResult::Resolved
         );
 
@@ -5160,7 +5349,7 @@ mod tests {
             is_wax: false,
             is_melted: false,
         });
-        let _ = dispatch_before_side_turn_start(&mut fresh, Side::Enemy);
+        let _ = dispatch_after_side_turn_start(&mut fresh, Side::Enemy);
         assert_eq!(
             power_amount_on(
                 &fresh,
@@ -6545,25 +6734,34 @@ mod tests {
         assert_eq!(n_upgraded, 0);
     }
 
-    /// Bead `sts2-rs-66l9f`: GlassEye's `after_obtained` listener
-    /// must push `GLASS_EYE_CARDS = 5` `Reward::Card` sentinels when
-    /// owned. Rarity-forcing is deferred to umbrella 01o.
+    /// GlassEye queues five pre-rolled card rewards of fixed rarity
+    /// (common, common, uncommon, uncommon, rare), none upgraded.
     #[test]
-    fn listener_glass_eye_pushes_five_card_reward_sentinels_on_obtain() {
+    fn listener_glass_eye_queues_five_fixed_rarity_card_rewards() {
+        use crate::cards::spec_index::rarity_for_card_id;
+        use crate::cards::CardRarity::{Common, Rare, Uncommon};
         use sts2_core::runstate::{Reward, RunState};
         crate::relics::dispatch::ensure_installed();
         let mut rs = RunState::new();
-        let before_len = rs.pending_rewards.len();
         rs.relics.push(RelicId::GlassEye);
         rs.last_obtained_relic = Some(RelicId::GlassEye);
         let _ = sts2_core::run_effects::dispatch_after_obtained(&mut rs);
-        assert_eq!(rs.pending_rewards.len(), before_len + GLASS_EYE_CARDS);
-        assert!(rs
+        assert_eq!(rs.pending_rewards.len(), GLASS_EYE_CARDS);
+        for (reward, rarity) in rs
             .pending_rewards
             .iter()
-            .rev()
-            .take(GLASS_EYE_CARDS)
-            .all(|r| matches!(r, Reward::Card(_))));
+            .zip([Common, Common, Uncommon, Uncommon, Rare])
+        {
+            let Reward::Card(cr) = reward else {
+                panic!("expected a card reward");
+            };
+            assert_eq!(cr.options.len(), 3);
+            assert!(cr.upgraded.iter().all(|u| !u));
+            assert!(cr
+                .options
+                .iter()
+                .all(|&id| rarity_for_card_id(id) == Some(rarity)));
+        }
     }
 
     /// Bead `sts2-rs-66l9f`: GlassEye listener is noop without ownership.
@@ -6858,25 +7056,26 @@ mod tests {
         );
     }
 
-    /// Bead `sts2-rs-qw9oe`: SeaGlass's `after_obtained` listener
-    /// must push `SEA_GLASS_CARDS = 15` `Reward::Card` sentinels when
-    /// owned. Character pool + rarity filters deferred to 01o.
+    /// SeaGlass offers 15 distinct cards of one other character, any
+    /// number of which may be taken.
     #[test]
-    fn listener_sea_glass_pushes_fifteen_card_reward_sentinels_on_obtain() {
-        use sts2_core::runstate::{Reward, RunState};
+    fn listener_sea_glass_offers_fifteen_cards_of_another_character() {
+        use sts2_core::runstate::RunState;
         crate::relics::dispatch::ensure_installed();
         let mut rs = RunState::new();
-        let before_len = rs.pending_rewards.len();
         rs.relics.push(RelicId::SeaGlass);
         rs.last_obtained_relic = Some(RelicId::SeaGlass);
         let _ = sts2_core::run_effects::dispatch_after_obtained(&mut rs);
-        assert_eq!(rs.pending_rewards.len(), before_len + SEA_GLASS_CARDS);
-        assert!(rs
-            .pending_rewards
-            .iter()
-            .rev()
-            .take(SEA_GLASS_CARDS)
-            .all(|r| matches!(r, Reward::Card(_))));
+        assert!(rs.pending_rewards.is_empty());
+        let grant = &rs.pending_card_grants[0];
+        assert_eq!(grant.options.len(), SEA_GLASS_CARDS);
+        assert_eq!(grant.pick, SEA_GLASS_CARDS);
+        assert!(grant.optional);
+        let owner = crate::cards::spec_index::character_for_card_id(grant.options[0].card_id);
+        assert!(owner.is_some() && owner != Some(rs.character_id));
+        assert!(grant.options.iter().all(
+            |c| crate::cards::spec_index::character_for_card_id(c.card_id) == owner
+        ));
     }
 
     /// Bead `sts2-rs-qw9oe`: SeaGlass listener is noop without
@@ -7291,6 +7490,27 @@ mod tests {
         assert_eq!(n_maul, CLAWS_CARDS);
     }
 
+    #[test]
+    fn claws_transform_keeps_only_enchantments_eligible_for_maul() {
+        use crate::cards::spec_index::card_pod_from_id;
+        use sts2_core::cards::{CardId, EnchantmentId};
+
+        let mut rs = RunState::new();
+        let mut defend = card_pod_from_id(CardId::DefendDefect, false).unwrap();
+        defend.set_enchantment(EnchantmentId::Goopy, 3);
+        let mut attack = card_pod_from_id(CardId::ColdSnap, true).unwrap();
+        attack.set_enchantment(EnchantmentId::Sharp, 3);
+        rs.master_deck.extend([defend, attack]);
+
+        claws_transform(&mut rs, &[0, 1]);
+
+        assert_eq!(rs.master_deck[0].card_id, CardId::Maul);
+        assert!(rs.master_deck[0].enchantments.is_empty());
+        assert_eq!(rs.master_deck[1].card_id, CardId::Maul);
+        assert!(rs.master_deck[1].upgraded);
+        assert_eq!(rs.master_deck[1].enchantment(EnchantmentId::Sharp), 3);
+    }
+
     /// Bead `sts2-rs-scds8`: a Claws transform must REBUILD the instance from
     /// Maul's spec, not just flip `card_id` — otherwise a non-Enemy source
     /// (target_type None, base_damage 0) becomes a malformed Maul that
@@ -7515,8 +7735,7 @@ mod tests {
         rs
     }
 
-    /// `enchantable_candidate_card_ids` looks up each deck card's spec via
-    /// `pool.iter().find(|s| s.id == card.card_id)` (line 2724). The card's
+    /// `enchantable_candidate_card_ids` looks up each deck card's spec by ID. The card's
     /// REAL spec (`AscendersBane`, UNPLAYABLE) makes `can_enchant_card` return
     /// false, so the card is NOT a Sharp candidate. The `==` → `!=` mutant
     /// matches the first OTHER spec (StrikeIronclad, playable) instead, which
@@ -7533,8 +7752,7 @@ mod tests {
         );
     }
 
-    /// `enchant_eligible_deck_cards` looks up each deck card's spec via
-    /// `pool.iter().find(|s| s.id == card.card_id)` (line 2745) before the
+    /// `enchant_eligible_deck_cards` looks up each deck card's spec by ID before the
     /// `can_enchant_card` gate. With the card's REAL spec (`AscendersBane`,
     /// UNPLAYABLE) the gate rejects it → nothing enchanted. The `==` → `!=`
     /// mutant matches StrikeIronclad's (playable) spec → the card is wrongly
@@ -7921,6 +8139,30 @@ mod tests {
     }
 
     #[test]
+    fn royal_stamp_counts_v0111_cards_for_the_shuffle_and_auto_pick() {
+        use sts2_core::cards::{CardId, EnchantmentId};
+        let mut rs = RunState::new();
+        rs.game_version = sts2_core::GameVersion::V0_111_0;
+        rs.interactive_card_transform = true;
+        rs.last_obtained_relic = Some(RelicId::RoyalStamp);
+        let sidestep = crate::cards::spec_index::card_pod_from_id(CardId::Sidestep, false)
+            .expect("Sidestep");
+        rs.master_deck.push(sidestep);
+        let mut two = rs.clone();
+        push_deck_card(&mut two, CardId::StrikeSilent);
+        let before = two.rng.niche.counter();
+        listener_royal_stamp(&mut two);
+        assert_eq!(two.rng.niche.counter(), before + 1);
+        assert_eq!(two.pending_deck_enchants.len(), 1);
+
+        listener_royal_stamp(&mut rs);
+        assert_eq!(
+            rs.master_deck[0].enchantment(EnchantmentId::RoyallyApproved),
+            1
+        );
+    }
+
+    #[test]
     fn listener_royal_stamp_interactive_queues_deck_enchant() {
         use sts2_core::cards::{CardId, CardType, EnchantmentId};
         use sts2_core::runstate::RunState;
@@ -8110,7 +8352,7 @@ mod tests {
         });
         state.round = 1;
         let before_hand = state.player.hand.len();
-        let res = listener_ninja_scroll(&mut state, Side::Player);
+        let res = listener_ninja_scroll(&mut state);
         assert!(matches!(res, EffectResult::Resolved));
         assert_eq!(
             state.player.hand.len(),
@@ -8126,11 +8368,8 @@ mod tests {
         }
     }
 
-    /// Bead `sts2-rs-70anj.4`: NinjaScroll listener is no-op on
-    /// enemy side and on rounds >= 2 (per Python's
-    /// `if side == PLAYER and combat.round_number == 1` gate).
     #[test]
-    fn listener_ninja_scroll_is_noop_off_round_one_or_enemy_side() {
+    fn listener_ninja_scroll_is_noop_after_round_one() {
         use std::num::NonZeroU32;
         crate::relics::dispatch::ensure_installed();
         let mut state = sts2_core::CombatState::default();
@@ -8142,11 +8381,9 @@ mod tests {
             is_wax: false,
             is_melted: false,
         });
-        let before_hand = state.player.hand.len();
-
-        // Enemy side at round 1: noop.
-        let _ = listener_ninja_scroll(&mut state, Side::Enemy);
-        assert_eq!(state.player.hand.len(), before_hand);
+        state.round = 2;
+        let _ = listener_ninja_scroll(&mut state);
+        assert!(state.player.hand.is_empty());
     }
 
     #[test]
@@ -8192,7 +8429,7 @@ mod tests {
         });
         state.round = 1;
         let before_hand = state.player.hand.len();
-        let res = listener_radiant_pearl(&mut state, Side::Player);
+        let res = listener_radiant_pearl(&mut state);
         assert!(matches!(res, EffectResult::Resolved));
         assert_eq!(state.player.hand.len(), before_hand + 1);
         let new_uid = *state.player.hand.last().unwrap();
@@ -8200,10 +8437,8 @@ mod tests {
         assert_eq!(card.card_id, CardId::Luminesce);
     }
 
-    /// Bead `sts2-rs-70anj.4`: RadiantPearl listener is no-op on
-    /// enemy side and on rounds >= 2.
     #[test]
-    fn listener_radiant_pearl_is_noop_off_round_one_or_enemy_side() {
+    fn listener_radiant_pearl_is_noop_after_round_one() {
         use std::num::NonZeroU32;
         crate::relics::dispatch::ensure_installed();
         let mut state = sts2_core::CombatState::default();
@@ -8215,15 +8450,9 @@ mod tests {
             is_wax: false,
             is_melted: false,
         });
-        state.round = 1;
-        let before_hand = state.player.hand.len();
-        // Enemy side round 1: noop.
-        let _ = listener_radiant_pearl(&mut state, Side::Enemy);
-        assert_eq!(state.player.hand.len(), before_hand);
-        // Player side round 2: noop.
         state.round = 2;
-        let _ = listener_radiant_pearl(&mut state, Side::Player);
-        assert_eq!(state.player.hand.len(), before_hand);
+        let _ = listener_radiant_pearl(&mut state);
+        assert!(state.player.hand.is_empty());
     }
 
     #[test]
@@ -8561,6 +8790,28 @@ mod tests {
         assert!(cards
             .iter()
             .all(|c| c.enchantment(EnchantmentId::Glam) == 1));
+    }
+
+    #[test]
+    fn glitter_skips_the_reward_enchanted_by_wing_charm() {
+        use sts2_core::cards::{Card, EnchantmentId};
+        crate::relics::dispatch::ensure_installed();
+        let mut rs = RunState::new();
+        rs.relics.extend([RelicId::WingCharm, RelicId::Glitter]);
+        let mut cards = vec![Card::pod_defaults(); 3];
+
+        let _ =
+            sts2_core::run_effects::dispatch_modify_card_reward_options_late(&mut rs, &mut cards);
+
+        let swift_count = cards
+            .iter()
+            .filter(|c| c.has_enchantment(EnchantmentId::Swift))
+            .count();
+        assert_eq!(swift_count, 1);
+        for card in cards {
+            let swift = card.has_enchantment(EnchantmentId::Swift);
+            assert_eq!(card.has_enchantment(EnchantmentId::Glam), !swift);
+        }
     }
 
     /// Bead `sts2-rs-5xg1w`: Glitter listener is noop without
@@ -10604,6 +10855,35 @@ mod tests {
     // Toolbox / ChoicesParadox (bead `sts2-rs-70anj.3.13.tb` / `.cp`)
     // ------------------------------------------------------------------
 
+    #[test]
+    fn toolbox_pauses_later_opening_hand_relics_in_obtain_order() {
+        use sts2_core::cards::CardId;
+        use sts2_core::relic_effects::{dispatch_before_hand_draw, resume_before_hand_draw};
+
+        crate::relics::dispatch::ensure_installed();
+        let mut s = sts2_core::CombatState::default();
+        s.player.current_hp = 80;
+        s.round = 1;
+        for kind in [RelicKind::RadiantPearl, RelicKind::Toolbox, RelicKind::NinjaScroll] {
+            s.relics.push(sts2_core::Relic {
+                id: std::num::NonZeroU32::new(s.relics.len() as u32 + 1).unwrap(),
+                kind,
+                counter: 0,
+                is_wax: false,
+                is_melted: false,
+            });
+        }
+        let _ = dispatch_before_hand_draw(&mut s);
+        assert!(s.pending_choice.take().is_some());
+        assert_eq!(s.player.hand.len(), 1);
+        assert_eq!(s.cards[0].card_id, CardId::Luminesce);
+        resume_before_hand_draw(&mut s);
+        assert_eq!(s.player.hand.len(), 4);
+        for uid in &s.player.hand[1..] {
+            assert_eq!(s.cards[uid.0.get() as usize - 1].card_id, CardId::Shiv);
+        }
+    }
+
     /// Toolbox opens a 3-option AddGeneratedToHand choice on round 1
     /// and trips its latch.
     #[test]
@@ -11707,6 +11987,32 @@ mod tests {
         );
     }
 
+    #[test]
+    fn whispering_earring_blocks_paels_eye_only_on_the_opening_turn() {
+        use crate::cards::{status::card_from_spec, status_specs_generated::wound};
+        use sts2_core::hooks::{dispatch_should_take_extra_turn, CombatLifecycleCtx};
+        use sts2_core::relic_effects::{dispatch_before_side_turn_start, dispatch_before_turn_end};
+        crate::relics::dispatch::ensure_installed();
+        let mut state = CombatState::default();
+        equip_relic(&mut state, RelicKind::PaelsEye);
+        state.relics.push(sts2_core::Relic::new(
+            std::num::NonZeroU32::new(2).unwrap(),
+            RelicKind::WhisperingEarring,
+        ));
+        let wound = state.add_card_to_draw_pile(card_from_spec(&wound()));
+        state.player.draw.clear();
+        state.player.hand.push(wound);
+
+        let ctx = CombatLifecycleCtx::default();
+        for round in [1, 2] {
+            state.round = round;
+            let _ = dispatch_before_side_turn_start(&mut state, Side::Player);
+            let _ = dispatch_before_turn_end(&mut state, Side::Player);
+            assert_eq!(state.player.exhaust.contains(&wound), round == 2);
+            assert_eq!(dispatch_should_take_extra_turn(&state, &ctx), round == 2);
+        }
+    }
+
     /// `PaelsEye::before_turn_end` exhausts the hand iff both bits are
     /// clear (`trailing_zeros() >= 2`). Kills the `delete !`, the `>=`
     /// boundary, the side guard, and the `&&`/`==` guards.
@@ -11917,6 +12223,8 @@ mod tests {
         let mut state = CombatState::default();
         equip_relic(&mut state, RelicKind::Crossbow);
         state.player.character = Some(CharacterId::Ironclad);
+        let player = state.player.creature_uid.unwrap();
+        apply_power_to_creature(&mut state, player, PowerKind::Arsenal, 1);
 
         let hand_before = state.player.hand.len();
         let _ = dispatch_after_side_turn_start(&mut state, Side::Player);
@@ -11925,6 +12233,7 @@ mod tests {
             hand_before + 1,
             "Crossbow must add one free Attack to hand on the player turn"
         );
+        assert_eq!(state.player_power_amount(PowerKind::Strength), 1);
         let uid = *state.player.hand.last().unwrap();
         assert_eq!(
             state.cards[uid.0.get() as usize - 1].combat_var(VarKey::FreeThisTurn),

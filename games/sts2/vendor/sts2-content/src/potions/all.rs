@@ -439,6 +439,9 @@ fn create_random_potions_from_pool(
 }
 
 pub fn alchemize_procure_random_potion(state: &mut CombatState) {
+    if !state.can_procure_potion() {
+        return;
+    }
     let character = state.player.character;
     let rolled = character.and_then(|c| {
         create_random_potions_in_combat(&mut state.run_rng.combat_potion_generation, c, 1)
@@ -454,7 +457,9 @@ pub fn entropic_brew_fill_belt(state: &mut CombatState) {
     let Some(character) = state.player.character else {
         return;
     };
-    while state.player.potions.len() < state.player.effective_potion_slots() {
+    while state.can_procure_potion()
+        && state.player.potions.len() < state.player.effective_potion_slots()
+    {
         let Some(kind) = create_random_potions_out_of_combat(
             &mut state.run_rng.combat_potion_generation,
             character,

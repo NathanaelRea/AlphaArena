@@ -2333,9 +2333,26 @@ fn armaments_single_upgradable_auto_upgrades_no_choice() {
 // -----------------------------------------------------------------
 
 #[test]
+fn infernal_blade_uses_the_players_attack_pool() {
+    use sts2_core::potions::CharacterId;
+    crate::cards::dispatch::install_default_registry();
+    let (mut state, _) = fresh_state_with_enemy(50);
+    state.player.character = Some(CharacterId::Necrobinder);
+    let _ = push_play_card(&mut state, CardId::InfernalBlade, 0, 0);
+    let _ = dispatch(&mut state, CardId::InfernalBlade, None);
+    let attack = state.cards.last().unwrap();
+    assert_eq!(attack.card_type, CardType::Attack);
+    assert_eq!(
+        crate::cards::spec_index::character_for_card_id(attack.card_id),
+        state.player.character
+    );
+}
+
+#[test]
 fn infernal_blade_spawns_attack_with_cost_zero_this_turn() {
-    install_pool();
+    crate::cards::dispatch::install_default_registry();
     let (mut state, _enemy) = fresh_state_with_enemy(50);
+    state.player.character = Some(sts2_core::CharacterId::Ironclad);
 
     // Pre-state: empty hand. Push Infernal Blade onto Play pile so
     // the dispatch contract (current_card / current_damage helpers)
@@ -2405,8 +2422,9 @@ fn infernal_blade_spawns_attack_with_cost_zero_this_turn() {
 /// card costs its normal value on the following turn.
 #[test]
 fn infernal_blade_cost_rider_clears_at_turn_end() {
-    install_pool();
+    crate::cards::dispatch::install_default_registry();
     let (mut state, _enemy) = fresh_state_with_enemy(50);
+    state.player.character = Some(sts2_core::CharacterId::Ironclad);
 
     let _ib_uid = push_play_card(&mut state, CardId::InfernalBlade, 0, 0);
     let r = dispatch(&mut state, CardId::InfernalBlade, None);
@@ -2444,20 +2462,31 @@ fn infernal_blade_cost_rider_clears_at_turn_end() {
     );
 }
 
-/// `ironclad_attack_specs` returns Attack-typed specs only and the
-/// pool is non-empty.
 #[test]
-fn ironclad_attack_pool_is_attack_only_and_nonempty() {
-    let pool = ironclad_attack_specs();
-    assert!(!pool.is_empty(), "ironclad attack pool must be non-empty");
-    for spec in &pool {
-        assert_eq!(
-            spec.card_type,
-            CardType::Attack,
-            "spec {:?} must be Attack-typed",
-            spec.id,
-        );
+fn battle_trance_waits_for_stratagem_and_remaining_draws_before_no_draw() {
+    use sts2_core::{apply, combat_loop::play_card, Action, CombatPhase, Side, StepResult};
+
+    install_pool();
+    let (mut state, _) = fresh_state_with_enemy(50);
+    state.init_player_creature();
+    state.side = Side::Player;
+    state.phase = CombatPhase::PlayerPlayPhase;
+    state.player.energy = 3;
+    apply_power_to_player(&mut state, PowerKind::Stratagem, 1);
+    push_hand_card_typed(&mut state, CardId::BattleTrance, CardType::Skill);
+    for _ in 0..4 {
+        push_draw_card(&mut state, CardId::Anger, CardType::Attack, TargetType::Enemy);
     }
+    // Draw one card, then reshuffle the other three for Stratagem.
+    state.player.discard.extend(state.player.draw.drain(1..));
+    assert_eq!(play_card(&mut state, 0, None), StepResult::PendingChoice);
+    assert_eq!(state.player.hand.len(), 1);
+    assert_eq!(state.player_power_amount(PowerKind::NoDraw), 0);
+
+    let selection = smallvec::smallvec![0];
+    let _ = apply(&mut state, Action::ResolveChoice { selection });
+    assert_eq!(state.player.hand.len(), 4, "three draws plus the pick");
+    assert_eq!(state.player_power_amount(PowerKind::NoDraw), 1);
 }
 
 /// Bead `sts2-rs-16p0`: a second BattleTrance in the same turn is
@@ -4035,6 +4064,28 @@ fn push_draw_tail(
 }
 
 #[test]
+fn offering_keeps_rupture_strength_deferred_through_hellraiser_strikes() {
+    install_pool();
+    sts2_core::card_effects::install_default_registry();
+    let (mut state, _) = fresh_state_with_enemy(100);
+    state.init_player_creature();
+    state.side = sts2_core::Side::Player;
+    state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+    state.player.energy = 3;
+    apply_power_to_player(&mut state, PowerKind::Rupture, 2);
+    apply_power_to_player(&mut state, PowerKind::Hellraiser, 1);
+    push_hand_skill(&mut state, CardId::Offering);
+    for _ in 0..3 {
+        push_draw_tail(&mut state, CardId::StrikeIronclad, CardType::Attack, 6);
+    }
+
+    let _ = sts2_core::combat_loop::play_card(&mut state, 0, None);
+
+    assert_eq!(state.creatures[0].current_hp, 100 - 3 * 6);
+    assert_eq!(state.player_power_amount(PowerKind::Strength), 2);
+}
+
+#[test]
 fn pillage_keeps_drawing_through_hellraiser_autoplay() {
     install_pool();
     let (mut state, enemy) = fresh_state_with_enemy(400);
@@ -4094,18 +4145,9 @@ fn pillage_hellraiser_no_autoplay_without_alive_enemy() {
     // Must TERMINATE (a hang = the bug).
     let _ = dispatch(&mut state, CardId::Pillage, Some(enemy));
 
-    // With no alive enemy the Strikes were drawn but NOT auto-played, so they
-    // pile up in hand and the draw pile drains, ending the loop.
-    for uid in &s {
-        assert!(
-            state.player.hand.contains(uid),
-            "drawn Strike stays in hand (not auto-played into an empty board)"
-        );
-    }
-    assert!(
-        state.player.draw.is_empty(),
-        "draw pile drained — the loop terminated instead of looping forever"
-    );
+    // Combat is ending, so Pillage stops before drawing the first Strike.
+    assert_eq!(state.player.draw.as_slice(), s.as_slice());
+    assert!(state.player.hand.is_empty());
 }
 
 #[test]

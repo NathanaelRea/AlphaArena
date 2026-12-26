@@ -138,6 +138,7 @@ pub const fn choice_kind_python_name(k: ChoiceKind) -> &'static str {
         ChoiceKind::CloneChosenCardNextTurn => "clone_chosen_card_next_turn",
         ChoiceKind::RetainAtTurnEnd => "retain_at_turn_end",
         ChoiceKind::AutoPlaySkillFromHand => "auto_play_skill_from_hand",
+        ChoiceKind::CopyInHand => "copy_in_hand",
     }
 }
 
@@ -153,6 +154,7 @@ pub const fn card_type_python_name(t: CardType) -> &'static str {
         CardType::Power => "Power",
         CardType::Status => "Status",
         CardType::Curse => "Curse",
+        CardType::Quest => "Quest",
     }
 }
 

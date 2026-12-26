@@ -13,26 +13,7 @@ pub(crate) fn play_photon_cut(
     let t = target.expect("PhotonCut: Enemy-targeted");
     let _ = deal_damage_player_to_enemy(state, t, current_damage(state));
     let draws = if current_card_upgraded(state) { 2 } else { 1 };
-    let _ = sts2_core::cards::draw_via_state(state, draws);
-    if state.player.hand.is_empty() || sts2_core::combat_loop::combat_is_ending(state) {
-        return EffectResult::Resolved;
-    }
-    let options: Vec<ChoiceOption> = state
-        .player
-        .hand
-        .iter()
-        .map(|uid| {
-            let idx = uid.0.get() as usize - 1;
-            let card = &state.cards[idx];
-            ChoiceOption {
-                card_id: card.card_id,
-                upgraded: card.upgraded,
-                card_uid: Some(*uid),
-                source_pile: Some(sts2_core::cards::PileKind::Hand),
-            }
-        })
-        .collect();
-    state.request_card_choice(ChoiceKind::PutBack, options, 1, 1, false);
+    sts2_core::cards::draw_then(state, draws, sts2_core::PostChoiceEffect::PutBackFromHand);
     EffectResult::Resolved
 }
 

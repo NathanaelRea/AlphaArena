@@ -17,9 +17,20 @@ pub(crate) fn on_after_card_played_mummified_hand(
         return EffectResult::NotImplemented;
     }
     let hand: Vec<crate::CardUid> = state.player.hand.iter().copied().collect();
+    // Both Confused and cards like Modded can overwrite the instance cost.
+    // Priority uses the base cost after enchantments. Tezcatara's Ember
+    // makes a Strike free even if Confused later rolls a positive cost.
+    let factory = crate::lookup_card_factory_for_version();
+    let version = state.game_version;
     let is_favorable = |uid: &crate::CardUid| {
         crate::card_by_uid(&state.cards, *uid).is_some_and(|c| {
-            (c.cost > 0 && !c.is_x_cost()) || crate::card_base_star_cost(c.card_id) > 0
+            let printed = factory
+                .and_then(|f| f(c.card_id, c.upgraded, version))
+                .map_or(c.cost, |fresh| fresh.cost);
+            (printed > 0
+                && !c.is_x_cost()
+                && !c.has_enchantment(crate::cards::EnchantmentId::TezcatarasEmber))
+                || crate::card_base_star_cost(c.card_id) > 0
         })
     };
     let costs_now = |uid: &crate::CardUid| {
@@ -27,7 +38,7 @@ pub(crate) fn on_after_card_played_mummified_hand(
             // Include local discounts such as Rocket Punch's stackable
             // reduction, even when the printed cost remains positive.
             let energy_now = !c.is_x_cost() && crate::hooks::effective_card_cost(state, *uid) > 0;
-            energy_now || crate::effective_star_cost(c) > 0
+            energy_now || crate::effective_star_cost_in_combat(state, c) > 0
         })
     };
     let pool1: Vec<crate::CardUid> = hand

@@ -35,7 +35,7 @@ use sts2_core::relic_effects::{
     register_modify_damage_additive, register_modify_damage_multiplicative,
     register_owned_after_card_entered_combat, register_owned_after_combat_end,
     register_owned_after_potion_used, register_owned_before_hand_draw,
-    register_owned_modify_vulnerable_multiplier, AfterCardEnteredCombatFn, AfterCardPlayedFn,
+    register_modify_vulnerable_multiplier, AfterCardEnteredCombatFn, AfterCardPlayedFn,
     AfterCombatEndFn, AfterPlayerTurnStartFn, AfterPotionUsedFn, AfterSideTurnStartFn,
     BeforeCombatStartFn, BeforeHandDrawFn, BeforeSideTurnStartFn, BeforeTurnEndFn, CardEventCtx,
     ModifyDamageAdditiveFn, ModifyDamageCtx, ModifyDamageMultiplicativeFn,
@@ -169,11 +169,6 @@ pub fn install_pool() {
         listener_funerary_mask as BeforeHandDrawFn,
     );
     register_after_player_turn_start(RelicId::Bellows, listener_bellows as AfterPlayerTurnStartFn);
-    // Bead `sts2-rs-lr0y`: real `modify_damage_additive` listener for
-    // MiniatureCannon (`EXTRA_DAMAGE = 3`). Python
-    // `uncommon.py::MiniatureCannon.modify_damage_additive`: when the
-    // dealer is the owner, the card is an upgraded Attack, and the
-    // damage carries MOVE without UNPOWERED, contribute +3 damage.
     register_modify_damage_additive(
         RelicId::MiniatureCannon,
         listener_miniature_cannon as ModifyDamageAdditiveFn,
@@ -246,17 +241,15 @@ pub fn install_pool() {
         RelicKind::ReptileTrinket,
         listener_reptile_trinket as AfterPotionUsedFn,
     );
-    register_owned_modify_vulnerable_multiplier(
+    // Vulnerable still counts a melted Toy Box copy of Paper Phrog.
+    // The Owned guard would skip the listener for that copy.
+    register_modify_vulnerable_multiplier(
         RelicId::PaperPhrog,
-        RelicKind::PaperPhrog,
         listener_paper_phrog_vulnerable_multiplier as ModifyVulnerableMultiplierFn,
     );
 }
 
 fn listener_paper_phrog_vulnerable_multiplier(state: &CombatState, ctx: &hooks::DamageCtx) -> i32 {
-    if !state.relics.owns(RelicKind::PaperPhrog) {
-        return 0;
-    }
     if !ctx.props.is_powered() {
         return 0;
     }
@@ -264,6 +257,9 @@ fn listener_paper_phrog_vulnerable_multiplier(state: &CombatState, ctx: &hooks::
         return 0;
     }
     if !matches!(ctx.dealer, CreatureRef::Player) {
+        return 0;
+    }
+    if !state.relics.iter().any(|r| r.kind == RelicKind::PaperPhrog) {
         return 0;
     }
     PAPER_PHROG_EXTRA_VULNERABLE_PCT
@@ -317,14 +313,7 @@ fn listener_symbiotic_virus(state: &mut CombatState, side: Side) -> EffectResult
     EffectResult::Resolved
 }
 
-/// `MiniatureCannon::modify_damage_additive` — `+EXTRA_DAMAGE` when
-/// the player deals MOVE-tagged powered damage from an upgraded
-/// Attack card (Python
-/// `sts2-rl-agent@01c094d:sts2_env/relics/uncommon.py::MiniatureCannon`,
-/// `EXTRA_DAMAGE = 3`). Reads `ctx.card` (4nh5 surface) and locates
-/// the matching `Card` in `state.cards` to inspect `upgraded` /
-/// `card_type`. Returns `0` (no contribution) when any gate fails.
-/// Bead `sts2-rs-lr0y`.
+/// Miniature Cannon boosts upgraded Attacks even when Osty deals the hit.
 #[allow(clippy::trivially_copy_pass_by_ref)]
 fn listener_miniature_cannon(state: &CombatState, ctx: &ModifyDamageCtx) -> i32 {
     if !state.relics.owns(RelicKind::MiniatureCannon) {
@@ -333,7 +322,10 @@ fn listener_miniature_cannon(state: &CombatState, ctx: &ModifyDamageCtx) -> i32 
     let Some(player_uid) = state.player.creature_uid else {
         return 0;
     };
-    if ctx.dealer != Some(player_uid) {
+    let Some(dealer) = ctx.dealer else {
+        return 0;
+    };
+    if dealer != player_uid && state.player.pet_uid != Some(dealer) {
         return 0;
     }
     if !ctx.props.contains(ValueProps::MOVE) || ctx.props.contains(ValueProps::UNPOWERED) {
@@ -425,7 +417,13 @@ fn listener_bowler_hat_should_gain_gold(
     // arithmetic in i32 and avoids the f64 round-trip; for the
     // canonical 20% pin the two are identical for all positive
     // i32 amounts.
-    let bonus = amount.saturating_mul(BOWLER_HAT_MULTIPLIER_PCT) / 100;
+    let mut bonus = amount.saturating_mul(BOWLER_HAT_MULTIPLIER_PCT) / 100;
+    if rs.gold_gain_fraction > 0.0 {
+        // The game multiplies the unrounded amount and floors the total.
+        let exact = f64::from(amount) + rs.gold_gain_fraction;
+        let total = (exact * f64::from(100 + BOWLER_HAT_MULTIPLIER_PCT) / 100.0).floor();
+        bonus = total as i32 - amount;
+    }
     rs.relic_counters.insert(RelicId::BowlerHat, bonus);
     EffectResult::Resolved
 }
@@ -447,10 +445,9 @@ fn listener_bowler_hat_should_gain_gold(
 ///         self._is_applying_bonus = False
 /// ```
 ///
-/// The recursive `gain_gold(bonus)` is intentional: other gold-
-/// channel listeners (e.g. DragonFruit's `+1 Max HP per positive
-/// gold gain`) MUST observe the bonus too. The re-entry guard
-/// only suppresses BowlerHat's own re-fire, matching Python.
+/// The game does not gain gold a second time for the bonus (observed: Bowler
+/// Hat + Dragon Fruit give +1 Max HP per gold reward, not +2), so the bonus is
+/// credited directly without re-firing the gold-gained listeners.
 /// Ownership-gated. Bead `sts2-rs-b31s6`.
 fn listener_bowler_hat_on_gold_gained(rs: &mut RunState, _amount: i32) -> EffectResult {
     if !rs.owns_active_relic(RelicId::BowlerHat) {
@@ -468,9 +465,10 @@ fn listener_bowler_hat_on_gold_gained(rs: &mut RunState, _amount: i32) -> Effect
         return EffectResult::NotImplemented;
     }
     rs.relic_counters.insert(RelicId::BowlerHat, 0);
-    rs.bowler_hat_applying_bonus = true;
-    rs.gain_gold(bonus);
-    rs.bowler_hat_applying_bonus = false;
+    // The bonus is part of the same gold gain: the game raises the amount
+    // rather than gaining gold a second time, so Dragon Fruit counts one
+    // gain, not two.
+    rs.gold = rs.gold.saturating_add(bonus);
     EffectResult::Resolved
 }
 
@@ -763,16 +761,43 @@ fn listener_pen_nib_modify_damage(state: &CombatState, ctx: &hooks::DamageCtx) -
     if !is_player_or_osty {
         return DamageMul::ONE;
     }
+    if (relic.counter + pen_nib_pending_attacks(state)) % PEN_NIB_THRESHOLD != 0 {
+        return DamageMul::ONE;
+    }
+    DamageMul::new(2, 1)
+}
+
+/// Attacks being played that Pen Nib has not counted yet (at least the one
+/// whose damage is being computed).
+fn pen_nib_pending_attacks(state: &CombatState) -> i32 {
     // Nested attacks (e.g. Uproar) resolve before the outer attack's after-play hook.
     let pending = state.player.play.iter().filter(|&&uid| {
         sts2_core::card_by_uid(&state.cards, uid)
             .is_some_and(|c| c.card_type == sts2_core::cards::CardType::Attack
                 && c.combat_var(sts2_core::cards::VarKey::PendingBatchAutoPlay) == 0)
     }).count() as i32;
-    if (relic.counter + pending.max(1)) % PEN_NIB_THRESHOLD != 0 {
-        return DamageMul::ONE;
+    pending.max(1)
+}
+
+/// Rescales a damage value computed for the attack being played to the value
+/// of a card still in hand, as `(num, den)`. Pen Nib doubles a hand card when
+/// that card would be the tenth attack, i.e. the one after the attack in play.
+pub(crate) fn pen_nib_hand_card_rescale(state: &CombatState) -> (i64, i64) {
+    let Some(relic) = state
+        .relics
+        .iter()
+        .find(|r| !r.is_melted && r.kind == RelicKind::PenNib)
+    else {
+        return (1, 1);
+    };
+    let played = relic.counter + pen_nib_pending_attacks(state);
+    let in_play_doubled = played % PEN_NIB_THRESHOLD == 0;
+    let next_doubled = (played + 1) % PEN_NIB_THRESHOLD == 0;
+    match (in_play_doubled, next_doubled) {
+        (true, false) => (1, 2),
+        (false, true) => (2, 1),
+        _ => (1, 1),
     }
-    DamageMul::new(2, 1)
 }
 
 /// `PenNib::after_card_played` listener body — bead `sts2-rs-w46z`.
@@ -2341,11 +2366,8 @@ mod tests {
         assert_eq!(miniature_cannon_call_listener(&state, &ctx), 0);
     }
 
-    /// **MiniatureCannon #5** — when the dealer is not the player
-    /// (e.g. enemy reflect damage), the listener returns 0 — Python's
-    /// `dealer is owner` gate.
     #[test]
-    fn listener_miniature_cannon_is_zero_when_dealer_is_not_player() {
+    fn listener_miniature_cannon_is_zero_for_unrelated_dealer() {
         use std::num::NonZeroU32;
         use sts2_core::cards::CardType;
         use sts2_core::relic_effects::ModifyDamageCtx;
@@ -2384,6 +2406,23 @@ mod tests {
             card_uid: Some(uid),
         };
         assert_eq!(miniature_cannon_call_listener(&state, &ctx), 0);
+    }
+
+    #[test]
+    fn miniature_cannon_boosts_upgraded_attacks_by_osty() {
+        use sts2_core::card_effects::deal_damage_from_osty_to_enemy;
+        use sts2_core::cards::CardId;
+        crate::relics::dispatch::ensure_installed();
+        let mut state = CombatState::default();
+        miniature_cannon_setup(&mut state, true);
+        let enemy = state.spawn_enemy(sts2_core::MonsterKind::Nibbit);
+        state.restore_osty(5, 10, 0);
+        let mut fetch = crate::cards::spec_index::card_pod_from_id(CardId::Fetch, true).unwrap();
+        fetch.uid = sts2_core::CardUid::new(1).unwrap();
+        state.player.play.push(fetch.uid);
+        state.cards.push(fetch);
+
+        assert_eq!(deal_damage_from_osty_to_enemy(&mut state, enemy, 6), 9);
     }
 
     #[test]
@@ -2695,6 +2734,14 @@ mod tests {
             hooks::modify_damage(&state, 6, &ctx),
             10,
             "PaperPhrog bumps Vulnerable to 1.75× (floor(6×1.75)=10)"
+        );
+        state.relics[0].is_wax = true;
+        state.relics.set_melted(0, true);
+        assert!(!state.relics.owns(RelicKind::PaperPhrog));
+        assert_eq!(
+            hooks::modify_damage(&state, 9, &ctx),
+            15,
+            "a melted Paper Phrog still boosts Vulnerable"
         );
     }
 

@@ -16,7 +16,7 @@ use sts2_core::powers::PowerKind;
 use sts2_core::{CombatState, CreatureKind, CreatureUid, MonsterKind};
 
 use super::apply_power_to_player_via_legacy_surface;
-use super::dsl::{always_true, br, cb, mv, mv_eff, proto_ai, proto_ais, ProtoAis};
+use super::dsl::{always_true, br, cb, mv, mv_eff, proto_ai, proto_ais, stun_mv, ProtoAis};
 
 
 fn tunneler_burrow_effect(state: &mut CombatState, owner: CreatureUid) {
@@ -354,7 +354,7 @@ fn thieving_hopper_thievery_effect(state: &mut CombatState, owner: CreatureUid) 
         (c.card_id, c.upgraded)
     };
     let _ = sts2_core::card_effects::remove_card_from_any_pile(state, stolen);
-    state.record_swipe_steal(owner, stolen_card_id, stolen_upgraded);
+    state.record_swipe_steal_of(owner, stolen_card_id, stolen_upgraded, Some(stolen));
 
     apply_power_to_creature(state, owner, PowerKind::Swipe, 1);
 }
@@ -683,10 +683,9 @@ pub fn create_tunneler_ai() -> MonsterAi {
             "BELOW_MOVE_1",
         ),
     );
-    s.insert(
-        "DIZZY_MOVE",
-        mv("DIZZY_MOVE", smallvec![Intent::Stun], "BITE_MOVE"),
-    );
+    // The stun is always served for a full turn: when the shell breaks
+    // during the Tunneler's own attack (Thorns), it is stunned next turn.
+    s.insert("DIZZY_MOVE", stun_mv("DIZZY_MOVE", "BITE_MOVE"));
     MonsterAi::new(s, "BITE_MOVE")
 }
 
@@ -1287,12 +1286,15 @@ pub fn create_slumbering_beetle_ai() -> MonsterAi {
     );
     s.insert(
         "WAKE_UP_MOVE",
-        mv_eff(
-            "WAKE_UP_MOVE",
-            smallvec![Intent::Stun],
-            "ROLL_OUT_MOVE",
-            slumbering_beetle_wake_effect,
-        ),
+        // Must be performed once: a wake at the end of its own turn (Demise
+        // damage after the Slumber tick) still costs it the next turn.
+        MonsterState::Move(MoveState {
+            id: "WAKE_UP_MOVE",
+            effect: slumbering_beetle_wake_effect,
+            intents: smallvec![Intent::Stun],
+            follow_up: Some("ROLL_OUT_MOVE"),
+            must_perform_once: true,
+        }),
     );
     s.insert(
         "ROLL_OUT_MOVE",

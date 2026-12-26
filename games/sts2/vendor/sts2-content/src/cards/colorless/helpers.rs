@@ -160,7 +160,10 @@ pub(crate) fn move_card_from_draw_to_hand_by_type(
         .copied()
         .filter(|uid| {
             let idx = uid.0.get() as usize - 1;
+            // Quest cards (Spoils Map, ...) have a type of their own in the
+            // game; they are stored as Skills here and match no type filter.
             state.cards[idx].card_type == kind
+                && !sts2_core::run_manager::sls2_is_quest_card(state.cards[idx].card_id)
         })
         .collect();
     candidates.sort_by(|a, b| {
@@ -238,6 +241,7 @@ pub const PURITY_MAX_EXHAUST_UPGRADED: i32 = 5;
 /// declaration order). Used as the primary sort key for choice-collapsed
 /// card-pick bodies like [`play_wish`]. Returns `u8::MAX` for `None` so
 /// rarity-unknown cards sort last.
+#[allow(dead_code)]
 pub(crate) fn rarity_sort_key(rarity: Option<crate::cards::types::CardRarity>) -> u8 {
     use crate::cards::types::CardRarity;
     match rarity {
@@ -336,6 +340,7 @@ pub fn sample_distinct_colorless_cards_for_hook(
             let raw = u32::try_from(state.cards.len() + 1).expect("cards arena fits in u32");
             let uid = CardUid::new(raw).expect("non-zero uid");
             card.uid = uid;
+            card.set_combat_var(sts2_core::cards::VarKey::GeneratedInCombat, 1);
             // v0.111.0 card values (GH #793).
             card.normalize_for_version(state.game_version);
             state.cards.push(card);
@@ -382,27 +387,13 @@ pub(crate) fn create_character_ethereal_cards_into_arena(
     count: usize,
 ) -> SmallVec<[CardUid; 4]> {
     use sts2_core::card_effects::card_ethereal;
-    use sts2_core::potions::CharacterId;
-
-    use crate::cards::spec_index::{DEFECT_SPECS, IRONCLAD_SPECS, SILENT_SPECS};
 
     if count == 0 {
         return SmallVec::new();
     }
-    let slice: &[fn() -> CardSpec] = match character {
-        CharacterId::Ironclad => IRONCLAD_SPECS,
-        CharacterId::Silent => SILENT_SPECS,
-        CharacterId::Defect => DEFECT_SPECS,
-        // Necrobinder's the canonical BigHat owner per pin `01c094d`,
-        // but `NECROBINDER_SPECS` isn't generated yet (handrolled
-        // installers only). Same fallback as `_for_hook`: empty
-        // SmallVec → caller no-ops. When the Necrobinder pool lands,
-        // BigHat lights up automatically.
-        CharacterId::Regent | CharacterId::Necrobinder => return SmallVec::new(),
-    };
-    let pool: SmallVec<[CardSpec; 96]> = slice
+    let pool: SmallVec<[CardSpec; 96]> = combat_generatable_pool_in(character, state.game_version)
         .iter()
-        .map(|f| f())
+        .copied()
         .filter(|s| card_ethereal(s.id))
         .collect();
     if pool.is_empty() {
@@ -660,28 +651,8 @@ pub fn transform_card_to_random_for_hook(
     let original_id = state.cards.iter().find(|c| c.uid == card_uid)?.card_id;
     let rarity = crate::cards::spec_index::rarity_for_card_id_in(original_id, state.game_version);
     if matches!(rarity, Some(CardRarity::Curse)) {
-        const CURSE_POOL: [CardId; 18] = [
-            CardId::AscendersBane,
-            CardId::BadLuck,
-            CardId::Clumsy,
-            CardId::CurseOfTheBell,
-            CardId::Debt,
-            CardId::Decay,
-            CardId::Doubt,
-            CardId::Enthralled,
-            CardId::Folly,
-            CardId::Greed,
-            CardId::Guilty,
-            CardId::Injury,
-            CardId::Normality,
-            CardId::PoorSleep,
-            CardId::Regret,
-            CardId::Shame,
-            CardId::SporeMind,
-            CardId::Writhe,
-        ];
         let v111 = state.game_version >= sts2_core::GameVersion::V0_111_0;
-        let pool: SmallVec<[CardId; 18]> = CURSE_POOL
+        let pool: SmallVec<[CardId; 18]> = crate::cards::spec_index::TRANSFORM_CURSE_POOL
             .iter()
             .copied()
             .filter(|&id| id != original_id && !(v111 && id == CardId::AscendersBane))
@@ -704,7 +675,7 @@ pub fn transform_card_to_random_for_hook(
     let use_colorless_pool = is_colorless_original
         || matches!(
             rarity,
-            Some(CardRarity::Ancient | CardRarity::Event | CardRarity::Token)
+            Some(CardRarity::Ancient | CardRarity::Event | CardRarity::Token | CardRarity::Quest)
         );
     let pool: SmallVec<[CardSpec; 96]> = if matches!(rarity, Some(CardRarity::Status)) {
         use crate::cards::status_specs_generated as st;
@@ -1278,7 +1249,23 @@ pub fn is_visual_pool_colorless(id: CardId) -> bool {
     {
         return true;
     }
-    if id == CardId::Abundance {
+    // Trash Heap cards have Event rarity but keep their character colors.
+    if crate::events::shared::TRASH_HEAP_CARDS.contains(&id) {
+        return false;
+    }
+    // The cards ancients hand out that belong to no character.
+    if matches!(
+        id,
+        CardId::Abundance
+            | CardId::Apotheosis
+            | CardId::Apparition
+            | CardId::BrightestFlame
+            | CardId::Maul
+            | CardId::NeowsFury
+            | CardId::Relax
+            | CardId::Whistle
+            | CardId::Wish
+    ) {
         return true;
     }
     matches!(

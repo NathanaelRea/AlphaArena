@@ -52,6 +52,10 @@ fn thievery_steal(state: &mut CombatState, owner: sts2_core::CreatureUid) {
     if state.is_over || state.player.current_hp <= 0 || state.gold <= 0 {
         return;
     }
+    // A thief that died during its own attack takes nothing.
+    if !state.creatures.iter().any(|c| c.id == owner.0 && c.current_hp > 0) {
+        return;
+    }
     let uids: smallvec::SmallVec<[sts2_core::PowerUid; 8]> = state
         .creatures
         .iter()
@@ -824,19 +828,14 @@ fn living_fog_advanced_gas_effect(state: &mut CombatState, _owner: sts2_core::Cr
 const LIVING_FOG_BOMB_SLOTS: usize = 5;
 
 fn living_fog_bloat_effect(state: &mut CombatState, owner: sts2_core::CreatureUid) {
-    let bombs_placed = state
+    // Dead bombs stay in enemy_uids, but their slots are free for Bloat.
+    let live_bombs = state
         .enemy_uids
         .iter()
-        .filter(|u| {
-            state
-                .creatures
-                .iter()
-                .find(|c| c.id == u.0)
-                .and_then(|c| c.species)
-                == Some(sts2_core::MonsterKind::GasBomb)
-        })
+        .filter_map(|u| sts2_core::creature_by_id(&state.creatures, u.0))
+        .filter(|c| c.current_hp > 0 && c.species == Some(sts2_core::MonsterKind::GasBomb))
         .count();
-    if bombs_placed >= LIVING_FOG_BOMB_SLOTS {
+    if live_bombs >= LIVING_FOG_BOMB_SLOTS {
         return;
     }
     let at = state
@@ -1748,7 +1747,9 @@ pub fn create_lagavulin_matriarch_ai() -> MonsterAi {
     );
     s.insert(
         "WAKE_UP_MOVE",
-        mv("WAKE_UP_MOVE", smallvec![Intent::Stun], "SLASH"),
+        // Must be performed once: a wake at the end of her own turn (Demise)
+        // still costs her the next turn.
+        super::dsl::stun_mv("WAKE_UP_MOVE", "SLASH"),
     );
     s.insert(
         "SLEEP_CHECK",
@@ -2259,6 +2260,27 @@ mod tests {
             "no victory while the interrupted giant lives at 999999999"
         );
         assert!(!state.is_over, "combat stays open");
+    }
+
+    #[test]
+    fn waterfall_giant_doom_kill_heals_before_explosion() {
+        use sts2_core::card_effects::apply_power_to_creature;
+        use sts2_core::{Relic, RelicKind};
+
+        sts2_core::relic_effects::ensure_installed();
+        let (mut state, owner) = waterfall_giant_combat(30);
+        state.player.current_hp = 50;
+        state.init_player_creature();
+        state.relics.push(Relic::new(
+            std::num::NonZeroU32::MIN,
+            RelicKind::BookRepairKnife,
+        ));
+        apply_power_to_creature(&mut state, owner, PowerKind::SteamEruption, 24);
+        apply_power_to_creature(&mut state, owner, PowerKind::Doom, 30);
+        state.doom_kill_doomed_enemies();
+
+        assert_eq!(state.creatures[0].current_hp, 999_999_999);
+        assert_eq!(state.player.current_hp, 53);
     }
 
     #[test]
@@ -3027,6 +3049,35 @@ mod tests {
     }
 
     #[test]
+    fn living_fog_bloat_summons_before_necro_mastery_reflects() {
+        use sts2_core::{CombatPhase, MonsterKind};
+        let mut state = CombatState::default();
+        state.player.current_hp = 70;
+        state.player.max_hp = 70;
+        let player = state.init_player_creature();
+        state.summon_osty(10);
+        sts2_core::card_effects::apply_power_to_creature(
+            &mut state,
+            player,
+            PowerKind::NecroMastery,
+            1,
+        );
+        let fog = state.spawn_enemy(MonsterKind::LivingFog);
+        let mut ai = create_living_fog_ai();
+        ai.on_move_performed();
+        let bloat = ai.roll_move_seeded(0);
+        state.creatures.last_mut().unwrap().intent = Some(bloat.intents[0]);
+        state.set_creature_ai(fog, ai);
+
+        state.phase = CombatPhase::EnemyTurnExec;
+        let _ = sts2_core::combat_loop::enemy_turn_exec(&mut state);
+
+        let bomb = sts2_core::creature_by_id(&state.creatures, state.enemy_uids[0].0).unwrap();
+        assert_eq!(bomb.species, Some(MonsterKind::GasBomb));
+        assert_eq!(bomb.current_hp, bomb.max_hp - 5);
+    }
+
+    #[test]
     fn living_fog_move_effects_apply_smoggy_and_spawn_gasbomb() {
         use sts2_core::{Creature, CreatureUid, IntentHistory, MonsterId, MonsterKind};
         let owner = CreatureUid::new(1).expect("nz");
@@ -3088,10 +3139,9 @@ mod tests {
         );
     }
 
-    /// GH #366: bombs 2..5 keep landing between the earlier bombs and the fog,
-    /// and the 6th never spawns.
+    /// GH #366: at most five bombs can be alive at once, all before the fog.
     #[test]
-    fn living_fog_bloat_fills_five_slots_in_order_then_stops() {
+    fn living_fog_bloat_fills_five_slots_in_order_and_reuses_vacancies() {
         use sts2_core::{Creature, CreatureUid, IntentHistory, MonsterId, MonsterKind};
         let owner = CreatureUid::new(1).expect("nz");
         let mut state = CombatState::default();
@@ -3131,6 +3181,14 @@ mod tests {
             LIVING_FOG_BOMB_SLOTS + 1,
             "the 6th bloat finds no free slot and spawns nothing"
         );
+
+        let first = state.enemy_uids[0];
+        sts2_core::creature_by_id_mut(&mut state.creatures, first.0)
+            .unwrap()
+            .current_hp = 0;
+        living_fog_bloat_effect(&mut state, owner);
+        assert_eq!(state.active_enemy_uids().len(), LIVING_FOG_BOMB_SLOTS + 1);
+        assert_eq!(state.enemy_uids.last(), Some(&owner));
     }
 
     #[test]

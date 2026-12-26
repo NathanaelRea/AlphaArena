@@ -41,10 +41,23 @@ pub(crate) fn play_thrash(state: &mut CombatState, target: Option<CreatureUid>) 
         let exhausted_base = exhaust_fold_base_damage(state, exhausted_uid);
         let vigor = state.player_power_amount(PowerKind::Vigor);
         let relic_add = thrash_fold_relic_additive(state, exhausted_uid, exhausted_base);
-        let (term_num, mut term_den) = card_effects::player_modified_card_damage_frac(
-            state,
-            exhausted_base - vigor + relic_add,
+        // The exhausted card's own damage enchantments (Tezcatara's Ember,
+        // Sharp, ...) count toward the damage it hands over.
+        let enchant_add = sts2_core::enchantment_hooks::enchant_damage_additive_for(
+            &state.cards[exhausted_uid.0.get() as usize - 1],
+            true,
+            state.game_version,
         );
+        let (mut term_num, mut term_den) = card_effects::player_modified_card_damage_frac(
+            state,
+            exhausted_base - vigor + relic_add + enchant_add,
+        );
+        // The absorbed card is valued as a card in hand, not as the attack in
+        // play: Pen Nib doubles it when it would be the next (tenth) attack,
+        // and not when Thrash itself is the tenth.
+        let (nib_num, nib_den) = crate::relics::uncommon::pen_nib_hand_card_rescale(state);
+        term_num = term_num.saturating_mul(nib_num);
+        term_den = term_den.saturating_mul(nib_den);
         if state.player_power_amount(PowerKind::Gigantification) == 1 {
             term_den = term_den.saturating_mul(3);
         }
@@ -161,6 +174,11 @@ fn exhaust_fold_base_damage(state: &CombatState, uid: sts2_core::CardUid) -> i32
         }
         CardId::GangUp => 5,
         CardId::Rampage => card.base_damage + card.combat_var(VarKey::RampageDamage),
+        // Supermassive hands over its grown damage: base plus the bonus for
+        // every card created this combat.
+        CardId::Supermassive => {
+            crate::cards::regent::supermassive::preview_supermassive(state, card, None)
+        }
         _ => card.base_damage,
     }
 }

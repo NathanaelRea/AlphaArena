@@ -5,10 +5,10 @@ pub(crate) fn play_sweeping_gaze(
     state: &mut CombatState,
     _target: Option<CreatureUid>,
 ) -> EffectResult {
-    if sts2_core::card_effects::osty_dealer_ref(state).is_some() {
-        if let Some(t) = state.get_random_enemy() {
-            deal_damage_from_osty_to_enemy(state, t, current_damage(state));
-        }
+    if osty_dealer_ref(state).is_some() {
+        // Osty still attacks between boss phases, even when there is nothing to hit.
+        let target = state.get_random_enemy();
+        resolve_osty_attack(state, target.as_slice(), current_damage(state), 1);
     }
     EffectResult::Resolved
 }

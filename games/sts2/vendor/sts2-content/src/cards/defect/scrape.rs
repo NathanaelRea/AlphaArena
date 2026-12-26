@@ -6,15 +6,14 @@ pub(crate) fn play_scrape(state: &mut CombatState, target: Option<CreatureUid>) 
     let base = current_card_damage(state);
     let _ = deal_damage_player_to_enemy(state, t, base);
     let draws = if current_card_upgraded(state) { 5 } else { 4 };
-    // Scrape discards only its own draws. An Iteration draw triggered
-    // by a Status lands in the same hand but belongs to the power.
+    // Track Scrape's own draws even when Hellraiser plays a Strike and
+    // a nested draw (e.g. Pommel Strike) takes its place in hand.
     let mut drawn = smallvec::SmallVec::<[sts2_core::CardUid; 5]>::new();
     for _ in 0..draws {
-        let before = state.player.hand.len();
         if sts2_core::cards::draw_via_state(state, 1) == 0 {
             break;
         }
-        if let Some(&uid) = state.player.hand.get(before) {
+        if let Some(uid) = state.last_drawn_card {
             drawn.push(uid);
         }
         if state.pending_choice.is_some() {
@@ -38,7 +37,7 @@ pub(crate) fn play_scrape(state: &mut CombatState, target: Option<CreatureUid>) 
             }
         })
         .collect();
-    let _ = sts2_core::card_effects::discard_and_draw_with_hooks(state, &to_discard, 0);
+    sts2_core::card_effects::discard_drawn_cards_with_hooks(state, &to_discard);
     EffectResult::Resolved
 }
 

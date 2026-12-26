@@ -2,7 +2,7 @@
 //! schema and expose only the features the engine actually computes.
 use aa_sim::schema::{ActionType, EntityType, Field, Schema, Setting};
 use serde_json::Value;
-use sts2_core::{CombatState, RelicKind, cards, hooks, relic_effects, runstate::RunState, shop};
+use sts2_core::{CombatState, RelicKind, cards, hooks, relic_effects, runstate::RunState};
 use sts2_serve::obs::{self, Frame, Tok, Zone, vocab};
 
 const ACTIONS: [&str; 19] = [
@@ -54,7 +54,7 @@ const PUBLIC: [(usize, &str); 21] = [
 ];
 
 pub fn schema() -> Value {
-    let record = EntityType::new("record", 192)
+    let record = EntityType::new("record", 320)
         .names("content")
         .fields([
             Field::cat_size("kind", 24),
@@ -65,9 +65,15 @@ pub fn schema() -> Value {
         .fields((0..obs::TOK_FEATS).map(|i| Field::float(&format!("public{i}"))))
         .fields((0..obs::TOK_PRIV).map(|i| Field::float(&format!("hidden{i}")).privileged()))
         .fields([Field::float("group").no_norm(), Field::float("members")]);
-    let mut schema = Schema::new("sts2_rust", "0.111-aa1")
+    let mut schema = Schema::new("sts2_rust", "0.111-aa2")
         .capabilities(&["deterministic_seed", "snapshot_restore", "json_frames"])
         .setting(Setting::cat("mode", &["run", "practice"], "run"))
+        .setting(Setting::cat(
+            "character",
+            &["IRONCLAD", "SILENT", "DEFECT", "REGENT", "NECROBINDER"],
+            "IRONCLAD",
+        ))
+        .setting(Setting::int("ascension", 0, 10, 10))
         .name_list(
             "content",
             (0..vocab::all_keys().len()).map(|i| format!("c{i}")),
@@ -77,7 +83,7 @@ pub fn schema() -> Value {
         .action_fields(
             (0..obs::CAND_FEATS).map(|i| Field::float(&format!("preview{i}")).hint("previews")),
         )
-        .max_actions(96)
+        .max_actions(200)
         .scalars(["floor"]);
     for action in ACTIONS {
         schema = schema.action(
@@ -117,10 +123,13 @@ impl View {
         }
         h[26] = 1;
         h[28] = rs.card_shop_removals_used as i32;
-        h[29] = shop::merchant_price_with_modifiers(
-            &rs.relics,
-            shop::card_removal_cost(rs.card_shop_removals_used, rs.ascension_level),
-        );
+        if h[1] == obs::Kind::Shop as i32 {
+            h[29] = frame
+                .ti
+                .chunks_exact(obs::TOK_INTS)
+                .position(|t| t[0] == Tok::Option as i32 && vocab::key(t[1]) == "SHOP:CARD_REMOVAL")
+                .map_or(0, |i| frame.tf[i * obs::TOK_FEATS + 24] as i32);
+        }
         if let Some(st) = combat.filter(|_| h[11] != 0) {
             h[26] = i32::from(!cards::card_effect_draw_blocked(st));
             h[27] = cards::HAND_LIMIT.saturating_sub(st.player.hand.len()) as i32;
@@ -141,6 +150,7 @@ impl View {
                 }
             }
             h[33] = h[31].min((cards::HAND_LIMIT as i32 - h[32]).max(0));
+            obs::run::deck_view(&mut frame, rs, st);
             add_stats(&mut frame, st);
         }
         h[2] = frame.num_tokens() as i32;
@@ -179,7 +189,7 @@ impl View {
                     }
                     groups[i] = *pile;
                 }
-                (3 | 10 | 15, _) if t[3] >= 0 => {
+                (3 | 15, _) if t[3] >= 0 => {
                     let owner = t[3] as usize;
                     if src.ti[owner * obs::TOK_INTS] == Tok::Creature as i32 {
                         groups[i] = owner + 1;
@@ -198,10 +208,11 @@ impl View {
             assert!(!matches!(t[0], 17 | 20), "future-content record");
             let mut row = [0.0; 4 + obs::TOK_FEATS + obs::TOK_PRIV + 2];
             row[..4].copy_from_slice(&[t[0] as f32, t[2] as f32, t[3] as f32, t[4] as f32]);
-            row[4..24].copy_from_slice(&src.tf[i * 20..i * 20 + 20]);
-            row[24..26].copy_from_slice(&src.tp[i * 2..i * 2 + 2]);
-            row[26] = groups[i] as f32;
-            row[27] = counts[groups[i]] as f32;
+            let end = 4 + obs::TOK_FEATS;
+            row[4..end].copy_from_slice(&src.tf[i * obs::TOK_FEATS..(i + 1) * obs::TOK_FEATS]);
+            row[end..end + 2].copy_from_slice(&src.tp[i * 2..i * 2 + 2]);
+            row[end + 2] = groups[i] as f32;
+            row[end + 3] = counts[groups[i]] as f32;
             dst.entity(0, t[1], &row);
         }
         dst.entity(1, 0, &PUBLIC.map(|(i, _)| self.header[i] as f32));
@@ -243,7 +254,8 @@ fn add_stats(frame: &mut Frame, st: &CombatState) {
         if row[0] != Tok::Creature as i32 {
             continue;
         }
-        let zone = if row[2] == Zone::Ally as i32 {
+        // Only the player has the player flag set. Osty shares the ally zone.
+        let zone = if row[2] == Zone::Ally as i32 && frame.tf[i * obs::TOK_FEATS + 5] != 0.0 {
             frame.begin();
             let log = &st.combat_log;
             frame.f[1] = log.card_plays_finished_this_turn as f32;
@@ -251,17 +263,21 @@ fn add_stats(frame: &mut Frame, st: &CombatState) {
                 frame.f[j + 2] = st.player.cards_played_this_turn[j] as f32;
             }
             frame.f[5] = log.energy_spent_this_turn as f32;
+            frame.f[14] = log.hp_lost_this_combat as f32;
+            frame.f[6] = log.unblocked_damage_received_this_combat as f32;
+            frame.f[7] = log.hp_lost_this_turn as f32;
+            frame.f[8] = st.player.hand.len() as f32;
+            frame.f[9] = st.player.draw.len() as f32;
+            frame.f[10] = st.player.discard.len() as f32;
+            frame.f[11] = st.player.exhaust.len() as f32;
+            frame.f[13] = frame
+                .ti
+                .chunks_exact(obs::TOK_INTS)
+                .enumerate()
+                .filter(|(_, t)| t[0] == Tok::Creature as i32 && t[2] == Zone::Enemy as i32)
+                .map(|(j, _)| frame.tf[j * obs::TOK_FEATS + 8])
+                .sum();
             frame.f[12] = log.cards_exhausted_this_turn as f32;
-            for foe in st.creatures.iter().filter(|c| c.current_hp > 0) {
-                for power in foe.powers.iter().filter_map(|id| st.powers.get_by_id(id.0)) {
-                    if power.kind == sts2_core::PowerKind::WitheringPresence
-                        && power.amount - power.counter <= 1
-                    {
-                        let upgrades = foe.ai.as_ref().map_or(0, |ai| ai.counter()).max(0);
-                        frame.f[19] += (3 + 3 * upgrades) as f32;
-                    }
-                }
-            }
             Zone::Ally
         } else if vocab::key(row[1]) == "MONSTER.TEST_SUBJECT" {
             // The host keeps the creature during a revive but only annotates live forms.
@@ -280,13 +296,8 @@ fn add_stats(frame: &mut Frame, st: &CombatState) {
                 (0, second + third)
             };
             frame.begin();
-            frame.f[..5].copy_from_slice(&[
-                1.,
-                form as f32,
-                (2 - form) as f32,
-                later as f32,
-                hp + later as f32,
-            ]);
+            frame.f[..3].copy_from_slice(&[1., form as f32, (2 - form) as f32]);
+            frame.p = [later as f32, hp + later as f32];
             Zone::Enemy
         } else {
             continue;

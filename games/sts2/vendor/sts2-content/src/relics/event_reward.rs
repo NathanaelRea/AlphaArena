@@ -240,7 +240,6 @@ fn install_listeners() {
         RelicId::MrStruggles,
         listener_mr_struggles as AfterPlayerTurnStartFn,
     );
-    register_after_card_played(RelicId::LostWisp, listener_lost_wisp as AfterCardPlayedFn);
     register_owned_after_card_exhausted(
         RelicId::ForgottenSoul,
         RelicKind::ForgottenSoul,
@@ -325,12 +324,10 @@ fn install_listeners() {
         listener_maw_bank_on_item_purchased as OnItemPurchasedRunFn,
     );
 
-    // sts2-rs-67co3 — LavaLamp: when no damage was taken in the
-    // just-ended combat, upgrade every card on the reward screen.
-    // Firing-site for the per-combat flag is bead `sts2-rs-o62e7`
-    // (combat→run flushback); listener registered eagerly so when
-    // the firing site lands the upgrade fires without
-    // re-registration.
+    register_after_room_entered(
+        RelicId::LavaLamp,
+        listener_lava_lamp_after_room_entered as AfterRoomEnteredRunFn,
+    );
     register_modify_card_reward_options_late(
         RelicId::LavaLamp,
         listener_lava_lamp_card_reward as ModifyCardRewardOptionsLateRunFn,
@@ -366,12 +363,6 @@ fn install_listeners() {
     // RunState through MCTS hot path); the integration test in
     // bead `sts2-rs-y8zi4` exercises both dispatchers in sequence
     // to validate the end-to-end transform path.
-    //
-    // FragrantMushroom fires on `after_obtained` (RunState-arg);
-    // `rs.take_damage(15)` lands fully, and the deck random-upgrade
-    // clause routes through `rs.upgrade_random_cards` (real impl
-    // since bead `sts2-rs-7krx0` — partial Fisher-Yates on
-    // master_deck, gated only by deck size).
     register_owned_after_combat_victory(
         RelicId::SwordOfStone,
         RelicKind::SwordOfStone,
@@ -725,16 +716,23 @@ fn listener_byrdpip_transform_eggs(rs: &mut RunState) -> EffectResult {
     if rs.last_obtained_relic != Some(RelicId::Byrdpip) {
         return EffectResult::NotImplemented;
     }
+    // The game takes each egg out of the deck and adds a Byrd Swoop as a new
+    // card: it lands at the end of the deck and card-gain relics see it (an
+    // owned Molten Egg upgrades it).
     let mut transformed = false;
-    for card in &mut rs.master_deck {
-        if card.card_id == sts2_core::cards::CardId::ByrdonisEgg {
-            if let Some(swoop) = crate::cards::spec_index::card_pod_from_id(
-                sts2_core::cards::CardId::ByrdSwoop,
-                false,
-            ) {
-                *card = swoop;
-                transformed = true;
-            }
+    while let Some(idx) = rs
+        .master_deck
+        .iter()
+        .position(|c| c.card_id == sts2_core::cards::CardId::ByrdonisEgg)
+    {
+        let old = rs.master_deck.remove(idx);
+        if let Some(mut swoop) = crate::cards::spec_index::card_pod_from_id(
+            sts2_core::cards::CardId::ByrdSwoop,
+            false,
+        ) {
+            swoop.uid = old.uid;
+            rs.add_card_to_deck_with_hooks(swoop, sts2_core::relic_effects::AddSource::Other);
+            transformed = true;
         }
     }
     if transformed {
@@ -1079,24 +1077,6 @@ fn listener_mr_struggles(state: &mut CombatState) -> EffectResult {
     EffectResult::Resolved
 }
 
-fn listener_lost_wisp(state: &mut CombatState, ctx: &CardEventCtx) -> EffectResult {
-    if !player_owns(state, RelicKind::LostWisp) {
-        return EffectResult::NotImplemented;
-    }
-    let Some(card_uid) = ctx.card_uid else {
-        return EffectResult::NotImplemented;
-    };
-    let idx = card_uid.0.get() as usize - 1;
-    let Some(card) = state.cards.get(idx) else {
-        return EffectResult::NotImplemented;
-    };
-    if card.card_type != sts2_core::cards::CardType::Power {
-        return EffectResult::NotImplemented;
-    }
-    let _ = deal_damage_to_all_alive_enemies(state, 8, ValueProps::UNPOWERED, None);
-    EffectResult::Resolved
-}
-
 // ---------------------------------------------------------------------------
 // Listener bodies — Wave 5 (sts2-rs-c7ak)
 // ---------------------------------------------------------------------------
@@ -1254,7 +1234,7 @@ fn listener_bing_bong_run(rs: &mut RunState, ctx: &CardAddedRunCtx) -> EffectRes
     if !run_owns(rs, RelicId::BingBong) {
         return EffectResult::NotImplemented;
     }
-    let Some(clone) = rs
+    let Some(mut clone) = rs
         .master_deck
         .iter()
         .rev()
@@ -1263,6 +1243,7 @@ fn listener_bing_bong_run(rs: &mut RunState, ctx: &CardAddedRunCtx) -> EffectRes
     else {
         return EffectResult::NotImplemented;
     };
+    clone.tags = clone.tags.with(sts2_core::cards::CardTag::BingBongCopy);
     rs.add_card_to_deck_with_hooks(
         clone,
         sts2_core::relic_effects::AddSource::BingBongDuplicate,
@@ -1302,13 +1283,7 @@ fn listener_dream_catcher(rs: &mut RunState, rewards: &mut Vec<Reward>) -> Effec
         return EffectResult::NotImplemented;
     }
     if rs.sls2_real_mode {
-        let opts = sts2_core::runstate::CardRewardGenerationOptions {
-            context: "regular",
-            ..sts2_core::runstate::CardRewardGenerationOptions::default()
-        };
-        let character = rs.character_id;
-        let cards = crate::cards::spec_index::roll_card_reward_cards(rs, opts, character);
-        rewards.push(Reward::Card(CardReward::from_cards(&cards)));
+        rewards.push(crate::run_callbacks::sls2_roll_card_reward(rs, "regular"));
         return EffectResult::Resolved;
     }
     let entry = rs
@@ -1328,20 +1303,25 @@ fn listener_fresnel_lens_card_reward(rs: &mut RunState, cards: &mut Vec<Card>) -
         return EffectResult::NotImplemented;
     }
     for card in cards {
-        if nimble_can_enchant(card) {
+        if nimble_can_enchant(card, rs.game_version) {
             card.add_enchantment(EnchantmentId::Nimble, FRESNEL_LENS_NIMBLE);
         }
     }
     EffectResult::Resolved
 }
 
-fn nimble_can_enchant(card: &Card) -> bool {
+fn nimble_can_enchant(card: &Card, version: sts2_core::GameVersion) -> bool {
     card.enchantments.is_empty()
         && crate::names::deck_card_spec_pool()
             .iter()
             .find(|s| s.id == card.card_id)
             .is_some_and(|spec| {
-                crate::enchantments::can_enchant_card(spec, card, EnchantmentId::Nimble)
+                crate::enchantments::can_enchant_card_in(
+                    spec,
+                    card,
+                    EnchantmentId::Nimble,
+                    version,
+                )
             })
 }
 
@@ -1349,7 +1329,7 @@ fn listener_fresnel_lens_deck_add(rs: &mut RunState, card: &mut Card) -> EffectR
     if !run_owns(rs, RelicId::FresnelLens) {
         return EffectResult::NotImplemented;
     }
-    if !nimble_can_enchant(card) {
+    if !nimble_can_enchant(card, rs.game_version) {
         return EffectResult::NotImplemented;
     }
     card.add_enchantment(EnchantmentId::Nimble, FRESNEL_LENS_NIMBLE);
@@ -1364,7 +1344,7 @@ fn listener_fresnel_lens_merchant(
     if !run_owns(rs, RelicId::FresnelLens) {
         return EffectResult::NotImplemented;
     }
-    if !nimble_can_enchant(card) {
+    if !nimble_can_enchant(card, rs.game_version) {
         return EffectResult::NotImplemented;
     }
     card.add_enchantment(EnchantmentId::Nimble, FRESNEL_LENS_NIMBLE);
@@ -1523,53 +1503,29 @@ fn listener_maw_bank_on_item_purchased(rs: &mut RunState, gold_spent: i32) -> Ef
 
 // ── LavaLamp (bead `sts2-rs-67co3`) ──────────────────────────────────
 
-/// `LavaLamp::modify_card_reward_options_late` — upgrade every card
-/// on the post-combat reward screen iff the player took no damage
-/// during the just-ended combat.
-///
-/// Mirrors Python `LavaLamp.modify_card_reward_options_late`
-/// (`shop_event.py:2458-2469`): on a combat-room reward (Python gate
-/// `room.room_type in {MONSTER, ELITE, BOSS}`), if `_took_damage ==
-/// False`, walk the offered cards and call
-/// `owner.upgrade_card_instance(card)` on each one.
-///
-/// Rust port semantics:
-/// - Ownership-gated on `RelicId::LavaLamp`.
-/// - The Python `room.room_type` combat-room check collapses into
-///   the flag semantics — the flag only sets during a combat, so
-///   if it's clean after combat the reward is from a combat room
-///   by construction.
-/// - The flag itself lives at `rs.relic_counters[LavaLamp]`.
-///   Absent / `0` ↔ "no damage taken"; `LAVA_LAMP_TOOK_DAMAGE`
-///   (= 1) ↔ "damage taken". The combat→run flushback (bead
-///   `sts2-rs-o62e7`) is fully wired: `run_bridge::enter_combat` seeds
-///   the combat-side mirror (`Relic.counter = 0`),
-///   `relic_effects::lava_lamp::on_after_damage_received_lava_lamp`
-///   latches it to `1` on unblocked player damage, and
-///   `run_bridge::exit_combat` (the `RunManager` `exit_combat` callback)
-///   mirrors it back to this run-side slot. See the
-///   `lava_lamp_full_chain_*` integration tests in `run_bridge`.
-///
-/// Bead `sts2-rs-67co3` (Wave 7); firing site `sts2-rs-o62e7`.
+/// Event rooms can pay out after the event closes (e.g. Crystal Sphere).
+/// Discard the previous fight's result. If the event starts a fight,
+/// exit_combat will write a fresh damage flag for its rewards.
+fn listener_lava_lamp_after_room_entered(rs: &mut RunState, room: RoomType) -> EffectResult {
+    if room != RoomType::Event || !run_owns(rs, RelicId::LavaLamp) {
+        return EffectResult::NotImplemented;
+    }
+    rs.relic_counters.remove(&RelicId::LavaLamp);
+    EffectResult::Resolved
+}
+
+/// Upgrade post-combat rewards only when the player took no damage.
 fn listener_lava_lamp_card_reward(rs: &mut RunState, cards: &mut Vec<Card>) -> EffectResult {
     if !run_owns(rs, RelicId::LavaLamp) {
         return EffectResult::NotImplemented;
     }
-    let non_combat_room = match rs.current_room.map(|r| r.room_type) {
-        Some(RoomType::Shop | RoomType::RestSite | RoomType::Treasure) => true,
-        Some(RoomType::Event) => rs.current_event.is_some(),
-        _ => false,
+    let damage = rs.relic_counters.get(&RelicId::LavaLamp).copied();
+    let eligible = match rs.current_room.map(|r| r.room_type) {
+        Some(RoomType::Shop | RoomType::RestSite | RoomType::Treasure) => false,
+        Some(RoomType::Event) => rs.current_event.is_none() && damage == Some(0),
+        _ => damage.unwrap_or(0) == 0,
     };
-    if non_combat_room {
-        return EffectResult::NotImplemented;
-    }
-    let took_damage = rs
-        .relic_counters
-        .get(&RelicId::LavaLamp)
-        .copied()
-        .unwrap_or(0)
-        != 0;
-    if took_damage {
+    if !eligible {
         return EffectResult::NotImplemented;
     }
     let mut upgraded_any = false;
@@ -1600,13 +1556,15 @@ fn listener_paels_tooth_after_obtained(rs: &mut RunState) -> EffectResult {
         return EffectResult::NotImplemented;
     }
     // Candidate set: master-deck (idx, card_id, upgraded) tuples for
-    // non-upgraded AND removable cards.
+    // upgradable AND removable cards (a curse cannot be stashed: it
+    // could not come back upgraded).
     let mut candidates: Vec<(usize, sts2_core::cards::CardId, bool)> = rs
         .master_deck
         .iter()
         .enumerate()
         .filter_map(|(idx, c)| {
-            (!c.upgraded && is_paels_tooth_removable(c)).then_some((idx, c.card_id, c.upgraded))
+            (c.is_upgradable() && is_paels_tooth_removable(c))
+                .then_some((idx, c.card_id, c.upgraded))
         })
         .collect();
     // Sort by card_id for parity with Python's `reference_card_entry`
@@ -1670,7 +1628,28 @@ fn listener_paels_tooth_after_combat_end(rs: &mut RunState) -> EffectResult {
     // `next_int_exclusive(0, len)` returns `[0, len)`. Storage capped
     // at PAELS_TOOTH_CARDS so the i32 cast is safe.
     let idx = rs.rng.rewards.next_int_exclusive(0, len as i32) as usize;
-    let mut card = rs.paels_tooth_stored.remove(idx);
+    // The game draws from the stash ordered alphabetically by card id, not
+    // in the order the cards were picked (observed on the real game).
+    let mut order: Vec<usize> = (0..len).collect();
+    order.sort_by_key(|&i| {
+        let name = rs.paels_tooth_stored[i].card_id.to_python_name();
+        name.strip_suffix("_CARD").unwrap_or(name)
+    });
+    // The stash gives up the first card that looks like the drawn one (same
+    // id, upgrade and enchantment), so among lookalikes the earliest leaves
+    // and a different card ahead of the drawn one moves up a place.
+    let drawn = rs.paels_tooth_stored[order[idx]];
+    let first_alike = order
+        .iter()
+        .copied()
+        .find(|&i| {
+            let c = &rs.paels_tooth_stored[i];
+            c.card_id == drawn.card_id
+                && c.upgraded == drawn.upgraded
+                && c.enchantments == drawn.enchantments
+        })
+        .unwrap_or(order[idx]);
+    let mut card = rs.paels_tooth_stored.remove(first_alike);
     // GH #793: the run build's upgrade delta.
     let _ = card.upgrade_for(rs.game_version);
     rs.add_card_to_deck_with_hooks(card, sts2_core::relic_effects::AddSource::RelicGain);
@@ -1798,29 +1777,17 @@ fn listener_war_hammer_run(rs: &mut RunState, ctx: &CombatVictoryRunCtx) -> Effe
     EffectResult::Resolved
 }
 
-/// `FragrantMushroom::after_obtained` — Python
-/// `shop_event.py::FragrantMushroom` (`DAMAGE=15`, `CARDS=3`):
-/// `owner.take_damage(15)` plus `owner.upgrade_random_cards(None, 3)`
-/// (when the run's deferred-followup-rewards path is off; the
-/// alternative `offer_upgrade_cards_reward` path is queued via the
-/// reward system and is part of the deferred-rewards-queue plumbing
-/// not landed at this pin).
-///
-/// Both legs land at this pin: the take-damage leg routes through
-/// [`RunState::take_damage`], and the upgrade leg routes through the
-/// real-body [`RunState::upgrade_random_cards`] (bead
-/// `sts2-rs-7krx0`). The reward-queue alternative path
-/// (Python `defer_followup_rewards`) is intentionally skipped — no
-/// such flag exists on Rust [`RunState`] yet.
-///
-/// Bead `sts2-rs-jvk3` (initial surface) + `sts2-rs-7krx0` (body) +
-/// `sts2-rs-ombcw` (integration test).
+/// In v0.111 the event pays the 15 HP cost before granting the relic.
 fn listener_fragrant_mushroom(rs: &mut RunState) -> EffectResult {
     if rs.last_obtained_relic != Some(RelicId::FragrantMushroom) {
         return EffectResult::NotImplemented;
     }
-    rs.take_damage(15);
-    let _ = rs.upgrade_random_cards_stable(3);
+    if rs.game_version >= sts2_core::GameVersion::V0_111_0 {
+        rs.upgrade_random_cards_stable(2);
+    } else {
+        rs.take_damage(15);
+        rs.upgrade_random_cards_stable(3);
+    }
     EffectResult::Resolved
 }
 
@@ -3218,59 +3185,38 @@ mod tests {
         }
     }
 
-    /// `LostWisp` deals 8 damage to all alive enemies when a Power card
-    /// is played. Skill cards do NOT trigger.
     #[test]
-    fn listener_lost_wisp_fires_on_power_card_played_only() {
-        crate::relics::dispatch::ensure_installed();
+    fn lost_wisp_hits_only_on_powers_and_after_serpent_form() {
+        use sts2_core::cards::CardType;
+
         let mut state = CombatState::default();
         push_relic(&mut state, RelicKind::LostWisp);
-        let _player_uid = init_player_uid(&mut state);
-        let enemy = push_cultist(&mut state);
-        state.enemy_uids.push(enemy);
-        // Push a Power card.
-        let next_raw = state
-            .cards
-            .iter()
-            .map(|c| c.uid.0.get())
-            .max()
-            .map_or(1, |m| m.saturating_add(1));
-        let power_uid = CardUid(NonZeroU32::new(next_raw).expect("non-zero"));
-        state.cards.push(sts2_core::Card {
-            uid: power_uid,
-            card_id: sts2_core::cards::CardId::DefendIronclad,
-            cost: 1,
-            card_type: sts2_core::cards::CardType::Power,
-            target_type: sts2_core::cards::TargetType::Self_,
-            upgraded: false,
-            base_damage: 0,
-            base_block: 0,
-            combat_vars: sts2_core::cards::CombatVars::new(),
-            enchantments: sts2_core::cards::CardEnchantments::new(),
-            tags: sts2_core::cards::CardTags::NONE,
-            energy_spent: 0,
-            base_replay_count: 0,
-            keyword_override: None,
-            affliction: None,
-        });
-        let ctx_power = ctx_for(power_uid, &state);
-        let _ = sts2_core::relic_effects::dispatch_after_card_played(&mut state, &ctx_power);
-        let row = state
-            .creatures
-            .iter()
-            .find(|c| c.id == enemy.0)
-            .expect("enemy row");
-        assert_eq!(row.current_hp, 48 - 8);
-        // Skill does not retrigger.
-        let skill_uid = push_skill_card(&mut state);
-        let ctx_skill = ctx_for(skill_uid, &state);
-        let _ = sts2_core::relic_effects::dispatch_after_card_played(&mut state, &ctx_skill);
-        let row = state
-            .creatures
-            .iter()
-            .find(|c| c.id == enemy.0)
-            .expect("enemy row");
-        assert_eq!(row.current_hp, 48 - 8, "Skill is not a Power trigger");
+        let player = init_player_uid(&mut state);
+        let survivor = push_cultist(&mut state);
+        let fragile = push_cultist(&mut state);
+        state.enemy_uids.extend([survivor, fragile]);
+        state.creatures.last_mut().unwrap().current_hp = 5;
+
+        let skill = hooks::CardCtx {
+            card_type: Some(CardType::Skill),
+            ..Default::default()
+        };
+        hooks::dispatch_after_card_played(&mut state, &skill);
+        assert_eq!(state.creatures.last().unwrap().current_hp, 5);
+
+        apply_power_to_creature(&mut state, player, PowerKind::SerpentForm, 6);
+        state.run_rng.combat_targets = sts2_core::dotnet_rng::Rng::new(0);
+        assert_eq!(state.clone().get_random_enemy(), Some(fragile));
+        hooks::dispatch_before_card_played_powers(&mut state, 1, false);
+        let power = hooks::CardCtx {
+            card_type: Some(CardType::Power),
+            ..Default::default()
+        };
+        hooks::dispatch_after_card_played(&mut state, &power);
+
+        assert_eq!(state.run_rng.combat_targets.counter(), 1);
+        let enemy = state.creatures.iter().find(|c| c.id == survivor.0).unwrap();
+        assert_eq!(enemy.current_hp, 48 - 8, "only Lost Wisp hits the survivor");
     }
 
     /// `ForgottenSoul` deals 1 damage to a random alive enemy on
@@ -3774,6 +3720,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn lava_lamp_event_rewards_require_a_clean_fight_in_this_room() {
+        crate::relics::dispatch::ensure_installed();
+        let mut rs = RunState::new();
+        rs.relics.push(RelicId::LavaLamp);
+        rs.relic_counters.insert(RelicId::LavaLamp, 0);
+        rs.enter_event_room(sts2_core::EventId::CrystalSphere);
+        rs.exit_event_room();
+
+        let cards = vec![unupgraded_card(sts2_core::cards::CardId::Bash)];
+        assert!(!rs.offer_card_slate(cards.clone(), true)[0].upgraded);
+
+        // A fight started by an event writes its own result on combat exit.
+        rs.relic_counters.insert(RelicId::LavaLamp, 0);
+        assert!(rs.offer_card_reward(cards)[0].upgraded);
+    }
+
     /// LavaLamp upgrades every offered card when `relic_counters[LavaLamp]`
     /// is absent (the "no damage taken" state).
     #[test]
@@ -3964,6 +3927,21 @@ mod tests {
         assert_eq!(acquired, Some(RelicId::FragrantMushroom));
         // Default HP is 80; expect 80 - 15 = 65.
         assert_eq!(rs.current_hp, 65);
+    }
+
+    #[test]
+    fn fragrant_mushroom_event_v111_costs_fifteen_hp_and_upgrades_two_cards() {
+        crate::relics::dispatch::ensure_installed();
+        let mut rs = RunState::new();
+        rs.game_version = sts2_core::GameVersion::V0_111_0;
+        rs.direct_event_relic_grant = true;
+        push_unupgraded_anger(&mut rs, 5);
+        let hp = rs.current_hp;
+
+        (crate::events::shared::HUNGRY_FOR_MUSHROOMS.options[1].handler)(&mut rs);
+
+        assert_eq!(rs.current_hp, hp - 15);
+        assert_eq!(rs.master_deck.iter().filter(|c| c.upgraded).count(), 2);
     }
 
     /// FragrantMushroom's upgrade-leg integration test (bead
@@ -4217,6 +4195,31 @@ mod tests {
             state.master_deck[1],
             sts2_core::cards::CardId::StrikeIronclad
         );
+    }
+
+    /// A Bing Bong copy that leaves the deck and comes back (a stolen card
+    /// reclaimed from a Thieving Hopper) is not copied again; the original
+    /// is.
+    #[test]
+    fn bing_bong_copy_readded_to_run_deck_is_not_copied_again() {
+        use sts2_core::relic_effects::AddSource;
+        crate::relics::dispatch::ensure_installed();
+        let mut rs = sts2_core::RunState::new();
+        rs.relics.push(RelicId::BingBong);
+        let card = sts2_core::build_card_for_version(
+            sts2_core::cards::CardId::Bash,
+            false,
+            rs.game_version,
+        )
+        .expect("Bash factory");
+        rs.add_card_to_deck_with_hooks(card, AddSource::Reward);
+        assert_eq!(rs.master_deck.len(), 2, "original + copy");
+        let copy = rs.master_deck.pop().expect("copy");
+        rs.add_card_to_deck_with_hooks(copy, AddSource::Reward);
+        assert_eq!(rs.master_deck.len(), 2, "the returning copy is not copied");
+        let original = rs.master_deck.remove(0);
+        rs.add_card_to_deck_with_hooks(original, AddSource::Reward);
+        assert_eq!(rs.master_deck.len(), 3, "the returning original is copied");
     }
 
     /// BingBongDuplicate-sourced add is the re-entry path; the
@@ -4980,6 +4983,7 @@ mod tests {
             before + 2,
             "two Dazed spawned into the draw pile"
         );
+        assert_eq!(state.count_player_generated_cards_this_combat(), 2);
         let counter = state
             .relics
             .iter()

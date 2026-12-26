@@ -165,6 +165,22 @@ fn plays_first_playable_card_repeatedly_and_pays_cost() {
 }
 
 #[test]
+fn black_hole_triggers_on_star_gains_but_not_earring_payments() {
+    for (attack, damage) in [(CardId::FallingStar, 8), (CardId::Stardust, 10)] {
+        let (state, _, _) = run_turn_one(Setup::new(&[
+            CardId::BlackHole,
+            CardId::ChildOfTheStars,
+            CardId::Venerate,
+            attack,
+        ]));
+        assert_eq!(state.player.stars, 0, "{attack:?}");
+        assert_eq!(state.player.block, 4, "{attack:?}");
+        // Venerate triggers Black Hole once, then the attack spends both stars.
+        assert_eq!(hp(&state, 0), 400 - 3 - damage, "{attack:?}");
+    }
+}
+
+#[test]
 fn skips_unaffordable_cards_for_the_first_playable_one() {
     let (state, _uids, _) = run_turn_one(Setup::new(&[
         CardId::Bash,

@@ -7,7 +7,10 @@ pub(crate) fn play_gunk_up(state: &mut CombatState, target: Option<CreatureUid>)
     for _ in 0..3 {
         let _ = deal_damage_player_to_enemy(state, t, base);
     }
-    let _ = spawn_slimed(state, PileKind::Discard);
+    // A killing blow that ends combat skips Slimed and its generation triggers.
+    if !sts2_core::combat_loop::combat_is_ending(state) {
+        let _ = spawn_slimed(state, PileKind::Discard);
+    }
     EffectResult::Resolved
 }
 
