@@ -1754,6 +1754,34 @@ fn resonance_buffs_self_and_weakens_enemies() {
 }
 
 #[test]
+fn unsettling_lamp_doubles_only_the_first_resonance_drain_for_all_enemies() {
+    install_pool();
+    crate::relics::dispatch::ensure_installed();
+    let (mut state, a, b) = fresh_state_with_two_enemies(50, 50);
+    state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+    state.player.energy = 2;
+    state.player.stars = 4;
+    state.relics.push(sts2_core::Relic {
+        id: NonZeroU32::new(1).unwrap(),
+        kind: sts2_core::RelicKind::UnsettlingLamp,
+        counter: 0,
+        is_wax: false,
+        is_melted: false,
+    });
+    for (gain, drain) in [(1, -2), (2, -3)] {
+        push_hand_skill(&mut state, CardId::Resonance);
+        sts2_core::combat_loop::play_card(&mut state, 0, None);
+        assert_eq!(player_has_power(&state, PowerKind::Strength), Some(gain));
+        for uid in [a, b] {
+            assert_eq!(
+                enemy_has_power(&state, uid, PowerKind::Strength),
+                Some(drain)
+            );
+        }
+    }
+}
+
+#[test]
 fn resonance_drain_to_zero_removes_enemy_strength() {
     install_pool();
     let (mut state, a, b) = fresh_state_with_two_enemies(50, 50);
