@@ -5084,6 +5084,10 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
 
     stamp_last_attack_skill_played(state, &card, card_uid);
 
+    // Music Box copies the attack with its current discounts. Expire
+    // the original's on-play cost only after the listeners have run.
+    after_play(state, extra_plays <= 0 && !echo_this_card);
+
     let kept_free_riders = {
         let c = &state.cards[card_idx];
         (
@@ -5105,8 +5109,6 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
             c.set_combat_var(VarKey::CostReductionUntilPlayed, kept_free_riders.2);
         }
     }
-
-    after_play(state, extra_plays <= 0 && !echo_this_card);
 
     // Bead `sts2-rs-22ttw`: apply RupturePower's deferred Strength now that
     // the card has fully resolved. See [`flush_rupture_deferred_strength`].
@@ -6642,8 +6644,6 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
         );
     }
 
-    state.restore_wire_cost_expiring_on_play(top_uid);
-
     if history_course_replays(state.game_version, top_card_type)
         && state
             .cards
@@ -6671,6 +6671,7 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
         let _ = crate::relic_effects::dispatch_after_card_played(state, &played_ctx);
         state.combat_log.resolving_auto_play = prev;
     }
+    state.restore_wire_cost_expiring_on_play(top_uid);
     let hook_played_ctx = CardCtx {
         card_id: Some(top_card_id),
         card_uid: Some(top_uid),

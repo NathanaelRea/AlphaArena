@@ -4512,6 +4512,42 @@ fn enlightenment_expires_once_on_play_or_turn_end() {
 }
 
 #[test]
+fn music_box_copies_enlightenment_before_the_original_cost_resets() {
+    use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+    use sts2_core::combat_loop::{auto_play_specific_card, play_card};
+
+    crate::cards::dispatch::ensure_installed();
+    crate::relics::dispatch::ensure_installed();
+    for auto in [false, true] {
+        let (mut state, _) = fresh_state(CardId::Enlightenment, 0, 0);
+        add_player_creature(&mut state);
+        state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+        state.player.energy = 3;
+        state.relics.push(sts2_core::Relic {
+            id: NonZeroU32::new(1).unwrap(),
+            kind: sts2_core::RelicKind::MusicBox,
+            counter: 0,
+            is_wax: false,
+            is_melted: false,
+        });
+        let bash = card_from_spec(&crate::cards::ironclad::bash::spec());
+        let uid = spawn_card_into_pile(&mut state, bash, PileKind::Hand);
+        let _ = play_enlightenment(&mut state, None);
+        if auto {
+            state.player.draw.push(state.player.hand.pop().unwrap());
+            assert!(auto_play_specific_card(&mut state, uid, false));
+        } else {
+            play_card(&mut state, 0, Some(0));
+        }
+        let copy = state.player.hand[0];
+        assert_eq!(state.cards[uid.get() as usize - 1].cost, 2);
+        assert_eq!(state.cards[copy.get() as usize - 1].cost, 1);
+        state.restore_wire_cost_expiring_on_play(copy);
+        assert_eq!(state.cards[copy.get() as usize - 1].cost, 2);
+    }
+}
+
+#[test]
 fn enlightenment_and_stomp_discounts_expire_independently() {
     use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
     use sts2_core::hooks::effective_card_cost;
