@@ -1687,6 +1687,42 @@ fn voltaic_channels_lightning_equal_to_prior_lightning_count() {
 }
 
 #[test]
+fn mummified_hand_prefers_printed_energy_costs_over_modded() {
+    use sts2_core::card_effects::spawn_card_into_pile;
+
+    install_pool();
+    crate::relics::dispatch::ensure_installed();
+    for (other, modded_cost) in [(cold_snap::spec(), 1), (claw::spec(), 0)] {
+        let (mut state, _) = fresh_state(CardId::Defragment, 0, 0);
+        state.cards[0].card_type = CardType::Power;
+        state.cards[0].target_type = TargetType::Self_;
+        state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+        state.player.energy = 3;
+        state.relics.push(sts2_core::Relic {
+            id: NonZeroU32::new(1).unwrap(),
+            kind: sts2_core::RelicKind::MummifiedHand,
+            counter: 0,
+            is_wax: false,
+            is_melted: false,
+        });
+        state.run_rng.combat_card_selection = sts2_core::DotNetRng::new(0);
+        let power = state.player.play.pop().unwrap();
+        state.player.hand.push(power);
+        let other = spawn_card_into_pile(&mut state, card_from_spec(&other), PileKind::Hand);
+        let mut modded = card_from_spec(&modded::spec());
+        modded.cost = 1; // Played once earlier in combat.
+        let modded = spawn_card_into_pile(&mut state, modded, PileKind::Hand);
+        let _ = sts2_core::combat_loop::play_card(&mut state, 0, None);
+        assert_eq!(sts2_core::hooks::effective_card_cost(&state, other), 0);
+        assert_eq!(
+            sts2_core::hooks::effective_card_cost(&state, modded),
+            modded_cost
+        );
+        assert_eq!(state.run_rng.combat_card_selection.counter(), 1);
+    }
+}
+
+#[test]
 fn e0vm_modded_draws_and_bumps_slot_and_cost() {
     install_pool();
     let f = lookup(CardId::Modded).expect("registered");
