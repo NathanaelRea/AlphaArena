@@ -1868,6 +1868,22 @@ fn touch_of_insanity_opens_make_free_choice_then_resolves() {
 }
 
 #[test]
+fn touch_of_insanity_skips_flatten_after_osty_attacks() {
+    ensure_installed();
+    let mut state = fresh_state_with_player(80, 80);
+    let flatten = push_test_card(&mut state, 1, 2, false);
+    state.cards[0].card_id = sts2_core::cards::CardId::Flatten;
+    let paid = push_test_card(&mut state, 2, 1, false);
+    state.player.hand.extend([flatten, paid]);
+    state.combat_log.osty_attacks_this_turn = 1;
+
+    dispatch(&mut state, PotionKind::TouchOfInsanity, None);
+    assert!(state.pending_choice.is_none());
+    assert_eq!(state.cards[0].cost, 2);
+    assert_eq!(state.cards[1].cost, 0);
+}
+
+#[test]
 fn touch_of_insanity_offers_zero_cost_attacks_under_tangled() {
     ensure_installed();
     let mut state = fresh_state_with_player(80, 80);

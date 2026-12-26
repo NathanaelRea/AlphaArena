@@ -13,7 +13,7 @@ pub(crate) fn drink_touch_of_insanity(
         .filter(|uid| {
             let idx = uid.0.get() as usize - 1;
             let c = &state.cards[idx];
-            if c.combat_var(sts2_core::cards::VarKey::FreeThisTurn) != 0 {
+            if hooks::card_cost_locally_zeroed(state, c) {
                 return false;
             }
             // A surcharge can make a zero-cost card eligible. Cards with a
