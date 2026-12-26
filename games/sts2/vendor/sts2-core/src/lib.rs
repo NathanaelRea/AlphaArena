@@ -2876,11 +2876,16 @@ impl CombatState {
             {
                 crate::relic_effects::helpers::red_skull_check_hp(self);
             }
-            // Current HP pushed down by the shrinking maximum is HP lost this
-            // turn (Spite hits twice after Brightest Flame at full health).
+            // A shrinking maximum that lowers current HP counts as one loss
+            // for Spite and Tear Asunder, regardless of the amount lost.
             if is_player && clamped_current_hp < before_current_hp {
-                self.combat_log.hp_lost_this_turn =
-                    self.combat_log.hp_lost_this_turn.saturating_add(1);
+                let log = &mut self.combat_log;
+                log.hp_lost_this_turn = log.hp_lost_this_turn.saturating_add(1);
+                log.unblocked_damage_received_this_combat =
+                    log.unblocked_damage_received_this_combat.saturating_add(1);
+                log.hp_lost_this_combat = log
+                    .hp_lost_this_combat
+                    .saturating_add((before_current_hp - clamped_current_hp) as u32);
             }
             // Current HP pushed down by the shrinking maximum (Paper Cuts at
             // full health) is an HP loss for Self-Forming Clay.
@@ -13705,6 +13710,21 @@ mod tests {
             s.player.current_hp, 40,
             "current_hp (was == max) must clamp and mirror"
         );
+    }
+
+    #[test]
+    fn creature_lose_max_hp_counts_only_the_clamped_hp_as_one_loss() {
+        let uid = CreatureUid::new(1).expect("non-zero");
+        for (hp, lost) in [(50, 2), (49, 1), (48, 0), (30, 0)] {
+            let mut s = CombatState::default();
+            s.player.creature_uid = Some(uid);
+            s.creatures.push(mg_creature(uid.0, hp, 50));
+            s.creature_lose_max_hp(uid, 2);
+            let hits = u32::from(lost > 0);
+            assert_eq!(s.combat_log.hp_lost_this_turn, hits);
+            assert_eq!(s.combat_log.unblocked_damage_received_this_combat, hits);
+            assert_eq!(s.combat_log.hp_lost_this_combat, lost);
+        }
     }
 
     #[test]
