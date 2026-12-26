@@ -7473,16 +7473,14 @@ fn after_damage_received_lanes(
         }
     }
 
-    // ── Inferno post-walk reaction ──────────────────────────────────────
-    // Python predicate: `target is owner and damage > 0 and current_side == owner.side`.
-    // Inferno is player-only at this pin, so owner == Player. The
-    // global `state.side` carries the current-side discriminant.
-    if damage <= 0 {
-        return;
+    if damage > 0 && matches!(ctx.target, CreatureRef::Player) {
+        inferno_on_player_hp_loss(state);
     }
-    if !matches!(ctx.target, CreatureRef::Player) {
-        return;
-    }
+}
+
+/// Inferno reacts once per loss of current HP, including a max HP reduction
+/// that forces current HP down.
+pub(crate) fn inferno_on_player_hp_loss(state: &mut CombatState) {
     if state.side != Side::Player {
         return;
     }
@@ -22697,6 +22695,34 @@ mod tests {
             6,
             "Inferno counterattack must deal `amount` damage to each enemy",
         );
+    }
+
+    #[test]
+    fn inferno_triggers_once_only_when_max_hp_loss_lowers_current_hp() {
+        for (side, hp, damage) in [
+            (Side::Player, 80, 9),
+            (Side::Player, 79, 9),
+            (Side::Player, 78, 0),
+            (Side::Enemy, 80, 0),
+        ] {
+            let mut state = CombatState::default();
+            state.side = side;
+            state.player.max_hp = 80;
+            state.player.current_hp = hp;
+            let player = state.init_player_creature();
+            crate::card_effects::apply_power_to_creature(&mut state, player, PowerKind::Inferno, 9);
+            let enemy = state.spawn_enemy(crate::MonsterKind::Nibbit);
+            let enemy_hp = |s: &CombatState| {
+                crate::creature_by_id(&s.creatures, enemy.0)
+                    .unwrap()
+                    .current_hp
+            };
+            let before = enemy_hp(&state);
+
+            state.creature_lose_max_hp(player, 2);
+
+            assert_eq!(before - enemy_hp(&state), damage, "{side:?} at {hp} HP");
+        }
     }
 
     #[test]

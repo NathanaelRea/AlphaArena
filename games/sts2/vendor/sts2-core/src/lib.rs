@@ -2922,6 +2922,7 @@ impl CombatState {
                     }
                 }
                 crate::relic_effects::centennial_puzzle::on_player_hp_loss(self);
+                crate::hooks::inferno_on_player_hp_loss(self);
             }
         }
         delta
