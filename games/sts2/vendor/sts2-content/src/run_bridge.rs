@@ -160,29 +160,6 @@ pub fn spawn_roster(
     uids
 }
 
-fn apply_enchant_keywords(card: &mut sts2_core::cards::Card) {
-    use sts2_core::cards::{EnchantmentId as E, KeywordOverride as K};
-    if card.enchantments.is_empty() {
-        return;
-    }
-    let mut kw = card
-        .keyword_override
-        .unwrap_or_else(|| sts2_core::card_effects::registry_keyword_override(card.card_id));
-    if card.has_enchantment(E::Steady) {
-        kw = kw.with(K::RETAIN);
-    }
-    if card.has_enchantment(E::RoyallyApproved) {
-        kw = kw.with(K::INNATE).with(K::RETAIN);
-    }
-    if card.has_enchantment(E::Goopy) {
-        kw = kw.with(K::EXHAUST);
-    }
-    if card.has_enchantment(E::SoulsPower) {
-        kw = K(kw.0 & !K::EXHAUST.0);
-    }
-    card.keyword_override = Some(kw);
-}
-
 /// Build a fresh combat from `rs` + a resolved `roster` of
 /// `(kind, spawn_args, hp)` triples.
 ///
@@ -221,7 +198,7 @@ pub fn enter_combat_from_roster(
         // Insertion normalizes the card for this build. Derive enchantment
         // overrides afterwards so they preserve version-specific keywords.
         let uid = state.add_card_to_draw_pile(*card);
-        apply_enchant_keywords(&mut state.cards[uid.get() as usize - 1]);
+        sts2_core::card_effects::apply_enchant_keywords(&mut state.cards[uid.get() as usize - 1]);
     }
 
     // Bead `sts2-rs-01o`: seed the combat-side potion belt from the
@@ -782,6 +759,36 @@ mod tests {
             let shatter = &state.cards[0];
             assert_eq!(card_exhausts_inst(shatter), exhaust, "{enchantment:?}");
             assert_eq!(card_retain_inst(shatter), retain, "{enchantment:?}");
+        }
+    }
+
+    #[test]
+    fn dampen_preserves_enchantments_that_add_or_remove_exhaust() {
+        use sts2_core::cards::{CardId, EnchantmentId};
+        use sts2_core::runstate::RoomType;
+        use sts2_core::{apply, Action};
+
+        crate::cards::dispatch::ensure_installed();
+        let roster = [(MonsterKind::MagiKnight, MonsterSpawnArgs::None, 80)];
+        for (id, enchantment, exhaust) in [
+            (CardId::DefendSilent, EnchantmentId::Goopy, true),
+            (CardId::BladeDance, EnchantmentId::SoulsPower, false),
+        ] {
+            let mut rs = fresh_run();
+            rs.game_version = sts2_core::GameVersion::V0_111_0;
+            let mut card = crate::cards::spec_index::card_pod_from_id(id, true).unwrap();
+            card.set_enchantment(enchantment, 1);
+            rs.master_deck.clear();
+            rs.master_deck.push(card);
+            let mut state = enter_combat_from_roster(&rs, &roster, RoomType::Elite);
+            // The Magi Knight uses Dampen on its second turn.
+            apply(&mut state, Action::EndTurn);
+            apply(&mut state, Action::EndTurn);
+            let uid = state.player.hand[0];
+            assert!(!state.cards[uid.get() as usize - 1].upgraded);
+            sts2_core::combat_loop::play_card(&mut state, 0, None);
+            assert_eq!(state.player.exhaust.contains(&uid), exhaust, "{id:?}");
+            assert_eq!(state.player.discard.contains(&uid), !exhaust, "{id:?}");
         }
     }
 

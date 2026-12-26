@@ -3121,6 +3121,30 @@ pub fn registry_keyword_override(card_id: CardId) -> KeywordOverride {
     kw
 }
 
+/// Layer persistent enchantment keywords onto the card’s current upgrade level.
+pub fn apply_enchant_keywords(card: &mut Card) {
+    use crate::cards::{EnchantmentId as E, KeywordOverride as K};
+    if card.enchantments.is_empty() {
+        return;
+    }
+    let mut kw = card
+        .keyword_override
+        .unwrap_or_else(|| registry_keyword_override(card.card_id));
+    if card.has_enchantment(E::Steady) {
+        kw = kw.with(K::RETAIN);
+    }
+    if card.has_enchantment(E::RoyallyApproved) {
+        kw = kw.with(K::INNATE).with(K::RETAIN);
+    }
+    if card.has_enchantment(E::Goopy) {
+        kw = kw.with(K::EXHAUST);
+    }
+    if card.has_enchantment(E::SoulsPower) {
+        kw = K(kw.0 & !K::EXHAUST.0);
+    }
+    card.keyword_override = Some(kw);
+}
+
 pub fn apply_ethereal_keyword(card: &mut Card) {
     let base = card
         .keyword_override

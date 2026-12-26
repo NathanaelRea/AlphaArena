@@ -394,6 +394,8 @@ fn dampen_after_applied(
         if let Some(card) = state.cards.iter_mut().find(|c| c.uid == uid) {
             if card.upgraded {
                 card.downgrade_for(state.game_version);
+                // Downgrading resets the keyword override to the base card's.
+                crate::card_effects::apply_enchant_keywords(card);
                 // Mark this card as downgraded by Dampen so we can re-upgrade
                 // it when Dampen is removed.
                 card.set_combat_var(crate::cards::VarKey::DampenDowngradedMarker, 1);
@@ -419,6 +421,7 @@ fn dampen_after_removed(state: &mut CombatState, _old_owner: CreatureUid) -> Eff
         if let Some(card) = state.cards.iter_mut().find(|c| c.uid == uid) {
             if card.combat_var(crate::cards::VarKey::DampenDowngradedMarker) != 0 {
                 card.upgrade_for(state.game_version);
+                crate::card_effects::apply_enchant_keywords(card);
                 // Clear the marker.
                 card.set_combat_var(crate::cards::VarKey::DampenDowngradedMarker, 0);
             }
