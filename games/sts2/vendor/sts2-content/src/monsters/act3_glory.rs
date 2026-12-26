@@ -1691,7 +1691,7 @@ fn queen_after_death(
     };
     ai.set_counter(1);
     if ai.current_state_id() == "BURN_BRIGHT_FOR_ME_MOVE" {
-        ai.force_current_state("ENRAGE_MOVE");
+        ai.override_until_stunned("ENRAGE_MOVE");
     }
 }
 
@@ -3334,6 +3334,38 @@ mod tests {
             Some("ENRAGE_MOVE"),
             "BURN_BRIGHT → ENRAGE short-circuit",
         );
+    }
+
+    #[test]
+    fn queen_stun_resumes_the_move_selected_before_the_amalgam_died() {
+        use sts2_core::MonsterKind;
+
+        let mut combat = CombatState::default();
+        let queen = push_enemy(&mut combat, 1, MonsterKind::Queen, 400);
+        let amalgam = push_enemy(&mut combat, 2, MonsterKind::TorchHeadAmalgam, 0);
+        let mut ai = create_queen_ai();
+        ai.set_owner(queen);
+        run_three_moves(&mut ai);
+        combat.set_creature_ai(queen, ai);
+        queen_after_death(&mut combat, amalgam, queen);
+
+        let mut ai = combat.creatures[0].ai.take().unwrap();
+        let advance = |ai: &mut MonsterAi| {
+            ai.on_move_performed();
+            ai.roll_move_with_combat_seeded(0, &combat).id
+        };
+        assert_eq!(ai.current_state_id(), "ENRAGE_MOVE");
+        assert_eq!(advance(&mut ai.clone()), "OFF_WITH_YOUR_HEAD_MOVE");
+
+        assert!(ai.stun_generic());
+        assert_eq!(advance(&mut ai), "BURN_BRIGHT_FOR_ME_MOVE");
+        assert_eq!(advance(&mut ai), "OFF_WITH_YOUR_HEAD_MOVE");
+        assert_eq!(advance(&mut ai), "EXECUTION_MOVE");
+        assert_eq!(advance(&mut ai), "ENRAGE_MOVE");
+
+        // A regularly scheduled Enrage resumes as usual.
+        assert!(ai.stun_generic());
+        assert_eq!(advance(&mut ai), "ENRAGE_MOVE");
     }
 
     #[test]

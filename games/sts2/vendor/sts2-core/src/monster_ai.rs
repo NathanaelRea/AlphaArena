@@ -297,6 +297,8 @@ pub struct MonsterAi {
     /// [`MonsterAi::increment_counter`]. Default 0. Bead `sts2-rs-976k`.
     counter: i32,
     forced_next_state: Option<StateId>,
+    /// Move to resume if a stun cancels a temporary override this turn.
+    overridden_move: Option<StateId>,
     slot: Option<u8>,
     /// Optional listener invoked once per `(dead_creature, this_ai's
     /// owner)` pair at the end of each `perform_intent` call in
@@ -335,6 +337,7 @@ impl MonsterAi {
             owner_uid: None,
             counter: 0,
             forced_next_state: None,
+            overridden_move: None,
             after_death: None,
             slot: None,
         };
@@ -367,6 +370,7 @@ impl MonsterAi {
             owner_uid: None,
             counter: 0,
             forced_next_state: None,
+            overridden_move: None,
             after_death: None,
             slot: None,
         };
@@ -378,6 +382,7 @@ impl MonsterAi {
 
     fn set_current(&mut self, id: StateId) {
         self.current = id;
+        self.overridden_move = None;
         // An unknown id (force paths debug_assert against it) parks the
         // cache on an out-of-range slot: `cur()` then falls back to the
         // string lookup, which panics exactly where the old code did.
@@ -529,6 +534,13 @@ impl MonsterAi {
         self.forced_next_state = None;
     }
 
+    /// Replace the telegraphed move but let a stun restore the original choice.
+    pub fn override_until_stunned(&mut self, target: StateId) {
+        let original = self.current;
+        self.force_current_state(target);
+        self.overridden_move = Some(original);
+    }
+
     /// Restore the current move-state from a serialized [`current_state_id`]
     /// string. Looks the runtime `target` up among this AI's own move-state
     /// ids (which are `&'static str`) and, when found, forces it as the
@@ -613,6 +625,7 @@ impl MonsterAi {
         self.initial_resolved = carried.initial_resolved;
         self.counter = carried.counter;
         self.forced_next_state = carried.forced_next_state;
+        self.overridden_move = carried.overridden_move;
         if self.slot.is_none() {
             self.slot = carried.slot;
         }
@@ -799,7 +812,7 @@ impl MonsterAi {
                 self.forced_next_state
                     .or_else(|| self.current_move_opt().and_then(|m| m.follow_up))
             } else {
-                Some(self.current)
+                Some(self.overridden_move.unwrap_or(self.current))
             }
         });
         self.force_current_state(stun_state);
