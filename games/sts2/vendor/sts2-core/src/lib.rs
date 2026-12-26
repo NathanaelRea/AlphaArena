@@ -6047,6 +6047,14 @@ impl CombatState {
             let roll = self.run_rng.combat_energy_costs.next_int(0, 3) as i8;
             if let Some(card) = self.cards.get_mut(idx) {
                 let delta = i32::from(roll) - i32::from(cur_cost);
+                // Oil overrides earlier discounts only until the roll expires.
+                // A second Oil also suspends reductions earned since the first.
+                let active = card.combat_var(VarKey::CostReductionUntilPlayed);
+                if active > 0 {
+                    let suspended = card.combat_var(VarKey::SneckoSuspendedReduction);
+                    card.set_combat_var(VarKey::SneckoSuspendedReduction, suspended + active);
+                    card.combat_vars.zero(VarKey::CostReductionUntilPlayed);
+                }
                 card.set_random_cost(roll, self.combat_log.osty_attacks_this_turn);
                 let banked = card.combat_var(VarKey::SneckoCostDeltaThisTurn);
                 card.set_combat_var(

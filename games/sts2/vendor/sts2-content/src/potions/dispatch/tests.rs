@@ -1470,6 +1470,30 @@ fn snecko_oil_preserves_x_cost_sentinel() {
 }
 
 #[test]
+fn snecko_oil_temporarily_overrides_existing_rocket_punch_discount() {
+    use sts2_core::cards::{Card, CardId, VarKey};
+    ensure_installed();
+    let mut state = fresh_state_with_player(50, 50);
+    let mut card = Card::pod_defaults();
+    card.uid = sts2_core::CardUid::new(1).unwrap();
+    card.card_id = CardId::RocketPunch;
+    card.cost = 2;
+    let key = VarKey::CostReductionUntilPlayed;
+    card.set_combat_var(key, 1);
+    state.cards.push(card);
+    state.player.hand.push(card.uid);
+
+    let _ = dispatch(&mut state, PotionKind::SneckoOil, None);
+    assert_eq!(state.cards[0].combat_var(key), 0);
+    // Another status after the roll reduces the rolled cost and stacks
+    // with the original discount once the roll expires.
+    state.cards[0].set_combat_var(key, 1);
+    state.restore_snecko_costs_for_turn_start();
+    assert_eq!(state.cards[0].cost, 2);
+    assert_eq!(state.cards[0].combat_var(key), 2);
+}
+
+#[test]
 fn snecko_oil_cost_randomization_reverts_at_turn_start() {
     use sts2_core::cards::{Card, VarKey};
     ensure_installed();

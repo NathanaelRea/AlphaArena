@@ -113,6 +113,8 @@ pub enum VarKey {
     BansheesCryCostReduction,
     /// Flatten is free if Osty attacked after the last cost roll this turn.
     OstyAttacksAtCostRoll,
+    /// Until-played reductions hidden by the current Snecko Oil roll.
+    SneckoSuspendedReduction,
 }
 
 /// [`VarKey::SneckoRollLive`]: the Snecko roll raised `CostAbsolutelySet`, so
@@ -760,6 +762,12 @@ impl Card {
         self.cost = self.cost.saturating_sub(banked as i8);
         self.set_combat_var(VarKey::SneckoCostDeltaThisTurn, 0);
         self.set_combat_var(VarKey::SneckoRollLive, 0);
+        let suspended = self.combat_var(VarKey::SneckoSuspendedReduction);
+        if suspended > 0 {
+            let active = self.combat_var(VarKey::CostReductionUntilPlayed);
+            self.set_combat_var(VarKey::CostReductionUntilPlayed, active + suspended);
+            self.combat_vars.zero(VarKey::SneckoSuspendedReduction);
+        }
         if live != SNECKO_ROLL_FLAG_PREOWNED {
             self.set_combat_var(VarKey::CostAbsolutelySet, 0);
         }

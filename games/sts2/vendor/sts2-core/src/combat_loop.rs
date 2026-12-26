@@ -5398,10 +5398,10 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
         }
         state.cards[card_idx].set_combat_var(crate::cards::VarKey::FreeThisTurn, 0);
         state.cards[card_idx].set_combat_var(crate::cards::VarKey::FreeUntilPlayed, 0);
+        state.cards[card_idx].expire_snecko_roll();
         state.cards[card_idx]
             .combat_vars
             .zero(crate::cards::VarKey::CostReductionUntilPlayed);
-        state.cards[card_idx].expire_snecko_roll();
     }
 
     // sls2：AfterCardPlayedCleanup 对所有去向都做（Feral 送回手牌、消耗、能力牌也一样），原来只在进弃牌堆的分支里做；
@@ -5495,8 +5495,8 @@ pub fn flush_played_cards_after_choice(state: &mut CombatState) {
             c.set_combat_var(crate::cards::VarKey::FreeThisTurn, 0);
             // sls2：与即时路径的 late clear 一致（这几项不再在出牌开始时清，见 finish_card_play）
             c.set_combat_var(crate::cards::VarKey::FreeUntilPlayed, 0);
-            c.combat_vars.zero(crate::cards::VarKey::CostReductionUntilPlayed);
             c.expire_snecko_roll();
+            c.combat_vars.zero(crate::cards::VarKey::CostReductionUntilPlayed);
         }
         let corruption_exhausts_skill = card.card_type == cards::CardType::Skill
             && state.player_power_amount(crate::PowerKind::Corruption) > 0;
