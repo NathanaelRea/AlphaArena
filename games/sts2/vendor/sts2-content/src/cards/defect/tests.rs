@@ -491,6 +491,46 @@ fn play_uproar_auto_plays_an_attack_from_draw_not_a_skill() {
 }
 
 #[test]
+fn uproar_replay_faces_its_living_target_after_a_nested_strike() {
+    use sts2_core::combat_loop::{effective_intent_damage, play_card};
+
+    install_pool();
+    for (power, left_hp, expected_damage) in [
+        (PowerKind::EchoForm, 100, 15),
+        (PowerKind::Duplication, 100, 15),
+        (PowerKind::EchoForm, 12, 10),
+    ] {
+        let (mut state, left) = fresh_state(CardId::Uproar, 6, 0);
+        let right = CreatureUid::new(2).unwrap();
+        let mut attacker = state.creatures[0].clone();
+        attacker.id = right.0;
+        attacker.intent = Some(Intent::Attack { damage: 10 });
+        state.creatures.push(attacker);
+        state.enemy_uids.push(right);
+        state.creatures[0].current_hp = left_hp;
+        apply_power_to_enemy(&mut state, left, PowerKind::BackAttackLeft, 1);
+        apply_power_to_enemy(&mut state, right, PowerKind::BackAttackRight, 1);
+        apply_power_to_player(&mut state, PowerKind::Surrounded, 1);
+        apply_power_to_player(&mut state, power, 1);
+
+        state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+        state.player.energy = 3;
+        let uproar = state.player.play.pop().unwrap();
+        state.player.hand.push(uproar);
+        state.add_card_to_draw_pile(card_from_spec(&strike_defect::spec()));
+        state.run_rng.combat_targets = sts2_core::DotNetRng::new(0);
+
+        let _ = play_card(&mut state, 0, Some(0));
+        assert_eq!(state.creatures[1].current_hp, 94, "Strike hit the right arm");
+        assert_eq!(state.run_rng.combat_targets.counter(), 1);
+        assert_eq!(
+            effective_intent_damage(&state, right),
+            Some((expected_damage, 1))
+        );
+    }
+}
+
+#[test]
 fn auto_played_uproar_spends_rebound_before_its_nested_attack() {
     install_pool();
     let (mut state, _) = fresh_state(CardId::Uproar, 6, 0);
