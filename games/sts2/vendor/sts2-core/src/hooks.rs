@@ -1346,7 +1346,7 @@ pub fn apply_effect(state: &mut CombatState, effect: Effect) {
             auto_play_random_attacks_from_hand(state, u32::try_from(count.max(0)).unwrap_or(0));
         }
         Effect::CloneCardToHand { card_uid, count } => {
-            clone_card_to_hand(state, card_uid, count, false);
+            clone_card_to_hand(state, card_uid, count);
         }
         Effect::ForceMonsterMove { target, state_id } => {
             if let Some(c) = state.creatures.iter_mut().find(|c| c.id == target.0) {
@@ -1507,7 +1507,7 @@ pub fn juggling_before_card_played_v0111(
     if let Some(amount) = clone_amount {
         crate::event_log::flash_player_power(state, PowerKind::Juggling);
         let first_new = state.cards.len();
-        clone_card_to_hand(state, card_uid, amount, false);
+        clone_card_to_hand(state, card_uid, amount);
         // The copy of a Stomp keeps the cost the played Stomp had: the
         // discount for this very play (applied right after this hook) does
         // not reach a card created during the play.
@@ -1553,19 +1553,14 @@ pub fn pale_blue_dot_after_card_played_v0111(state: &mut CombatState) {
     }
 }
 
-fn clone_card_to_hand(
-    state: &mut CombatState,
-    card_uid: CardUid,
-    count: i32,
-    clear_affliction: bool,
-) {
+fn clone_card_to_hand(state: &mut CombatState, card_uid: CardUid, count: i32) {
     let idx = card_uid.0.get() as usize - 1;
-    let Some(mut template) = state.cards.get(idx).copied() else {
-        return;
-    };
-    if clear_affliction {
-        let _ = template.clear_affliction();
+    if let Some(template) = state.cards.get(idx).copied() {
+        clone_template_to_hand(state, template, count);
     }
+}
+
+fn clone_template_to_hand(state: &mut CombatState, mut template: crate::Card, count: i32) {
     template.set_combat_var(crate::cards::VarKey::ReturnIfPlayedRound, 0);
     for _ in 0..count.max(0) {
         crate::card_effects::spawn_card_into_hand(state, template);
@@ -10140,8 +10135,16 @@ pub fn dispatch_before_hand_draw_powers(state: &mut CombatState) {
     }
 
     for (puid, card_uid, count) in nightmare_jobs {
-        if let Some(card_uid) = card_uid {
-            clone_card_to_hand(state, card_uid, count, true);
+        let saved = &mut state.player.nightmare_cards;
+        let template = saved
+            .iter()
+            .position(|(id, _)| *id == puid)
+            .map(|i| saved.remove(i).1)
+            // Reconstructed powers may carry only the original uid.
+            .or_else(|| crate::card_by_uid(&state.cards, card_uid?).copied());
+        if let Some(mut template) = template {
+            let _ = template.clear_affliction();
+            clone_template_to_hand(state, template, count);
         }
         let pid = puid.0;
         state.powers.retain(|p| p.id != pid);
@@ -10940,7 +10943,7 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
             }
             if let Some((_puid, amount)) = juggling_clone {
                 crate::event_log::flash_player_power(state, PowerKind::Juggling);
-                clone_card_to_hand(state, card_uid, amount, false);
+                clone_card_to_hand(state, card_uid, amount);
             }
         }
     }

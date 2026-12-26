@@ -2927,6 +2927,26 @@ fn nightmare_one_hand_card_auto_picks_and_clones_three_before_hand_draw() {
 }
 
 #[test]
+fn nightmare_copies_keep_bullet_time_after_the_original_is_played() {
+    use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+    use sts2_core::hooks::{dispatch_before_hand_draw_powers, effective_card_cost};
+
+    install_pool();
+    let (mut state, _) = fresh_state(CardId::Nightmare, 0, 0);
+    let snakebite = crate::cards::status::card_from_spec(&super::snakebite::spec());
+    let uid = spawn_card_into_pile(&mut state, snakebite, PileKind::Hand);
+    let _ = play_bullet_time(&mut state, None);
+    let _ = play_nightmare(&mut state, None);
+    state.restore_wire_cost_expiring_on_play(uid);
+    assert_eq!(effective_card_cost(&state, uid), 2);
+    dispatch_before_hand_draw_powers(&mut state);
+    assert_eq!(state.player.hand.len(), 4);
+    for &copy in &state.player.hand[1..] {
+        assert_eq!(effective_card_cost(&state, copy), 0);
+    }
+}
+
+#[test]
 fn nightmare_clones_drop_the_selected_cards_affliction() {
     use sts2_core::card_afflictions::{CardAffliction, CardAfflictionKind};
     use sts2_core::hooks::dispatch_before_hand_draw_powers;
@@ -3064,8 +3084,12 @@ fn nightmare_two_hand_cards_opens_select_and_clones_chosen() {
         "stash equals CHOSEN uid (defend=3), not first"
     );
 
-    // Fire the pre-draw power dispatch → 3 Defend clones into hand.
+    // An upgrade after selection only affects the original Defend.
+    state.cards[2].upgraded = true;
     dispatch_before_hand_draw_powers(&mut state);
+    for &copy in &state.player.hand[2..] {
+        assert!(!state.cards[copy.0.get() as usize - 1].upgraded);
+    }
     // Original Strike + Defend (2) plus 3 Defend clones = 5.
     assert_eq!(
         state.player.hand.len(),

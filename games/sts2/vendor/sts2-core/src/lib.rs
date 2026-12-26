@@ -1598,6 +1598,10 @@ pub struct PlayerCombatState {
 
     pub powers: SmallVec<[PowerUid; 8]>,
 
+    /// Cards as selected, kept outside the arena until Nightmare fires so
+    /// playing the original and turn cleanup cannot change the copies.
+    pub nightmare_cards: Vec<(PowerUid, Card)>,
+
     /// Character identity for character-locked potion / card gating.
     /// `None` means "no gating" — the engine accepts every potion
     /// kind (used by fixtures / tests that don't care about
@@ -7302,11 +7306,22 @@ fn resolve_clone_chosen_card_next_turn(
         return;
     };
     apply_post_choice_effect(state, pc.post_effect);
-    let stash = i32::try_from(uid.0.get()).unwrap_or(i32::MAX);
-    for power in state.powers.iter_mut().rev() {
-        if power.kind == PowerKind::Nightmare {
-            power.counter = stash;
-            break;
+    state.stash_nightmare_card(uid);
+}
+
+impl CombatState {
+    pub fn stash_nightmare_card(&mut self, uid: CardUid) {
+        let Some(power) = self
+            .powers
+            .iter_mut()
+            .rev()
+            .find(|p| p.kind == PowerKind::Nightmare)
+        else {
+            return;
+        };
+        power.counter = i32::try_from(uid.get()).unwrap_or(i32::MAX);
+        if let Some(card) = card_by_uid(&self.cards, uid) {
+            self.player.nightmare_cards.push((PowerUid(power.id), *card));
         }
     }
 }
