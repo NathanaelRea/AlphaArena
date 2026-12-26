@@ -31,6 +31,11 @@ pub(crate) fn play_stardust(state: &mut CombatState, _t: Option<CreatureUid>) ->
     let hits = sts2_core::relic_effects::dispatch_modify_x_value(state, base_x);
     let dmg = current_damage(state);
     for _ in 0..hits {
+        // Surviving minions are still targetable until combat cleanup.
+        // Don't spend another target roll after the last primary enemy dies.
+        if sts2_core::combat_loop::combat_is_ending(state) {
+            break;
+        }
         let Some(uid) = card_effects::pick_random_alive_enemy(state) else {
             break;
         };

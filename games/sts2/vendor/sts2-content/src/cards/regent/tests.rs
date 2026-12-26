@@ -1735,6 +1735,27 @@ fn stardust_consumes_stars_and_hits() {
 }
 
 #[test]
+fn stardust_stops_rolling_targets_when_only_minions_remain() {
+    install_pool();
+    let (mut state, first) = fresh_state_with_enemy(5);
+    let second = CreatureUid(NonZeroU32::new(2).unwrap());
+    state.creatures.push(Creature {
+        id: second.0,
+        ..state.creatures[0].clone()
+    });
+    state.enemy_uids.push(second);
+    // Make the first target lethal and the other enemy a surviving minion.
+    let target = card_effects::pick_random_alive_enemy(&mut state.clone()).unwrap();
+    let minion = if target == first { second } else { first };
+    apply_power_to_enemy(&mut state, minion, PowerKind::Minion, 1);
+    state.player.stars = 3;
+    push_play_card(&mut state, CardId::Stardust, 5, 0);
+    let _ = dispatch(&mut state, CardId::Stardust, None);
+    assert_eq!(state.player.stars, 0);
+    assert_eq!(state.run_rng.combat_targets.counter(), 1);
+}
+
+#[test]
 fn stardust_replays_use_the_original_star_payment() {
     install_pool();
     let (mut state, _) = fresh_state_with_enemy(200);
