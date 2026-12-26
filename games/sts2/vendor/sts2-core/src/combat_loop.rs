@@ -6320,11 +6320,12 @@ pub(crate) fn resolve_auto_played_card_with(
         [(std::num::NonZeroU32, crate::PowerKind, i32, bool); 8],
     > = state
         .powers
-        .iter()
+        .iter_mut()
         .filter(|p| {
             matches!(
                 p.kind,
                 crate::PowerKind::Afterimage
+                    | crate::PowerKind::Rupture
                     | crate::PowerKind::SerpentForm
                     | crate::PowerKind::Oblivion
                     | crate::PowerKind::Strangle
@@ -6333,7 +6334,16 @@ pub(crate) fn resolve_auto_played_card_with(
                     | crate::PowerKind::Monologue
             )
         })
-        .map(|p| (p.id, p.kind, p.counter, p.skip_next_tick))
+        .map(|p| {
+            // Each play flushes only its own Rupture Strength. Keep the
+            // enclosing card's pending gain until its nested plays finish.
+            let counter = if p.kind == crate::PowerKind::Rupture {
+                std::mem::take(&mut p.counter)
+            } else {
+                p.counter
+            };
+            (p.id, p.kind, counter, p.skip_next_tick)
+        })
         .collect();
 
     if relic_channel_live(state, PlannedChannel::BeforeCardPlayed) {

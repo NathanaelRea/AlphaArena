@@ -4064,6 +4064,28 @@ fn push_draw_tail(
 }
 
 #[test]
+fn offering_keeps_rupture_strength_deferred_through_hellraiser_strikes() {
+    install_pool();
+    sts2_core::card_effects::install_default_registry();
+    let (mut state, _) = fresh_state_with_enemy(100);
+    state.init_player_creature();
+    state.side = sts2_core::Side::Player;
+    state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+    state.player.energy = 3;
+    apply_power_to_player(&mut state, PowerKind::Rupture, 2);
+    apply_power_to_player(&mut state, PowerKind::Hellraiser, 1);
+    push_hand_skill(&mut state, CardId::Offering);
+    for _ in 0..3 {
+        push_draw_tail(&mut state, CardId::StrikeIronclad, CardType::Attack, 6);
+    }
+
+    let _ = sts2_core::combat_loop::play_card(&mut state, 0, None);
+
+    assert_eq!(state.creatures[0].current_hp, 100 - 3 * 6);
+    assert_eq!(state.player_power_amount(PowerKind::Strength), 2);
+}
+
+#[test]
 fn pillage_keeps_drawing_through_hellraiser_autoplay() {
     install_pool();
     let (mut state, enemy) = fresh_state_with_enemy(400);
