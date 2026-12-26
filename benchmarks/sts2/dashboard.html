@@ -91,7 +91,7 @@ tr:last-child td{border-bottom:0}
 .ladder tr[aria-selected="true"]{box-shadow:inset 3px 0 var(--accent);background:#61dfc110}
 .ladder tr[aria-selected="true"] button,.ladder tr[aria-selected="true"] b{color:var(--accent)}
 .ladder tbody tr:hover{background-color:#ffffff08}
-.ladder button{background:transparent;box-shadow:none;color:var(--text);text-align:left;font-weight:630;font-size:14px;padding:10px 0;min-width:36px}
+.ladder td button{background:transparent;box-shadow:none;color:var(--text);text-align:left;font-weight:630;font-size:14px;padding:10px 0;min-width:36px}
 .frontier{margin-left:6px;color:var(--gold)}
 .spark{width:34%}
 .spark svg{display:block;width:100%;min-width:76px;height:34px}
@@ -116,6 +116,7 @@ code{font-size:12px}
 .long{min-width:145px;max-width:350px}
 footer{padding:6px 0 28px}
 footer a{color:inherit}
+.inline{color:var(--accent);text-underline-offset:3px;font-size:13px}
 @media(max-width:1020px){
   .grid.overview{grid-template-columns:1fr}
   .side{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -157,7 +158,7 @@ footer a{color:inherit}
   .ladder th,.ladder td{padding-inline:3px}
   .ladder th:first-child,.ladder td:first-child{padding-left:10px}
   .ladder th:last-child,.ladder td:last-child{padding-right:10px}
-  .ladder button{min-width:30px}
+  .ladder td button{min-width:30px}
   .ladder .frontier{margin-left:2px}
   .options button{padding:6px 8px;font-size:12px}
 }
@@ -440,7 +441,8 @@ function transformer(d) {
     ${stat('Learning rate',num(l.lr,7),'Current optimizer setting')}
     </div>
     <div class="balance">
-      <div><h2>PPO training history</h2><p>Points span ${num(d.bin_updates)} updates. Headlines use the latest ${num(n)}. Losses use accepted minibatches.</p></div>
+      <div><h2>PPO training history</h2><p>Points span ${num(d.bin_updates)} updates. Headlines use the latest ${num(n)}. Losses use accepted minibatches.</p>
+      ${list(d.diagnostics?.transfer).length?'<a class="inline" href="#held-out-loss">Compare training and held-out loss →</a>':''}</div>
       <div class="cluster">${options('Horizontal axis','axis',[['version','Updates'],['decisions','Decisions']])}${rangeMenu()}</div>
     </div>
     <div class="grid">${figures.join('')}</div>
@@ -462,13 +464,13 @@ function generalization(d) {
     p.series.every(key==='seen'?validGame:validTransfer));
   const seen=panels('seen'), transfer=panels('transfer');
   if (!seen.length && !transfer.length) return noData();
-  if (!panels(settings.study).length) settings.study=seen.length?'seen':'transfer';
-  const study=settings.study, games=study==='seen';
+  const study=panels(settings.study).length ? settings.study : seen.length ? 'seen' : 'transfer';
+  const games=study==='seen';
   const runs=panels(study);
   const test=runs[settings[study]]||runs[0], rows=test.series, last=rows.at(-1);
   const date=new Date(diag.generated_at*1000);
-  const choose=options('Diagnostic','study',[['seen','Matched games'],['transfer','Teacher transfer']].filter(([k])=>panels(k).length));
-  const menu=`<select aria-label="Evaluation series" data-panel="${study}">${runs.map((run,i)=>
+  const choose=!seen.length||!transfer.length?'':options('Diagnostic','study',[['seen','Matched games'],['transfer','Held-out loss']].filter(([k])=>panels(k).length));
+  const menu=runs.length===1?'':`<select aria-label="Evaluation series" data-panel="${study}">${runs.map((run,i)=>
     `<option value="${i}" ${test===run?'selected':''}>${esc(run.label)}</option>`).join('')}</select>`;
   const formatCI=(v,places)=>Array.isArray(v)?'95% CI ['+num(v[1],places)+', '+num(v[2],places)+']':'—';
   const gap=games?last.gap:last.kl.gap;
@@ -519,7 +521,7 @@ function generalization(d) {
     `${num(test.pairs)} pairs · ${num(test.excluded)} excluded. Familiar seeds appeared in the first training update. At update zero they had not been seen yet. Greedy play can visit new states even on a familiar seed. Every checkpoint uses the same evaluation simulator. Historical training builds can differ.` :
     `Student ${test.ema?'EMA':'raw'} weights · teacher at update ${num(test.teacher_version)}. The first ${num(test.probe_chunks)} training chunks supply ${num(test.decisions)} decisions across ${num(test.train_seeds)} seeds. The held-out sample has equally many decisions across ${num(test.validation_seeds)} separate seeds. This is an offline student experiment, independent of the live PPO losses.`;
   return `<div class="balance">${choose}${menu}</div>
-    <div class="balance"><h2>${esc(test.label)} · ${esc(detail(last))}</h2>
+    <div class="balance"><h2>${games?'':'Teacher transfer · '}${esc(test.label)} · ${esc(detail(last))}</h2>
       <small>Published ${esc(date.toLocaleString())}</small></div>
     <div class="metrics">${metrics}</div>
     <div class="notice"><b>${games?'Does progress carry over to new games?':'Does the student learn beyond its training examples?'}</b> ${esc(conclusion)}</div>
@@ -584,6 +586,7 @@ const views = {
 };
 function currentView() {
   const key=location.hash.slice(1);
+  if (key==='held-out-loss') return 'generalization';
   return Object.hasOwn(views,key)?key:'overview';
 }
 function render(preserve=false) {
@@ -597,7 +600,9 @@ function render(preserve=false) {
   const cursors=preserve ? Array.from(document.querySelectorAll('.chart[data-cursor]'),el=>[el.id,Number(el.dataset.cursor)]) : [];
   const opened=Array.from(document.querySelectorAll('details[open]'),el=>el.id);
   const focusables=()=>Array.from($('view').querySelectorAll('button,select,summary,svg[tabindex]'));
-  const focus=focusables().indexOf(active);
+  const focus=preserve || (active?.matches('button,select') && $('view').dataset.page===page)
+    ? focusables().indexOf(active) : -1;
+  $('view').dataset.page=page;
   plots=[];
   if (!d || d.empty && page!=='generalization') {
     $('view').innerHTML=empty('Waiting for the first training update.');
@@ -622,7 +627,7 @@ function render(preserve=false) {
   $('view').innerHTML=`<div class="balance page-title">
     <div><h1>${title}</h1><p>${subtitle}</p></div>
     <div class="cluster">${page==='transformer'?model:''}
-      ${finite(d.version)?'<span class="tag">v'+num(d.version)+'</span><small>Updated '+ago(lag)+'</small>':''}
+      ${finite(d.version)?'<span class="tag">Live model · v'+num(d.version)+'</span><small>Updated '+ago(lag)+'</small>':''}
     </div></div>
     <div class="content">
       ${d.stop?'<div class="notice warn">'+esc(d.stop)+'</div>':''}
@@ -658,6 +663,10 @@ $('view').addEventListener('click',e=>{
   const row=e.target.closest('[data-level]');
   if (button) {
     const key=button.dataset.option;
+    if (key==='study') {
+      const hash=button.value==='seen'?'#generalization':'#held-out-loss';
+      if (location.hash!==hash) {location.hash=hash;return}
+    }
     settings[key]=key==='range'?Number(button.value):button.value;
   } else if (row) {
     settings.level=row.dataset.level;
@@ -671,13 +680,17 @@ $('view').addEventListener('change',e=>{
     render();
   }
 });
-window.addEventListener('hashchange',()=>{render();window.scrollTo(0,0)});
+function route() {
+  settings.study=location.hash==='#held-out-loss'?'transfer':'seen';
+}
+window.addEventListener('hashchange',()=>{route();render();window.scrollTo(0,0)});
 let resizeTimer;
 window.addEventListener('resize',()=>{
   clearTimeout(resizeTimer);
   resizeTimer=setTimeout(()=>plots.forEach(draw),120);
 });
 document.addEventListener('visibilitychange',()=>{if (!document.hidden) poll()});
+route();
 if (data) refresh(); else poll();
 setInterval(poll,15000);
 </script>
