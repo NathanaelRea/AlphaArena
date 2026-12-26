@@ -1926,7 +1926,8 @@ pub fn end_player_turn_phase_two(state: &mut CombatState) -> StepResult {
                 .is_some_and(|card| has_turn_end_in_hand_effect(card.card_id))
         })
         .collect();
-    for uid in turn_end_cards {
+    let mut turn_end_cards = turn_end_cards.into_iter();
+    while let Some(uid) = turn_end_cards.next() {
         // Defensive: card may have been removed from hand by a
         // listener that fired during a previous iteration's effect
         // (e.g., BECKON's after_damage_received -> some hypothetical
@@ -1950,17 +1951,19 @@ pub fn end_player_turn_phase_two(state: &mut CombatState) -> StepResult {
 
         flush_rupture_deferred_strength(state);
 
-        // Combat-end short-circuit. BECKON / BAD_LUCK / REGRET each
-        // call `_check_combat_end()` immediately after their HP loss
-        // in Python (`combat.py:2378 / 2400 / 2434`). When the player
-        // is dead we must surface that to the caller before further
-        // pipeline stages (retain compute, flush, after_turn_end) run.
         if state.is_over {
-            return if state.player_won {
-                StepResult::CombatWon
-            } else {
-                StepResult::CombatLost
-            };
+            if state.player_won {
+                return StepResult::CombatWon;
+            }
+            // Debt still charges the run after lethal hand damage. Only
+            // settle pending copies from this turn's original hand snapshot.
+            for pending in turn_end_cards {
+                let id = state.cards[pending.0.get() as usize - 1].card_id;
+                if id == cards::CardId::Debt && state.player.hand.contains(&pending) {
+                    execute_turn_end_in_hand_effect(state, pending, id, cards_in_hand_at_turn_end);
+                }
+            }
+            return StepResult::CombatLost;
         }
         let _ = lost;
 
@@ -15530,6 +15533,24 @@ mod tests {
         assert_eq!(state.player.current_hp, 0);
         assert!(state.is_over);
         assert!(!state.player_won);
+    }
+
+    #[test]
+    fn turn_end_debt_still_charges_after_lethal_hand_damage() {
+        let mut state = state_with_curse_in_hand(CardId::Wither);
+        state.player.current_hp = 1;
+        state.gold = 27;
+        for id in 2..=3 {
+            let uid = CardUid::new(id).expect("non-zero");
+            state.cards.push(mk_curse(uid, CardId::Debt));
+            state.player.hand.push(uid);
+        }
+
+        assert_eq!(
+            end_player_turn_phase_two(&mut state),
+            StepResult::CombatLost
+        );
+        assert_eq!(state.gold, 7);
     }
 
     #[test]
