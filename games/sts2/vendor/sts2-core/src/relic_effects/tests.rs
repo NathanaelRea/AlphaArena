@@ -9274,6 +9274,30 @@ fn mummified_hand_frees_favorable_hand_card() {
     assert_eq!(freed, 1, "the 1-cost hand card was made free this turn");
 }
 
+#[test]
+#[serial_test::serial(global_registry)]
+fn mummified_hand_void_form_waives_stars_and_energy_for_selection() {
+    ensure_installed();
+    let mut state = fresh_state_with_player(70, 70);
+    give_player_relic(&mut state, RelicKind::MummifiedHand);
+    let player = state.player.creature_uid.unwrap();
+    apply_power_to_creature(&mut state, player, crate::PowerKind::VoidForm, 2);
+    let energy = push_card(&mut state, 1, crate::cards::CardType::Attack);
+    let stars = push_card(&mut state, 2, crate::cards::CardType::Attack);
+    state.cards[0].card_id = crate::cards::CardId::SovereignBlade;
+    state.cards[0].cost = 2;
+    state.cards[1].card_id = crate::cards::CardId::FallingStar;
+    state.cards[1].cost = 0;
+    let power = push_card(&mut state, 3, crate::cards::CardType::Power);
+    // Put the blade at the next random index in the two-card fallback pool.
+    let mut rng = state.run_rng.combat_card_selection.clone();
+    let index = rng.next_int_exclusive(0, 2) as usize;
+    state.player.hand.push(stars);
+    state.player.hand.insert(index, energy);
+    let _ = dispatch_after_card_played(&mut state, &make_card_ctx(power));
+    assert_eq!(state.cards[0].combat_var(crate::cards::VarKey::FreeThisTurn), 1);
+}
+
 /// `MummifiedHand` multi-pool fallback: when no hand card currently
 /// costs energy (all 0-cost), v0.107.1 still frees a card via the
 /// full-hand pool (4) — the old single-pool port returned without

@@ -34,7 +34,7 @@ pub(crate) fn on_after_card_played_mummified_hand(
             // Include local discounts such as Rocket Punch's stackable
             // reduction, even when the printed cost remains positive.
             let energy_now = !c.is_x_cost() && crate::hooks::effective_card_cost(state, *uid) > 0;
-            energy_now || crate::effective_star_cost(c) > 0
+            energy_now || crate::effective_star_cost_in_combat(state, c) > 0
         })
     };
     let pool1: Vec<crate::CardUid> = hand
