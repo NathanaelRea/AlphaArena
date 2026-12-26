@@ -2921,15 +2921,7 @@ impl CombatState {
                         }
                     }
                 }
-                let ctx = crate::hooks::DamageCtx {
-                    target: crate::hooks::CreatureRef::Player,
-                    ..crate::hooks::DamageCtx::default()
-                };
-                let _ = crate::relic_effects::centennial_puzzle::on_after_damage_received_centennial_puzzle(
-                    self,
-                    &ctx,
-                    before_current_hp - clamped_current_hp,
-                );
+                crate::relic_effects::centennial_puzzle::on_player_hp_loss(self);
             }
         }
         delta

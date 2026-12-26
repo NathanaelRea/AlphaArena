@@ -7,7 +7,7 @@ use super::{
     akabeko::*, anchor::*, art_of_war::*, bag_of_marbles::*, bag_of_preparation::*,
     beating_remnant::*, big_hat::*, big_mushroom::*, black_blood::*, blood_vial::*,
     book_repair_knife::*, bookmark::*, booming_conch::*, bound_phylactery::*, brimstone::*,
-    bronze_scales::*, burning_blood::*, candelabra::*, captains_wheel::*, centennial_puzzle::*,
+    bronze_scales::*, burning_blood::*, candelabra::*, captains_wheel::*,
     chandelier::*, charons_ashes::*, cloak_clasp::*, cracked_core::*, data_disk::*,
     demon_tongue::*, divine_destiny::*, divine_right::*, emotion_chip::*, fake_anchor::*,
     fake_blood_vial::*, festive_popper::*, fiddle::*, galactic_dust::*, gambling_chip::*,
@@ -5731,36 +5731,41 @@ fn centennial_puzzle_state_with_draw_pile(n_cards: usize) -> CombatState {
     state
 }
 
-fn centennial_player_damage_ctx(_state: &CombatState) -> crate::hooks::DamageCtx {
-    // The listener only gates on `target == Player` + `damage > 0`;
-    // dealer is unused. `target` defaults to `Player` via
-    // `CreatureRef::default`, but set it explicitly for clarity.
-    crate::hooks::DamageCtx {
-        target: crate::hooks::CreatureRef::Player,
-        ..crate::hooks::DamageCtx::default()
+#[test]
+#[serial_test::serial(global_registry)]
+fn centennial_puzzle_reshuffles_before_painful_stabs_adds_a_wound() {
+    ensure_installed();
+    let mut state = centennial_puzzle_state_with_draw_pile(0);
+    let enemy = push_enemy(&mut state, 2, 30);
+    apply_power_to_creature(&mut state, enemy, PowerKind::PainfulStabs, 1);
+    for id in 1..=3 {
+        let uid = push_card(&mut state, id, crate::cards::CardType::Skill);
+        state.player.discard.push(uid);
     }
+
+    crate::combat_loop::apply_damage_to_player(
+        &mut state,
+        CreatureRef::Enemy(enemy),
+        5,
+        ValueProps::MOVE,
+        None,
+    );
+    assert_eq!(state.player.hand.len(), 3);
+    assert!(state.player.draw.is_empty());
+    assert_eq!(state.player.discard.len(), 1);
+    assert_eq!(state.player.discard[0], state.cards[3].uid);
+    assert_eq!(state.cards[3].card_id, crate::cards::CardId::Wound);
 }
 
 #[test]
 #[serial_test::serial(global_registry)]
 fn centennial_puzzle_first_damage_draws_three() {
-    // Defensive re-installation — the
-    // `after_damage_received_register_and_dispatch_roundtrip`
-    // smoke probe registers a counter-only handler against
-    // `RelicId::CentennialPuzzle`, overwriting the production
-    // draw-3 listener. Re-install restores the real arm so this
-    // ownership-gated test sees draw_pile shrink by 3.
-    register_after_damage_received(
-        RelicId::CentennialPuzzle,
-        on_after_damage_received_centennial_puzzle as AfterDamageReceivedFn,
-    );
     ensure_installed();
     let mut state = centennial_puzzle_state_with_draw_pile(5);
     assert_eq!(centennial_puzzle_counter(&state), 0, "ready");
     let starting_hand = state.player.hand.len();
-    let ctx = centennial_player_damage_ctx(&state);
-    let result = dispatch_after_damage_received(&mut state, &ctx, 5);
-    assert_eq!(result, EffectResult::Resolved);
+    let player = state.player.creature_uid.unwrap();
+    crate::hooks::dispatch_after_current_hp_changed(&mut state, player, -5);
     assert_eq!(
         state.player.hand.len(),
         starting_hand + 3,
@@ -5776,8 +5781,8 @@ fn centennial_puzzle_second_damage_inert() {
     let mut state = centennial_puzzle_state_with_draw_pile(5);
     set_centennial_puzzle_counter(&mut state, 1);
     let starting_hand = state.player.hand.len();
-    let ctx = centennial_player_damage_ctx(&state);
-    let _ = dispatch_after_damage_received(&mut state, &ctx, 5);
+    let player = state.player.creature_uid.unwrap();
+    crate::hooks::dispatch_after_current_hp_changed(&mut state, player, -5);
     assert_eq!(
         state.player.hand.len(),
         starting_hand,
@@ -5792,8 +5797,8 @@ fn centennial_puzzle_zero_damage_does_not_arm() {
     ensure_installed();
     let mut state = centennial_puzzle_state_with_draw_pile(5);
     let starting_hand = state.player.hand.len();
-    let ctx = centennial_player_damage_ctx(&state);
-    let _ = dispatch_after_damage_received(&mut state, &ctx, 0);
+    let player = state.player.creature_uid.unwrap();
+    crate::hooks::dispatch_after_current_hp_changed(&mut state, player, 0);
     assert_eq!(
         state.player.hand.len(),
         starting_hand,

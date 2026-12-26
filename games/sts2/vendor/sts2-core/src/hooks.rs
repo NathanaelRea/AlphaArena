@@ -7265,7 +7265,7 @@ fn after_damage_received_staged(
     });
 
     // Bead `sts2-rs-9jhc`: relic-side `after_damage_received` fan-out
-    // (CentennialPuzzle / BurningBlood-style listeners). Fires after
+    // (SelfFormingClay and other listeners). Fires after
     // the power-side walk so relics see the same post-mitigation
     // `damage` value, but before the Inferno post-walk so relics
     // observe state before Inferno's enemy-fan-out lands. Listeners
@@ -10166,6 +10166,10 @@ pub fn dispatch_after_current_hp_changed(
     // lower max HP. A max HP change alone leaves the bonus in place.
     if hp_delta < 0 && state.relics.owns(crate::RelicKind::RedSkull) {
         crate::relic_effects::helpers::red_skull_check_hp(state);
+    }
+
+    if hp_delta < 0 && state.player.creature_uid == Some(creature) {
+        crate::relic_effects::centennial_puzzle::on_player_hp_loss(state);
     }
 
     // Only HP LOSS on the player's Osty triggers NecroMastery.
