@@ -3484,13 +3484,8 @@ fn listener_ninja_scroll(state: &mut CombatState) -> EffectResult {
         return EffectResult::NotImplemented;
     }
     for _ in 0..NINJA_SCROLL_SHIVS {
-        let mut card = sts2_core::cards::Card::pod_defaults();
-        card.card_id = sts2_core::cards::CardId::Shiv;
-        card.card_type = sts2_core::cards::CardType::Attack;
-        card.cost = 0;
-        card.base_damage = 4;
-        card.base_block = 0;
-        card.target_type = sts2_core::cards::TargetType::Enemy;
+        let card =
+            crate::cards::status::card_from_spec(&crate::cards::status_specs_generated::shiv());
         let _ = sts2_core::card_effects::spawn_card_into_hand(state, card);
     }
     EffectResult::Resolved
@@ -8361,6 +8356,7 @@ mod tests {
         for uid in new_uids {
             let card = state.cards.iter().find(|c| c.uid == *uid).unwrap();
             assert_eq!(card.card_id, CardId::Shiv);
+            assert!(card.tags.contains(sts2_core::cards::CardTag::Shiv));
             assert_eq!(card.cost, 0);
             assert_eq!(card.base_damage, 4);
         }
