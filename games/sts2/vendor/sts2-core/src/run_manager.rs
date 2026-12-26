@@ -516,11 +516,11 @@ impl RunManager {
 
     #[must_use]
     pub fn with_ascension(seed: i32, character_id: CharacterId, ascension_level: u8) -> Self {
-        Self::build(
-            seed,
+        Self::with_ascension_for(
+            crate::GameVersion::V0_107_1,
+            u64::from(seed as u32),
             character_id,
             ascension_level,
-            crate::GameVersion::V0_107_1,
         )
     }
 
@@ -587,13 +587,17 @@ impl RunManager {
         }
     }
 
-    /// Shared body of [`Self::with_ascension`] / [`Self::with_game_version`].
-    fn build(
-        seed: i32,
+    /// Construct directly with the final game version and master seed so the
+    /// Act 1 map and its RNG stream only need to be generated once.
+    #[must_use]
+    pub fn with_ascension_for(
+        game_version: crate::GameVersion,
+        master: u64,
         character_id: CharacterId,
         ascension_level: u8,
-        game_version: crate::GameVersion,
     ) -> Self {
+        let master = game_version.normalize_seed(master);
+        let seed = master as i32;
         let starter: CharacterStarter = character_starter(character_id);
         let mut run_state = RunState::new();
         run_state.game_version = game_version;
@@ -662,11 +666,9 @@ impl RunManager {
         // passes. Discovered via R3.2 map-parity script: 3 different
         // string seeds produced byte-identical act maps.
         //
-        // GH #788: seeded in the run's game build. `seed` is the i32 view of
-        // the hashed master seed; a v0.111.0 master wider than 32 bits comes
-        // in through [`Self::with_run_seed`].
-        run_state.rng =
-            crate::run_rng_set::RunRngSet::new_for(game_version, u64::from(seed as u32));
+        // The legacy seed is just the low 32 bits. Use the full master
+        // for named streams in builds with 64-bit seed arithmetic.
+        run_state.rng = crate::run_rng_set::RunRngSet::new_for(game_version, master);
         // Grant the starter relic. Mirrors Python's
         // `player.obtain_relic(config["starter_relic"])`.
         run_state.relics.push(starter.starter_relic);

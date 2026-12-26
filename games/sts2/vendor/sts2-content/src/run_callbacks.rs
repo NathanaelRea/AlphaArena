@@ -783,9 +783,25 @@ pub fn new_run_manager_for_character_with_ascension(
     character: CharacterId,
     ascension_level: u8,
 ) -> RunManager {
+    new_run_manager_for_character_with_ascension_for(
+        sts2_core::GameVersion::V0_107_1,
+        u64::from(seed as u32),
+        character,
+        ascension_level,
+    )
+}
+
+/// Build the run from its final, already hashed master seed.
+#[must_use]
+pub fn new_run_manager_for_character_with_ascension_for(
+    version: sts2_core::GameVersion,
+    master: u64,
+    character: CharacterId,
+    ascension_level: u8,
+) -> RunManager {
     crate::cards::dispatch::ensure_installed();
 
-    let mut rm = RunManager::with_ascension(seed, character, ascension_level)
+    let mut rm = RunManager::with_ascension_for(version, master, character, ascension_level)
         .with_content_callbacks(ironclad_content_callbacks());
     populate_starter_deck(&mut rm.run_state, character);
     rm
@@ -1873,6 +1889,29 @@ mod tests {
             character_starter(CharacterId::Defect).starter_relic,
             RelicId::CrackedCore
         );
+    }
+
+    #[test]
+    fn direct_run_seed_matches_reseeding_including_map_and_boss() {
+        use sts2_core::GameVersion::{V0_107_1, V0_111_0};
+        for version in [V0_107_1, V0_111_0] {
+            for master in [0, u64::from(u32::MAX), 0x1234_5678_9abc_def0] {
+                let old = new_run_manager_for_character_with_ascension(
+                    master as i32,
+                    CharacterId::Silent,
+                    10,
+                )
+                .with_game_version(version)
+                .with_run_seed(master);
+                let new = new_run_manager_for_character_with_ascension_for(
+                    version,
+                    master,
+                    CharacterId::Silent,
+                    10,
+                );
+                assert_eq!(old.run_state, new.run_state);
+            }
+        }
     }
 
     /// Ascension routing preserves character: A1+ runs for Silent get

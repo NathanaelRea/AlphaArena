@@ -170,9 +170,7 @@ impl RunSession {
         sts2_content::potions::dispatch::install_default_registry();
         // C# 用种子字符串原样哈希（不做 SeedHelper 规范化）
         let master = VERSION.run_seed_hash(seed);
-        let rm = sts2_content::run_callbacks::new_run_manager_for_character_with_ascension(master as i32, cid, asc)
-            .with_game_version(VERSION)
-            .with_run_seed(master)
+        let rm = sts2_content::run_callbacks::new_run_manager_for_character_with_ascension_for(VERSION, master, cid, asc)
             .with_neow_start();
         let mut rm = rm;
         // 与游戏一致的交互方式：获得时的删牌、升级、变形都让玩家选，药水栏满时让玩家选丢哪瓶，事件遗物直接给
