@@ -6868,6 +6868,9 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
 /// is per-card-instance and the arena already gates by live combat;
 /// staying arena-scoped avoids 5 pile-iterator allocations per turn-end.
 fn clear_per_turn_card_vars(state: &mut CombatState) {
+    // Expire Flatten's discount together with its cost-roll baseline.
+    // A retained copy can be visible during the enemy turn.
+    state.combat_log.osty_attacks_this_turn = 0;
     for card in &mut state.cards {
         // Single-scan form of `if combat_var(k) != 0 { set_combat_var(k, 0) }`
         // (perf 2026-07-04): both `combat_var` and `set_combat_var` operate on
@@ -10523,6 +10526,26 @@ mod tests {
             1,
             "Buffer stack preserved when block fully absorbs the hit",
         );
+    }
+
+    #[test]
+    fn retained_flatten_loses_osty_discount_before_enemy_turn() {
+        let mut state = state_for_end_turn_phase_two(1);
+        let uid = state.player.hand[0];
+        state.cards.push(crate::cards::Card {
+            uid,
+            card_id: cards::CardId::Flatten,
+            cost: 2,
+            keyword_override: Some(cards::KeywordOverride::RETAIN),
+            ..crate::cards::Card::pod_defaults()
+        });
+        state.combat_log.osty_attacks_this_turn = 1;
+        assert_eq!(hooks::effective_card_cost(&state, uid), 0);
+
+        assert_eq!(end_player_turn_phase_two(&mut state), StepResult::Advanced);
+        assert_eq!(state.phase, CombatPhase::EnemyTurnStart);
+        assert_eq!(state.player.hand.as_slice(), &[uid]);
+        assert_eq!(hooks::effective_card_cost(&state, uid), 2);
     }
 
     #[test]
