@@ -1265,7 +1265,7 @@ fn run_auto_pre_play(
 /// `PlayerPlayPhase`, the `before_play_phase_start` relic dispatch, and a final
 /// combat-end re-check. Bead `sts2-rs-181`.
 fn finish_turn_start_tail(state: &mut CombatState) -> StepResult {
-    let earring_ended_turn = whispering_earring_auto_play(state);
+    whispering_earring_auto_play(state);
 
     // Co-op: a teammate's `RunAutoPrePlayPhase` ends here; ours is followed by
     // every teammate's before the play phase opens.
@@ -1299,8 +1299,8 @@ fn finish_turn_start_tail(state: &mut CombatState) -> StepResult {
         }
     }
 
-    if earring_ended_turn && state.player.request_end_turn_after_play {
-        state.player.request_end_turn_after_play = false;
+    // Mayhem and Whispering Earring can both play Void Form before manual play.
+    if std::mem::take(&mut state.player.request_end_turn_after_play) {
         if state.phase == CombatPhase::PlayerPlayPhase && !state.is_over {
             return end_turn_dispatch(state);
         }
@@ -1311,9 +1311,9 @@ fn finish_turn_start_tail(state: &mut CombatState) -> StepResult {
 
 pub const WHISPERING_EARRING_MAX_CARDS: u8 = 13;
 
-fn whispering_earring_auto_play(state: &mut CombatState) -> bool {
+fn whispering_earring_auto_play(state: &mut CombatState) {
     if state.is_over || state.turn_number() > 1 {
-        return false;
+        return;
     }
     let copies = state
         .relics
@@ -1321,9 +1321,8 @@ fn whispering_earring_auto_play(state: &mut CombatState) -> bool {
         .filter(|r| !r.is_melted && r.kind == crate::RelicKind::WhisperingEarring)
         .count();
     if copies == 0 {
-        return false;
+        return;
     }
-    let end_requested_before = state.player.request_end_turn_after_play;
     let start_turn = state.turn_number();
     let prev_vakuu = std::mem::replace(&mut state.vakuu_selector, true);
     for _ in 0..copies {
@@ -1384,7 +1383,6 @@ fn whispering_earring_auto_play(state: &mut CombatState) -> bool {
         }
     }
     state.vakuu_selector = prev_vakuu;
-    !end_requested_before && state.player.request_end_turn_after_play
 }
 
 fn whispering_earring_first_playable(state: &CombatState) -> Option<crate::CardUid> {

@@ -3273,6 +3273,34 @@ fn tyranny_card_applies_power() {
 }
 
 #[test]
+fn mayhem_playing_void_form_ends_the_turn_before_manual_play() {
+    crate::cards::dispatch::install_default_registry();
+    let (mut state, _) = fresh_state_with_enemy(200);
+    state.init_player_creature();
+    apply_power_to_player(&mut state, PowerKind::Mayhem, 1);
+    // Mayhem plays the sixth card after each five-card draw.
+    for i in 1..=12 {
+        let id = if i == 6 {
+            CardId::VoidForm
+        } else {
+            CardId::StrikeRegent
+        };
+        let card = crate::cards::spec_index::card_pod_from_id(id, false).unwrap();
+        sts2_core::card_effects::spawn_card_into_draw_pile_bottom(&mut state, card);
+    }
+    state.phase = sts2_core::CombatPhase::PlayerTurnStart;
+    state.round = 2;
+
+    let result = sts2_core::combat_loop::start_player_turn(&mut state);
+
+    assert_eq!(result, sts2_core::StepResult::Advanced);
+    assert_eq!(player_has_power(&state, PowerKind::VoidForm), Some(2));
+    assert_eq!(state.round, 3);
+    assert_eq!(state.phase, sts2_core::CombatPhase::PlayerPlayPhase);
+    assert!(!state.player.request_end_turn_after_play);
+}
+
+#[test]
 fn void_form_discounts_start_on_the_next_player_turn() {
     install_pool();
     let (mut state, _e) = fresh_state_with_enemy(200);
