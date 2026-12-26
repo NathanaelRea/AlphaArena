@@ -6862,6 +6862,10 @@ noop_hook!(after_forge, ForgeCtx, (), ());
 // ---------------------------------------------------------------------------
 
 pub fn iter_power_listeners(state: &CombatState) -> impl Iterator<Item = ListenerRef> + '_ {
+    friendly_power_listeners(state).chain(enemy_power_listeners(state))
+}
+
+fn friendly_power_listeners(state: &CombatState) -> impl Iterator<Item = ListenerRef> + '_ {
     // Bead sts2-rs-4zxc0: post-au4l2 (commit 62d8c3ff) card-driven
     // `apply_power_to_player` routes through
     // `state.creatures[player_uid].powers`; legacy paths and many
@@ -6895,6 +6899,10 @@ pub fn iter_power_listeners(state: &CombatState) -> impl Iterator<Item = Listene
             .filter(move |uid| !creature_powers.contains(uid)),
     );
     let ally_powers = state.allies.iter().flat_map(|a| a.powers.iter().copied());
+    player_powers.chain(ally_powers).map(ListenerRef::Power)
+}
+
+fn enemy_power_listeners(state: &CombatState) -> impl Iterator<Item = ListenerRef> + '_ {
     // In a co-op seat pass the enemies already heard the event in the main
     // walk; the pass is for the seated teammate's own listeners
     // (`crate::coop::seat_pass`).
@@ -6909,10 +6917,7 @@ pub fn iter_power_listeners(state: &CombatState) -> impl Iterator<Item = Listene
             .into_iter()
             .flatten()
     });
-    player_powers
-        .chain(ally_powers)
-        .chain(enemy_powers)
-        .map(ListenerRef::Power)
+    enemy_powers.map(ListenerRef::Power)
 }
 
 pub fn iter_relic_listeners(state: &CombatState) -> impl Iterator<Item = ListenerRef> + '_ {
@@ -12182,6 +12187,25 @@ const BEFORE_SIDE_TURN_START_KINDS: crate::PowerKindSet = crate::PowerKindSet::f
     PowerKind::Unmovable,
 ]);
 
+/// Player powers tick before their relics grant new powers (e.g. Blur).
+/// Enemy powers such as Rampart resolve after relics, including orb evocations.
+pub(crate) fn dispatch_player_side_turn_start(
+    state: &mut CombatState,
+    fire_relics: impl FnOnce(&mut CombatState),
+) {
+    let ctx = TurnSideCtx::default();
+    power_hook_dispatch(state, PowerHook::AfterSideTurnStart, |state| {
+        let effects = collect_side_start_from(state, &ctx, friendly_power_listeners(state));
+        apply_effects(state, &effects);
+    });
+    crate::coop::seat_pass(state, &ctx, dispatch_after_side_turn_start_seated);
+    fire_relics(state);
+    power_hook_dispatch(state, PowerHook::AfterSideTurnStart, |state| {
+        let effects = collect_side_start_from(state, &ctx, enemy_power_listeners(state));
+        apply_effects(state, &effects);
+    });
+}
+
 /// Fire `after_side_turn_start` on every listener and apply any deferred
 /// [`Effect`]s post-walk. **Bead sts2-rs-3to (P2-2b)**: takes `&mut state`
 /// (was `&state`) so Poison's self-tick + amount-decrement effects fire
@@ -12266,6 +12290,14 @@ pub fn collect_after_side_turn_start(
     state: &CombatState,
     ctx: &TurnSideCtx,
 ) -> SmallVec<[Effect; 4]> {
+    collect_side_start_from(state, ctx, iter_power_listeners(state))
+}
+
+fn collect_side_start_from(
+    state: &CombatState,
+    ctx: &TurnSideCtx,
+    listeners: impl Iterator<Item = ListenerRef>,
+) -> SmallVec<[Effect; 4]> {
     let mut effects: SmallVec<[Effect; 4]> = SmallVec::new();
     // present_kinds gate (perf-gates sweep 2026-07-04): the walk below only
     // reaches the [`after_side_turn_start`] arms in
@@ -12278,7 +12310,7 @@ pub fn collect_after_side_turn_start(
         .present_kinds()
         .intersects(&AFTER_SIDE_TURN_START_WALK_ARMS)
     {
-        for listener in iter_power_listeners(state) {
+        for listener in listeners {
             // Folded `AfterPlayerTurnStart` powers (Inferno / Loop / SummonNextTurn /
             // CrimsonMantle) are dispatched by `combat_loop` in the auto-play
             // cluster over the pre-auto-play snapshot — skip them here so they

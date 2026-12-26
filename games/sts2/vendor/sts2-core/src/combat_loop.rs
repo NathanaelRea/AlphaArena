@@ -899,9 +899,10 @@ fn relic_side_dispatch(
 }
 
 fn fire_after_side_turn_start(state: &mut CombatState) {
-    hooks::dispatch_after_side_turn_start(state, &hooks::TurnSideCtx::default());
-    relic_side_dispatch(state, PlannedChannel::AfterSideTurnStart, |state| {
-        let _ = crate::relic_effects::dispatch_after_side_turn_start(state, Side::Player);
+    hooks::dispatch_player_side_turn_start(state, |state| {
+        relic_side_dispatch(state, PlannedChannel::AfterSideTurnStart, |state| {
+            let _ = crate::relic_effects::dispatch_after_side_turn_start(state, Side::Player);
+        });
     });
 }
 
@@ -8837,6 +8838,38 @@ mod tests {
             turret.block, 25,
             "Rampart grants its 25 block AFTER the popper damage lands",
         );
+    }
+
+    #[test]
+    #[serial_test::serial(global_registry)]
+    fn turn_start_relic_orb_overflow_precedes_rampart_block() {
+        crate::relic_effects::install_default_registry();
+        let mut state = state_with_cultists(2);
+        state.phase = CombatPhase::PlayerTurnStart;
+        state.round = 1;
+        state.player.character = Some(crate::potions::CharacterId::Defect);
+        state.init_player_creature();
+        state.creatures[0].species = Some(MonsterKind::LivingShield);
+        state.creatures[1].species = Some(MonsterKind::TurretOperator);
+        let shield = state.enemy_uids[0];
+        crate::card_effects::apply_power_to_enemy(&mut state, shield, crate::PowerKind::Rampart, 25);
+
+        // The fourth orb evokes Lightning against the turret.
+        state.run_rng.combat_targets = crate::dotnet_rng::Rng::new(0);
+        crate::orbs::channel_orb(&mut state, crate::orbs::Orb::lightning());
+        state.relics.push(crate::Relic {
+            id: NonZeroU32::new(100).unwrap(),
+            kind: crate::RelicKind::InfusedCore,
+            counter: 0,
+            is_wax: false,
+            is_melted: false,
+        });
+
+        start_player_turn(&mut state);
+
+        let turret = &state.creatures[1];
+        assert_eq!(turret.current_hp, 41);
+        assert_eq!(turret.block, 25);
     }
 
     /// Round 1: block on entry stays untouched (Python's `if
