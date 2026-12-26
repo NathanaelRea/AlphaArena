@@ -992,6 +992,35 @@ fn thinking_ahead_draws_two_and_opens_putback() {
 }
 
 #[test]
+fn thinking_ahead_finishes_drawing_after_stratagem_before_putback() {
+    use sts2_core::{resolve_choice_atomic_apply, ChoiceKind, StepResult};
+
+    install_pool();
+    let (mut state, _) = fresh_state(CardId::ThinkingAhead, 0, 0);
+    add_player_creature(&mut state);
+    play_stratagem(&mut state, None);
+    let a = push_draw_card_id(&mut state, CardId::Finesse);
+    let b = push_draw_card_id(&mut state, CardId::FlashOfSteel);
+    state.player.draw.clear();
+    state.player.discard.extend([a, b]);
+    let first = push_draw_card_id(&mut state, CardId::Impatience);
+
+    play_thinking_ahead(&mut state, None);
+    assert_eq!(state.player.hand.as_slice(), &[first]);
+    let pick = state.pending_choice.as_ref().unwrap();
+    assert_eq!(pick.kind, ChoiceKind::AddFromDrawToHand);
+    assert_eq!(pick.options.len(), 2);
+    assert_eq!(
+        resolve_choice_atomic_apply(&mut state, &[0]),
+        StepResult::PendingChoice
+    );
+    let put_back = state.pending_choice.as_ref().unwrap();
+    assert_eq!(put_back.kind, ChoiceKind::PutBack);
+    assert_eq!(put_back.options.len(), 3);
+    assert_eq!(put_back.options[0].card_uid, Some(first));
+}
+
+#[test]
 fn thinking_ahead_putback_option_order_is_raw_hand_order() {
     install_pool();
     let (mut state, _euid) = fresh_state(CardId::ThinkingAhead, 0, 0);
@@ -1040,17 +1069,21 @@ fn thinking_ahead_putback_option_order_is_raw_hand_order() {
 }
 
 #[test]
-fn thinking_ahead_single_card_auto_takes_to_draw_top_no_choice() {
+fn thinking_ahead_single_card_forced_putback_pins_draw_top() {
     install_pool();
     let (mut state, _euid) = fresh_state(CardId::ThinkingAhead, 0, 0);
     // Exactly one card available to draw (empty hand before draw).
     let only = push_draw_card_id(&mut state, CardId::Finesse);
 
     let _ = lookup(CardId::ThinkingAhead).expect("registered")(&mut state, None);
-    assert!(
-        state.pending_choice.is_none(),
-        "≤1 hand card auto-takes — no choice surfaced",
-    );
+    // The decision layer automatically submits a mandatory one-card selection.
+    let pick = state.pending_choice.as_ref().unwrap();
+    assert_eq!(pick.kind, sts2_core::ChoiceKind::PutBack);
+    assert_eq!((pick.min_select, pick.max_select), (1, 1));
+    assert!(!pick.can_skip);
+    assert_eq!(pick.options.len(), 1);
+    sts2_core::resolve_choice_atomic_apply(&mut state, &[0]);
+    assert!(state.pending_choice.is_none());
     assert!(
         state.player.hand.is_empty(),
         "the single drawn card was moved out of hand",
