@@ -1843,6 +1843,22 @@ fn touch_of_insanity_opens_make_free_choice_then_resolves() {
     );
 }
 
+#[test]
+fn touch_of_insanity_offers_zero_cost_attacks_under_tangled() {
+    ensure_installed();
+    let mut state = fresh_state_with_player(80, 80);
+    let player = state.player.creature_uid.unwrap();
+    apply_power_to_creature(&mut state, player, PowerKind::Tangled, 1);
+    let attack = push_test_card(&mut state, 1, 0, false);
+    state.cards[0].card_type = sts2_core::cards::CardType::Attack;
+    let paid = push_test_card(&mut state, 2, 1, false);
+    state.player.hand.extend([attack, paid]);
+    dispatch(&mut state, PotionKind::TouchOfInsanity, None);
+    let choice = state.pending_choice.expect("both cards cost energy");
+    assert_eq!(choice.options.len(), 2);
+    assert_eq!(choice.options[0].card_uid, Some(attack));
+}
+
 /// Bead `sts2-rs-1xmxp`: a single cost-bearing card → FirstOrDefault
 /// auto-free, no prompt.
 #[test]
