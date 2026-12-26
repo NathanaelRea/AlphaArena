@@ -1,0 +1,685 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>STS2 · Training overview</title>
+<style>
+:root {
+  --bg:#0c1016; --panel:#141b24; --edge:#28313e; --muted:#9aaabe; --text:#eef2f8;
+  --accent:#61dfc1; --gold:#ffcb7c; --violet:#b3a2ff; --blue:#80b6ff; --red:#ff958c;
+  font:14px/1.5 system-ui,sans-serif; color:var(--text); background:var(--bg);
+  font-variant-numeric:tabular-nums; -webkit-font-smoothing:antialiased;
+}
+*{box-sizing:border-box}
+body,h1,h2,h3,p,figure,ul{margin:0}
+.wrap{width:min(1296px,94%);margin:auto}
+header{background:#10151ded;border-bottom:1px solid var(--edge);position:sticky;top:0;z-index:4;backdrop-filter:blur(16px)}
+header .wrap,.brand,nav,.balance,.options,.status,.cluster,.key{display:flex;align-items:center;gap:14px}
+header .wrap{gap:clamp(18px,4vw,70px)}
+.brand{gap:10px;font-size:17px;letter-spacing:-.4px;font-weight:680;white-space:nowrap}
+.brand svg{width:30px;height:34px}
+.brand span{font-weight:450;color:var(--muted)}
+nav{gap:clamp(18px,2.25vw,38px)}
+nav a{display:block;line-height:64px;color:var(--muted);font-weight:560;text-decoration:none;position:relative}
+nav a:hover,button:not(:disabled):hover,summary:hover{color:white}
+nav [aria-current]{color:var(--accent)}
+nav [aria-current]::after{content:"";height:2px;background:currentColor;position:absolute;inset:auto 0 0}
+.status{margin-left:auto;font-size:13px;gap:10px;color:var(--muted);white-space:nowrap}
+.status strong{font-weight:560;display:flex;align-items:center;gap:9px;color:var(--gold)}
+.status .online{color:var(--accent)}
+.status strong::before,.dot{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor}
+.status strong::before{box-shadow:0 0 10px currentColor}
+main{padding:30px 0 16px}
+h1{font-size:clamp(24px,2vw,30px);font-weight:650;letter-spacing:-.9px;line-height:1.25}
+h2{font-size:17px;letter-spacing:-.3px;font-weight:620}
+h3{font-size:14px;font-weight:570}
+.muted,p,small,footer,.key,.tag{color:var(--muted)}
+p{margin:4px 0;font-size:13px}
+small,footer,.tag,.key{font-size:12px}
+b,strong{font-weight:620}
+.balance{justify-content:space-between;flex-wrap:wrap;gap:10px}
+.cluster{flex-wrap:wrap;gap:8px 18px}
+.page-title{margin-bottom:21px}
+.page-title p{margin-bottom:0}
+.tag{display:inline-block;padding:3px 8px;border:1px solid var(--edge);border-radius:5px;font-weight:500;white-space:nowrap}
+.highlight{color:var(--gold);background:#ffcb7c0d;border-color:#ffcb7c35}
+.positive{color:var(--accent)}
+.warning{color:var(--gold)}
+.danger{color:var(--red)}
+.grid,.side,.content{display:grid;gap:18px;align-items:start}
+.grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.grid.overview{grid-template-columns:minmax(0,1.17fr) minmax(0,1fr)}
+.panel,.metrics,.notice,.empty{border-radius:13px;border:1px solid var(--edge);background:var(--panel);min-width:0}
+.panel{padding:20px}
+.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));padding:21px 0;background:linear-gradient(110deg,#16252c,#151c26 55%,#181e2b)}
+.stat{padding:0 clamp(12px,1.7vw,26px);border-left:1px solid #ffffff15;overflow-wrap:anywhere}
+.stat:first-child{border:none}
+.stat>span{font-size:13px;color:#b2bfd0}
+.stat>strong,.headline{display:block;font-size:clamp(23px,2vw,29px);letter-spacing:-.8px;line-height:1.25;margin:5px 0 3px;font-weight:590}
+.headline{font-size:32px;letter-spacing:-1.2px}
+.policy{margin:12px 0 6px}
+.key{gap:6px}
+.options{gap:2px;border:1px solid var(--edge);border-radius:8px;background:#0e141c;padding:3px}
+button,select{font:inherit;cursor:pointer;color:var(--muted);border:0;background:none;border-radius:5px;font-size:13px;font-weight:520;padding:6px 11px}
+button:disabled{opacity:.3;cursor:default}
+select{padding:8px 12px;background:#1c2633;border:1px solid #344351;color:var(--text);max-width:100%}
+.options button[aria-pressed=true]{background:#293746;color:var(--text);box-shadow:0 1px 4px #0004}
+:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+.notice,.empty{padding:15px 19px;color:#bdccdd;font-size:13px}
+.empty{color:var(--muted);border-style:dashed;align-content:center;text-align:center}
+.notice{border-left:3px solid var(--accent);line-height:1.65}
+.notice.warn{border-left-color:var(--gold)}
+.notice b{color:var(--text)}
+#failure:not(:empty){margin-bottom:15px}
+.table{overflow:auto;border-radius:8px}
+table{width:100%;border-collapse:collapse;text-align:right;white-space:nowrap;font-size:13px}
+th,td{padding:10px 9px;border-bottom:1px solid var(--edge)}
+th{font-weight:500;color:var(--muted);font-size:12px}
+th:first-child,td:first-child{text-align:left;padding-left:0}
+th:last-child,td:last-child{padding-right:0}
+tr:last-child td{border-bottom:0}
+.panel .table{margin-top:12px}
+.ladder{padding:20px 0 8px}
+.ladder>div:not(.table){padding:0 20px}
+.ladder th:first-child,.ladder td:first-child{padding-left:20px}
+.ladder th:last-child,.ladder td:last-child{padding-right:20px}
+.ladder td{padding-block:0;height:47px}
+.ladder th:nth-child(2){text-align:left}
+.ladder [data-level]{cursor:pointer}
+.ladder tr[aria-selected="true"]{box-shadow:inset 3px 0 var(--accent);background:#61dfc110}
+.ladder tr[aria-selected="true"] button,.ladder tr[aria-selected="true"] b{color:var(--accent)}
+.ladder tbody tr:hover{background-color:#ffffff08}
+.ladder button{background:transparent;box-shadow:none;color:var(--text);text-align:left;font-weight:630;font-size:14px;padding:10px 0;min-width:36px}
+.frontier{margin-left:6px;color:var(--gold)}
+.spark{width:34%}
+.spark svg{display:block;width:100%;min-width:76px;height:34px}
+.meter{width:100%;height:5px;border-radius:3px;background:#283341;overflow:hidden}
+.meter i{display:block;height:100%;border-radius:inherit;background:var(--accent)}
+.character{display:grid;align-items:center;grid-template-columns:100px 1fr 64px 67px;gap:12px;margin-top:15px;font-size:13px}
+.character :is(strong,small){text-align:right}
+.chart{position:relative;min-height:192px;margin-top:10px}
+.chart svg{width:100%;display:block;overflow:visible;touch-action:pan-y}
+.chart text{fill:var(--muted);font:11px system-ui,sans-serif;font-variant-numeric:tabular-nums}
+.chart .empty{height:190px}
+.tip{position:absolute;z-index:2;pointer-events:none;display:none;padding:10px 12px;border:1px solid #3b4b60;border-radius:8px;background:#0c111bf7;box-shadow:0 6px 24px #0006;font-size:12px;max-width:95%;line-height:1.7}
+.tip strong{display:block;margin-bottom:2px}
+.tip .dot{margin-right:5px}
+.trend p{min-height:39px}
+.trend small{display:block}
+.trend .balance>b{font-weight:580;font-size:20px;letter-spacing:-.45px}
+details+details{border-top:1px solid var(--edge)}
+summary{padding:12px 0;cursor:pointer;font-size:13px;font-weight:540}
+details p,code,.long{overflow-wrap:anywhere;white-space:normal;text-align:left}
+code{font-size:12px}
+.long{min-width:145px;max-width:350px}
+footer{padding:6px 0 28px}
+footer a{color:inherit}
+@media(max-width:1020px){
+  .grid.overview{grid-template-columns:1fr}
+  .side{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .status span{display:none}
+  .character{grid-template-columns:90px 1fr 60px 55px;gap:8px}
+  .metrics{grid-template-columns:repeat(4,minmax(0,1fr))}
+}
+@media(max-width:780px){
+  .wrap{width:94%}
+  header .wrap{flex-wrap:wrap;padding-top:12px;gap:5px}
+  nav{order:3;width:100%;justify-content:space-between;gap:8px}
+  nav a{line-height:44px;font-size:13px}
+  .status span{display:block}
+  main{padding-top:21px}
+  .grid,.side{grid-template-columns:minmax(0,1fr);gap:14px}
+  .content{gap:14px}
+  .panel{padding:16px}
+  .ladder{padding:16px 0 6px}
+  .ladder>div:not(.table){padding:0 14px}
+  .ladder th:first-child,.ladder td:first-child{padding-left:14px}
+  .ladder th:last-child,.ladder td:last-child{padding-right:14px}
+  .metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:18px 0;padding:15px 0}
+  .stat:nth-child(odd){border:0}
+  .stat{padding:0 15px}
+  .trend p{min-height:0}
+  .trend .balance>b{font-size:18px}
+  .ladder th,.ladder td{padding-inline:5px}
+  .ladder td{height:46px}
+  .ladder table{font-size:12px}
+  .ladder .spark{width:auto}
+  .spark svg{min-width:55px}
+  .cluster:has(select){width:100%}
+}
+@media(max-width:440px){
+  nav a,.stat>span{font-size:12px}
+  .status span,.brand span{display:none}
+  .character{grid-template-columns:87px 1fr 53px 48px;font-size:12px;gap:7px}
+  .stat small{font-size:11px}
+  .ladder th,.ladder td{padding-inline:3px}
+  .ladder th:first-child,.ladder td:first-child{padding-left:10px}
+  .ladder th:last-child,.ladder td:last-child{padding-right:10px}
+  .ladder button{min-width:30px}
+  .ladder .frontier{margin-left:2px}
+  .options button{padding:6px 8px;font-size:12px}
+}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <div class="brand">
+    <svg viewBox="0 0 32 36" aria-hidden="true" fill="none">
+      <path d="M16 1 21 12 16 9 11 12Z" fill="#ffcb7c"/>
+      <path d="M16 12 30 32 16 27 2 32Z" fill="#61dfc1"/>
+      <path d="M16 12V27L30 32Z" fill="#318d83"/>
+      <path d="M16 20 21 29 16 27 11 29Z" fill="#10151d"/>
+      <path d="M4 20 10 15 6 23ZM28 20 22 15 26 23Z" fill="#61dfc1"/>
+    </svg>
+    STS2 <span>Training</span>
+  </div>
+  <nav aria-label="Training views">
+    <a href="#overview">Overview</a><a href="#transformer">Transformer</a>
+    <a href="#generalization">Generalization</a><a href="#parity">Parity</a>
+  </nav>
+  <div class="status" id="status" role="status">Connecting…</div>
+</div></header>
+<main class="wrap">
+  <div id="failure" role="alert"></div>
+  <div id="view"></div>
+</main>
+<footer class="wrap balance"><span id="refresh"></span><a href="data.json">Snapshot JSON ↗</a></footer>
+<script>
+'use strict';
+let data = /*INIT*/null;
+const $ = id => document.getElementById(id);
+const esc = x => String(x ?? '—').replace(/[&<>"']/g, c => ({
+  '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'
+})[c]);
+const finite = Number.isFinite;
+const num = (x, places=0) => finite(x) ? (x===0 ? 0 : x).toLocaleString('en-US', {
+  minimumFractionDigits:places, maximumFractionDigits:places
+}) : '—';
+const compact = (x, places=1) => !finite(x) ? '—' : Math.abs(x)>=1e9 ? num(x/1e9,places)+'B'
+  : Math.abs(x)>=1e6 ? num(x/1e6,places)+'M' : Math.abs(x)>=1e3 ? num(x/1e3,places)+'k' : num(x);
+const pct = (x, places=1) => finite(x) ? num(100*x,places)+'%' : '—';
+const signed = (x, places=2) => (x>0 ? '+' : '')+num(x,places);
+const ago = s => !finite(s) ? 'unknown' : s<90 ? num(Math.max(s,0))+'s ago' : s<5400 ? num(s/60)+' min ago'
+  : s<86400 ? num(s/3600,1)+'h ago' : num(s/86400,1)+' days ago';
+const list = x => Array.isArray(x) ? x : [];
+const colors = ['#61dfc1','#ffcb7c','#b3a2ff','#80b6ff','#ff958c'];
+const settings = {level:null,range:0,axis:'version',study:'seen',seen:0,transfer:0};
+function stat(title, value, note) {
+  return '<div class="stat"><span>'+esc(title)+'</span><strong>'+esc(value)+'</strong><small>'+esc(note)+'</small></div>';
+}
+function section(title, description='', actions='') {
+  return '<div class="balance"><div><h2>'+esc(title)+'</h2>'+(description?'<p>'+esc(description)+'</p>':'')+'</div>'+actions+'</div>';
+}
+function options(label, prop, choices) {
+  return '<div class="options" role="group" aria-label="'+esc(label)+'">'+choices.map(([key,name]) =>
+     '<button data-option="'+prop+'" value="'+esc(key)+'" aria-pressed="'+(key===settings[prop])+'">'+esc(name)+'</button>'
+  ).join('')+'</div>';
+}
+function legend(lines) {
+  return '<div class="cluster">'+lines.map(l=>'<span class="key"><i class="dot" style="color:'+l.color+'"></i>'+esc(l.name)+'</span>').join('')+'</div>';
+}
+function table(head, rows) {
+  return '<div class="table"><table><thead><tr>'+head.map(h=>'<th scope="col">'+esc(h)+'</th>').join('')+
+    '</tr></thead><tbody>'+rows.join('')+'</tbody></table></div>';
+}
+function empty(message) {return '<div class="empty">'+esc(message)+'</div>'}
+
+// Values can be scalar readings or [estimate, lower, upper] confidence intervals.
+const mean = value => Array.isArray(value) ? value[0] : value;
+let plots = [];
+function plot(spec) {
+  const id = plots.push(spec)-1;
+  return `<div id="plot-${id}" class="chart"></div>`;
+}
+function linePath(points) {
+  let pen = false;
+  return points.map(([x,y])=>{
+    if (!finite(y)) {pen=false; return ''}
+    const coord=(pen?'L':'M')+x.toFixed(1)+' '+y.toFixed(1);
+    pen=true;
+    return coord;
+  }).join('');
+}
+function draw({title,rows,lines,x,xTitle,format,axisFormat,zero=false,detail,markers=false},id) {
+  const el = $('plot-'+id);
+  const w = Math.floor(el.clientWidth), h = 219, top=12, bottom=h-41;
+  const points = rows.filter(r=>finite(x(r)));
+  const all = lines.flatMap(l=>points.flatMap(r=>l.y(r))).filter(finite);
+  if (!all.length) {el.innerHTML=empty('No complete measurements yet.');return}
+  const low = Math.min(...all), high=Math.max(...all);
+  const pad = Math.max((high-low || Math.abs(high) || 1)*.075,Math.abs(high)*1e-4);
+  const min = zero && low>=0 ? 0 : low-pad;
+  const max = zero && high<0 ? 0 : high+pad;
+  const order = Math.pow(10,Math.floor(Math.log10((max-min)/4)));
+  const step = ([1,2,2.5,5,10].find(n=>n*order>=(max-min)/4) || 10)*order;
+  const ticks=[];
+  // Roundoff in nearly constant series must never leave a non-advancing tick loop.
+  for (let i=0;i<8;i++) {
+    const n=Math.ceil(min/step)+i;
+    if (n>Math.floor(max/step)) break;
+    ticks.push(n*step);
+  }
+  const left = Math.max(36,...ticks.map(v=>axisFormat(v).length*7+11)), right=w-13;
+  const start = x(points[0]), end=x(points.at(-1));
+  const X = v => left+(right-left)*(end===start ? .5 : (v-start)/(end-start));
+  const Y = v => finite(v) ? bottom-(bottom-top)*(v-min)/(max-min) : null;
+  let svg=`<svg viewBox="0 0 ${w} ${h}" role="img" tabindex="0" aria-label="${esc(title)}. Use left and right arrows for readings.">`;
+  for (const value of ticks) {
+    svg+=`<path d="M${left} ${Y(value)}H${right}" stroke="${value===0?'#536073':'#2b3542'}"/>
+      <text x="${left-9}" y="${Y(value)+4}" text-anchor="end">${esc(axisFormat(value))}</text>`;
+  }
+  const count = start===end ? 1 : Math.min(points.length,Math.max(2,Math.floor((right-left)/77)+1));
+  const spacing = (end-start)/Math.max(1,count-1);
+  const unit = end>=1e9 ? 1e9 : end>=1e6 ? 1e6 : 1e3;
+  const precision = spacing>0 ? Math.min(5,Math.max(1,Math.ceil(Math.log10(unit/spacing)))) : 2;
+  for (let i=0;i<count;i++) {
+    const value=start+spacing*i;
+    const anchor = count===1 ? 'middle' : i===0 ? 'start' : i===count-1 ? 'end' : 'middle';
+    svg+=`<text x="${X(value)}" y="${bottom+18}" text-anchor="${anchor}">${esc(compact(value,precision))}</text>`;
+  }
+  svg+=`<text x="${(left+right)/2}" y="${h-2}" text-anchor="middle">${esc(xTitle)}</text>`;
+  for (const line of lines) {
+    const values=points.map(r=>[X(x(r)),Y(mean(line.y(r)))]);
+    const ci=points.map(r=>line.y(r));
+    const color=line.color;
+    if (ci.every(v=>Array.isArray(v)&&finite(v[1])&&finite(v[2]))) {
+      const band = side => ci.map((v,i)=>[values[i][0],Y(v[side])]);
+      svg+=`<path d="${linePath([...band(1),...band(2).reverse()])}Z" fill="${color}" fill-opacity=".12"/>`;
+    }
+    svg+=`<path d="${linePath(values)}" fill="none" stroke="${color}" stroke-width="2.1" ${line===lines[1]?'stroke-dasharray="6 4"':''} stroke-linecap="round" stroke-linejoin="round"/>`;
+    for (let i=0;i<values.length;i++) {
+      const [cx,cy]=values[i];
+      if (finite(cy) && (i===values.length-1 || markers && points.length<35 || values.length<=7 ||
+          (!finite(values[i-1]?.[1]) && !finite(values[i+1]?.[1])))) {
+        svg+=`<circle cx="${cx}" cy="${cy}" r="3.5" stroke="var(--panel)" stroke-width="1.4" fill="${color}"/>`;
+      }
+    }
+  }
+  el.innerHTML=svg+`<g visibility="hidden"></g></svg><div class="tip" role="status"></div>`;
+  const canvas=el.firstElementChild, guide=canvas.querySelector('g'), tip=el.lastElementChild;
+  let index=points.length-1;
+  function inspect(i) {
+    index=i;
+    el.dataset.cursor=i;
+    const r=points[i], cx=X(x(r));
+    guide.setAttribute('visibility','visible');
+    guide.innerHTML=`<path d="M${cx} ${top}V${bottom}" stroke="#acbbcc" stroke-dasharray="3 3"/>`+
+      lines.map(l=>finite(mean(l.y(r))) ? `<circle cx="${cx}" cy="${Y(mean(l.y(r)))}" r="4.5" fill="${l.color}" stroke="var(--panel)" stroke-width="2"/>` : '').join('');
+    tip.innerHTML='<strong>'+esc(detail(r))+'</strong>'+lines.map(l=>{
+      const v=l.y(r);
+      const ci=Array.isArray(v)?` <small>[${esc(format(v[1]))}, ${esc(format(v[2]))}]</small>`:'';
+      return `<div><i class="dot" style="color:${l.color}"></i>${esc(l.name)} &nbsp; ${esc(format(mean(v)))}${ci}</div>`;
+    }).join('');
+    tip.style.display='block';
+    tip.style.top='0';
+    tip.style.left=Math.max(0,Math.min(w-tip.offsetWidth,cx+tip.offsetWidth+12>w?cx-tip.offsetWidth-10:cx+10))+'px';
+  }
+  function move(e) {
+    const px=e.clientX-canvas.getBoundingClientRect().left;
+    let i=0;
+    for (let j=1;j<points.length;j++) if (Math.abs(X(x(points[j]))-px)<Math.abs(X(x(points[i]))-px)) i=j;
+    inspect(i);
+  }
+  el.restore=i=>inspect(Math.min(i,points.length-1));
+  const hide=()=>{delete el.dataset.cursor;tip.style.display='none';guide.setAttribute('visibility','hidden')};
+  canvas.onpointermove=canvas.onpointerdown=move;
+  canvas.onpointerleave=canvas.onblur=hide;
+  canvas.onfocus=()=>inspect(index);
+  canvas.onkeydown=e=>{
+    if (e.key==='Escape') hide();
+    if (['ArrowLeft','ArrowRight','End','Home'].includes(e.key)) {
+      e.preventDefault();
+      inspect(e.key==='Home'?0:e.key==='End'?points.length-1:
+        Math.min(points.length-1,Math.max(0,index+(e.key==='ArrowRight'?1:-1))));
+    }
+  };
+}
+function rangeMenu() {
+  return options('History in updates','range',[[0,'All'],[5000,'5k'],[1000,'1k']]);
+}
+function historyRows(d) {
+  return settings.range ? d.bins.slice(-Math.ceil(settings.range/d.bin_updates)) : d.bins;
+}
+function overview(d) {
+  const levels=Object.keys(d.current);
+  const a=levels.includes(settings.level) ? settings.level :
+    levels.includes(String(d.frontier)) ? String(d.frontier) : levels[0];
+  const rows=historyRows(d), current=d.current[a];
+  const ceiling=Math.max(.01,...rows.flatMap(r=>Object.values(r.rates)).filter(finite));
+  const lines=[{name:'A'+a+' win rate',y:r=>r.rates[a],color:colors[0]}];
+  const levelMenu='<div class="options">'+[-1,1].map(offset=>{
+    const next=levels[levels.indexOf(a)+offset];
+    return '<button data-option="level" value="'+esc(next)+'" aria-label="'+(offset===1?'Next':'Previous')+
+      ' ascension" '+(next==null?'disabled':'')+'>'+(offset===1?'›':'‹')+'</button>';
+  }).join('')+'</div>';
+  const ladder=levels.map(level=>{
+    const {rate,n}=d.current[level];
+    const selected=level===a;
+    const first=rows[0]?.games;
+    const path=linePath(rows.map(r=>[2+176*(r.games-first)/Math.max(1,rows.at(-1).games-first),
+      finite(r.rates[level]) ? 31-r.rates[level]/ceiling*28 : null]));
+    return `<tr data-level="${esc(level)}" aria-selected="${selected}">
+      <td><button data-select-level="${esc(level)}" aria-pressed="${selected}" aria-label="Show ascension ${esc(level)}">A${esc(level)}${+level===d.frontier?'<span class="frontier" title="Curriculum frontier">◆</span>':''}</button></td>
+      <td class="spark"><svg aria-hidden="true" viewBox="0 0 180 34" preserveAspectRatio="none">
+        <path d="M0 31H180" stroke="var(--edge)"/>
+        <path d="${path}" stroke="${selected?colors[0]:'#83a8ca'}" stroke-linejoin="round" stroke-width="1.6" fill="none" vector-effect="non-scaling-stroke"/></svg></td>
+      <td><b>${pct(rate,2)}</b></td><td>${num(n)}</td><td class="muted">${pct(d.shares[level])}</td></tr>`;
+  });
+  const characters=Object.entries(d.characters||{}).sort((a,b)=>b[1].rate-a[1].rate);
+  const maxRate=Math.max(.01,...characters.map(c=>c[1].rate).filter(finite));
+  const byCharacter=characters.map(([name,c],i)=>`<div class="character">
+    <span>${esc(name.slice(0,1)+name.slice(1).toLowerCase())}</span>
+    <div class="meter"><i style="width:${finite(c.rate)?c.rate/maxRate*100:0}%;background:${colors[i%colors.length]}"></i></div>
+    <strong>${pct(c.rate,2)}</strong><small title="${num(c.n)} games">${num(c.n)}</small></div>`).join('');
+  return `<div class="metrics">
+    ${stat('Games played',compact(d.games,2),num(d.games_per_hour)+' per hour')}
+    ${stat('Training speed',num(d.learning.steps_per_s),'Fresh steps/s · last '+num(d.learning.updates)+' updates')}
+    ${stat('Average floor',num(d.learning.floor,1),'All levels · last '+num(d.learning.updates)+' updates')}
+    ${stat('Curriculum frontier',finite(d.frontier)?'A'+d.frontier:'—','20% win threshold')}
+  </div>
+  <div class="grid overview">
+    <section class="panel ladder">
+      ${section('Ascension win rates','Last '+num(d.window)+' updates · select a level to inspect',rangeMenu())}
+      ${table(['Level','History','Win rate','Games','Mix'],ladder)}
+      <div><p><span class="warning">◆</span> Curriculum frontier · Mix is the assigned share of starts.</p>
+      <small>Shared scale · ${num(d.bin_updates)} updates per point. The frontier advances at 20% wins over at least 2,000 games in 500 updates.</small></div>
+    </section>
+    <div class="side">
+      <section class="panel" id="detail">
+        ${section('Ascension '+a,'',levelMenu)}
+        <div class="balance policy"><div><strong class="headline positive">${pct(current.rate,2)}</strong><small>${num(current.n)} recent games</small></div>
+        ${legend(lines)}</div>
+        ${plot({title:'Ascension '+a+' win rate',rows,lines,x:r=>r.games,xTitle:'Games played',format:v=>pct(v,2),
+          axisFormat:v=>pct(v,1),zero:true,detail:r=>num(r.games)+' games · '+num(r.n[a])+' at A'+a})}
+      </section>
+      <section class="panel">${section('By character','Win rate and games across all ascensions · last '+num(d.window)+' updates')}
+        ${byCharacter||empty('No character breakdown yet.')}
+      </section>
+    </div>
+  </div>
+  <section class="panel">
+    <details id="restarts"><summary>Trainer exits <span class="tag">${num(d.exit_count)}</span> &nbsp;<small>Most recent first</small></summary>
+      ${list(d.exits).slice().reverse().map(e=>`<p>${esc(e.when)}</p><code>${esc(e.why)}</code>`).join('')||'<p>No exits recorded.</p>'}
+    </details>
+  </section>`;
+}
+
+function transformer(d) {
+  const l=d.learning, n=l.updates, totals=l.totals;
+  const rows=historyRows(d), axis=settings.axis;
+  const charts=[
+    ['Policy loss','loss_pi','PPO surrogate loss on sampled actions. The sign can change as the policy updates.',5],
+    ['Value loss','loss_v','Error in predicted returns. Lower values indicate a closer fit to the current targets.',5],
+    ['Explained variance','explained_variance','Fraction of return variance explained by the critic. Values closer to 1 are better.',3],
+    ['Policy entropy','entropy','Action uncertainty in nats. Lower entropy means a more concentrated policy.',4],
+    ['Approximate KL','approx_kl','Estimated change from the rollout policy to the updated policy, in nats.',5],
+    ['Clip fraction','clip_frac','Fraction of importance ratios outside the PPO clipping range.',2,true],
+    ['Gradient norm','grad_norm','Size of the gradient before clipping. Look for sudden spikes or a persistent rise.',4],
+    ['Learning rate','lr','Optimizer step size at the end of each window.',7],
+    ['Average floor','floor','Game-weighted mean floor reached across the current training mix.',2],
+    ['Fresh steps per second','steps_per_s','Fresh steps divided by total update time. Includes pauses within an update.',0]
+  ];
+  const figures=charts.map(([title,key,description,places,percent],i)=>{
+    const format=v=>percent?pct(v,places):num(v,places);
+    const axisFormat=v=>percent?pct(v,1):places?String(+v.toPrecision(3)):compact(v);
+    const latest=l[key];
+    const lines=[{name:title,y:r=>r[key],color:colors[i%4]}];
+    return `<section class="panel trend"><div class="balance"><h2>${esc(title)}</h2>
+      <b style="color:${lines[0].color}">${format(latest)}</b></div><p>${esc(description)}</p>
+      ${plot({title,rows,lines,x:r=>r[axis],xTitle:axis==='version'?'Model update':'Cumulative fresh decisions',
+        format,axisFormat,detail:r=>'Update '+num(r.version)+' · '+compact(r.decisions,2)+' decisions'})}
+    </section>`;
+  });
+  const exclusions=[['Discarded steps','discarded_steps'],['Stale steps','stale_steps'],['Skipped minibatches','skipped'],['Simulator errors','errors']];
+  return `<div class="metrics">
+    ${stat('Fresh decisions',compact(totals.fresh_steps,3),'Cumulative training steps')}
+    ${stat('Value loss',num(l.loss_v,5),'Last '+num(n)+' updates')}
+    ${stat('Explained variance',num(l.explained_variance,3),'Last '+num(n)+' updates')}
+    ${stat('Learning rate',num(l.lr,7),'Current optimizer setting')}
+    </div>
+    <div class="balance">
+      <div><h2>PPO training history</h2><p>Points span ${num(d.bin_updates)} updates. Headlines use the latest ${num(n)}. Losses use accepted minibatches.</p></div>
+      <div class="cluster">${options('Horizontal axis','axis',[['version','Updates'],['decisions','Decisions']])}${rangeMenu()}</div>
+    </div>
+    <div class="grid">${figures.join('')}</div>
+    <section class="panel">${section('Excluded work','The trainer counts these events. It does not compute a loss for discarded samples.')}
+    ${table(['Event','Last '+num(n)+' updates','Whole run'],exclusions.map(([label,k])=>`<tr><td>${label}</td><td>${num(l[k])}</td><td>${num(totals[k])}</td></tr>`))}
+    </section>`;
+}
+function generalization(d) {
+  const diag=d.diagnostics;
+  const noData=()=>empty('No checkpoint comparisons yet. These charts appear after an offline evaluation completes.');
+  if (diag?.schema!==1) return noData();
+  const triple=v=>Array.isArray(v) && v.length===3 && v.every(finite);
+  const validGame=r=>finite(r?.version) && triple(r.gain) && triple(r.gap) &&
+    [r.seen,r.validation].every(s=>triple(s?.floor) && triple(s?.win));
+  const validTransfer=r=>finite(r?.clone_chunks) && finite(r.ppo_version) &&
+    ['kl','nll','value_mse','top1_agreement'].every(k=>
+      ['train','validation','gap'].every(s=>triple(r[k]?.[s])));
+  const panels=key=>list(diag[key]).filter(p=>list(p?.series).length>=2 &&
+    p.series.every(key==='seen'?validGame:validTransfer));
+  const seen=panels('seen'), transfer=panels('transfer');
+  if (!seen.length && !transfer.length) return noData();
+  if (!panels(settings.study).length) settings.study=seen.length?'seen':'transfer';
+  const study=settings.study, games=study==='seen';
+  const runs=panels(study);
+  const test=runs[settings[study]]||runs[0], rows=test.series, last=rows.at(-1);
+  const date=new Date(diag.generated_at*1000);
+  const choose=options('Diagnostic','study',[['seen','Matched games'],['transfer','Teacher transfer']].filter(([k])=>panels(k).length));
+  const menu=`<select aria-label="Evaluation series" data-panel="${study}">${runs.map((run,i)=>
+    `<option value="${i}" ${test===run?'selected':''}>${esc(run.label)}</option>`).join('')}</select>`;
+  const formatCI=(v,places)=>Array.isArray(v)?'95% CI ['+num(v[1],places)+', '+num(v[2],places)+']':'—';
+  const gap=games?last.gap:last.kl.gap;
+  const includesZero=gap[1]<=0 && gap[2]>=0;
+  const metrics=games ?
+    stat('Unseen floor',num(last.validation.floor[0],2),formatCI(last.validation.floor,2))+
+    stat('Gain since update 0',signed(last.gain[0]),formatCI(last.gain,2))+
+    stat('Familiar − unseen',signed(gap[0]),formatCI(gap,2))+
+    stat('Unseen win rate',num(last.validation.win[0],2)+'%',num(test.pairs)+' matched pairs') :
+    stat('Held-out KL',num(last.kl.validation[0],5),formatCI(last.kl.validation,4))+
+    stat('Held-out − train KL',signed(gap[0],5),formatCI(gap,4))+
+    stat('Action agreement',pct(last.top1_agreement.validation[0],2),'On held-out positions')+
+    stat('Value error',num(last.value_mse.validation[0],5),'Held-out mean squared error');
+  const conclusion=games ?
+    (last.gain[1]>0 ? 'The model reaches higher floors on unseen starts than it did at initialization. ' :
+      'The interval for progress on unseen starts does not establish improvement yet. ')+
+    (includesZero ? 'The familiar and unseen floor estimates are close enough that the gap could be zero.' :
+      gap[0]>0 ? 'Familiar starts have an advantage at this checkpoint.' : 'Unseen starts have an advantage at this checkpoint.') :
+    (includesZero ? 'The held-out KL gap is consistent with zero at this checkpoint.' :
+      gap[0]>0 ? 'The student fits familiar teacher positions more closely at this checkpoint.' :
+        'The student fits held-out teacher positions more closely at this checkpoint.')+
+    ' Agreement with a teacher measures imitation. Winning games is a separate test.';
+  const detail=r=>games?'Update '+num(r.version):'Chunk '+num(r.clone_chunks)+(r.ppo_version?' · PPO '+num(r.ppo_version):'');
+  const hasPPO=!games&&rows.some(r=>r.ppo_version);
+  const x=r=>games?r.version:hasPPO?rows.indexOf(r):r.clone_chunks;
+  const xTitle=games?'Model update':hasPPO?'Checkpoint index · hover for stage':'Imitation chunks';
+  function figure(title,description,series,places,unit='',zero=false) {
+    const lines=series.map(([name,y],i)=>({name,y,color:series.length===1?colors[2]:colors[i]}));
+    const format=v=>unit==='fraction'?pct(v,places):num(v,places)+unit;
+    const axisFormat=v=>unit==='fraction'?pct(v,1):String(+v.toPrecision(3))+unit;
+    return `<section class="panel trend"><h2>${esc(title)}</h2><p>${esc(description)}</p>${legend(lines)}
+      ${plot({title,rows,lines,x,xTitle,format,axisFormat,zero,detail,markers:true})}</section>`;
+  }
+  const compare=k=>[['Familiar',r=>r.seen[k]],['Unseen',r=>r.validation[k]]];
+  const distill=k=>[['Training',r=>r[k].train],['Held out',r=>r[k].validation]];
+  const graphs=games?
+    figure('Floor reached','Greedy play on familiar and unseen starts, matched by character and ascension.',compare('floor'),2)+
+    figure('Win rate','Share of games won on each panel. A small number of wins can make the gap noisy.',compare('win'),2,'%',true)+
+    figure('Progress on unseen starts','Change from initialization on exactly the same unseen starts.',[['Floor gain',r=>r.gain]],2,'',true)+
+    figure('Familiarity gap','A positive gap favors familiar starts. A gap near zero can also occur in a weak model.',[['Familiar − unseen floor',r=>r.gap]],2,'',true) :
+    figure('Policy loss on held-out states','KL divergence from the teacher’s full action distribution, in nats. Lower is closer.',distill('kl'),5)+
+    figure('Generalization gap','Extra KL on held-out states. A shrinking gap alongside falling held-out loss suggests transfer.',[['Held-out − training KL',r=>r.kl.gap]],5,'',true)+
+    figure('Action agreement','How often the student and teacher prefer the same move.',distill('top1_agreement'),2,'fraction')+
+    figure('Value prediction error','Mean squared difference from the teacher’s predicted value.',distill('value_mse'),5)+
+    figure('Sampled action loss','Negative log likelihood of teacher actions, in nats. A stochastic teacher has irreducible uncertainty.',distill('nll'),5)+
+    figure('Value error gap','A positive difference means more prediction error on held-out states.',[['Held-out − training MSE',r=>r.value_mse.gap]],5,'',true);
+  const protocol=games ?
+    `${num(test.pairs)} pairs · ${num(test.excluded)} excluded. Familiar seeds appeared in the first training update. At update zero they had not been seen yet. Greedy play can visit new states even on a familiar seed. Every checkpoint uses the same evaluation simulator. Historical training builds can differ.` :
+    `Student ${test.ema?'EMA':'raw'} weights · teacher at update ${num(test.teacher_version)}. The first ${num(test.probe_chunks)} training chunks supply ${num(test.decisions)} decisions across ${num(test.train_seeds)} seeds. The held-out sample has equally many decisions across ${num(test.validation_seeds)} separate seeds. This is an offline student experiment, independent of the live PPO losses.`;
+  return `<div class="balance">${choose}${menu}</div>
+    <div class="balance"><h2>${esc(test.label)} · ${esc(detail(last))}</h2>
+      <small>Published ${esc(date.toLocaleString())}</small></div>
+    <div class="metrics">${metrics}</div>
+    <div class="notice"><b>${games?'Does progress carry over to new games?':'Does the student learn beyond its training examples?'}</b> ${esc(conclusion)}</div>
+    <div class="grid">${graphs}</div>
+    <section class="panel"><h2>How to read these curves</h2><p>${protocol}</p>
+      <p>Shading shows pointwise 95% confidence intervals. ${games?'Win rates use Wilson intervals. Other estimates resample matched pairs.':'Each split resamples whole seeds independently.'}
+      ${num(diag.bootstrap_reps)} bootstrap draws measure uncertainty from the selected games. Training runs can also vary.
+      A gap alone cannot establish when memorization ends.</p></section>`;
+}
+
+function parity(d) {
+  const p=d.parity,L=p?.latest,run=p?.running;
+  const running=run ? `<div class="notice">Cycle ${esc(run.tag)} is running on version ${num(run.version)}. Started ${ago(d.now-run.started)}.</div>` : '';
+  if (!L) return running+empty('No completed parity cycles yet.');
+  const checked=h=>finite(h.verified)&&finite(h.unsupported)?h.verified-h.unsupported:null;
+  const of=(n,m)=>finite(n)&&finite(m)?num(n)+' / '+num(m):'—';
+  const wins=h=>of(h.wins_verified-h.wins_mismatched,h.wins_verified);
+  const cols=['act1','act2','act3','won'];
+  const coverage=Object.entries(p.coverage||{}).map(([a,c])=>`<tr><td>A${esc(a)}</td>${cols.map(key=>{
+    const n=c[key];
+    return `<td class="${n<50?'warning':''}">${num(n)}</td>`;
+  }).join('')}</tr>`);
+  const diffs=list(L.mismatches).map((m,i)=>`<details id="case-${i}">
+    <summary>${m.won?'<span class="warning">Win · </span>':''}A${esc(m.ascension)} · Floor ${num(m.floor)} · <code>${esc(m.field)}</code></summary>
+    <small>Seed ${esc(m.seed)} · Case ${esc(m.case)}</small>
+    <p>Game</p><code>${esc(m.game)}</code><p>Rust</p><code>${esc(m.rust)}</code>
+    </details>`).join('');
+  const fixes=list(p.fixes).slice().reverse().map(f=>{
+    const merged=f.status==='merged';
+    return `<tr><td>${esc(f.id)}</td><td class="long"><code>${esc(f.kind)}</code></td><td>${merged?of(f.fixed,f.games):num(f.games)}</td>
+      <td class="long ${merged?'positive':''}">${esc(f.status)}${!merged&&f.reason?' · '+esc(f.reason):''}</td></tr>`;
+  });
+  const history=list(p.history).slice().reverse().map(h=>`<tr>
+    <td>${esc(h.tag)}${h.alarm?' <span class="warning">Alarm</span>':''}</td><td>${num(h.version)}</td><td>${of(h.matched,checked(h))}</td>
+    <td>${num(h.mismatched)}</td><td>${wins(h)}</td><td>${of(h.past_verified-h.past_mismatched,h.past_verified)}</td></tr>`);
+  return `${running}${L.alarm?'<div class="notice warn">'+esc(L.alarm)+'</div>':''}
+    <div class="metrics">
+      ${stat('Latest cycle',L.tag,'Model '+num(L.version)+' · '+ago(d.now-L.time))}
+      ${stat('Games matching',of(L.matched,checked(L)),num(L.played)+' played · '+num(L.unsupported)+' unsupported')}
+      ${stat('Wins matching',wins(L),'Replayed victories')}
+      ${stat('Differences',num(L.mismatched),num(list(L.groups).length)+' types')}
+    </div>
+    <div class="grid">
+      <section class="panel">${section('Verified games by stage','Matches in all cycles. Gold marks fewer than 50 games.')}
+      ${table(['Ascension','Act 1','Act 2','Act 3','Won'],coverage)}</section>
+      <section class="panel">${section('Differences in the last cycle','Expand a case to compare the game and simulator.')}
+        ${diffs||empty(L.mismatched?'Case details unavailable.':'No differences recorded.')}
+      </section>
+    </div>
+    <section class="panel">${section('Recent cycles','Matching counts exclude unsupported replays.')}
+      ${table(['Cycle','Version','Matching','Differences','Wins matching','Earlier games matching'],history)}
+    </section>
+    <section class="panel">${section('Automatic fixes','Each merged fix passed the build, tests and replay checks for its cycle.')}
+      ${fixes.length?table(['Attempt','Kind','Games','Status'],fixes):empty('No fixes attempted yet.')}
+    </section>`;
+}
+const views = {
+  overview:['Training overview','Ascension progress and character performance',overview],
+  transformer:['Transformer','Policy and value learning during live PPO training',transformer],
+  generalization:['Generalization','Fixed checkpoint evaluations on familiar and held-out data',generalization],
+  parity:['Simulator parity','Recorded runs replayed step by step against the game',parity]
+};
+function currentView() {
+  const key=location.hash.slice(1);
+  return Object.hasOwn(views,key)?key:'overview';
+}
+function render(preserve=false) {
+  const page=currentView(), [title,subtitle,view]=views[page];
+  document.title='STS2 · '+title;
+  for (const link of document.querySelectorAll('nav a')) {
+    if (link.hash==='#'+page) link.setAttribute('aria-current','page');
+    else link.removeAttribute('aria-current');
+  }
+  const d=data, active=document.activeElement;
+  const cursors=preserve ? Array.from(document.querySelectorAll('.chart[data-cursor]'),el=>[el.id,Number(el.dataset.cursor)]) : [];
+  const opened=Array.from(document.querySelectorAll('details[open]'),el=>el.id);
+  const focusables=()=>Array.from($('view').querySelectorAll('button,select,summary,svg[tabindex]'));
+  const focus=focusables().indexOf(active);
+  plots=[];
+  if (!d || d.empty && page!=='generalization') {
+    $('view').innerHTML=empty('Waiting for the first training update.');
+    $('status').textContent='Waiting';
+    return;
+  }
+  const lag=d.now-d.last_update, learning=d.learning||{};
+  const online=d.service==='active' && lag<300 && !d.stop;
+  const state=online?'Training':d.stop?'Paused':d.service==='active'?'Stalled':d.service==='unknown'?'Unknown':'Stopped';
+  $('status').innerHTML=`<strong class="${online?'online':''}">${state}</strong>
+    ${finite(learning.throttle)?'<span>'+num(learning.throttle)+'% throttle</span>':''}`;
+  const model=finite(learning.layers)&&finite(learning.width)?
+    `<span class="tag">${num(learning.layers)} layers · width ${num(learning.width)}</span>`:'';
+  const alarm=page!=='parity' && d.parity?.latest?.alarm;
+  let body;
+  try {body=view(d)} catch (error) {
+    if (page!=='generalization') throw error;
+    console.error(error);
+    plots=[];
+    body=empty('This evaluation is incomplete. Waiting for a valid diagnostic snapshot.');
+  }
+  $('view').innerHTML=`<div class="balance page-title">
+    <div><h1>${title}</h1><p>${subtitle}</p></div>
+    <div class="cluster">${page==='transformer'?model:''}
+      ${finite(d.version)?'<span class="tag">v'+num(d.version)+'</span><small>Updated '+ago(lag)+'</small>':''}
+    </div></div>
+    <div class="content">
+      ${d.stop?'<div class="notice warn">'+esc(d.stop)+'</div>':''}
+      ${alarm?'<div class="notice warn">Parity alert · '+esc(alarm)+'</div>':''}
+      ${body}
+    </div>`;
+  plots.forEach(draw);
+  for (const id of opened) if ($(id)) $(id).open=true;
+  if (focus>=0) focusables()[focus]?.focus({preventScroll:true});
+  for (const [id,i] of cursors) $(id)?.restore?.(i);
+}
+function refresh() {
+  render(true);
+  $('refresh').textContent='Refreshed '+new Date().toLocaleTimeString()+' · checks every 15 seconds';
+  $('failure').replaceChildren();
+}
+let busy=false;
+async function poll() {
+  if (document.hidden || busy || location.protocol==='file:') return;
+  busy=true;
+  try {
+    const response=await fetch('data.json',{cache:'no-store',signal:AbortSignal.timeout(12000)});
+    if (!response.ok) throw Error(response.status);
+    const next=await response.json();
+    data=next;
+    refresh();
+  } catch (e) {
+    $('failure').innerHTML='<div class="notice warn">Could not refresh. Showing the last available snapshot.</div>';
+  } finally {busy=false}
+}
+$('view').addEventListener('click',e=>{
+  const button=e.target.closest('button[data-option]');
+  const row=e.target.closest('[data-level]');
+  if (button) {
+    const key=button.dataset.option;
+    settings[key]=key==='range'?Number(button.value):button.value;
+  } else if (row) {
+    settings.level=row.dataset.level;
+  } else return;
+  render();
+  if (row && window.innerWidth<=1020) $('detail').scrollIntoView({block:'center'});
+});
+$('view').addEventListener('change',e=>{
+  if (e.target.dataset.panel) {
+    settings[e.target.dataset.panel]=Number(e.target.value);
+    render();
+  }
+});
+window.addEventListener('hashchange',()=>{render();window.scrollTo(0,0)});
+let resizeTimer;
+window.addEventListener('resize',()=>{
+  clearTimeout(resizeTimer);
+  resizeTimer=setTimeout(()=>plots.forEach(draw),120);
+});
+document.addEventListener('visibilitychange',()=>{if (!document.hidden) poll()});
+if (data) refresh(); else poll();
+setInterval(poll,15000);
+</script>
+</body>
+</html>

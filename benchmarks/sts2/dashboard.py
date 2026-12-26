@@ -3,80 +3,212 @@
 
     python3 benchmarks/sts2/dashboard.py RUN_DIR [--host HOST] [--port PORT] [--unit UNIT]
 
-Serves one page with the run's progress, the win rate per ascension over the
-whole run, and the current curriculum mix. It reads RUN_DIR/metrics.jsonl,
-RUN_DIR/curriculum.json and RUN_DIR.log, and only ever reads them.
+Shows curriculum, win rates, training metrics and optional diagnostic studies.
+All run files are read-only. Only the dashboard and its snapshot are served.
 """
 
 import argparse
 import json
+import math
 import os
-import sqlite3
 import re
+import sqlite3
 import subprocess
 import threading
 import time
+from collections import deque
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 BIN = 100  # updates per plotted point
-WINDOW = 1000  # updates behind the "current" win rates, as in curriculum.py
+WINDOW = 1000  # updates behind the dashboard's "current" win rates
 LEVELS = list(range(11))
+WEIGHTED = ("loss_pi", "loss_v", "entropy", "approx_kl", "clip_frac", "grad_norm")
+COUNTERS = ("fresh_steps", "discarded_steps", "stale_steps", "skipped", "errors")
+FIELDS = WEIGHTED + COUNTERS + (
+    "version", "games_total", "time", "trained_steps_per_s", "games", "update_s",
+    "minibatches", "explained_variance", "lr",
+)
+MAX_DIAGNOSTICS_BYTES = 1024 * 1024
+
+
+def _number(x):
+    return type(x) is int or (type(x) is float and math.isfinite(x))
+
+
+def _object(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _parse_object(data):
+    try:
+        obj = json.loads(data)
+        if isinstance(obj, dict):
+            json.dumps(obj, allow_nan=False)  # also reject overflows like 1e999
+            return obj
+    except (ValueError, RecursionError):
+        pass
+    return None
+
+
+def _read_object(path, limit=1024 * 1024):
+    """Read a bounded JSON object from a fixed path, ignoring incomplete writes."""
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        with path.open("rb") as f:
+            data = f.read(limit + 1)
+        return _parse_object(data) if len(data) <= limit else None
+    except OSError:
+        return None
+
+
+@lru_cache(maxsize=512)
+def _settings(key):
+    try:
+        parts = dict(part.split("=", 1) for part in key.split(","))
+        return int(parts["ascension"]), parts.get("character", "").strip('"')
+    except (ValueError, KeyError):
+        return ()
+
+
+def _row(d):
+    row = {key: d[key] for key in FIELDS if _number(d.get(key))}
+    floor = _object(d.get("scalars")).get("floor")
+    if _number(floor):
+        row["floor"] = floor
+    per = {}
+    for key, value in _object(d.get("by_settings")).items():
+        cell = _object(value)
+        n, rate = cell.get("n"), cell.get("win_rate")
+        if not _number(n) or n <= 0 or not _number(rate):
+            continue
+        for slot in _settings(key):
+            if slot != "":
+                count, wins = per.get(slot, (0, 0.0))
+                per[slot] = count + n, wins + rate * n
+    row["per"] = per
+    return row
+
+
+def _mean(rows, key, weight=None):
+    total = count = 0
+    for row in rows:
+        n = row.get(weight, 0) if weight else 1
+        if key in row and n > 0:
+            total += row[key] * n
+            count += n
+    return total / count if count else None
+
+
+def _learning(rows):
+    # learner.mojo divides these six sums by *accepted* minibatches.
+    out = {key: _mean(rows, key, "minibatches") for key in WEIGHTED}
+    out["explained_variance"] = _mean(rows, "explained_variance")
+    out["lr"] = next((r["lr"] for r in reversed(rows) if "lr" in r), None)
+    for key in COUNTERS:
+        values = [r[key] for r in rows if key in r]
+        out[key] = sum(values) if values else None
+    # Match numerator and denominator even with mixed generations of logs.
+    timed = [r for r in rows if "fresh_steps" in r and r.get("update_s", 0) > 0]
+    out["steps_per_s"] = (sum(r["fresh_steps"] for r in timed)
+                          / sum(r["update_s"] for r in timed)) if timed else None
+    return out
 
 
 class Run:
     def __init__(self, run_dir, unit, parity_dir=None, autofix_dir=None):
         self.autofix_dir = autofix_dir
         self.parity_dir = parity_dir
-        self.run_dir = run_dir.rstrip("/")
+        self.run_dir = os.fspath(run_dir).rstrip("/")
         self.unit = unit
         self.lock = threading.Lock()
+        self._reset()
+
+    def _reset(self, identity=None):
+        self.identity = identity
         self.offset = 0
-        self.rows = []  # one compact tuple per update
+        self.tail = b""
+        self.rows = deque(maxlen=WINDOW)
+        self.updates = 0
+        self.bins = []
+        self.totals = dict.fromkeys(COUNTERS)
+
+    def _append(self, row):
+        self.rows.append(row)
+        self.updates += 1
+        for key in COUNTERS:
+            if key in row:
+                self.totals[key] = (self.totals[key] or 0) + row[key]
+        if self.updates % BIN == 0:
+            chunk = list(self.rows)[-BIN:]
+            rates = self._rates(chunk)
+            self.bins.append({
+                "games": row.get("games_total", 0),
+                "version": row["version"],
+                "decisions": self.totals["fresh_steps"],
+                "floor": _mean(chunk, "floor", "games"),
+                "rates": {a: v["rate"] for a, v in rates.items()},
+                "n": {a: v["n"] for a, v in rates.items()},
+                **_learning(chunk),
+            })
 
     def _read_new(self):
-        path = os.path.join(self.run_dir, "metrics.jsonl")
-        with open(path, "rb") as f:
-            f.seek(self.offset)
-            data = f.read()
-        end = data.rfind(b"\n")
-        if end < 0:
-            return
-        self.offset += end + 1
-        for line in data[:end].split(b"\n"):
+        try:
+            with open(os.path.join(self.run_dir, "metrics.jsonl"), "rb") as f:
+                self._read_lines(f)
+        except FileNotFoundError:
+            self._reset()
+
+    def _read_lines(self, f):
+        stat = os.fstat(f.fileno())
+        identity = (stat.st_dev, stat.st_ino)
+        # Check the previous line too, in case of truncation followed by
+        # regrowth past our offset between two refreshes.
+        f.seek(self.offset - len(self.tail))
+        if identity != self.identity or f.read(len(self.tail)) != self.tail:
+            self._reset(identity)
+            f.seek(0)
+        for line in f:
+            if not line.endswith(b"\n"):
+                break  # retry the partial line on the next refresh
+            self.offset += len(line)
+            self.tail = line[-128:]
             try:
                 d = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue
-            per = {}
-            for key, v in d.get("by_settings", {}).items():
-                try:
-                    parts = dict(part.split("=", 1) for part in key.split(","))
-                    level = int(parts["ascension"])
-                except (ValueError, KeyError):
-                    continue
-                n = v.get("n", 0)
-                for slot in (level, parts.get("character", "").strip('"')):
-                    if slot != "":
-                        old = per.get(slot, (0, 0.0))
-                        per[slot] = (old[0] + n, old[1] + v.get("win_rate", 0.0) * n)
-            self.rows.append((
-                d.get("version", 0),
-                d.get("games_total", 0),
-                d.get("time", 0.0),
-                d.get("trained_steps_per_s", 0.0),
-                d.get("scalars", {}).get("floor", 0.0),
-                d.get("games", 0),
-                per,
-            ))
+            if isinstance(d, dict) and _number(d.get("version")):
+                self._append(_row(d))
 
     @staticmethod
     def _rates(rows, keys=LEVELS):
         out = {}
         for a in keys:
-            n = sum(r[6].get(a, (0, 0))[0] for r in rows)
-            w = sum(r[6].get(a, (0, 0))[1] for r in rows)
+            n = sum(r["per"].get(a, (0, 0))[0] for r in rows)
+            w = sum(r["per"].get(a, (0, 0))[1] for r in rows)
             out[a] = {"n": n, "rate": (w / n) if n else None}
         return out
+
+    def _model(self):
+        info = _read_object(Path(self.run_dir) / "run.json", 16 * 1024 * 1024) or {}
+        sessions = info.get("sessions")
+        session = _object(sessions[-1]) if isinstance(sessions, list) and sessions else {}
+        config = _object(session.get("config")) or _object(info.get("config"))
+        model = _object(config.get("model"))
+        return {name: model[key] if _number(model.get(key)) else None
+                for name, key in (("width", "d_model"), ("layers", "n_layers"))}
+
+    def _throttle(self):
+        try:
+            with open(os.path.join(self.run_dir, "throttle"), "rb") as f:
+                raw = f.read(32).strip()
+            if raw.isdigit() and 1 <= int(raw) <= 100:
+                return int(raw)
+        except OSError:
+            pass
+        return None
 
     def _log_facts(self):
         mix, exits = None, []
@@ -88,7 +220,10 @@ class Run:
                     if line.startswith("curriculum "):
                         m = re.search(r"(\[[\d,\s]+\])\s*$", line)
                         if m:
-                            mix = json.loads(m.group(1))
+                            try:
+                                mix = json.loads(m.group(1))
+                            except ValueError:
+                                continue
                     elif line.startswith("trainer exited at "):
                         exits.append({"when": line[len("trainer exited at "):], "why": prev[:160]})
                     elif line and "trained steps/s" not in line:
@@ -101,29 +236,35 @@ class Run:
         d = self.parity_dir
         if not d or not os.path.isdir(d):
             return None
-        history = []
-        try:
-            with open(os.path.join(d, "history.jsonl")) as f:
-                history = [json.loads(line) for line in f if line.strip()]
-        except (OSError, ValueError):
-            pass
+        d = Path(d)
+        history = deque(maxlen=12)
         total = {a: {"act1": 0, "act2": 0, "act3": 0, "won": 0} for a in LEVELS}
-        for h in history:
-            for a, cells in h.get("matched_grid", {}).items():
-                for k, v in cells.items():
-                    total[int(a)][k] += v
-        latest = running = None
-        if history:
-            try:
-                with open(os.path.join(d, history[-1]["tag"], "summary.json")) as f:
-                    latest = json.load(f)
-            except (OSError, ValueError):
-                latest = history[-1]
         try:
-            with open(os.path.join(d, "running.json")) as f:
-                running = json.load(f)
-        except (OSError, ValueError):
+            with (d / "history.jsonl").open("rb") as f:
+                for line in f:
+                    h = _parse_object(line)
+                    if not h or not isinstance(h.get("tag"), str):
+                        continue
+                    history.append(h)
+                    grid = _object(h.get("matched_grid"))
+                    for a, counts in total.items():
+                        for k, v in _object(grid.get(str(a))).items():
+                            if k in counts and _number(v):
+                                counts[k] += v
+        except OSError:
             pass
+        latest = None
+        if history:
+            latest = history[-1].copy()
+            tag = latest["tag"]
+            if re.fullmatch(r"[\w-]+", tag):
+                summary = _read_object(d / tag / "summary.json", 8 * 1024 * 1024)
+                if summary and summary.get("tag", tag) == tag:
+                    latest.update(summary)
+            for key in ("groups", "mismatches"):
+                if not isinstance(latest.get(key), list):
+                    latest[key] = []
+        running = _read_object(d / "running.json")
         keep = ("tag", "time", "version", "verified", "matched", "mismatched", "unsupported",
                 "wins_verified", "wins_mismatched", "past_verified", "past_mismatched", "alarm")
         fixes = []
@@ -138,39 +279,35 @@ class Run:
             except sqlite3.Error:
                 pass
         return {"latest": latest, "running": running, "coverage": total, "fixes": fixes,
-                "history": [{k: h.get(k) for k in keep} for h in history[-12:]]}
+                "history": [{k: h.get(k) for k in keep} for h in history]}
 
     def snapshot(self):
         with self.lock:
             self._read_new()
-            rows = self.rows
-            if not rows:
-                return {"empty": True}
-            bins = []
-            for i in range(0, len(rows) - BIN + 1, BIN):  # full bins only: a partial one is mostly noise
-                chunk = rows[i:i + BIN]
-                games = sum(r[5] for r in chunk) or 1
-                bins.append({
-                    "games": chunk[-1][1],
-                    "version": chunk[-1][0],
-                    "floor": sum(r[4] * r[5] for r in chunk) / games,
-                    "rates": {a: v["rate"] for a, v in self._rates(chunk).items()},
-                    "n": {a: v["n"] for a, v in self._rates(chunk).items()},
-                })
-            last = rows[-1]
-            recent = rows[-20:]
-            current = self._rates(rows[-WINDOW:])
-            names = sorted({k for r in rows[-WINDOW:] for k in r[6] if isinstance(k, str)})
-            characters = self._rates(rows[-WINDOW:], names)
+            rows = list(self.rows)
+            bins = self.bins.copy()
+            totals = self.totals.copy()
+        learning = {
+            **_learning(rows[-BIN:]),
+            "updates": min(BIN, len(rows)),
+            "floor": _mean(rows[-BIN:], "floor", "games"),
+            "totals": totals,
+            **self._model(),
+            "throttle": self._throttle(),
+        }
+        diagnostics = _read_object(Path(self.run_dir) / "diagnostics.json", MAX_DIAGNOSTICS_BYTES)
+        if not rows:
+            return {"empty": True, "learning": learning, "diagnostics": diagnostics}
+        last = rows[-1]
+        recent = rows[-20:]
+        current = self._rates(rows)
+        names = sorted({k for r in rows for k in r["per"] if isinstance(k, str)})
+        characters = self._rates(rows, names)
         mix, exits = self._log_facts()
-        try:
-            with open(os.path.join(self.run_dir, "curriculum.json")) as f:
-                frontier = json.load(f).get("frontier")
-        except (OSError, ValueError):
-            frontier = None
+        frontier = (_read_object(Path(self.run_dir) / "curriculum.json") or {}).get("frontier")
         try:
             active = subprocess.run(["systemctl", "--user", "is-active", self.unit],
-                                    capture_output=True, text=True, timeout=5).stdout.strip()
+                                    check=False, capture_output=True, text=True, timeout=5).stdout.strip()
         except (OSError, subprocess.SubprocessError):
             active = "unknown"
         try:
@@ -181,12 +318,15 @@ class Run:
         shares = {a: (mix.count(a) / len(mix) if mix else None) for a in LEVELS}
         return {
             "now": time.time(),
-            "version": last[0],
-            "games": last[1],
-            "last_update": last[2],
-            "steps_per_s": sum(r[3] for r in recent) / len(recent),
-            "games_per_hour": (recent[-1][1] - recent[0][1]) / max(recent[-1][2] - recent[0][2], 1) * 3600,
-            "floor": sum(r[4] for r in recent) / len(recent),
+            "version": last["version"],
+            "games": last.get("games_total", 0),
+            "last_update": last.get("time", 0),
+            "steps_per_s": _mean(recent, "trained_steps_per_s"),
+            "games_per_hour": (last.get("games_total", 0) - recent[0].get("games_total", 0))
+                              / max(last.get("time", 0) - recent[0].get("time", 0), 1) * 3600,
+            "floor": _mean(recent, "floor"),
+            "learning": learning,
+            "diagnostics": diagnostics,
             "service": active,
             "stop": stop,
             "parity": self._parity(),
@@ -202,143 +342,10 @@ class Run:
         }
 
 
-PAGE = r"""<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>STS2 training</title>
-<style>
-:root{--plane:#f9f9f9;--surface:#fff;--ink:#191919;--ink2:#666;--grid:#e6e6e6;--line:#257de0;--good:#0aac23;--crit:#dc3c3d;--warn:#fbb315}
-@media (prefers-color-scheme:dark){:root{--plane:#0b0b0b;--surface:#191919;--ink:#efefef;--ink2:#9c9c9c;--grid:#303030;--line:#338ced}}
-*{box-sizing:border-box}
-body{margin:0;background:var(--plane);color:var(--ink);font:15px/1.4 system-ui,sans-serif;padding:14px;max-width:1100px;margin:auto}
-h1{font-size:19px;margin:0 0 2px}h2{font-size:15px;margin:22px 0 8px}
-.sub{color:var(--ink2);font-size:13px;margin-bottom:12px}
-.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
-.tile,.panel,.card{background:var(--surface);border-radius:10px;padding:10px 12px}
-.tile .k{color:var(--ink2);font-size:12px}.tile .v{font-size:22px;font-weight:600;font-variant-numeric:tabular-nums}
-.tile .s{color:var(--ink2);font-size:12px}
-.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(165px,1fr));gap:8px}
-.panel{position:relative;padding-bottom:6px}
-.panel .h{display:flex;justify-content:space-between;align-items:baseline}
-.panel .a{font-weight:600}.panel .r{font-variant-numeric:tabular-nums;font-weight:600}
-.panel .m{color:var(--ink2);font-size:11.5px}
-svg{display:block;width:100%;height:auto;touch-action:pan-y}
-svg text{fill:var(--ink2);font-size:10px}
-.tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--surface);font-size:12px;padding:4px 7px;border-radius:6px;white-space:nowrap;display:none;z-index:2}
-table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
-th,td{text-align:right;padding:5px 8px;border-bottom:1px solid var(--grid)}
-th:first-child,td:first-child{text-align:left}th{color:var(--ink2);font-weight:500;font-size:12.5px}
-.card{overflow-x:auto}.thin{color:var(--ink2)}.thin::after{content:" thin";font-size:11px}
-.alarm{background:var(--surface);border-left:4px solid var(--crit);border-radius:10px;padding:10px 12px;margin-bottom:8px}
-.fld{font-family:ui-monospace,monospace;font-size:12px}.ex{font-size:13px;margin:4px 0}.ex span{color:var(--ink2)}
-</style></head><body>
-<h1>STS2 training</h1><div class="sub" id="sub">Loading…</div>
-<div class="tiles" id="tiles"></div>
-<h2>Win rate by ascension over the run</h2>
-<div class="sub" id="chartsub"></div>
-<div class="grid" id="grid"></div>
-<h2>Now</h2><div class="card"><table id="tbl"></table></div>
-<div id="chars"></div>
-<h2>Trainer restarts</h2><div class="card" id="exits"></div>
-<h2>Parity with the real game</h2><div class="sub" id="psub"></div>
-<div id="palarm"></div><div class="tiles" id="ptiles"></div>
-<h2>Verified games by how far they got</h2>
-<div class="sub">Games that matched the real game from start to finish, all cycles added up. Cells under 50 are marked thin.</div>
-<div class="card"><table id="pcov"></table></div>
-<h2>Differences in the last cycle</h2><div class="card" id="pmis"></div>
-<h2>Automatic fixes</h2><div class="sub">One agent per kind of difference. A fix is merged only if it builds, passes the tests, fixes its game, and breaks no other game of the cycle.</div>
-<div class="card"><table id="pfix"></table></div>
-<h2>Recent cycles</h2><div class="card"><table id="phist"></table></div>
-<script>
-const $=id=>document.getElementById(id);
-const pct=(x,d=1)=>x==null?"–":(100*x).toFixed(d)+"%";
-const M=x=>(x/1e6).toFixed(2)+"M";
-const ago=s=>s<90?Math.round(s)+"s ago":s<5400?Math.round(s/60)+" min ago":(s/3600).toFixed(1)+" h ago";
-function tile(k,v,s){return `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${s||""}</div></div>`}
-function niceMax(x){const steps=[.02,.05,.1,.2,.3,.5,.75,1];return steps.find(s=>s>=x)||1}
-function panel(d,a,ymax){
-  const W=220,H=96,L=4,R=6,T=6,B=14,pw=W-L-R,ph=H-T-B,gmax=d.games;
-  const pts=d.bins.filter(b=>b.rates[a]!=null).map(b=>({g:b.games,r:b.rates[a],n:b.n[a],
-    x:L+pw*b.games/gmax,y:T+ph*(1-Math.min(b.rates[a],ymax)/ymax)}));
-  const path=pts.map((p,i)=>(i?"L":"M")+p.x.toFixed(1)+" "+p.y.toFixed(1)).join("");
-  const end=pts[pts.length-1],cur=d.current[a],sh=d.shares[a];
-  const el=document.createElement("div");el.className="panel";
-  el.innerHTML=`<div class="h"><span class="a">A${a}${d.frontier===a?" · frontier":""}</span><span class="r">${pct(cur.rate,cur.rate>=.1?1:2)}</span></div>
-  <div class="m">${sh==null?"":pct(sh)+" of games"}</div>
-  <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="A${a} win rate over games played">
-   <line x1="${L}" x2="${W-R}" y1="${T}" y2="${T}" stroke="var(--grid)"/>
-   <line x1="${L}" x2="${W-R}" y1="${T+ph/2}" y2="${T+ph/2}" stroke="var(--grid)"/>
-   <line x1="${L}" x2="${W-R}" y1="${T+ph}" y2="${T+ph}" stroke="var(--grid)"/>
-   <text x="${L}" y="${T+9}">${pct(ymax,0)}</text>
-   <text x="${L}" y="${H-3}">0</text><text x="${W-R}" y="${H-3}" text-anchor="end">${M(gmax)} games</text>
-   <path d="${path}" fill="none" stroke="var(--line)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-   ${end?`<circle cx="${end.x}" cy="${end.y}" r="4" fill="var(--line)" stroke="var(--surface)" stroke-width="2"/>`:""}
-   <line class="ch" y1="${T}" y2="${T+ph}" stroke="var(--ink2)" stroke-width="1" visibility="hidden"/>
-   <circle class="cd" r="4" fill="var(--line)" stroke="var(--surface)" stroke-width="2" visibility="hidden"/>
-  </svg><div class="tip"></div>`;
-  const svg=el.querySelector("svg"),tip=el.querySelector(".tip"),ch=el.querySelector(".ch"),cd=el.querySelector(".cd");
-  const move=e=>{if(!pts.length)return;const b=svg.getBoundingClientRect(),x=(e.clientX-b.left)/b.width*W;
-    let p=pts[0];for(const q of pts)if(Math.abs(q.x-x)<Math.abs(p.x-x))p=q;
-    ch.setAttribute("x1",p.x);ch.setAttribute("x2",p.x);ch.setAttribute("visibility","visible");
-    cd.setAttribute("cx",p.x);cd.setAttribute("cy",p.y);cd.setAttribute("visibility","visible");
-    tip.textContent=`${pct(p.r,2)} at ${M(p.g)} games (${p.n} games)`;tip.style.display="block";
-    const pb=el.getBoundingClientRect();tip.style.top=(b.top-pb.top-4)+"px";
-    tip.style.left=Math.max(4,Math.min(pb.width-tip.offsetWidth-4,(p.x/W)*b.width-tip.offsetWidth/2+12))+"px"};
-  const out=()=>{tip.style.display="none";ch.setAttribute("visibility","hidden");cd.setAttribute("visibility","hidden")};
-  svg.addEventListener("pointermove",move);svg.addEventListener("pointerdown",move);svg.addEventListener("pointerleave",out);
-  return el}
-let first=/*INIT*/null;
-const esc=s=>String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;");
-function parity(d){
-  const p=d.parity;if(!p){$("psub").textContent="No parity cycles yet.";return}
-  const L=p.latest,run=p.running;
-  $("psub").textContent=(run?`Cycle ${run.tag} is running on model version ${run.version}, started ${ago(d.now-run.started)}. `:"")+
-    "Recorded games are replayed step by step on the real game; any difference is a simulator bug.";
-  if(!L){$("ptiles").innerHTML="";return}
-  $("palarm").innerHTML=L.alarm?`<div class="alarm"><span class="dot" style="background:var(--crit)"></span><b>Alarm:</b> ${esc(L.alarm)}</div>`:"";
-  const checked=L.verified-L.unsupported;
-  $("ptiles").innerHTML=
-    tile("Last cycle",L.tag,ago(d.now-L.time)+" · model version "+L.version)+
-    tile("Games matching",`${L.matched.toLocaleString()} of ${checked.toLocaleString()}`,`${L.played.toLocaleString()} played, ${L.unsupported} the host could not replay`)+
-    tile("Wins matching",`${L.wins_verified-L.wins_mismatched} of ${L.wins_verified}`,"wins replayed in the latest cycle")+
-    tile("Differences found",L.mismatched,L.groups.length+" kinds");
-  const cols=[["act1","Act 1"],["act2","Act 2"],["act3","Act 3"],["won","Won"]];
-  $("pcov").innerHTML="<tr><th>Ascension</th>"+cols.map(c=>`<th>${c[1]}</th>`).join("")+"</tr>"+
-    Object.keys(p.coverage).map(a=>`<tr><td>A${a}</td>`+cols.map(c=>{const v=p.coverage[a][c[0]];return `<td${v<50?' class="thin"':""}>${v.toLocaleString()}</td>`}).join("")+"</tr>").join("");
-  $("pmis").innerHTML=(L.mismatches||[]).length?L.mismatches.map(m=>`<div class="ex">${m.won?"<b>Win</b> · ":""}A${m.ascension} floor ${m.floor} · seed ${esc(m.seed)} · case ${m.case}<br><span class="fld">${esc(m.field)}</span><br><span>game ${esc(m.game)}<br>rust ${esc(m.rust)}</span></div>`).join(""):"None.";
-  $("pfix").innerHTML=p.fixes.length?"<tr><th>Attempt</th><th>Kind</th><th>Games</th><th>Status</th></tr>"+
-    p.fixes.slice().reverse().map(f=>`<tr><td>${esc(f.id)}</td><td class="fld" style="text-align:left">${esc(f.kind)}</td><td>${f.status==="merged"?f.fixed+" of "+f.games+" fixed":f.games}</td><td style="text-align:left">${f.status==="merged"?'<span class="dot" style="background:var(--good)"></span>Merged':esc(f.status[0].toUpperCase()+f.status.slice(1))+(f.reason?": "+esc(f.reason):"")}</td></tr>`).join(""):"<tr><td>No automatic fixes attempted yet.</td></tr>";
-  $("phist").innerHTML="<tr><th>Cycle</th><th>Model</th><th>Matching</th><th>Differences</th><th>Wins matching</th><th>Earlier games matching</th></tr>"+
-    p.history.slice().reverse().map(h=>`<tr><td>${h.tag}${h.alarm?" · alarm":""}</td><td>${h.version}</td><td>${h.matched} of ${h.verified-h.unsupported}</td><td>${h.mismatched}</td><td>${h.wins_verified-h.wins_mismatched} of ${h.wins_verified}</td><td>${h.past_verified==null?"":(h.past_verified-h.past_mismatched)+" of "+h.past_verified}</td></tr>`).join("");
-}
-async function load(){
-  let d=first;first=null;if(!d)try{d=await (await fetch("data.json",{cache:"no-store"})).json()}catch(e){$("sub").textContent="Cannot reach the dashboard server.";return}
-  if(d.empty){$("sub").textContent="No metrics yet.";return}
-  parity(d);
-  const stale=d.now-d.last_update,ok=d.service==="active"&&stale<300;
-  $("sub").textContent=`Page refreshed ${new Date().toLocaleTimeString()} · reloads every minute`;
-  $("tiles").innerHTML=
-    tile("Trainer",`<span class="dot" style="background:var(${ok?"--good":"--crit"})"></span>${ok?"Running":d.service==="active"?"Stalled":d.stop?"Paused":"Stopped"}`,d.stop&&!ok?esc(d.stop):"last update "+ago(stale))+
-    tile("Games played",M(d.games),"model version "+d.version)+
-    tile("Speed",Math.round(d.steps_per_s).toLocaleString()+" steps/s",Math.round(d.games_per_hour/1000)+"k games an hour")+
-    tile("Average floor reached",d.floor.toFixed(1),"last 20 updates, all ascensions")+
-    tile("Curriculum frontier",d.frontier==null?"–":"A"+d.frontier,"moves up at 20% win rate")+
-    tile("Restarts after a crash",d.exit_count,"since the run began logging");
-  let top=0;for(const b of d.bins)for(const a in b.rates)if(b.rates[a]>top)top=b.rates[a];
-  const ymax=niceMax(top);
-  $("chartsub").textContent=`Each point is ${d.bin_updates} updates. All panels share one scale, 0 to ${pct(ymax,0)}. The figure in each panel is the win rate over the last ${d.window} updates.`;
-  const g=$("grid");g.replaceChildren(...Object.keys(d.current).map(a=>panel(d,+a,ymax)));
-  $("tbl").innerHTML="<tr><th>Ascension</th><th>Win rate</th><th>Games in window</th><th>Share of games</th></tr>"+
-    Object.keys(d.current).map(a=>`<tr><td>A${a}</td><td>${pct(d.current[a].rate,2)}</td><td>${d.current[a].n.toLocaleString()}</td><td>${pct(d.shares[a])}</td></tr>`).join("");
-  const cn=Object.keys(d.characters||{});
-  $("chars").innerHTML=cn.length?"<h2>By character</h2><div class=\"card\"><table><tr><th>Character</th><th>Win rate</th><th>Games in window</th></tr>"+
-    cn.map(c=>`<tr><td>${esc(c[0]+c.slice(1).toLowerCase())}</td><td>${pct(d.characters[c].rate,2)}</td><td>${d.characters[c].n.toLocaleString()}</td></tr>`).join("")+"</table></div>":"";
-  $("exits").innerHTML=d.exits.length?d.exits.slice().reverse().map(e=>`<div class="ex">${e.when}<br><span>${e.why.replace(/</g,"&lt;")}</span></div>`).join(""):"None recorded.";
-}
-load();setInterval(load,60000);
-</script></body></html>
-"""
+def _page(snapshot):
+    page = Path(__file__).with_name("dashboard.html").read_text(encoding="utf-8")
+    init = json.dumps(snapshot, allow_nan=False).replace("<", "\\u003c")
+    return page.replace("/*INIT*/null", init, 1).encode("utf-8")
 
 
 def main():
@@ -356,10 +363,9 @@ def main():
         def do_GET(self):
             path = self.path.split("?")[0]
             if path in ("/", "/index.html"):
-                init = json.dumps(run.snapshot()).replace("</", "<\\/")
-                body, kind = PAGE.replace("/*INIT*/null", init).encode(), "text/html; charset=utf-8"
+                body, kind = _page(run.snapshot()), "text/html; charset=utf-8"
             elif path == "/data.json":
-                body, kind = json.dumps(run.snapshot()).encode(), "application/json"
+                body, kind = json.dumps(run.snapshot(), allow_nan=False).encode(), "application/json"
             else:
                 self.send_error(404)
                 return
@@ -370,7 +376,7 @@ def main():
             self.end_headers()
             self.wfile.write(body)
 
-        def log_message(self, *a):
+        def log_message(self, format, *args):
             pass
 
     ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()

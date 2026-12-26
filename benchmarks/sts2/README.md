@@ -228,3 +228,39 @@ its own worktree and cherry-picks a fix onto the current branch only if it build
 tests, fixes its game and leaves no other game of the cycle newly different; rejected fixes stay on their
 `autofix/...` branch. `dashboard.py RUN_DIR --parity PARITY_DIR --autofix AUTOFIX_DIR` serves one page
 with the run's progress and all of the above.
+
+### Reading the live dashboard
+
+Run `python3 benchmarks/sts2/dashboard.py RUN_DIR --parity PARITY_DIR --autofix AUTOFIX_DIR`
+and open `http://127.0.0.1:8377/`. The last two flags are optional. The server reads the run
+and serves its own HTML plus `/data.json`. A visible page checks for changes every 15 seconds.
+It never loads a checkpoint or starts a GPU job.
+
+- **Overview** shows the last 1,000 updates by ascension and character. Select a level for
+  a larger history plot. The curriculum makes its decisions on its own 500-update window.
+- **Transformer** plots full 100-update windows against updates or cumulative fresh decisions.
+  The headline figures use a rolling 100 updates. Losses, entropy, approximate KL, clip
+  fraction and gradient norm weight each update by accepted minibatches. Speed divides total
+  fresh steps by total update time, including pauses inside updates. The latest learning rate
+  is the last logged setting. Discarded steps and skipped minibatches are separate counts.
+- **Generalization** shows optional, dated offline evaluations. The matched games chart
+  compares familiar and unseen seeds with identical character and ascension. The teacher
+  transfer chart measures student error on familiar and held-out teacher positions. Check
+  the held-out curve alongside the gap. A small gap also occurs when both scores are poor.
+- **Parity** retains replay coverage, mismatches, automatic fixes and the last 12 cycles.
+
+For a diagnostic refresh, run the exporter with NumPy installed. Supply the directory of
+paired `vNNNNNN.json` game panels from the STS2 seen-start probe and/or the JSONL log from
+the teacher-transfer probe. Each study needs initialization and at least one complete later
+snapshot. The exporter validates matching cohorts and atomically replaces the previous
+aggregate only if all inputs pass. List every study you want to keep on each refresh.
+
+```sh
+python3 benchmarks/speed/sts2_diagnostics.py \
+  --seen 'Long run' runs/bench/seen-v3 \
+  --transfer 'Teacher positions' runs/transfer/strong.log \
+  --output RUN_DIR/diagnostics.json
+```
+
+The dashboard reads the new aggregate on its next refresh. Raw game records and checkpoint
+paths stay in the offline workspace. Omit the diagnostic file for live training metrics alone.
