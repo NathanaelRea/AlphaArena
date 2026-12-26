@@ -2673,6 +2673,18 @@ mod tests {
     }
 
     #[test]
+    fn flail_knight_counts_interrupted_ram_toward_repeat_limit() {
+        let mut ai = create_flail_knight_ai();
+        assert!(ai.stun_generic());
+        ai.on_move_performed();
+        assert_eq!(ai.roll_move_seeded(0).id, "RAM");
+        ai.on_move_performed();
+        for seed in 0..32 {
+            assert_ne!(ai.clone().roll_move_seeded(seed).id, "RAM", "seed {seed}");
+        }
+    }
+
+    #[test]
     fn flail_knight_war_chant_never_consecutive() {
         let mut ai = create_flail_knight_ai();
         let mut last = "";
