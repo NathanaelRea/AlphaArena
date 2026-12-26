@@ -3763,17 +3763,31 @@ fn listener_archaic_tooth(rs: &mut RunState) -> EffectResult {
     EffectResult::Resolved
 }
 
+/// Claws keeps the upgrade and only enchantments that can apply to Maul.
+/// In particular, Goopy on a Defend must not give the new attack Exhaust.
+fn claws_maul(
+    old: &sts2_core::cards::Card,
+    version: sts2_core::GameVersion,
+) -> Option<sts2_core::cards::Card> {
+    let spec = crate::cards::status_specs_generated::maul();
+    let mut maul = crate::cards::spec_index::card_pod_from_id(spec.id, old.upgraded)?;
+    for &(id, amount) in old.enchantments.as_slice() {
+        if crate::enchantments::can_enchant_card_in(&spec, &maul, id, version) {
+            maul.set_enchantment(id, amount);
+        }
+    }
+    Some(maul)
+}
+
 /// Claws, player-picked: the chosen deck cards leave the deck and a Maul for
-/// each joins it at the end, in the order given, keeping the original's
-/// upgrade and enchantments. The Mauls count as cards added to the deck.
+/// each joins it at the end, in the order given. The Mauls count as cards added
+/// to the deck.
 pub fn claws_transform(rs: &mut RunState, deck_indices: &[usize]) {
-    use sts2_core::cards::CardId;
     rs.sls2_pending_claws = 0;
     let mut mauls = Vec::new();
     for &i in deck_indices {
-        let Some(old) = rs.master_deck.get_mut(i) else { continue };
-        if let Some(mut maul) = crate::cards::spec_index::card_pod_from_id(CardId::Maul, old.upgraded) {
-            maul.enchantments = std::mem::take(&mut old.enchantments);
+        let Some(old) = rs.master_deck.get(i) else { continue };
+        if let Some(maul) = claws_maul(old, rs.game_version) {
             mauls.push(maul);
         }
     }
@@ -3788,13 +3802,7 @@ pub fn claws_transform(rs: &mut RunState, deck_indices: &[usize]) {
     }
 }
 
-/// `Claws::after_obtained` — rewrite the `card_id` of up to
-/// `CLAWS_CARDS = 6` deck cards to `CardId::Maul`, preserving upgrade
-/// + enchantment state (Python `shop_event.py::Claws.after_obtained`,
-/// lines 1057-1072 at pin `01c094d`). Uses the in-place direct-
-/// mutation pattern from ArchaicTooth so other POD fields stay
-/// untouched. Walks the deck in order; only mutates cards that
-/// aren't already Maul. Bead `sts2-rs-w9vf8`.
+/// Without an interactive selection, transform up to six non-Mauls in deck order.
 fn listener_claws(rs: &mut RunState) -> EffectResult {
     use sts2_core::cards::CardId;
     if rs.last_obtained_relic != Some(RelicId::Claws) {
@@ -3811,22 +3819,8 @@ fn listener_claws(rs: &mut RunState) -> EffectResult {
             break;
         }
         if card.card_id != CardId::Maul {
-            // Rebuild the instance from Maul's spec instead of only flipping
-            // `card_id`. A `Card` stores its combat fields per-instance
-            // (`target_type`, `base_damage`, `cost`, `card_type`), so a bare
-            // `card_id = Maul` left a malformed card carrying the ORIGINAL
-            // card's stats: a non-Enemy source (e.g. a Defend, target_type
-            // None) became a Maul that `play_card` dispatched untargeted →
-            // `play_maul`'s `target.expect` panicked (bead sts2-rs-scds8), and
-            // a 0-damage source dealt 0 even when played correctly. Preserve
-            // only upgrade + enchantment state, matching the Python pin
-            // (`shop_event.py::Claws.after_obtained`).
-            if let Some(mut maul) =
-                crate::cards::spec_index::card_pod_from_id(CardId::Maul, card.upgraded)
-            {
+            if let Some(mut maul) = claws_maul(card, rs.game_version) {
                 maul.uid = card.uid;
-                // Move (not clone) — `*card` is overwritten immediately below.
-                maul.enchantments = std::mem::take(&mut card.enchantments);
                 *card = maul;
                 transformed += 1;
             }
@@ -7520,6 +7514,27 @@ mod tests {
             .filter(|c| c.card_id == CardId::Maul)
             .count();
         assert_eq!(n_maul, CLAWS_CARDS);
+    }
+
+    #[test]
+    fn claws_transform_keeps_only_enchantments_eligible_for_maul() {
+        use crate::cards::spec_index::card_pod_from_id;
+        use sts2_core::cards::{CardId, EnchantmentId};
+
+        let mut rs = RunState::new();
+        let mut defend = card_pod_from_id(CardId::DefendDefect, false).unwrap();
+        defend.set_enchantment(EnchantmentId::Goopy, 3);
+        let mut attack = card_pod_from_id(CardId::ColdSnap, true).unwrap();
+        attack.set_enchantment(EnchantmentId::Sharp, 3);
+        rs.master_deck.extend([defend, attack]);
+
+        claws_transform(&mut rs, &[0, 1]);
+
+        assert_eq!(rs.master_deck[0].card_id, CardId::Maul);
+        assert!(rs.master_deck[0].enchantments.is_empty());
+        assert_eq!(rs.master_deck[1].card_id, CardId::Maul);
+        assert!(rs.master_deck[1].upgraded);
+        assert_eq!(rs.master_deck[1].enchantment(EnchantmentId::Sharp), 3);
     }
 
     /// Bead `sts2-rs-scds8`: a Claws transform must REBUILD the instance from
