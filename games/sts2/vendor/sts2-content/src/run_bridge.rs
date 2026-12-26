@@ -360,7 +360,10 @@ pub fn exit_combat(rs: &mut RunState, combat: &CombatState) {
     }
 
     let grimoire_stacks = combat.player_power_amount(sts2_core::PowerKind::ForbiddenGrimoire);
-    if grimoire_stacks > 0 {
+    if rs.sls2_stage_rewards {
+        // The pending reward queue would force removal after the card offer.
+        rs.sls2_card_removal_rewards = grimoire_stacks.max(0) as u32;
+    } else if grimoire_stacks > 0 {
         rs.add_card_removal_reward(grimoire_stacks as u32);
     }
 

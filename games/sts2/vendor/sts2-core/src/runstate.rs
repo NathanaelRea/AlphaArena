@@ -875,6 +875,8 @@ pub struct RunState {
     /// 正式模式下由 `offer_combat_room_rewards` 在房间基础奖励之后按顺序生成。
     pub sls2_modify_rewards: Vec<Reward>,
     pub sls2_special_card_rewards: Vec<crate::cards::Card>,
+    /// Optional removals earned in combat, claimed on the rewards screen.
+    pub sls2_card_removal_rewards: u32,
     pub sls2_spoils_coord: Option<crate::map::MapCoord>,
     pub sls2_extra_gold_reward_draws: u8,
     pub sls2_pending_amalgamate: Option<crate::cards::CardTag>,
@@ -1452,6 +1454,7 @@ impl Default for RunState {
             sls2_extra_random_relics: 0,
             sls2_modify_rewards: Vec::new(),
             sls2_special_card_rewards: Vec::new(),
+            sls2_card_removal_rewards: 0,
             sls2_spoils_coord: None,
             sls2_extra_gold_reward_draws: 0,
             sls2_pending_amalgamate: None,

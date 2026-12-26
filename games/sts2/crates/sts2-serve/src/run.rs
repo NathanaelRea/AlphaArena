@@ -27,6 +27,7 @@ pub enum RunChoice {
     RewardSpecialCard(usize),
     /// 奖励界面：打开第 k 份卡牌奖励（0 为内核当前亮出的那份，其余按待领队列顺序）。
     RewardCards(usize),
+    RewardRemoval,
     /// 奖励界面：离开（放弃剩下的）。
     RewardLeave,
     /// 卡牌奖励：拿第 i 张。
@@ -106,6 +107,7 @@ struct DeckSelect {
 #[derive(Default, Clone)]
 struct RewardsScreen {
     terminal: bool,
+    removals: u32,
     /// 跳过过卡牌奖励：这组奖励没有全部领完，非终结界面也不自动关闭（C# IsRewardsSetCompleted 为假），只剩“离开”。
     skipped: bool,
     /// 正在卡牌奖励界面上。
@@ -268,7 +270,7 @@ impl RunSession {
         }
         if let Some(rw) = &self.rewards {
             let rs = &self.rm.run_state;
-            let nothing_left = rs.sls2_staged_potions.is_empty() && rs.relic_rewards.is_empty() && rs.sls2_special_card_rewards.is_empty() && self.card_rewards().is_empty();
+            let nothing_left = rw.removals == 0 && rs.sls2_staged_potions.is_empty() && rs.relic_rewards.is_empty() && rs.sls2_special_card_rewards.is_empty() && self.card_rewards().is_empty();
             if !rw.terminal && !rw.in_cards && !rw.skipped && nothing_left {
                 // 非终结界面领完自动关闭；是嵌套的就回到外层
                 if self.pop_outer_rewards() {
@@ -313,12 +315,15 @@ impl RunSession {
                 for k in 0..self.card_rewards().len() {
                     self.choices.push(RunChoice::RewardCards(k));
                 }
+                for _ in 0..rw.removals {
+                    self.choices.push(RunChoice::RewardRemoval);
+                }
                 let no_skip = rs.sls2_rewards_no_skip;
                 let discard = !open_slot && !rs.sls2_staged_potions.is_empty();
                 let n_potions = rs.potions.len();
                 // 顺序同 C# RewardsDecision：奖励、离开、用药水、丢药水
                 // 不许跳过的一组（NeowsBones 等）：还有能领的就不能走（C# RewardsDecision 的 DisallowSkipping）
-                if !(no_skip && self.choices.iter().any(|c| matches!(c, RunChoice::RewardRelic(_) | RunChoice::RewardPotion(_) | RunChoice::RewardSpecialCard(_) | RunChoice::RewardCards(_)))) {
+                if !no_skip || self.choices.is_empty() {
                     self.choices.push(RunChoice::RewardLeave);
                 }
                 // The rewards a potion-trading event hands out are still part
@@ -913,7 +918,8 @@ impl RunSession {
                 // survived anyway (Feed's max HP after lethal Thorns).
                 let survived_loss = self.rm.combat.as_ref().is_some_and(|c| c.is_over && !c.player_won);
                 if self.rm.phase() != Phase::Combat && self.rm.phase() != Phase::RunOver && !timed_out && !survived_loss {
-                    self.rewards = Some(RewardsScreen { terminal: !event_resumes, ..RewardsScreen::default() });
+                    let removals = std::mem::take(&mut self.rm.run_state.sls2_card_removal_rewards);
+                    self.rewards = Some(RewardsScreen { terminal: !event_resumes, removals, ..RewardsScreen::default() });
                 }
             }
             RunChoice::RewardPotion(i) => {
@@ -971,6 +977,16 @@ impl RunSession {
                 let rs = &mut self.rm.run_state;
                 let card = rs.sls2_special_card_rewards.remove(i);
                 rs.add_card_to_deck_with_hooks(card, sts2_core::relic_effects::AddSource::Reward);
+            }
+            RunChoice::RewardRemoval => {
+                // Opening the picker spends the reward even if the player cancels.
+                self.rewards.as_mut().unwrap().removals -= 1;
+                let rs = &mut self.rm.run_state;
+                let options = rs.removal_offer_order();
+                if !options.is_empty() {
+                    rs.pending_deck_removals = 1;
+                    self.deck_select = Some(DeckSelect { kind: DeckKind::Removal, cancelable: true, options, min: 1, max: 1, picked: Vec::new() });
+                }
             }
             RunChoice::RewardCards(k) => {
                 // 当前亮出的那份为空时，第 0 份就是队列里的第一份
@@ -1115,6 +1131,8 @@ impl RunSession {
                         self.cook_open = false;
                         self.cook_cancelled = true;
                         self.rm.sls2_reopen_rest_site();
+                    } else if ds.kind == DeckKind::Removal {
+                        self.rm.run_state.pending_deck_removals = 0;
                     }
                 }
             }
@@ -1162,6 +1180,7 @@ impl RunSession {
                     RunChoice::RewardRelic(j) => json!(["reward", "RELIC", self.rm.run_state.relic_rewards[*j].relic_id.to_python_name()]),
                     RunChoice::RewardSpecialCard(_) => json!(["reward", "SpecialCardReward", null]),
                     RunChoice::RewardCards(k) => json!(["reward", "CARDS", self.card_rewards().get(*k).cloned().unwrap_or_default()]),
+                    RunChoice::RewardRemoval => json!(["reward", "CardRemovalReward", null]),
                     RunChoice::RewardLeave => json!(["leave"]),
                     RunChoice::CardPick(i) => {
                         let id = self.rm.card_reward_options()[*i];
@@ -1382,6 +1401,41 @@ mod tests {
     use super::*;
     use sts2_core::events::{EventEncounter, EventId};
     use sts2_core::potions::PotionKind;
+
+    #[test]
+    fn forbidden_grimoire_offers_a_cancelable_removal_after_cards() {
+        let mut run = RunSession::start(&json!({"seed": "GRIMOIRE", "character": "NECROBINDER"})).unwrap();
+        run.neow_pending = false;
+        let fight = crate::combat::Session::start(&json!({
+            "character": "NECROBINDER", "encounter": "SEAPUNK_WEAK", "potions": ["FIRE_POTION"]
+        })).unwrap();
+        let mut combat = fight.obs_state().clone();
+        let player = combat.player.creature_uid.unwrap();
+        sts2_core::card_effects::apply_power_to_creature(&mut combat, player, sts2_core::PowerKind::ForbiddenGrimoire, 1);
+        let enemy = combat.enemy_uids[0];
+        sts2_core::creature_by_id_mut(&mut combat.creatures, enemy.0).unwrap().current_hp = 1;
+        run.rm.debug_enter_combat(combat, sts2_core::runstate::RoomType::Monster);
+        run.refresh();
+        let fire = run.choices.iter().position(|c| matches!(c,
+            RunChoice::Combat(decision::Choice::Core(sts2_core::Action::DrinkPotion { .. }))
+        )).unwrap();
+        run.step(fire).unwrap();
+        let cards = run.choices.iter().position(|c| matches!(c, RunChoice::RewardCards(_))).unwrap();
+        assert_eq!(run.choices_json()[cards + 1], json!(["reward", "CardRemovalReward", null]));
+        run.step(cards).unwrap();
+        run.step(0).unwrap();
+        assert_eq!(run.kind, "Rewards");
+        let size = run.rm.run_state.master_deck.len();
+        run.step(run.choices.iter().position(|c| matches!(c, RunChoice::RewardRemoval)).unwrap()).unwrap();
+        let mut cancelled = run.clone();
+        cancelled.step(cancelled.choices.iter().position(|c| matches!(c, RunChoice::DeckCancel)).unwrap()).unwrap();
+        assert_eq!(cancelled.rm.run_state.master_deck.len(), size);
+        assert_eq!(cancelled.kind, "Rewards");
+        assert!(!cancelled.choices.iter().any(|c| matches!(c, RunChoice::RewardRemoval)));
+        run.step(0).unwrap();
+        assert_eq!(run.rm.run_state.master_deck.len(), size - 1);
+        assert_eq!(run.choices_json(), cancelled.choices_json());
+    }
 
     #[test]
     fn final_boss_keeps_potion_choices_through_the_architect() {

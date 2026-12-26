@@ -846,6 +846,10 @@ impl RunEnc<'_> {
                 let t = self.option("REWARD:SpecialCardReward", 0, 0.0);
                 (10, t, -1)
             }
+            RunChoice::RewardRemoval => {
+                let t = self.option("REWARD:CardRemovalReward", 0, 0.0);
+                (10, t, -1)
+            }
             RunChoice::RewardLeave | RunChoice::LeaveShop | RunChoice::RestLeave | RunChoice::DeckCancel => (11, -1, -1),
             RunChoice::CardPick(i) => {
                 let id = r.rm.card_reward_options()[*i];
