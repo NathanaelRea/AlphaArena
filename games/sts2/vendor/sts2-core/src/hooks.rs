@@ -8886,34 +8886,15 @@ fn after_block_gained_listeners(state: &mut CombatState, ctx: &BlockGainedCtx) {
     //   `if creature is owner and amount > 0:
     //       target = random.choice(combat.alive_enemies)
     //       combat.deal_damage(owner, target, self.amount, UNPOWERED)`.
-    // Juggernaut is player-only at this pin (applied by Ironclad). The
-    // random-enemy selection draws from the same `&mut state.rng` used by
-    // SerpentForm/Havoc, keeping the parity stream aligned. Inline here
-    // because choosing a random enemy + dealing damage needs `&mut state`
-    // (the per-listener `after_block_gained` fn is read-only).
+    // Block can arrive after a lethal attack. Skip the target roll when
+    // combat is ending, even if the defeated enemy still has live minions.
     if ctx.amount > 0 && matches!(ctx.target, CreatureRef::Player) {
         // q6bix F-C: walk the mirror+legacy union — card-driven
         // `apply_power_to_player` writes Juggernaut to the mirror Creature,
         // so a raw `state.player.powers` scan would silently no-op it.
         let amount = state.player_power_amount(PowerKind::Juggernaut);
         if amount > 0 {
-            let alive: SmallVec<[crate::CreatureUid; 4]> = state
-                .enemy_uids
-                .iter()
-                .copied()
-                .filter(|uid| {
-                    state
-                        .creatures
-                        .iter()
-                        .any(|c| c.id == uid.0 && c.current_hp > 0)
-                })
-                .collect();
-            if !alive.is_empty() {
-                let idx = state
-                    .run_rng
-                    .combat_targets
-                    .next_int_exclusive(0, alive.len() as i32) as usize;
-                let target = alive[idx];
+            if let Some(target) = state.get_random_enemy() {
                 crate::event_log::flash_player_power(state, PowerKind::Juggernaut);
                 crate::damage::apply_damage(
                     state,
@@ -19755,6 +19736,24 @@ mod tests {
                 card_source: None,
             },
         );
+    }
+
+    #[test]
+    fn juggernaut_skips_target_roll_when_only_minions_survive() {
+        let (mut state, _) = state_with_player_power(PowerKind::Juggernaut, 8);
+        state.player.current_hp = 50;
+        let _ = state.spawn_enemy(MonsterKind::Fabricator);
+        let bot = state.spawn_enemy(MonsterKind::Guardbot);
+        crate::card_effects::apply_power_to_creature(&mut state, bot, PowerKind::Minion, 1);
+        let bot_hp = state.creatures[1].current_hp;
+        let rolls = state.run_rng.combat_targets.counter();
+
+        // Ornamental Fan grants block after the killing attack resolves.
+        state.creatures[0].current_hp = 0;
+        crate::card_effects::gain_block_player(&mut state, 4);
+
+        assert_eq!(state.run_rng.combat_targets.counter(), rolls);
+        assert_eq!(state.creatures[1].current_hp, bot_hp);
     }
 
     /// q6bix F-C: Juggernaut applied to the player's MIRROR Creature
