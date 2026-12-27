@@ -1619,11 +1619,6 @@ impl RunManager {
         } else {
             point_type.to_room_type()
         };
-        if self.run_state.game_version >= crate::GameVersion::V0_111_0
-            && point_type == crate::map::MapPointType::Unknown
-        {
-            self.run_state.tick_dowsing_quests_v0111();
-        }
         self.run_state
             .enter_room(crate::runstate::Room::at(coord, point_type, resolved));
         // Dispatch by resolved room type.

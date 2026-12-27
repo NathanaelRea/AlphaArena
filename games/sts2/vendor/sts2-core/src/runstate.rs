@@ -2001,6 +2001,10 @@ impl RunState {
     /// type).
     pub fn enter_room(&mut self, room: Room) {
         let room_type = room.room_type;
+        // Event eligibility is fixed before Dowsing can add Abundance and
+        // trigger card-added effects such as Lucky Fysh's gold.
+        self.event_entry_gold = (room_type == RoomType::Event).then_some(self.gold);
+        self.event_entry_hp = (room_type == RoomType::Event).then_some(self.current_hp);
         // Bead `sts2-rs-2mjei`: when the room carries a map-coord +
         // node-type (i.e. was constructed via `Room::at`), auto-bump
         // the map-traversal trackers — `visited_map_coords`,
@@ -2014,11 +2018,15 @@ impl RunState {
         // act-map, parity fixtures) skip this branch and preserve the
         // original behaviour.
         if let (Some(coord), Some(mpt)) = (room.map_coord, room.map_point_type) {
-            let _ = self.add_visited_coord(coord, Some(mpt), Some(room_type));
+            let fresh = self.add_visited_coord(coord, Some(mpt), Some(room_type));
+            if fresh
+                && mpt == crate::map::MapPointType::Unknown
+                && self.game_version >= crate::GameVersion::V0_111_0
+            {
+                self.tick_dowsing_quests_v0111();
+            }
         }
         self.current_room = Some(room);
-        self.event_entry_gold = (room_type == RoomType::Event).then_some(self.gold);
-        self.event_entry_hp = (room_type == RoomType::Event).then_some(self.current_hp);
         let _ = crate::run_effects::dispatch_after_room_entered(self, room_type);
     }
 

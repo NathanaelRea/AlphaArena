@@ -608,6 +608,32 @@ fn dowsing_transforms_into_abundance_after_five_unknown_rooms_v0111() {
     );
 }
 
+#[test]
+fn dowsing_completion_gold_does_not_unlock_the_current_event() {
+    use sts2_content::events::dispatch::pick_event;
+    use sts2_core::map::{MapCoord, MapPointType};
+    use sts2_core::runstate::{Room, RoomType};
+    use sts2_core::{EventId, RelicId};
+
+    for (gold, expected) in [(99, EventId::BrainLeech), (100, EventId::MorphicGrove)] {
+        let mut rs = dowsing_run(V111);
+        rs.relics.push(RelicId::LuckyFysh);
+        rs.gold = gold;
+        for row in 1..=5 {
+            rs.enter_room(Room::at(
+                MapCoord::new(0, row),
+                MapPointType::Unknown,
+                RoomType::Event,
+            ));
+        }
+        assert_eq!(rs.gold, gold + 15);
+        assert_eq!(
+            pick_event(&mut rs, Some(&["MorphicGrove", "BrainLeech"])),
+            Some(expected)
+        );
+    }
+}
+
 // ── Draw-pile grids sort by the build's rarity (review finding a) ─────────
 
 fn stratagem_grid_first_option(version: GameVersion) -> CardId {
