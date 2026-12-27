@@ -3369,13 +3369,17 @@ fn listener_wing_charm_card_reward(
     if !rs.owns_active_relic(RelicId::WingCharm) {
         return EffectResult::NotImplemented;
     }
-    if cards.is_empty() {
+    let mut eligible: Vec<_> = cards
+        .iter_mut()
+        .filter(|card| card.enchantments.is_empty())
+        .collect();
+    if eligible.is_empty() {
         return EffectResult::NotImplemented;
     }
     // The card is picked on the Niche stream; the Rewards stream is left
     // alone, so later reward rolls are unaffected by the relic.
-    let idx = rs.rng.niche.next_int_exclusive(0, cards.len() as i32) as usize;
-    cards[idx].add_enchantment(EnchantmentId::Swift, WING_CHARM_SWIFT);
+    let idx = rs.rng.niche.next_int_exclusive(0, eligible.len() as i32) as usize;
+    eligible[idx].add_enchantment(EnchantmentId::Swift, WING_CHARM_SWIFT);
     EffectResult::Resolved
 }
 
@@ -8769,6 +8773,25 @@ mod tests {
         assert!(cards
             .iter()
             .all(|c| c.enchantment(EnchantmentId::Glam) == 1));
+    }
+
+    #[test]
+    fn wing_charm_skips_the_roll_when_glitter_already_enchanted_every_reward() {
+        use sts2_core::cards::{Card, EnchantmentId};
+        crate::relics::dispatch::ensure_installed();
+        let mut rs = RunState::new();
+        rs.relics.extend([RelicId::Glitter, RelicId::WingCharm]);
+        let mut cards = vec![Card::pod_defaults(); 3];
+        let before = rs.rng.niche.counter();
+
+        let _ =
+            sts2_core::run_effects::dispatch_modify_card_reward_options_late(&mut rs, &mut cards);
+
+        assert_eq!(rs.rng.niche.counter(), before);
+        for card in cards {
+            assert!(card.has_enchantment(EnchantmentId::Glam));
+            assert!(!card.has_enchantment(EnchantmentId::Swift));
+        }
     }
 
     #[test]

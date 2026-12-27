@@ -1029,7 +1029,15 @@ pub fn dispatch_modify_card_reward_options_late(
     if is_empty_modify_card_reward_options_late() {
         return EffectResult::NotImplemented;
     }
-    let listeners = listeners_modify_card_reward_options_late();
+    // Earlier relics can enchant cards before later relics choose their targets.
+    let mut listeners = listeners_modify_card_reward_options_late();
+    listeners.sort_by_key(|(id, _)| {
+        run_state
+            .relics
+            .iter()
+            .position(|r| r == id)
+            .unwrap_or(usize::MAX)
+    });
     let mut any_resolved = false;
     for (_id, f) in listeners {
         if f(run_state, cards) == EffectResult::Resolved {
