@@ -5415,6 +5415,9 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
             if card_is_ethereal_at_play(state, &card) {
                 record_ethereal_play(state, cards_before_listeners);
             }
+            if card.card_type == crate::cards::CardType::Skill {
+                state.discount_pinpoint_on_skill_played();
+            }
             // Per-replay `AfterCardPlayedLate` (see the initial-play site).
             crate::card_effects::fire_late_effects(state, &hook_played_ctx);
             // (EchoForm now grants a single extra play, so there is no replay

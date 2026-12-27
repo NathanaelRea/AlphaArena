@@ -194,6 +194,28 @@ fn pinpoint_outside_the_hand_is_discounted_per_skill_and_restored() {
     );
 }
 
+#[test]
+fn echo_form_replaying_a_skill_discounts_pinpoint_twice() {
+    use sts2_core::{card_effects::apply_power_to_creature, PowerKind};
+
+    install();
+    let (mut state, _) = ready(
+        CharacterId::Silent,
+        &[300],
+        CardId::StrikeSilent,
+        &[CardId::Deflect, CardId::Pinpoint],
+        &[],
+    );
+    let pinpoint = state.player.hand[1];
+    let player = state.player.creature_uid.unwrap();
+    apply_power_to_creature(&mut state, player, PowerKind::EchoForm, 1);
+
+    play_first(&mut state, None);
+    assert_eq!(card(&state, pinpoint).cost, 1);
+    end_turn(&mut state);
+    assert_eq!(card(&state, pinpoint).cost, 3);
+}
+
 /// A creature death shaves 1 off every Melancholy in a combat pile (here the
 /// exhaust pile), but not off one that is in the arena and in no pile.
 #[test]
