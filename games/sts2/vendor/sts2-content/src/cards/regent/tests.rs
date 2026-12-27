@@ -2799,6 +2799,31 @@ fn dying_star_aoes_and_applies() {
     assert_eq!(hp_a, 44);
 }
 
+#[test]
+fn dying_star_debuffs_survivors_but_skips_enemies_spawned_by_the_hit() {
+    crate::cards::dispatch::ensure_installed();
+    for (kind, count) in [(MonsterKind::PhrogParasite, 4), (MonsterKind::Axebot, 1)] {
+        let (mut state, survivor) = fresh_state_with_enemy(50);
+        let victim = state.spawn_enemy(kind);
+        state.creatures.last_mut().unwrap().current_hp = 8;
+        push_play_card(&mut state, CardId::DyingStar, 9, 0);
+
+        let _ = dispatch(&mut state, CardId::DyingStar, None);
+
+        assert_eq!(enemy_has_power(&state, survivor, PowerKind::DyingStar), Some(9));
+        assert_eq!(enemy_has_power(&state, survivor, PowerKind::Strength), Some(-9));
+        let mut spawned = 0;
+        for &uid in &state.enemy_uids {
+            if uid != survivor && uid != victim {
+                spawned += 1;
+                assert_eq!(enemy_has_power(&state, uid, PowerKind::DyingStar), None);
+                assert_eq!(enemy_has_power(&state, uid, PowerKind::Strength), None);
+            }
+        }
+        assert_eq!(spawned, count);
+    }
+}
+
 /// `DyingStar` vs Artifact (bead `sts2-rs-crush-under-artifact`): same
 /// `TemporaryStrengthPower` debuff family as CrushUnder — an Artifact-warded
 /// enemy consumes one stack and negates both the DyingStar marker and its

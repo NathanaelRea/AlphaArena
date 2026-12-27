@@ -2,10 +2,12 @@
 use super::prelude::*;
 
 pub(crate) fn play_dying_star(state: &mut CombatState, _t: Option<CreatureUid>) -> EffectResult {
+    // Death effects can spawn new enemies during damage. Only the original
+    // targets that survive the hit lose Strength.
+    let targets = state.enemy_uids.clone();
     deal_damage_all_enemies(state, current_damage(state));
     let strength_loss = if current_card_upgraded(state) { 11 } else { 9 };
-    let uids: Vec<CreatureUid> = state.enemy_uids.iter().copied().collect();
-    for uid in uids {
+    for uid in targets {
         if state
             .creatures
             .iter()
