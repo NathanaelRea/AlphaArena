@@ -3351,6 +3351,37 @@ fn mayhem_playing_void_form_ends_the_turn_before_manual_play() {
 }
 
 #[test]
+fn void_form_keeps_hand_free_until_the_last_replay_choice_resolves() {
+    use sts2_core::combat_loop::{play_card, void_form_cards_played_this_turn};
+    use sts2_core::hooks::effective_card_cost;
+    use sts2_core::{resolve_choice_atomic_apply, StepResult};
+
+    install_pool();
+    let (mut state, _) = fresh_state_with_enemy(200);
+    state.init_player_creature();
+    state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+    apply_power_to_player(&mut state, PowerKind::VoidForm, 2);
+    push_hand_skill(&mut state, CardId::DefendRegent);
+    push_hand_skill(&mut state, CardId::CosmicIndifference);
+    state.cards[1].set_enchantment(sts2_core::cards::EnchantmentId::Glam, 1);
+    let strike = push_hand_card(&mut state, CardId::StrikeRegent);
+    for _ in 0..2 {
+        let uid = push_hand_card(&mut state, CardId::StrikeRegent);
+        state.player.hand.pop();
+        state.player.discard.push(uid);
+    }
+
+    let _ = play_card(&mut state, 0, None);
+    assert_eq!(play_card(&mut state, 0, None), StepResult::PendingChoice);
+    assert_eq!(effective_card_cost(&state, strike), 0);
+    assert_eq!(resolve_choice_atomic_apply(&mut state, &[0]), StepResult::PendingChoice);
+    assert_eq!(effective_card_cost(&state, strike), 0);
+    let _ = resolve_choice_atomic_apply(&mut state, &[0]);
+    assert_eq!(void_form_cards_played_this_turn(&state), 2);
+    assert_eq!(effective_card_cost(&state, strike), 1);
+}
+
+#[test]
 fn mummified_hand_sees_costs_after_the_last_void_form_charge() {
     install_pool();
     sts2_core::relic_effects::install_default_registry();

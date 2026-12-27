@@ -126,7 +126,7 @@ pub fn echo_form_first_in_series_this_turn(state: &CombatState) -> u32 {
 }
 
 /// Charge one card-play series against every live player VoidForm instance.
-/// See [`void_form_uids`]; called once per hand play, before the replay loops.
+/// Called once per hand play, after the final replay resolves its choices.
 fn bump_void_form_play_tally(state: &mut CombatState) {
     for uid in void_form_uids(state) {
         if let Some(p) = state.powers.get_mut_by_id(uid.0) {
@@ -5081,6 +5081,11 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
     let echo_this_card =
         i64::from(first_in_series_before) < i64::from(echo_form_amount_at_play_start);
     let after_play = |state: &mut CombatState, last_play: bool| {
+        // Replays share one Void Form charge. Spend it before Mummified Hand
+        // checks costs on the final play, keeping earlier replay choices free.
+        if last_play {
+            bump_void_form_play_tally(state);
+        }
         hooks::calamity_after_card_played(state, card.card_type);
         if relic_channel_live(state, PlannedChannel::AfterCardPlayed) {
             let _ = crate::relic_effects::dispatch_after_card_played(state, &played_ctx);
@@ -5121,10 +5126,6 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
     );
 
     stamp_last_attack_skill_played(state, &card, card_uid);
-
-    // Mummified Hand checks the remaining cards' costs after this play
-    // consumes its Void Form charge. Replays do not spend another charge.
-    bump_void_form_play_tally(state);
 
     // Music Box copies the attack with its current discounts. Expire
     // the original's on-play cost only after the listeners have run.
