@@ -2223,6 +2223,8 @@ pub enum EndTurnResume {
     /// (Chains clear, orb passives, phase advance) and the rest of the chain
     /// are owed.
     AfterBeforeTurnEnd,
+    /// Player turn-end hooks have run. The extra-turn check is still pending.
+    AfterPlayerTurnEnd,
 }
 
 #[derive(Clone, Debug)]
@@ -6537,6 +6539,9 @@ fn resume_suspended_end_turn(state: &mut CombatState) -> Option<StepResult> {
         EndTurnResume::AfterBeforeTurnEnd => Some(
             crate::combat_loop::resume_end_turn_after_before_turn_end(state),
         ),
+        EndTurnResume::AfterPlayerTurnEnd => {
+            Some(crate::combat_loop::resume_after_player_turn_end(state))
+        }
     }
 }
 

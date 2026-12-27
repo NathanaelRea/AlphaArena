@@ -2237,6 +2237,23 @@ fn end_player_turn_phase_two_flush_tail(state: &mut CombatState) -> StepResult {
         }
     }
 
+    // Joss Paper can reshuffle after the hand flush and open a Stratagem
+    // choice. Finish that draw before either side starts its next turn.
+    if state.pending_choice.is_some() {
+        state.pending_end_turn_resume = Some(crate::EndTurnResume::AfterPlayerTurnEnd);
+        return StepResult::PendingChoice;
+    }
+
+    advance_after_player_turn_end(state);
+    StepResult::Advanced
+}
+
+pub(crate) fn resume_after_player_turn_end(state: &mut CombatState) -> StepResult {
+    advance_after_player_turn_end(state);
+    end_turn_dispatch_from(state, 2)
+}
+
+fn advance_after_player_turn_end(state: &mut CombatState) {
     // Bead `sts2-rs-vfzgs`: extra-turn short-circuit. If any listener
     // (currently `PaelsEye`) returns true, fire `after_taking_extra_turn`
     // (which lets the relic latch its `used_this_combat` flag) and
@@ -2269,7 +2286,7 @@ fn end_player_turn_phase_two_flush_tail(state: &mut CombatState) -> StepResult {
             .extra_turns_taken_this_combat
             .saturating_add(1);
         state.phase = CombatPhase::PlayerTurnStart;
-        return StepResult::Advanced;
+        return;
     }
 
     // Step 9: advance phase to EnemyTurnStart. P3-4 (sts2-rs-x6i)
@@ -2278,8 +2295,6 @@ fn end_player_turn_phase_two_flush_tail(state: &mut CombatState) -> StepResult {
     // dispatches `Action::EndTurn` through phase_one -> phase_two ->
     // enemy turn.
     state.phase = CombatPhase::EnemyTurnStart;
-
-    StepResult::Advanced
 }
 
 /// The seated player's share of the side's `AfterTurnEnd` that is not on the

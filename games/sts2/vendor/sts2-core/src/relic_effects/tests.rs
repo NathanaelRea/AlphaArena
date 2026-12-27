@@ -4662,6 +4662,38 @@ fn joss_paper_fifth_exhaust_draws_one() {
 
 #[test]
 #[serial_test::serial(global_registry)]
+fn joss_paper_stratagem_at_turn_end_pauses_before_first_enemy() {
+    ensure_installed();
+    let mut state = joss_paper_state_with_draw_pile(0);
+    state.phase = crate::CombatPhase::PlayerPlayPhase;
+    let player = state.player.creature_uid.unwrap();
+    apply_power_to_creature(&mut state, player, PowerKind::Stratagem, 1);
+    set_joss_paper_counter(&mut state, 4);
+    for id in 1..=8 {
+        let uid = push_card(&mut state, id, crate::cards::CardType::Skill);
+        state.player.hand.push(uid);
+    }
+    state.cards[0].set_combat_var(crate::cards::VarKey::EtherealThisCombat, 1);
+    push_enemy(&mut state, 2, 30);
+    state.creatures.last_mut().unwrap().intent = Some(crate::Intent::Attack { damage: 5 });
+
+    let result = crate::combat_loop::end_turn_dispatch(&mut state);
+    assert_eq!(result, crate::StepResult::PendingChoice);
+    assert_eq!(state.player.current_hp, 70, "first attacker must wait");
+    assert_eq!(state.player.exhaust.len(), 1);
+    assert_eq!(state.player.draw.len(), 7);
+    let picked = state.pending_choice.as_ref().unwrap().options[2].card_uid.unwrap();
+
+    let _ = crate::resolve_choice_atomic_apply(&mut state, &[2]);
+    assert_eq!(state.player.current_hp, 65);
+    assert_eq!(state.player.hand[0], picked);
+    assert_eq!(state.player.hand.len(), 7, "pick, Joss Paper, and five turn draws");
+    assert_eq!(state.round, 2);
+    assert_eq!(state.phase, crate::CombatPhase::PlayerPlayPhase);
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
 fn joss_paper_counter_persists_across_turns() {
     ensure_installed();
     let mut state = joss_paper_state_with_draw_pile(10);
