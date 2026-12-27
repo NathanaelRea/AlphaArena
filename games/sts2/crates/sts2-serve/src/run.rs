@@ -709,15 +709,15 @@ impl RunSession {
             return;
         }
         if matches!(ds.kind, DeckKind::Claws) {
-            // The game orders the chosen cards by where each stood among the cards still
-            // on offer when it was picked (ties in pick order), not by deck position.
+            // Sort by each card's position among the remaining options when picked.
+            // With three picks, .NET can swap tied cards when the last one sorts first.
             let mut picks: Vec<(usize, usize)> = ds
                 .picked
                 .iter()
                 .enumerate()
                 .map(|(n, &p)| (p - ds.picked[..n].iter().filter(|&&q| q < p).count(), ds.options[p]))
                 .collect();
-            picks.sort_by_key(|&(pos, _)| pos);
+            sts2_core::cards::dotnet_list_sort(&mut picks, &|a, b| a.0.cmp(&b.0));
             let picks: Vec<usize> = picks.into_iter().map(|(_, i)| i).collect();
             sts2_content::relics::shop_event::claws_transform(&mut self.rm.run_state, &picks);
             return;
@@ -1401,6 +1401,31 @@ mod tests {
     use super::*;
     use sts2_core::events::{EventEncounter, EventId};
     use sts2_core::potions::PotionKind;
+
+    #[test]
+    fn claws_orders_tied_picks_when_the_third_card_sorts_first() {
+        use sts2_content::cards::spec_index::card_pod_from_id;
+        use sts2_core::cards::{CardId, EnchantmentId};
+
+        let mut run = RunSession::start(&json!({"seed": "CLAWS", "character": "IRONCLAD"})).unwrap();
+        let strike = card_pod_from_id(CardId::StrikeIronclad, false).unwrap();
+        let upgraded = card_pod_from_id(CardId::StrikeIronclad, true).unwrap();
+        let mut slither = strike;
+        slither.set_enchantment(EnchantmentId::Slither, 1);
+        run.rm.run_state.master_deck = vec![upgraded, slither, strike];
+        run.rm.run_state.sls2_pending_claws = 6;
+        run.refresh();
+
+        // Pick Slither, then the plain Strike at the same position, then Strike+.
+        for choice in [1, 1, 0] {
+            run.step(choice).unwrap();
+        }
+        let deck = &run.rm.run_state.master_deck;
+        assert!(deck.iter().all(|c| c.card_id == CardId::Maul));
+        assert!(deck[0].upgraded);
+        assert!(deck[1].enchantments.is_empty());
+        assert_eq!(deck[2].enchantment(EnchantmentId::Slither), 1);
+    }
 
     #[test]
     fn forbidden_grimoire_offers_a_cancelable_removal_after_cards() {
