@@ -4472,6 +4472,7 @@ pub struct CardPlayFinish {
 fn commit_draw_top_redirect(
     state: &mut CombatState,
     card: &crate::cards::Card,
+    resolved_cost: i32,
     corruption_active_pre_dispatch: bool,
     nostalgia_prior_attacks_skills: u32,
     rebound_amount_at_play_start: i32,
@@ -4494,6 +4495,7 @@ fn commit_draw_top_redirect(
         is_attack_or_skill,
         i64::from(nostalgia_prior_attacks_skills) + 1,
         rebound_amount_at_play_start,
+        rebound_amount_at_play_start > 0 && feral_can_return(state, card, resolved_cost),
     );
     if redirect == Some(DrawTopRedirect::Rebound) {
         consume_rebound_stack(state);
@@ -4508,6 +4510,7 @@ fn spend_rebound_before_choice(state: &mut CombatState, mut fin: CardPlayFinish)
         fin.rebound_spent_before_choice = commit_draw_top_redirect(
             state,
             &fin.card,
+            fin.resolved_cost,
             fin.corruption_active_pre_dispatch,
             fin.nostalgia_prior_attacks_skills,
             fin.rebound_amount_at_play_start,
@@ -4800,6 +4803,7 @@ pub fn play_card(state: &mut CombatState, hand_index: u8, target: Option<u8>) ->
     let rebound_spent_before_effect = commit_draw_top_redirect(
         state,
         &card,
+        resolved_cost,
         corruption_active_pre_dispatch,
         nostalgia_prior_attacks_skills,
         rebound_amount_at_play_start,
@@ -4870,8 +4874,11 @@ pub fn card_is_ethereal_at_play(state: &CombatState, card: &crate::cards::Card) 
         || state.player_power_amount(crate::PowerKind::Hex) > 0
 }
 
-fn rebound_redirects_to_draw_top(stacks_at_play_start: i32) -> bool {
-    stacks_at_play_start > 0
+fn feral_can_return(state: &CombatState, card: &cards::Card, cost: i32) -> bool {
+    card.card_type == cards::CardType::Attack
+        && cost == 0
+        && (state.combat_log.zero_cost_attacks_played_this_turn as i32)
+            < state.player_power_amount(crate::PowerKind::Feral)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -4885,29 +4892,33 @@ fn resolve_draw_top_redirect(
     is_attack_or_skill: bool,
     started_attacks_skills: i64,
     rebound_stacks: i32,
+    feral_applies: bool,
 ) -> Option<DrawTopRedirect> {
     // Read the stack off the mirror+legacy union, as every call site did.
     let nostalgia = state.player_power_amount(crate::PowerKind::Nostalgia);
     let nostalgia_applies =
         is_attack_or_skill && nostalgia > 0 && started_attacks_skills <= i64::from(nostalgia);
-    let rebound_applies = rebound_redirects_to_draw_top(rebound_stacks);
-    match (nostalgia_applies, rebound_applies) {
-        (false, false) => return None,
-        (true, false) => return Some(DrawTopRedirect::Nostalgia),
-        (false, true) => return Some(DrawTopRedirect::Rebound),
-        (true, true) => {}
+    if rebound_stacks <= 0 {
+        return nostalgia_applies.then_some(DrawTopRedirect::Nostalgia);
     }
-    // Both would redirect: whichever the player picked up first runs first.
+    if !nostalgia_applies && !feral_applies {
+        return Some(DrawTopRedirect::Rebound);
+    }
+    // Rebound only redirects a card still headed for discard. Feral always
+    // returns the attack to hand, but can't undo an earlier Rebound spend.
     for uid in state.player_power_uids() {
         match state.powers.get_by_id(uid.0).map(|p| p.kind) {
-            Some(crate::PowerKind::Nostalgia) => return Some(DrawTopRedirect::Nostalgia),
+            Some(crate::PowerKind::Feral) if feral_applies => return None,
+            Some(crate::PowerKind::Nostalgia) if nostalgia_applies => {
+                return Some(DrawTopRedirect::Nostalgia);
+            }
             Some(crate::PowerKind::Rebound) => return Some(DrawTopRedirect::Rebound),
             _ => {}
         }
     }
     // Neither instance is reachable through the uid walk (a test fixture that
     // pushed an amount without a power row). Keep the pre-GH-#650 answer.
-    Some(DrawTopRedirect::Nostalgia)
+    nostalgia_applies.then_some(DrawTopRedirect::Nostalgia)
 }
 
 fn fire_draw_top_redirect(state: &mut CombatState, which: DrawTopRedirect) {
@@ -5329,11 +5340,9 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
         card.card_type == cards::CardType::Skill && corruption_active_pre_dispatch;
     let played_card_is_dupe = card.combat_var(VarKey::IsDupe) != 0;
     let is_zero_cost_attack = card.card_type == cards::CardType::Attack && resolved_cost == 0;
-    let feral_returns_to_hand = is_zero_cost_attack
+    let feral_returns_to_hand = feral_can_return(state, &card, resolved_cost)
         && !played_card_is_dupe
-        && state.pending_choice.is_none()
-        && (state.combat_log.zero_cost_attacks_played_this_turn as i32)
-            < state.player_power_amount(crate::PowerKind::Feral);
+        && state.pending_choice.is_none();
     if feral_returns_to_hand {
         crate::event_log::flash_player_power(state, crate::PowerKind::Feral);
         if let Some(pos) = state.player.play.iter().position(|&u| u == card_uid) {
@@ -5393,6 +5402,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
                 // sls2：用出牌开始时的快照（含本牌一次），不用结算时的计数（见 `nostalgia_prior_attacks_skills`）
                 i64::from(nostalgia_prior_attacks_skills) + 1,
                 rebound_amount_at_play_start,
+                false,
             )
         } {
             if !rebound_spent_before_choice {
@@ -5539,6 +5549,7 @@ pub fn flush_played_cards_after_choice(state: &mut CombatState) {
             is_attack_or_skill,
             i64::from(attacks_skills_this_turn),
             state.player_power_amount(crate::PowerKind::Rebound),
+            false,
         ) {
             fire_draw_top_redirect(state, which);
             if let Some(pos) = state.player.play.iter().position(|&u| u == uid) {
@@ -6030,11 +6041,7 @@ pub(crate) fn resolve_auto_played_card(
 fn auto_feral_returns_to_hand(state: &CombatState, card: &cards::Card) -> bool {
     let skips_dupe = state.game_version >= crate::GameVersion::V0_111_0
         && card.combat_var(VarKey::IsDupe) != 0;
-    card.card_type == cards::CardType::Attack
-        && card.energy_spent == 0
-        && !skips_dupe
-        && (state.combat_log.zero_cost_attacks_played_this_turn as i32)
-            < state.player_power_amount(crate::PowerKind::Feral)
+    !skips_dupe && feral_can_return(state, card, card.energy_spent)
 }
 
 pub(crate) fn resolve_auto_played_card_with(
@@ -6391,14 +6398,13 @@ pub(crate) fn resolve_auto_played_card_with(
     // As for a hand play, spend Rebound before the effect can play another card.
     // Keep the redirect through choices and replays so disposal never spends it again.
     let card = state.cards[top_idx];
-    let draw_top_redirect = if force_exhaust
-        || auto_feral_returns_to_hand(state, &card)
-    {
+    let draw_top_redirect = if force_exhaust {
         None
     } else {
         commit_draw_top_redirect(
             state,
             &card,
+            card.energy_spent,
             corruption_active_pre_dispatch,
             nostalgia_prior_attacks_skills,
             rebound_at_auto_play_start,
