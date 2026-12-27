@@ -793,6 +793,36 @@ mod tests {
     }
 
     #[test]
+    fn echoing_slash_repeats_with_restored_damage_when_dampen_ends() {
+        use sts2_core::cards::CardId;
+        use sts2_core::runstate::RoomType;
+        use sts2_core::{apply, Action};
+
+        crate::cards::dispatch::ensure_installed();
+        let mut rs = fresh_run();
+        rs.game_version = sts2_core::GameVersion::V0_111_0;
+        let slash = crate::cards::spec_index::card_pod_from_id(CardId::EchoingSlash, true).unwrap();
+        rs.master_deck.clear();
+        rs.master_deck.push(slash);
+        let roster = [
+            (MonsterKind::FlailKnight, MonsterSpawnArgs::None, 100),
+            (MonsterKind::MagiKnight, MonsterSpawnArgs::None, 9),
+        ];
+        let mut state = enter_combat_from_roster(&rs, &roster, RoomType::Elite);
+        apply(&mut state, Action::EndTurn);
+        apply(&mut state, Action::EndTurn);
+        assert_eq!(state.cards[0].base_damage, 10);
+
+        sts2_core::combat_loop::play_card(&mut state, 0, None);
+        let survivor = state
+            .creatures
+            .iter()
+            .find(|c| c.species == Some(MonsterKind::FlailKnight))
+            .unwrap();
+        assert_eq!(survivor.current_hp, 100 - 10 - 13);
+    }
+
+    #[test]
     fn enter_combat_copies_player_hp_and_max_hp() {
         let rs = fresh_run();
         let encounter = select_first(act1_normal_pool());

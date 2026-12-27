@@ -2,10 +2,11 @@
 use super::prelude::*;
 
 pub(crate) fn play_echoing_slash(state: &mut CombatState, _t: Option<CreatureUid>) -> EffectResult {
-    let base = current_card_damage(state);
     let mut attack_count: i32 = 1;
     while attack_count > 0 {
         attack_count -= 1;
+        // Killing Magi Knight can lift Dampen and restore the upgrade between hits.
+        let base = current_card_damage(state);
         let (_, kills) = sts2_core::card_effects::deal_damage_to_all_alive_enemies_counting_kills(
             state,
             base,
