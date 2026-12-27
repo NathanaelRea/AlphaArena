@@ -2778,7 +2778,7 @@ fn active_card_is_shiv(state: &CombatState) -> bool {
 /// **Weak arm (P2-2 sts2-rs-6w8):** mirrors Python
 /// `sts2_env/powers/common.py::WeakPower.modify_damage_multiplicative` at
 /// lines 91-99 — returns `0.75` (= `DamageMul::WEAK = 3/4`) on powered
-/// attacks dealt by the owner.
+/// attacks dealt by the owner, before Debilitate and Paper Krane.
 ///
 /// **Owner-target / `is_powered` checks (P2-2c sts2-rs-v7d):** Python guards
 /// on `target is owner and props.is_powered()` (Vulnerable) and
@@ -2910,15 +2910,25 @@ fn power_modify_damage_multiplicative(
             }
         }
         PowerKind::Weak => {
-            // Python: `if dealer is owner and props.is_powered(): return 0.75`
-            if owner == Some(ctx.dealer) && ctx.props.is_powered() {
-                if creature_power_amount(state, ctx.dealer, PowerKind::Debilitate).is_some() {
-                    DamageMul::HALF
-                } else {
-                    DamageMul::WEAK
-                }
-            } else {
-                DamageMul::ONE
+            if owner != Some(ctx.dealer) || !ctx.props.is_powered() {
+                return DamageMul::ONE;
+            }
+            let debilitated =
+                creature_power_amount(state, ctx.dealer, PowerKind::Debilitate).is_some();
+            // Paper Krane deepens Weak by 15 percentage points even after
+            // Toy Box melts it. The active relic listeners skip melted copies.
+            let paper_krane = power.amount > 0
+                && ctx.target == CreatureRef::Player
+                && ctx.dealer != CreatureRef::Player
+                && state
+                    .relics
+                    .iter()
+                    .any(|r| r.kind == crate::RelicKind::PaperKrane);
+            match (debilitated, paper_krane) {
+                (false, false) => DamageMul::WEAK,
+                (true, false) => DamageMul::HALF,
+                (false, true) => DamageMul::new(12, 20),
+                (true, true) => DamageMul::new(7, 20),
             }
         }
         PowerKind::DoubleDamage => {

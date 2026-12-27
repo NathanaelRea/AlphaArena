@@ -10,6 +10,8 @@ const INLINE_HANDLED: &[RelicId] = &[
     RelicId::IceCream,
     RelicId::LizardTail,
     RelicId::PaelsWing,
+    // Weak checks for Paper Krane directly, including melted copies.
+    RelicId::PaperKrane,
     RelicId::PrismaticGem,
     RelicId::RingingTriangle,
     RelicId::RunicPyramid,
