@@ -13,14 +13,11 @@ pub(crate) fn play_high_five(
         return EffectResult::Resolved;
     }
 
-    let (dmg, vuln) = if current_card_upgraded(state) {
-        (13, 3)
-    } else {
-        (11, 2)
-    };
-
+    let dmg = if current_card_upgraded(state) { 13 } else { 11 };
     deal_damage_from_osty_to_all_alive_enemies(state, dmg);
 
+    // Killing Magi Knight lifts Dampen and can restore the upgrade before Vulnerable.
+    let vuln = if current_card_upgraded(state) { 3 } else { 2 };
     let enemy_uids: Vec<CreatureUid> = state.enemy_uids.iter().copied().collect();
     for uid in enemy_uids {
         if state

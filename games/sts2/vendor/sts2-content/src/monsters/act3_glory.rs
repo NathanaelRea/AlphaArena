@@ -5219,6 +5219,38 @@ mod tests {
     }
 
     #[test]
+    fn high_five_checks_its_upgrade_again_after_dampen_ends() {
+        use crate::cards::necrobinder::high_five::play_high_five;
+        use crate::cards::spec_index::card_pod_from_id;
+        use sts2_core::cards::{move_card, CardId, PileKind};
+
+        crate::cards::dispatch::ensure_installed();
+        for (upgraded, magi_hp, expected_vulnerable) in
+            [(true, 11, 3), (true, 12, 2), (false, 11, 2)]
+        {
+            let (mut combat, owner) = magi_knight_combat();
+            combat.creatures[0].current_hp = magi_hp;
+            let target = push_enemy(&mut combat, 3, sts2_core::MonsterKind::SpectralKnight, 50);
+            combat.summon_osty(1).unwrap();
+            let card = card_pod_from_id(CardId::HighFive, upgraded).unwrap();
+            let uid = combat.add_card_to_draw_pile(card);
+            magi_knight_dampen_effect(&mut combat, owner);
+            move_card(&mut combat.player, uid, PileKind::Draw, PileKind::Play).unwrap();
+
+            let _ = play_high_five(&mut combat, None);
+            let survivor = sts2_core::creature_by_id(&combat.creatures, target.0).unwrap();
+            assert_eq!(survivor.current_hp, 50 - 11);
+            let vulnerable = survivor
+                .powers
+                .iter()
+                .filter_map(|uid| combat.powers.get_by_id(uid.0))
+                .find(|p| p.kind == PowerKind::Vulnerable)
+                .unwrap();
+            assert_eq!(vulnerable.amount, expected_vulnerable);
+        }
+    }
+
+    #[test]
     fn magi_knight_dampen_applies_and_stamps_applier() {
         let (mut combat, owner) = magi_knight_combat();
         magi_knight_dampen_effect(&mut combat, owner);
