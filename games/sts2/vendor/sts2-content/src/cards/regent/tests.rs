@@ -3329,6 +3329,35 @@ fn mayhem_playing_void_form_ends_the_turn_before_manual_play() {
 }
 
 #[test]
+fn mummified_hand_sees_costs_after_the_last_void_form_charge() {
+    install_pool();
+    sts2_core::relic_effects::install_default_registry();
+    let (mut state, _) = fresh_state_with_enemy(200);
+    state.init_player_creature();
+    state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+    state.relics.push(sts2_core::Relic {
+        id: NonZeroU32::new(1).unwrap(),
+        kind: sts2_core::RelicKind::MummifiedHand,
+        counter: 0,
+        is_wax: false,
+        is_melted: false,
+    });
+    apply_power_to_player(&mut state, PowerKind::VoidForm, 2);
+    // Both rolls pick the last card if every printed cost is eligible.
+    state.run_rng.combat_card_selection = sts2_core::DotNetRng::new(0);
+    push_hand_skill(&mut state, CardId::SpectrumShift);
+    push_hand_skill(&mut state, CardId::NeutronAegis);
+    let strike = push_hand_card(&mut state, CardId::StrikeRegent);
+    let defend = push_hand_skill(&mut state, CardId::DefendRegent);
+    for _ in 0..2 {
+        let _ = sts2_core::combat_loop::play_card(&mut state, 0, None);
+    }
+    assert_eq!(state.run_rng.combat_card_selection.counter(), 2);
+    assert_eq!(sts2_core::hooks::effective_card_cost(&state, strike), 0);
+    assert_eq!(sts2_core::hooks::effective_card_cost(&state, defend), 0);
+}
+
+#[test]
 fn void_form_discounts_start_on_the_next_player_turn() {
     install_pool();
     let (mut state, _e) = fresh_state_with_enemy(200);

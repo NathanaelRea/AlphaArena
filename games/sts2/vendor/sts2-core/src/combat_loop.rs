@@ -126,7 +126,7 @@ pub fn echo_form_first_in_series_this_turn(state: &CombatState) -> u32 {
 }
 
 /// Charge one card-play series against every live player VoidForm instance.
-/// See [`void_form_uids`]; called once per hand play, past the replay loops.
+/// See [`void_form_uids`]; called once per hand play, before the replay loops.
 fn bump_void_form_play_tally(state: &mut CombatState) {
     for uid in void_form_uids(state) {
         if let Some(p) = state.powers.get_mut_by_id(uid.0) {
@@ -5086,6 +5086,10 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
 
     stamp_last_attack_skill_played(state, &card, card_uid);
 
+    // Mummified Hand checks the remaining cards' costs after this play
+    // consumes its Void Form charge. Replays do not spend another charge.
+    bump_void_form_play_tally(state);
+
     // Music Box copies the attack with its current discounts. Expire
     // the original's on-play cost only after the listeners have run.
     after_play(state, extra_plays <= 0 && !echo_this_card);
@@ -5320,7 +5324,6 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
     if card.card_id == cards::CardId::Stardust {
         state.cards[card_idx].set_combat_var(VarKey::AutoPlayStarX, 0);
     }
-    bump_void_form_play_tally(state);
 
     let corruption_exhausts_skill =
         card.card_type == cards::CardType::Skill && corruption_active_pre_dispatch;
