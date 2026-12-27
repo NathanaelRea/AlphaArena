@@ -291,7 +291,7 @@ fn aeonglass_creature_id(state: &CombatState) -> Option<std::num::NonZeroU32> {
         .map(|c| c.id)
 }
 
-fn aeonglass_wither_upgrade_count(state: &CombatState) -> i32 {
+pub(crate) fn aeonglass_wither_upgrade_count(state: &CombatState) -> i32 {
     aeonglass_creature_id(state)
         .and_then(|cid| state.creatures.iter().find(|c| c.id == cid))
         .and_then(|c| c.ai.as_ref())

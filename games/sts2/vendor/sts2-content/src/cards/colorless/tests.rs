@@ -277,6 +277,34 @@ fn entropy_transform_to_random_picks_from_pool_and_advances_rng_once() {
 }
 
 #[test]
+fn entropy_transformed_wither_uses_current_aeonglass_intensity() {
+    for level in 0..=2 {
+        let mut state = CombatState::default();
+        state.player.current_hp = 80;
+        state.player.max_hp = 80;
+        state.init_player_creature();
+        let boss = state.spawn_enemy(MonsterKind::Aeonglass);
+        let mut ai = crate::monsters::act3_glory::create_aeonglass_ai();
+        ai.set_counter(level);
+        state.set_creature_ai(boss, ai);
+        let debris = sts2_core::card_effects::spawn_card_into_hand(
+            &mut state,
+            card_from_spec(&sspecs::debris()),
+        );
+
+        // This roll selects Wither from the status pool excluding Debris.
+        state.run_rng.combat_card_selection = sts2_core::dotnet_rng::Rng::new(52);
+        let uid = transform_card_to_random_for_hook(&mut state, debris).unwrap();
+        assert_eq!(state.cards[uid.0.get() as usize - 1].card_id, CardId::Wither);
+        assert_eq!(state.run_rng.combat_card_selection.counter(), 1);
+
+        state.phase = sts2_core::CombatPhase::PlayerEndTurnPhaseOne;
+        let _ = sts2_core::combat_loop::end_player_turn_phase_two(&mut state);
+        assert_eq!(state.player.current_hp, 80 - 3 * (level + 1));
+    }
+}
+
+#[test]
 fn entropy_transforms_token_original_into_colorless_not_status() {
     use super::helpers::{
         colorless_combat_generatable_card_ids, transform_card_to_random_for_hook,
