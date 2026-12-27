@@ -1709,6 +1709,11 @@ pub(crate) fn resume_end_turn_after_auto_post_play(
     state: &mut CombatState,
     stampede_remaining: u32,
 ) -> StepResult {
+    // Stampede deferred its empty-hand check while the attack awaited a
+    // choice. Unceasing Top can draw the next attack before the batch resumes.
+    if !state.is_over {
+        check_for_empty_hand(state);
+    }
     if stampede_remaining > 0 {
         crate::hooks::auto_play_random_attacks_from_hand(state, stampede_remaining);
         // Same post-batch combat-end check the inline path runs.
