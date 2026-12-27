@@ -880,9 +880,8 @@ pub fn apply_signed_attr_power(
     state.creatures[creature_idx].powers.push(PowerUid(new_id));
 }
 
-/// A card's Strength (Dexterity, Focus) loss on an enemy, after the relics that
-/// change a debuff the player gives: the game treats the negative amount as a
-/// debuff, so Unsettling Lamp doubles it and is used up by it.
+/// A card's Strength (Dexterity, Focus) loss on an enemy after Artifact and relics.
+/// Artifact consumes one stack and returns zero before Unsettling Lamp can trigger.
 /// [`apply_signed_attr_power`] and the content-side signed appliers skip the
 /// relic chain; callers scale the loss here first.
 pub fn signed_debuff_amount_after_relics(
@@ -893,6 +892,9 @@ pub fn signed_debuff_amount_after_relics(
 ) -> i32 {
     if amount >= 0 {
         return amount;
+    }
+    if try_consume_artifact_for_signed_debuff(state, target_uid, amount) {
+        return 0;
     }
     fire_power_amount_observer_channels(
         state,
