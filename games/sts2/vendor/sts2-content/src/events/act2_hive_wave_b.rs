@@ -468,17 +468,36 @@ fn stone_lift(state: &mut RunState) -> EventOutcome {
     }
 }
 
+fn enchantable_attack(c: &sts2_core::cards::Card) -> bool {
+    c.card_type == CardType::Attack
+        && c.enchantments.is_empty()
+        && (c.cost >= 0 || c.is_x_cost())
+}
+
+fn stone_options(state: &RunState, spec: &EventSpec) -> Vec<EventOptionInfo> {
+    let mut options = default_option_info_from_spec(state, spec);
+    options[1].enabled = state.master_deck.iter().any(enchantable_attack);
+    options
+}
+
 fn stone_push(state: &mut RunState) -> EventOutcome {
+    use sts2_core::cards::EnchantmentId;
     let lost = state.lose_hp(STONE_PUSH_DAMAGE);
-    // The game then opens a selection over the deck's attacks.
-    state.pending_deck_enchants.push(sts2_core::PendingDeckEnchant {
-        enchantment: sts2_core::cards::EnchantmentId::Vigorous,
-        amount: 8,
-        type_restriction: Some(sts2_core::cards::CardType::Attack),
-        secondary_type: None,
-    });
+    let mut attacks = state.master_deck.iter_mut().filter(|c| enchantable_attack(c));
+    if let Some(first) = attacks.next() {
+        if attacks.next().is_none() {
+            first.set_enchantment(EnchantmentId::Vigorous, 8);
+        } else {
+            state.pending_deck_enchants.push(sts2_core::PendingDeckEnchant {
+                enchantment: EnchantmentId::Vigorous,
+                amount: 8,
+                type_restriction: Some(CardType::Attack),
+                secondary_type: None,
+            });
+        }
+    }
     EventOutcome::finished(format!(
-        "Took {lost} damage; pick an Attack to enchant with Vigorous +8."
+        "Took {lost} damage to enchant an Attack with Vigorous +8."
     ))
 }
 
@@ -528,7 +547,7 @@ pub const STONE_OF_ALL_TIME: EventSpec = EventSpec {
     id: EventId::StoneOfAllTime,
     python_name: "StoneOfAllTime",
     is_allowed: stone_of_all_time_allowed,
-    generate_options: default_option_info_from_spec,
+    generate_options: stone_options,
     options: STONE_OF_ALL_TIME_OPTIONS,
 };
 
@@ -536,18 +555,12 @@ pub const STONE_OF_ALL_TIME: EventSpec = EventSpec {
 
 const SYMBIOTE_STREAM: &str = "SYMBIOTE";
 
-fn symbiote_can_enchant(c: &sts2_core::cards::Card) -> bool {
-    c.card_type == CardType::Attack
-        && c.enchantments.is_empty()
-        && (c.cost >= 0 || c.is_x_cost())
-}
-
 fn symbiote_approach(state: &mut RunState) -> EventOutcome {
     use sts2_core::cards::EnchantmentId;
     let eligible = state
         .master_deck
         .iter()
-        .filter(|c| symbiote_can_enchant(c))
+        .filter(|c| enchantable_attack(c))
         .count();
     if state.interactive_card_transform && eligible > 1 {
         state
@@ -563,7 +576,7 @@ fn symbiote_approach(state: &mut RunState) -> EventOutcome {
         if let Some(card) = state
             .master_deck
             .iter_mut()
-            .find(|c| symbiote_can_enchant(c))
+            .find(|c| enchantable_attack(c))
         {
             card.enchantments.push((EnchantmentId::Corrupted, 1));
         }
@@ -1524,6 +1537,41 @@ mod tests {
         let mut rs = fresh();
         run(&STONE_OF_ALL_TIME, "push", &mut rs);
         assert_eq!(rs.current_hp, 40 - STONE_PUSH_DAMAGE);
+    }
+
+    #[test]
+    fn stone_push_auto_enchants_the_only_unenchanted_attack() {
+        use crate::cards::spec_index::card_pod_from_id;
+        use sts2_core::cards::EnchantmentId;
+        let mut rs = fresh();
+        rs.interactive_card_transform = true;
+        for id in [CardId::DefendDefect, CardId::BeamCell, CardId::Ftl] {
+            rs.master_deck.push(card_pod_from_id(id, false).unwrap());
+        }
+        rs.master_deck[2].enchantments.push((EnchantmentId::Sharp, 2));
+
+        run(&STONE_OF_ALL_TIME, "push", &mut rs);
+
+        assert!(rs.pending_deck_enchants.is_empty());
+        assert_eq!(rs.master_deck[1].enchantment(EnchantmentId::Vigorous), 8);
+        let options = (STONE_OF_ALL_TIME.generate_options)(&rs, &STONE_OF_ALL_TIME);
+        assert!(!options.iter().any(|o| o.option_id == "push" && o.enabled));
+    }
+
+    #[test]
+    fn stone_push_offers_a_choice_between_attacks() {
+        use crate::cards::spec_index::card_pod_from_id;
+        let mut rs = fresh();
+        rs.interactive_card_transform = true;
+        for id in [CardId::BeamCell, CardId::Ftl] {
+            rs.master_deck.push(card_pod_from_id(id, false).unwrap());
+        }
+        run(&STONE_OF_ALL_TIME, "push", &mut rs);
+        assert_eq!(rs.pending_deck_enchants.len(), 1);
+        assert_eq!(
+            rs.pending_deck_enchants[0].type_restriction,
+            Some(CardType::Attack)
+        );
     }
 
     #[test]
