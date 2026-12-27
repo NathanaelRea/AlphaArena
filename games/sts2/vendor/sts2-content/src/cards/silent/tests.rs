@@ -2090,6 +2090,23 @@ fn play_serpent_form_stacks_4_serpent_form() {
 }
 
 #[test]
+fn serpent_form_hits_skittish_block_without_relics() {
+    install_pool();
+    crate::monsters::act1_underdocks::install_skittish_handlers();
+    let (mut state, enemy) = fresh_state(CardId::Slice, 6, 0);
+    state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+    state.cards[0].cost = 0;
+    state.player.hand.append(&mut state.player.play);
+    apply_power_to_player(&mut state, PowerKind::SerpentForm, 6);
+    apply_power_to_enemy(&mut state, enemy, PowerKind::Skittish, 7);
+
+    let _ = sts2_core::combat_loop::play_card(&mut state, 0, Some(0));
+
+    assert_eq!(state.creatures[0].block, 1);
+    assert_eq!(state.creatures[0].current_hp, 94);
+}
+
+#[test]
 fn play_shadowmeld_stacks_1_shadowmeld() {
     install_pool();
     let (mut state, _) = fresh_state(CardId::Shadowmeld, 0, 0);

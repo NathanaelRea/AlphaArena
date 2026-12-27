@@ -10587,6 +10587,19 @@ pub(crate) fn calamity_after_card_played(state: &mut CombatState, ty: crate::car
 pub const IRON_CLUB_CARD_THRESHOLD: i32 = 4;
 
 pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
+    // Skittish grants block after the attack's last hit, before powers like
+    // Serpent Form deal damage, even when no after-play relics fired.
+    if power_kind_live(state, PowerKind::Skittish) {
+        grant_latched_skittish(state);
+        // Disarm any latch that could not be granted (owner died to the very
+        // card that armed it) so it cannot fire on a later play this turn.
+        for p in &mut state.powers {
+            if p.kind == PowerKind::Skittish {
+                p.skip_next_tick = false;
+            }
+        }
+    }
+
     // ── Read-only listener walk ─────────────────────────────────────────
     // Listener bodies are `() -> ()` no-ops at this pin (`noop_hook!`). Perf
     // (sts2-rs-05mjm / #51): the per-power walk over every player/ally/enemy
@@ -11196,17 +11209,6 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
             state.powers.retain(|p| p.id != pid.0);
             for c in &mut state.creatures {
                 c.powers.retain(|u| u.0 != pid.0);
-            }
-        }
-    }
-
-    if power_kind_live(state, PowerKind::Skittish) {
-        grant_latched_skittish(state);
-        // Disarm any latch that could not be granted (owner died to the very
-        // card that armed it) so it cannot fire on a later play this turn.
-        for p in &mut state.powers {
-            if p.kind == PowerKind::Skittish {
-                p.skip_next_tick = false;
             }
         }
     }
