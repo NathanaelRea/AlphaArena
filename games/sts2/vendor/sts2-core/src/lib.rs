@@ -7406,7 +7406,17 @@ fn resolve_exhaust_from_hand(state: &mut CombatState, pc: &PendingChoice, select
             let _ = crate::card_effects::exhaust_card_uid(state, uid);
         }
     }
-    apply_post_choice_effect(state, pc.post_effect);
+    // Exhaust reactions finish first. For example, Joss Paper can pause
+    // for Stratagem before Toasty Mittens grants Strength.
+    if let Some(draw) = state
+        .pending_draw_resume
+        .as_mut()
+        .filter(|draw| draw.post_effect.is_none())
+    {
+        draw.post_effect = pc.post_effect;
+    } else {
+        apply_post_choice_effect(state, pc.post_effect);
+    }
 }
 
 fn resolve_transform_from_hand(state: &mut CombatState, pc: &PendingChoice, selection: &[u8]) {

@@ -9347,6 +9347,42 @@ mod tests {
         assert_eq!(player_strength(&state), TOASTY_MITTENS_STRENGTH);
     }
 
+    #[test]
+    fn toasty_mittens_waits_for_joss_paper_draw_after_stratagem() {
+        use sts2_core::relic_effects::dispatch_after_player_turn_start;
+        use sts2_core::{resolve_choice_atomic_apply, ChoiceKind};
+        crate::relics::dispatch::ensure_installed();
+        let mut state = CombatState {
+            game_version: sts2_core::GameVersion::V0_111_0,
+            ..CombatState::default()
+        };
+        equip_relic(&mut state, RelicKind::JossPaper);
+        state.relics[0].counter = 4;
+        equip_relic(&mut state, RelicKind::ToastyMittens);
+        let player = state.player.creature_uid.unwrap();
+        apply_power_to_creature(&mut state, player, PowerKind::Stratagem, 1);
+        for _ in 0..2 {
+            let uid = push_hand_strike(&mut state);
+            state.insert_card_into_discard_pile(uid, false);
+        }
+        let exhausted = push_hand_strike(&mut state);
+        push_hand_strike(&mut state);
+
+        let _ = dispatch_after_player_turn_start(&mut state);
+        let _ = resolve_choice_atomic_apply(&mut state, &[0]);
+        assert!(state.player.exhaust.contains(&exhausted));
+        assert_eq!(
+            state.pending_choice.as_ref().unwrap().kind,
+            ChoiceKind::AddFromDrawToHand
+        );
+        assert_eq!(player_strength(&state), 0);
+
+        let _ = resolve_choice_atomic_apply(&mut state, &[0]);
+        assert!(state.pending_choice.is_none());
+        assert_eq!(state.player.hand.len(), 3, "remaining card, pick, and draw");
+        assert_eq!(player_strength(&state), TOASTY_MITTENS_STRENGTH);
+    }
+
     /// v0.111.0: a one-card hand is auto-taken (`FromHand` fast path) and an
     /// empty hand still grants the Strength.
     #[test]
