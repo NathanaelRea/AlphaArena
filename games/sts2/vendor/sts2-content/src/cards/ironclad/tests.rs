@@ -1458,6 +1458,19 @@ fn demonic_shield_zero_block_grants_zero() {
 }
 
 #[test]
+fn lethal_thrash_selects_an_attack_without_exhausting_it() {
+    install_pool();
+    let (mut state, enemy) = fresh_state_with_enemy(8);
+    push_play_card(&mut state, CardId::Thrash, 4, 0);
+    let strike = push_hand_card(&mut state, CardId::StrikeIronclad);
+    let before = state.run_rng.combat_card_selection.counter();
+    let _ = dispatch(&mut state, CardId::Thrash, Some(enemy));
+    assert_eq!(state.run_rng.combat_card_selection.counter(), before + 1);
+    assert_eq!(state.player.hand.as_slice(), &[strike]);
+    assert!(state.player.exhaust.is_empty());
+}
+
+#[test]
 fn thrash_folds_calculated_damage_of_exhausted_mind_blast() {
     install_pool();
     let (mut state, enemy) = fresh_state_with_enemy(200);

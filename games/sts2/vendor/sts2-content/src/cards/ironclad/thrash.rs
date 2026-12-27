@@ -37,6 +37,11 @@ pub(crate) fn play_thrash(state: &mut CombatState, target: Option<CreatureUid>) 
             .run_rng
             .combat_card_selection
             .next_int_exclusive(0, attack_uids.len() as i32) as usize;
+        // A lethal Thrash still rolls its target, but combat end prevents
+        // the exhaust. Further Stampede stacks can still select that card.
+        if sts2_core::combat_loop::combat_is_ending(state) {
+            return EffectResult::Resolved;
+        }
         let exhausted_uid = attack_uids[pick];
         let exhausted_base = exhaust_fold_base_damage(state, exhausted_uid);
         let vigor = state.player_power_amount(PowerKind::Vigor);
