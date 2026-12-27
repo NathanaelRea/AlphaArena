@@ -1155,6 +1155,65 @@ fn distilled_chaos_auto_plays_top_three_from_draw() {
     );
 }
 
+#[test]
+fn distilled_chaos_waits_for_stratagem_then_the_collected_cards_choice() {
+    use crate::cards::spec_index::card_pod_from_id;
+    use sts2_core::cards::CardId;
+    use sts2_core::{Action, ChoiceKind, StepResult};
+
+    crate::cards::dispatch::ensure_installed();
+    let mut state = reptile_trinket_drink_fixture();
+    let player = state.player.creature_uid.unwrap();
+    apply_power_to_creature(&mut state, player, PowerKind::Stratagem, 1);
+    state.player.potions.push(PotionKind::DistilledChaos);
+
+    let defend = card_pod_from_id(CardId::DefendIronclad, false).unwrap();
+    for _ in 0..4 {
+        state.add_card_to_draw_pile(defend);
+    }
+    state.player.hand.push(state.player.draw.pop().unwrap());
+    state.player.discard.append(&mut state.player.draw);
+    let armaments =
+        state.add_card_to_draw_pile(card_pod_from_id(CardId::Armaments, false).unwrap());
+
+    let drink = Action::DrinkPotion {
+        potion_slot: 0,
+        target: None,
+    };
+    assert_eq!(
+        sts2_core::apply(&mut state, drink),
+        StepResult::PendingChoice
+    );
+    let choice = state.pending_choice.as_ref().unwrap();
+    assert_eq!(choice.kind, ChoiceKind::AddFromDrawToHand);
+    let selected = choice.options[1].card_uid.unwrap();
+    assert_eq!(state.player.play.as_slice(), &[armaments]);
+    assert_eq!(state.player.draw.len(), 3);
+    assert_eq!(state.player.block, 0);
+    assert_eq!(player_strength_and_trinket(&state), (0, false));
+
+    let pick = Action::ResolveChoice {
+        selection: smallvec::smallvec![1],
+    };
+    assert_eq!(
+        sts2_core::apply(&mut state, pick),
+        StepResult::PendingChoice
+    );
+    assert_eq!(state.player.hand.last(), Some(&selected));
+    assert_eq!(
+        state.pending_choice.as_ref().unwrap().kind,
+        ChoiceKind::UpgradeInHand
+    );
+    assert_eq!(state.player.block, 5);
+    assert_eq!(player_strength_and_trinket(&state), (0, false));
+
+    resolve_choice_pick(&mut state, 0);
+    assert_eq!(state.player.block, 15);
+    assert!(state.player.play.is_empty());
+    assert_eq!(state.player.discard.len(), 3);
+    assert_eq!(player_strength_and_trinket(&state), (3, true));
+}
+
 /// DistilledChaos stops early when the draw + discard piles run dry.
 #[test]
 fn distilled_chaos_stops_when_piles_empty() {

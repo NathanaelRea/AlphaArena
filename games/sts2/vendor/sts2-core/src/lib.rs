@@ -2140,6 +2140,13 @@ pub struct PendingAutoplay {
     pub force_exhaust: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingShuffle {
+    ctx: crate::relic_effects::ShuffleCtx,
+    /// A card or potion was still collecting its batch when Stratagem fired.
+    autoplay: Option<PendingAutoplay>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PendingClusterResume {
     /// The pre-auto-play power snapshot, in cluster-dispatch order.
@@ -2556,9 +2563,8 @@ pub struct CombatState {
     pub pending_potion_hook_resume: Option<PendingPotionHookResume>,
     pub pending_enemy_exec_resume: Option<PendingEnemyExecResume>,
     pub pending_draw_resume: Option<PendingDrawResume>,
-    /// sls2：被 Stratagem 的选牌推迟的遗物侧 after_shuffle（值为 `ShuffleCtx::from_reshuffle`），选牌结算后补派发。
-    /// 见 [`CombatState::fire_after_shuffle_ordered`]。
-    pub sls2_pending_relic_after_shuffle: Option<bool>,
+    /// Shuffle listeners and any interrupted autoplay resume after Stratagem.
+    pub sls2_pending_relic_after_shuffle: Option<PendingShuffle>,
     pub pending_snecko_cost_randomize: bool,
     /// Turn-start `AfterPlayerTurnStart` cluster suspended mid-Mayhem-auto-play
     /// by a Stratagem `AfterShuffle` grid-select (bead `sts2-rs-o0rz3`).
@@ -4687,20 +4693,12 @@ impl CombatState {
         let had_choice = self.pending_choice.is_some();
         crate::hooks::dispatch_after_shuffle(self, &crate::hooks::CombatLifecycleCtx::default());
         if !had_choice && self.pending_choice.is_some() {
-            self.sls2_pending_relic_after_shuffle = Some(ctx.from_reshuffle);
+            self.sls2_pending_relic_after_shuffle = Some(PendingShuffle {
+                ctx: *ctx,
+                autoplay: None,
+            });
         } else {
             let _ = crate::relic_effects::dispatch_after_shuffle_bus(self, ctx);
-        }
-    }
-
-    /// sls2：补派发被推迟的遗物侧 after_shuffle（见 [`Self::fire_after_shuffle_ordered`]）。
-    pub(crate) fn flush_pending_relic_after_shuffle(&mut self) {
-        if self.pending_choice.is_some() {
-            return;
-        }
-        if let Some(from_reshuffle) = self.sls2_pending_relic_after_shuffle.take() {
-            let ctx = crate::relic_effects::ShuffleCtx { from_reshuffle };
-            let _ = crate::relic_effects::dispatch_after_shuffle_bus(self, &ctx);
         }
     }
 
@@ -6715,7 +6713,19 @@ fn resolve_choice_atomic(
             return crate::combat_loop::resume_after_relic_hand_draw_select(state, draw_count);
         }
     }
-    state.flush_pending_relic_after_shuffle();
+    if state.pending_choice.is_none() {
+        if let Some(shuffle) = state.sls2_pending_relic_after_shuffle.take() {
+            let _ = relic_effects::dispatch_after_shuffle_bus(state, &shuffle.ctx);
+            if let Some(batch) = shuffle.autoplay {
+                with_nested_auto_play(state, |state| {
+                    combat_loop::auto_play_draw_batch(state, batch);
+                });
+                if state.pending_choice.is_some() {
+                    return StepResult::PendingChoice;
+                }
+            }
+        }
+    }
     if state.pending_choice.is_none()
         && state.pending_autoplay_resume.as_ref().is_none_or(|play| play.resume_draw_first)
     {

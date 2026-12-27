@@ -837,13 +837,32 @@ fn auto_play_collect_suspending(
     state: &mut CombatState,
     mut ap: crate::PendingAutoplay,
 ) -> Option<crate::PendingAutoplay> {
+    if collect_auto_play_cards(state, &mut ap).is_some() {
+        return Some(ap);
+    }
+    play_collected_cards(state, ap);
+    state
+        .pending_autoplay_resume
+        .as_ref()
+        .map(|_| crate::PendingAutoplay::default())
+}
+
+/// Return the interrupted shuffle if Stratagem needs a player decision.
+fn collect_auto_play_cards<'a>(
+    state: &'a mut CombatState,
+    ap: &mut crate::PendingAutoplay,
+) -> Option<&'a mut crate::PendingShuffle> {
     while ap.remaining > 0 {
         if state.player.draw.is_empty() {
             let shuffled = state.reshuffle_into_draw_with_after_shuffle();
             if shuffled && state.pending_choice.is_some() {
-                // Stratagem opened its grid-select — suspend BEFORE taking the
-                // top card (it is collected on resume).
-                return Some(ap);
+                // The player may take the new top card before collection continues.
+                if auto_play_choice_should_surface(state)
+                    && state.sls2_pending_relic_after_shuffle.is_some()
+                {
+                    return state.sls2_pending_relic_after_shuffle.as_mut();
+                }
+                resolve_inline_auto_play_choices(state);
             }
         }
         if state.player.draw.is_empty() {
@@ -853,7 +872,7 @@ fn auto_play_collect_suspending(
         // chance event over the unknown middle (not its lowest-uid card),
         // and the popped card's pin is cleared.
         let top_uid = cards::pop_top_card(&mut state.player, &mut state.run_rng.shuffle);
-        // Mayhem collects its whole batch before playing the first card.
+        // Collect the whole batch before playing the first card.
         // Unstarted siblings are not attacks in progress for Pen Nib.
         state.cards[top_uid.0.get() as usize - 1]
             .set_combat_var(crate::cards::VarKey::PendingBatchAutoPlay, 1);
@@ -861,15 +880,17 @@ fn auto_play_collect_suspending(
         ap.collected.push(top_uid);
         ap.remaining -= 1;
     }
+    None
+}
+
+fn play_collected_cards(state: &mut CombatState, ap: crate::PendingAutoplay) {
     for (n, uid) in ap.collected.iter().copied().enumerate() {
         resolve_auto_played_card(state, uid, ap.force_exhaust);
         if let Some(resume) = state.pending_autoplay_resume.as_mut() {
             let rest: smallvec::SmallVec<[crate::CardUid; 8]> =
                 ap.collected[n + 1..].iter().copied().collect();
-            // Same frame choice as the Cascade driver: when the card WE resolved
-            // auto-played a nested card that surfaced FIRST, our siblings belong
-            // to OUR parent-chain frame (they replay after our tail), not to the
-            // inner card's top-level slot.
+            // A nested play can pause first. Attach the remaining siblings
+            // to the frame of the card that started that nested play.
             if let Some(parent) = resume.parent_chain.last_mut() {
                 parent.remaining = rest;
                 parent.force_exhaust = ap.force_exhaust;
@@ -877,10 +898,9 @@ fn auto_play_collect_suspending(
                 resume.remaining = rest;
                 resume.force_exhaust = ap.force_exhaust;
             }
-            return Some(crate::PendingAutoplay::default());
+            return;
         }
     }
-    None
 }
 
 fn relic_side_dispatch(
@@ -5622,33 +5642,14 @@ pub fn flush_played_cards_after_choice(state: &mut CombatState) {
 /// `tests/parity/known_divergences.md` for follow-up if the gap proves
 /// observable.
 pub fn auto_play_card_from_draw_top(state: &mut CombatState, force_exhaust: bool) -> bool {
-    if state.player.draw.is_empty() && !state.player.discard.is_empty() {
-        crate::cards::discard_pile_into_draw_pile(
-            &mut state.player,
-            &state.cards,
-            &mut state.run_rng.shuffle,
-        );
-        let ctx = crate::relic_effects::ShuffleCtx {
-            from_reshuffle: true,
-        };
-        state.fire_after_shuffle_ordered(&ctx);
-        if state.pending_choice.is_some() {
-            resolve_inline_auto_play_choices(state);
-        }
-        state.flush_pending_relic_after_shuffle();
-    }
-    if state.player.draw.is_empty() {
-        return false;
-    }
-    // Pop the top of draw and push it onto the Play pile, preserving any
-    // currently-resolving card underneath (e.g. Havoc itself). GH #785:
-    // `pop_top_card` makes the top a chance event over the unknown middle
-    // under BeliefDraw (a pinned top — Headbutt, Imbued — stays
-    // deterministic) and clears the popped card's pin.
-    let top_uid = cards::pop_top_card(&mut state.player, &mut state.run_rng.shuffle);
-    state.player.play.push(top_uid);
-    resolve_auto_played_card(state, top_uid, force_exhaust);
-    true
+    auto_play_draw_batch(
+        state,
+        crate::PendingAutoplay {
+            remaining: 1,
+            force_exhaust,
+            ..Default::default()
+        },
+    )
 }
 
 fn auto_play_i_am_invincible_from_draw_top(state: &mut CombatState) -> Option<crate::CardUid> {
@@ -5810,65 +5811,28 @@ fn auto_play_from_pile(
 }
 
 pub fn auto_play_n_from_draw_top(state: &mut CombatState, count: i32, force_exhaust: bool) {
-    // Phase 1: collect up to `count` top cards into Play.
-    let mut collected: smallvec::SmallVec<[crate::CardUid; 8]> = smallvec::SmallVec::new();
-    for _ in 0..count {
-        if state.player.draw.is_empty() && !state.player.discard.is_empty() {
-            crate::cards::discard_pile_into_draw_pile(
-                &mut state.player,
-                &state.cards,
-                &mut state.run_rng.shuffle,
-            );
-            let ctx = crate::relic_effects::ShuffleCtx {
-                from_reshuffle: true,
-            };
-            state.fire_after_shuffle_ordered(&ctx);
-            if state.pending_choice.is_some() {
-                resolve_inline_auto_play_choices(state);
-            }
-            state.flush_pending_relic_after_shuffle();
-        }
-        if state.player.draw.is_empty() {
-            break;
-        }
-        // GH #785: the physical top via `pop_top_card` — see
-        // `auto_play_card_from_draw_top`.
-        let top_uid = cards::pop_top_card(&mut state.player, &mut state.run_rng.shuffle);
-        state.player.play.push(top_uid);
-        // Mark this card as a batch-pending play: it now sits on the Play pile
-        // (phase 1) but its own play has NOT started, so the Nostalgia
-        // result-pile redirect must not count it as a started Attack/Skill play
-        // when an EARLIER batch card is routed. Cleared when its play starts in
-        // `resolve_auto_played_card_with`. Bead `sts2-rs-1sew4`.
-        {
-            let idx = top_uid.0.get() as usize - 1;
-            if let Some(c) = state.cards.get_mut(idx) {
-                c.set_combat_var(crate::cards::VarKey::PendingBatchAutoPlay, 1);
-            }
-        }
-        collected.push(top_uid);
+    auto_play_draw_batch(
+        state,
+        crate::PendingAutoplay {
+            remaining: count,
+            force_exhaust,
+            ..Default::default()
+        },
+    );
+}
+
+pub(crate) fn auto_play_draw_batch(
+    state: &mut CombatState,
+    mut ap: crate::PendingAutoplay,
+) -> bool {
+    if let Some(shuffle) = collect_auto_play_cards(state, &mut ap) {
+        // Already collected cards stay in Play until the entire batch is ready.
+        shuffle.autoplay = Some(ap);
+        return false;
     }
-    let mut it = collected.into_iter();
-    for uid in it.by_ref() {
-        resolve_auto_played_card(state, uid, force_exhaust);
-        if let Some(resume) = state.pending_autoplay_resume.as_mut() {
-            // The card WE just resolved (`uid`) is the one that suspended. If it
-            // surfaced directly its finish is the resume's top-level `finish`;
-            // but if it auto-played a nested card that surfaced FIRST, `uid`'s
-            // finish is the LAST parent-chain frame instead (seed 2752 HAVOC).
-            // Either way, OUR not-yet-played siblings belong with `uid`'s frame
-            // — they must replay only after `uid`'s tail runs — so attach them
-            // to the parent frame when present, else the top-level slot.
-            if let Some(parent) = resume.parent_chain.last_mut() {
-                parent.remaining = it.collect();
-                parent.force_exhaust = force_exhaust;
-            } else {
-                resume.remaining = it.collect();
-                resume.force_exhaust = force_exhaust;
-            }
-            return;
-        }
-    }
+    let played = !ap.collected.is_empty();
+    play_collected_cards(state, ap);
+    played
 }
 
 // A Bound card uses the turn's allowance as soon as its play starts,
