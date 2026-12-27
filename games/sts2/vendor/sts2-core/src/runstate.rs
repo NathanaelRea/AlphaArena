@@ -2707,7 +2707,12 @@ impl RunState {
                     .master_deck
                     .iter()
                     .filter(|c| c.has_enchantment(crate::cards::EnchantmentId::Clone))
-                    .cloned()
+                    .copied()
+                    .map(|mut copy| {
+                        // Each clone is a new card, even if Bing Bong made its source.
+                        copy.tags = copy.tags.without(crate::cards::CardTag::BingBongCopy);
+                        copy
+                    })
                     .collect();
                 self.add_cards_to_deck_with_hooks(
                     copies,

@@ -8630,6 +8630,21 @@ mod tests {
         assert_eq!(cloned, 1, "exactly 1 card enchanted with Clone(4)");
     }
 
+    #[test]
+    fn paels_growth_clones_of_bing_bong_copies_are_new_cards() {
+        crate::relics::dispatch::ensure_installed();
+        let mut rs = RunState::new();
+        rs.sls2_real_mode = true;
+        push_deck_card(&mut rs, sts2_core::cards::CardId::Zap);
+        rs.obtain_relic(RelicId::PaelsGrowth);
+        rs.obtain_relic(RelicId::BingBong);
+
+        for expected in [3, 9, 27] {
+            rs.do_rest_site_action(RestSiteOption::Clone);
+            assert_eq!(rs.master_deck.len(), expected);
+        }
+    }
+
     /// Bead `sts2-rs-70anj.4`: PaelsGrowth listener is a no-op without
     /// ownership.
     #[test]
