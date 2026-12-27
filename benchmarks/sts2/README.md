@@ -251,7 +251,19 @@ It never loads a checkpoint or starts a GPU job.
   the held-out curve alongside the gap. A small gap also occurs when both scores are poor.
 - **Parity** retains replay coverage, mismatches, automatic fixes and the last 12 cycles.
 
-For a diagnostic refresh, run the exporter with NumPy installed. Supply the directory of
+The matched-games study of the long run refreshes without help. `generalization.py`
+plays a fixed panel of 512 game pairs, greedily, with the untrained model, updates 500
+and 1000 and then every 2,000th checkpoint, and rewrites that study in
+`RUN_DIR/diagnostics.json`. Every checkpoint is played on the simulator copy in the study
+directory; delete the directory to start again on the current build. It needs NumPy:
+
+```sh
+systemd-run --user --unit=sts2-generalization --collect --same-dir -p Restart=on-failure \
+  -E PATH="$PWD/.venv/bin:$PATH" PYTHON_WITH_NUMPY benchmarks/sts2/generalization.py \
+  runs/sts2-train/v3 runs/sts2-train/generalization
+```
+
+For any other diagnostic refresh, run the exporter with NumPy installed. Supply the directory of
 paired `vNNNNNN.json` game panels from the STS2 seen-start probe and/or the JSONL log from
 the teacher-transfer probe. Each study needs initialization and at least one complete later
 snapshot. The exporter validates matching cohorts and atomically replaces the previous
