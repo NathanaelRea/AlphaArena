@@ -3884,7 +3884,7 @@ impl CombatState {
         for uid in combat_pile_uids {
             if let Some(c) = self.cards.iter_mut().find(|c| c.uid == uid) {
                 if c.card_id == crate::cards::CardId::Melancholy {
-                    c.cost = c.cost.saturating_sub(1).max(0);
+                    c.set_melancholy_cost(c.melancholy_cost() - 1);
                 }
             }
         }
@@ -6048,7 +6048,13 @@ impl CombatState {
             }
             let roll = self.run_rng.combat_energy_costs.next_int(0, 3) as i8;
             if let Some(card) = self.cards.get_mut(idx) {
-                let delta = i32::from(roll) - i32::from(cur_cost);
+                // Include any discount below zero so Oil expiry restores it.
+                let previous = if card.card_id == cards::CardId::Melancholy {
+                    card.melancholy_cost()
+                } else {
+                    i32::from(cur_cost)
+                };
+                let delta = i32::from(roll) - previous;
                 // Oil overrides earlier discounts only until the roll expires.
                 // A second Oil also suspends reductions earned since the first.
                 let active = card.combat_var(VarKey::CostReductionUntilPlayed);

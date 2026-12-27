@@ -117,6 +117,8 @@ pub enum VarKey {
     SneckoSuspendedReduction,
     /// Portion of Banshee's Cry's discount below zero hidden by a cost roll.
     BansheesCryExcessAtRoll,
+    /// Death discounts beyond zero. Negative Card::cost values denote special cards.
+    MelancholyExcess,
 }
 
 /// [`VarKey::SneckoRollLive`]: the Snecko roll raised `CostAbsolutelySet`, so
@@ -746,6 +748,19 @@ impl Card {
             .max(0)
     }
 
+    pub(crate) fn melancholy_cost(&self) -> i32 {
+        i32::from(self.cost) - self.combat_var(VarKey::MelancholyExcess)
+    }
+
+    pub(crate) fn set_melancholy_cost(&mut self, cost: i32) {
+        self.cost = cost.max(0) as i8;
+        if cost < 0 {
+            self.set_combat_var(VarKey::MelancholyExcess, -cost);
+        } else {
+            self.combat_vars.zero(VarKey::MelancholyExcess);
+        }
+    }
+
     /// Slither and Confused replace the cost on draw. Only reductions
     /// earned after this roll can lower the new cost.
     pub(crate) fn set_random_cost(&mut self, rolled: i8, log: &crate::TurnEvents) {
@@ -755,6 +770,9 @@ impl Card {
         }
         if self.card_id == CardId::BansheesCry {
             self.set_combat_var(VarKey::BansheesCryExcessAtRoll, self.banshees_cry_excess(log));
+        }
+        if self.card_id == CardId::Melancholy {
+            self.combat_vars.zero(VarKey::MelancholyExcess);
         }
     }
 
@@ -772,7 +790,11 @@ impl Card {
         if live == 0 && banked == 0 {
             return;
         }
-        self.cost = self.cost.saturating_sub(banked as i8);
+        if self.card_id == CardId::Melancholy {
+            self.set_melancholy_cost(self.melancholy_cost() - banked);
+        } else {
+            self.cost = self.cost.saturating_sub(banked as i8);
+        }
         self.set_combat_var(VarKey::SneckoCostDeltaThisTurn, 0);
         self.set_combat_var(VarKey::SneckoRollLive, 0);
         self.combat_vars.zero(VarKey::BansheesCryExcessAtRoll);

@@ -9528,9 +9528,11 @@ pub fn effective_card_cost_inst_with_mask(
     {
         return 0;
     }
-    // Banshee's Cry banks only the reduction that fit before its stored
-    // cost hit zero. A discount past zero also prevents surcharges, unlike
-    // an exact reduction to zero or a zero roll from Snecko Oil.
+    // A discount past zero prevents surcharges, unlike an exact reduction
+    // to zero or a zero roll from Snecko Oil.
+    if card.card_id == crate::cards::CardId::Melancholy && card.melancholy_cost() < 0 {
+        return 0;
+    }
     if card.card_id == crate::cards::CardId::BansheesCry
         && card.cost == 0
         && card.banshees_cry_excess(&state.combat_log)

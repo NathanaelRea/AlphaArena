@@ -54,6 +54,7 @@ pub const fn var_key_wire_name(k: VarKey) -> &'static str {
         VarKey::CostReductionUntilPlayed => "cost_reduction_until_played",
         VarKey::BansheesCryCostReduction => "banshees_cry_cost_reduction",
         VarKey::BansheesCryExcessAtRoll => "banshees_cry_excess_at_roll",
+        VarKey::MelancholyExcess => "melancholy_excess",
         VarKey::OstyAttacksAtCostRoll => "osty_attacks_at_cost_roll",
     }
 }
