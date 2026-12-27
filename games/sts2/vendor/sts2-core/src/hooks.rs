@@ -3096,16 +3096,6 @@ fn relic_modify_damage_multiplicative(
 ) -> DamageMul {
     // Bead `sts2-rs-35lor`: per-RelicKind multiplicative damage
     // mods. Mirrors Python `shop_event.py` listener bodies.
-    //
-    // Bead `sts2-rs-1l2wo`: VitruvianMinion damage leg uses the
-    // play-stack lookup (`state.player.play.last()`) — same
-    // source `card_effects::originating_card_id` uses to populate
-    // `relic_effects::ModifyDamageCtx.card` on the additive
-    // channel. The play stack carries the source card on top
-    // during card-effect dispatch (Hand → Play before dispatch,
-    // Play → Discard after), so this is byte-equivalent to
-    // threading `card` through `DamageCtx` without the
-    // cross-cutting refactor across 67+ literal sites.
     match relic.kind {
         crate::RelicKind::UndyingSigil => {
             // Python `UndyingSigil.modify_damage_multiplicative`:
@@ -3137,11 +3127,9 @@ fn relic_modify_damage_multiplicative(
             }
         }
         crate::RelicKind::VitruvianMinion => {
-            // Python `VitruvianMinion.modify_damage_multiplicative`:
-            // double damage when `dealer is owner and card is
-            // tagged Minion`. Owner is the player (relic owner);
-            // source card comes from the play-stack top.
-            if owner != Some(ctx.dealer) {
+            // A Minion can still be resolving when a power such as Serpent
+            // Form deals its own unpowered damage. Only double the attack.
+            if owner != Some(ctx.dealer) || !ctx.props.is_powered() {
                 return DamageMul::ONE;
             }
             let is_minion = crate::card_effects::resolving_card_inst(state)
@@ -23539,6 +23527,20 @@ mod tests {
             props: ValueProps::MOVE,
         };
         assert_eq!(modify_damage(&state, 5, &ctx), 10);
+    }
+
+    #[test]
+    fn vitruvian_minion_does_not_double_serpent_form_during_minion_play() {
+        let mut state = state_with_vitruvian_minion();
+        let tags = crate::cards::CardTags::one(crate::cards::CardTag::Minion);
+        let _ = push_play_card_with_tags(&mut state, tags);
+
+        let ctx = DamageCtx {
+            dealer: CreatureRef::Player,
+            target: CreatureRef::Enemy(CreatureUid::new(99).unwrap()),
+            props: ValueProps::UNPOWERED,
+        };
+        assert_eq!(modify_damage(&state, 4, &ctx), 4);
     }
 
     /// VitruvianMinion leaves non-Minion card damage unchanged.
