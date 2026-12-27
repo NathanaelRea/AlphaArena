@@ -12227,6 +12227,30 @@ mod tests {
     }
 
     #[test]
+    fn music_box_only_returns_attacks_that_were_played() {
+        use sts2_core::cards::CardId;
+        use sts2_core::combat_loop::{end_turn_dispatch, play_card};
+
+        crate::relics::dispatch::ensure_installed();
+        crate::cards::dispatch::ensure_installed();
+        for id in [CardId::ThrummingHatchet, CardId::Bolas] {
+            let mut state = CombatState::default();
+            equip_relic(&mut state, RelicKind::MusicBox);
+            state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+            state.round = 1;
+            state.player.energy = 3;
+            state.spawn_enemy(sts2_core::MonsterKind::Nibbit);
+            let attack = crate::cards::spec_index::card_pod_from_id(id, false).unwrap();
+            let original = sts2_core::card_effects::spawn_card_into_hand(&mut state, attack);
+            let _ = play_card(&mut state, 0, Some(0));
+            let copy = state.player.hand[0];
+            let _ = end_turn_dispatch(&mut state);
+            assert!(state.player.hand.contains(&original));
+            assert!(state.player.exhaust.contains(&copy), "{id:?} copy should stay exhausted");
+        }
+    }
+
+    #[test]
     fn music_box_and_iron_club_add_cards_in_equip_order() {
         use sts2_core::cards::{Card, CardId, CardType};
 

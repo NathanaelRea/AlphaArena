@@ -1565,8 +1565,7 @@ fn clone_card_to_hand(state: &mut CombatState, card_uid: CardUid, count: i32) {
     }
 }
 
-fn clone_template_to_hand(state: &mut CombatState, mut template: crate::Card, count: i32) {
-    template.set_combat_var(crate::cards::VarKey::ReturnIfPlayedRound, 0);
+fn clone_template_to_hand(state: &mut CombatState, template: crate::Card, count: i32) {
     for _ in 0..count.max(0) {
         crate::card_effects::spawn_card_into_hand(state, template);
     }

@@ -2118,6 +2118,8 @@ pub fn spawn_card_into_hand_with_origin(
     let mut card = card;
     card.uid = uid;
     card.set_combat_var(crate::cards::VarKey::GeneratedInCombat, 1);
+    // Bolas and Thrumming Hatchet only return if this copy was played.
+    card.combat_vars.zero(crate::cards::VarKey::ReturnIfPlayedRound);
     // Music Box can copy Stardust while it is resolving. Only replays of
     // the original play share its captured star count.
     card.combat_vars.zero(crate::cards::VarKey::AutoPlayStarX);
