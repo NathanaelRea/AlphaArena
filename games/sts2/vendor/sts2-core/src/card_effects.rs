@@ -1275,21 +1275,18 @@ fn all_other_segments_dead(state: &CombatState, owner: CreatureUid) -> bool {
     })
 }
 
-/// Enemy-targeted alias for [`apply_power_to_creature`]. Existing
-/// Phase-6 card handlers route through this surface; new code should
-/// prefer the creature-keyed primitive directly. The enemy alive-check
-/// and amount-guard are folded into [`apply_power_to_creature`].
-///
-/// Phase-6 scope: `Vulnerable` / `Weak` / `Poison` are the load-bearing
-/// debuffs exercised by ported cards; the helper is generic over
-/// `PowerKind` so downstream beads can route through the same path
-/// without growing a dedicated apply-per-power surface.
+/// Apply a power to an enemy as a separate card effect. Reactions during
+/// an attack (e.g. Envenom on each hit) use [`apply_power_to_creature`]
+/// directly so the attack can finish before Skittish grants block.
 pub fn apply_power_to_enemy(
     state: &mut CombatState,
     target_uid: CreatureUid,
     kind: PowerKind,
     amount: i32,
 ) {
+    // The preceding attack has finished. Its block can absorb damage
+    // triggered by the debuff, such as Sleight of Flesh on Blight Strike.
+    hooks::grant_latched_skittish(state);
     let target_has_artifact = |state: &CombatState| {
         state.creatures.iter().any(|c| {
             c.id == target_uid.0
