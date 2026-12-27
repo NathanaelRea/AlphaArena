@@ -4461,6 +4461,7 @@ pub struct CardPlayFinish {
     /// The Rebound stack this play uses was already spent (the play paused
     /// for a choice; see `spend_rebound_before_choice`).
     rebound_spent_before_choice: bool,
+    feral_returns_to_hand: bool,
     resume_stage: u8,
     replays_done: i32,
 }
@@ -4472,7 +4473,7 @@ pub struct CardPlayFinish {
 fn commit_draw_top_redirect(
     state: &mut CombatState,
     card: &crate::cards::Card,
-    resolved_cost: i32,
+    feral_returns_to_hand: bool,
     corruption_active_pre_dispatch: bool,
     nostalgia_prior_attacks_skills: u32,
     rebound_amount_at_play_start: i32,
@@ -4495,7 +4496,7 @@ fn commit_draw_top_redirect(
         is_attack_or_skill,
         i64::from(nostalgia_prior_attacks_skills) + 1,
         rebound_amount_at_play_start,
-        rebound_amount_at_play_start > 0 && feral_can_return(state, card, resolved_cost),
+        feral_returns_to_hand,
     );
     if redirect == Some(DrawTopRedirect::Rebound) {
         consume_rebound_stack(state);
@@ -4510,7 +4511,7 @@ fn spend_rebound_before_choice(state: &mut CombatState, mut fin: CardPlayFinish)
         fin.rebound_spent_before_choice = commit_draw_top_redirect(
             state,
             &fin.card,
-            fin.resolved_cost,
+            fin.feral_returns_to_hand,
             fin.corruption_active_pre_dispatch,
             fin.nostalgia_prior_attacks_skills,
             fin.rebound_amount_at_play_start,
@@ -4800,10 +4801,11 @@ pub fn play_card(state: &mut CombatState, hand_index: u8, target: Option<u8>) ->
     // The Rebound stack that will send this card to the top of the draw pile
     // is spent before the effect runs: cards the effect plays (Beat Down)
     // find it gone, and a Rebound among them leaves its own stack behind.
+    let feral_returns_to_hand = reserve_feral_return(state, &card, resolved_cost, false);
     let rebound_spent_before_effect = commit_draw_top_redirect(
         state,
         &card,
-        resolved_cost,
+        feral_returns_to_hand,
         corruption_active_pre_dispatch,
         nostalgia_prior_attacks_skills,
         rebound_amount_at_play_start,
@@ -4827,6 +4829,7 @@ pub fn play_card(state: &mut CombatState, hand_index: u8, target: Option<u8>) ->
         rebound_amount_at_play_start,
         nostalgia_prior_attacks_skills,
         rebound_spent_before_choice: rebound_spent_before_effect,
+        feral_returns_to_hand,
         resume_stage: 0,
         replays_done: 0,
     };
@@ -4874,11 +4877,27 @@ pub fn card_is_ethereal_at_play(state: &CombatState, card: &crate::cards::Card) 
         || state.player_power_amount(crate::PowerKind::Hex) > 0
 }
 
-fn feral_can_return(state: &CombatState, card: &cards::Card, cost: i32) -> bool {
-    card.card_type == cards::CardType::Attack
-        && cost == 0
-        && (state.combat_log.zero_cost_attacks_played_this_turn as i32)
-            < state.player_power_amount(crate::PowerKind::Feral)
+/// Reserve the return before the card can play another attack. Uproar
+/// gets first claim even though the attack it plays finishes first.
+fn reserve_feral_return(
+    state: &mut CombatState,
+    card: &cards::Card,
+    cost: i32,
+    auto_played: bool,
+) -> bool {
+    if card.card_type != cards::CardType::Attack || cost != 0 {
+        return false;
+    }
+    let skips_dupe = (!auto_played || state.game_version >= crate::GameVersion::V0_111_0)
+        && card.combat_var(VarKey::IsDupe) != 0;
+    let stacks = state.player_power_amount(crate::PowerKind::Feral);
+    let count = &mut state.combat_log.zero_cost_attacks_played_this_turn;
+    let returns = !skips_dupe && (*count as i32) < stacks;
+    // Feral includes attacks played before the power was acquired.
+    if returns || stacks == 0 {
+        *count = count.saturating_add(1);
+    }
+    returns
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -5036,6 +5055,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
         rebound_amount_at_play_start,
         nostalgia_prior_attacks_skills,
         rebound_spent_before_choice,
+        feral_returns_to_hand,
         resume_stage,
         replays_done,
     } = fin;
@@ -5339,11 +5359,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
     let corruption_exhausts_skill =
         card.card_type == cards::CardType::Skill && corruption_active_pre_dispatch;
     let played_card_is_dupe = card.combat_var(VarKey::IsDupe) != 0;
-    let is_zero_cost_attack = card.card_type == cards::CardType::Attack && resolved_cost == 0;
-    let feral_returns_to_hand = feral_can_return(state, &card, resolved_cost)
-        && !played_card_is_dupe
-        && state.pending_choice.is_none();
-    if feral_returns_to_hand {
+    if feral_returns_to_hand && state.pending_choice.is_none() {
         crate::event_log::flash_player_power(state, crate::PowerKind::Feral);
         if let Some(pos) = state.player.play.iter().position(|&u| u == card_uid) {
             state.player.play.remove(pos);
@@ -5443,16 +5459,6 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
     if card.card_type == cards::CardType::Skill {
         state.player.skills_played_this_turn =
             state.player.skills_played_this_turn.saturating_add(1);
-    }
-    // Feral starts with the turn's earlier attacks. Once active, count
-    // the returns so a later stack can still redirect an attack.
-    if feral_returns_to_hand
-        || (is_zero_cost_attack && state.player_power_amount(crate::PowerKind::Feral) == 0)
-    {
-        state.combat_log.zero_cost_attacks_played_this_turn = state
-            .combat_log
-            .zero_cost_attacks_played_this_turn
-            .saturating_add(1);
     }
 
     // Bead `sts2-rs-3k85q`: removed a duplicate `move_card(Play→Discard)`
@@ -6032,12 +6038,6 @@ pub(crate) fn resolve_auto_played_card(
     resolve_auto_played_card_with(state, top_uid, None, force_exhaust, false, None);
 }
 
-fn auto_feral_returns_to_hand(state: &CombatState, card: &cards::Card) -> bool {
-    let skips_dupe = state.game_version >= crate::GameVersion::V0_111_0
-        && card.combat_var(VarKey::IsDupe) != 0;
-    !skips_dupe && feral_can_return(state, card, card.energy_spent)
-}
-
 pub(crate) fn resolve_auto_played_card_with(
     state: &mut CombatState,
     top_uid: crate::CardUid,
@@ -6392,13 +6392,14 @@ pub(crate) fn resolve_auto_played_card_with(
     // As for a hand play, spend Rebound before the effect can play another card.
     // Keep the redirect through choices and replays so disposal never spends it again.
     let card = state.cards[top_idx];
+    let feral_returns_to_hand = reserve_feral_return(state, &card, card.energy_spent, true);
     let draw_top_redirect = if force_exhaust {
         None
     } else {
         commit_draw_top_redirect(
             state,
             &card,
-            card.energy_spent,
+            feral_returns_to_hand,
             corruption_active_pre_dispatch,
             nostalgia_prior_attacks_skills,
             rebound_at_auto_play_start,
@@ -6432,6 +6433,7 @@ pub(crate) fn resolve_auto_played_card_with(
             extra_plays: auto_extra_plays,
             saved_play_snapshots,
             draw_top_redirect,
+            feral_returns_to_hand,
         };
         // Nested auto-play (seed 2752 DISTILLED_CHAOS → HAVOC → BURNING_PACT):
         // an INNER auto-play this card dispatched into already surfaced and
@@ -6478,6 +6480,7 @@ pub(crate) fn resolve_auto_played_card_with(
         extra_plays: auto_extra_plays,
         saved_play_snapshots,
         draw_top_redirect,
+        feral_returns_to_hand,
     };
     finish_auto_played_card(state, fin);
 }
@@ -6505,6 +6508,7 @@ pub struct AutoPlayFinish {
         smallvec::SmallVec<[(std::num::NonZeroU32, crate::PowerKind, i32, bool); 8]>,
     /// A Rebound redirect has already spent its stack before dispatch.
     draw_top_redirect: Option<DrawTopRedirect>,
+    feral_returns_to_hand: bool,
 }
 
 impl std::fmt::Debug for AutoPlayFinish {
@@ -6530,6 +6534,7 @@ impl Clone for AutoPlayFinish {
             extra_plays: self.extra_plays,
             saved_play_snapshots: self.saved_play_snapshots.clone(),
             draw_top_redirect: self.draw_top_redirect,
+            feral_returns_to_hand: self.feral_returns_to_hand,
         }
     }
 }
@@ -6546,6 +6551,7 @@ impl PartialEq for AutoPlayFinish {
             && self.extra_plays == other.extra_plays
             && self.saved_play_snapshots == other.saved_play_snapshots
             && self.draw_top_redirect == other.draw_top_redirect
+            && self.feral_returns_to_hand == other.feral_returns_to_hand
     }
 }
 
@@ -6604,6 +6610,7 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
         extra_plays,
         saved_play_snapshots,
         draw_top_redirect,
+        feral_returns_to_hand,
     } = fin;
     let top_idx = top_uid.0.get() as usize - 1;
     let top_card = &state.cards[top_idx];
@@ -6721,6 +6728,7 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
                         extra_plays: extra_plays - replay - 1,
                         saved_play_snapshots,
                         draw_top_redirect,
+                        feral_returns_to_hand,
                     },
                     remaining: smallvec::SmallVec::new(),
                     force_exhaust,
@@ -6764,19 +6772,9 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
     // `sts2-rs-distilled-chaos-replay-scale` above. Formerly a single
     // post-loop bump here, which under-counted a replayed scaling Attack.)
 
-    let auto_is_zero_cost_attack =
-        top_card_type == cards::CardType::Attack && state.cards[top_idx].energy_spent == 0;
     if state.player.play.contains(&top_uid) {
         let corruption_exhausts_skill =
             top_card_type == cards::CardType::Skill && corruption_active_pre_dispatch;
-        let feral_returns_to_hand =
-            auto_feral_returns_to_hand(state, &state.cards[top_idx]);
-        if feral_returns_to_hand
-            || (auto_is_zero_cost_attack && state.player_power_amount(crate::PowerKind::Feral) == 0)
-        {
-            state.combat_log.zero_cost_attacks_played_this_turn = state
-                .combat_log.zero_cost_attacks_played_this_turn.saturating_add(1);
-        }
         if feral_returns_to_hand {
             crate::event_log::flash_player_power(state, crate::PowerKind::Feral);
             if let Some(pos) = state.player.play.iter().position(|&u| u == top_uid) {

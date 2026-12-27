@@ -160,6 +160,28 @@ fn feral_returns_a_strike_at_its_cost_before_snecko_oil() {
 pin_registered!(pin_sweeping_beam, SweepingBeam);
 pin_registered!(pin_turbo, Turbo);
 pin_registered!(pin_uproar, Uproar);
+
+#[test]
+fn feral_reserves_the_return_before_uproar_plays_another_free_attack() {
+    install_pool();
+    let (mut state, _) = fresh_state(CardId::Uproar, 6, 0);
+    state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+    let uid = state.player.play.pop().unwrap();
+    state.player.hand.push(uid);
+    state.cards[0].cost = 0;
+    let nested = Card {
+        uid: sts2_core::CardUid::new(2).unwrap(),
+        card_id: CardId::GoForTheEyes,
+        ..state.cards[0]
+    };
+    state.cards.push(nested);
+    state.player.draw.push(nested.uid);
+    apply_power_to_player(&mut state, PowerKind::Feral, 1);
+    let _ = sts2_core::combat_loop::play_card(&mut state, 0, Some(0));
+    assert_eq!(state.player.hand.as_slice(), &[uid]);
+    assert!(state.player.discard.contains(&nested.uid));
+}
+
 pin_registered!(pin_boot_sequence, BootSequence);
 pin_registered!(pin_bulk_up, BulkUp);
 pin_registered!(pin_capacitor, Capacitor);
