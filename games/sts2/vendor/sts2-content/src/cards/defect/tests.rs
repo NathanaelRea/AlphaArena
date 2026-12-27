@@ -140,6 +140,23 @@ fn momentum_strike_stays_free_after_snecko_oil_expires() {
     }
 }
 
+#[test]
+fn feral_returns_a_strike_at_its_cost_before_snecko_oil() {
+    use sts2_core::cards::VarKey;
+
+    install_pool();
+    let (mut state, _) = fresh_state(CardId::StrikeDefect, 6, 0);
+    state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+    let uid = state.player.play.pop().unwrap();
+    state.player.hand.push(uid);
+    apply_power_to_player(&mut state, PowerKind::Feral, 1);
+    state.cards[0].cost = 0;
+    state.cards[0].set_combat_var(VarKey::SneckoCostDeltaThisTurn, -1);
+    let _ = sts2_core::combat_loop::play_card(&mut state, 0, Some(0));
+    assert!(state.player.hand.contains(&uid));
+    assert_eq!(state.cards[0].cost, 1);
+}
+
 pin_registered!(pin_sweeping_beam, SweepingBeam);
 pin_registered!(pin_turbo, Turbo);
 pin_registered!(pin_uproar, Uproar);

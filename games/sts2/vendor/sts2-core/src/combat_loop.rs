@@ -5421,20 +5421,14 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
                 PileKind::Discard,
             );
         }
-        state.cards[card_idx].set_combat_var(crate::cards::VarKey::FreeThisTurn, 0);
-        state.cards[card_idx].set_combat_var(crate::cards::VarKey::FreeUntilPlayed, 0);
-        state.cards[card_idx].expire_snecko_roll();
-        state.cards[card_idx]
-            .combat_vars
-            .zero(crate::cards::VarKey::CostReductionUntilPlayed);
     }
 
-    // sls2：AfterCardPlayedCleanup 对所有去向都做（Feral 送回手牌、消耗、能力牌也一样），原来只在进弃牌堆的分支里做；
-    // 出牌开始时不再提前清这几项后，Feral 送回手牌的免费攻击牌仍是 0 费（exam.json 对拍 #405）。
+    // On-play discounts expire in every destination, including a Feral return.
     if state.pending_choice.is_none() {
         let c = &mut state.cards[card_idx];
         c.set_combat_var(VarKey::FreeThisTurn, 0);
         c.set_combat_var(VarKey::FreeUntilPlayed, 0);
+        c.expire_snecko_roll();
         c.combat_vars.zero(VarKey::CostReductionUntilPlayed);
     }
 
