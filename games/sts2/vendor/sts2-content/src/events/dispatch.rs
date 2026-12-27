@@ -517,12 +517,7 @@ pub fn pick_event(state: &mut RunState, pool: Option<&[&str]>) -> Option<EventId
 /// Bead `sts2-rs-nzdz1` (multi-option idx plumbing on top of the
 /// `sts2-rs-81xxo` PARTITION-C single-option callback this replaces).
 pub fn resolve_event_at_callback(state: &mut RunState, idx: usize) -> bool {
-    if state.current_event.is_none() {
-        let Some(event_id) = pick_event(state, None) else {
-            return false;
-        };
-        state.enter_event_room(event_id);
-    }
+    bind_pending_event_callback(state);
     resolve_by_index(state, idx).is_some()
 }
 
@@ -557,6 +552,9 @@ pub fn bind_pending_event_callback(state: &mut RunState) {
     if state.current_event.is_none() {
         if let Some(id) = pick_event(state, None) {
             state.enter_event_room(id);
+            if id == EventId::EndlessConveyor {
+                super::act2_hive::start_endless_conveyor(state);
+            }
         }
     }
 }

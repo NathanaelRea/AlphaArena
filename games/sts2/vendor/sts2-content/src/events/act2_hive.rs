@@ -384,7 +384,9 @@ fn conveyor_roll(state: &RunState, sc: ConveyorScratch) -> (ConveyorScratch, sts
     if state.potions.len() < cap {
         list.push((DISH_SUSPICIOUS_CONDIMENT, 3.0));
     }
-    if state.current_hp != state.max_hp {
+    // The first dish is rolled before room-entry healing. The dispatcher
+    // clears event_entry_hp on the first choice, so later rolls use live HP.
+    if state.event_entry_hp.unwrap_or(state.current_hp) != state.max_hp {
         list.push((DISH_CLAM_ROLL, 6.0));
     }
     if grabs > 1 {
@@ -415,6 +417,12 @@ fn conveyor_commit(state: &mut RunState) -> (ConveyorScratch, sts2_core::dotnet_
     let (sc, rng) = conveyor_roll(state, conveyor_scratch(state));
     conveyor_store(state, sc, rng.clone());
     (sc, rng)
+}
+
+/// Keep the opening dish and its RNG position even if the player drinks a
+/// potion or the dispatcher clears the entry snapshot before the purchase.
+pub(super) fn start_endless_conveyor(state: &mut RunState) {
+    conveyor_commit(state);
 }
 
 fn endless_conveyor_grab(state: &mut RunState) -> EventOutcome {
@@ -1451,6 +1459,39 @@ mod tests {
     // multi-page doll-pick sub-page; see the multi-page tests above.)
 
     // ── EndlessConveyor ────────────────────────────────────────────
+
+    #[test]
+    fn endless_conveyor_fixes_first_dish_before_planisphere_heals() {
+        use crate::events::dispatch::{bind_pending_event_callback, present, resolve_by_index};
+        use sts2_core::map::{MapCoord, MapPointType};
+        use sts2_core::potions::PotionKind;
+        use sts2_core::runstate::{Room, RoomType};
+
+        crate::relics::dispatch::ensure_installed();
+        crate::cards::dispatch::ensure_installed();
+        let mut rs = rs_with_gold(150);
+        rs.sls2_real_mode = true;
+        rs.game_version = sts2_core::GameVersion::V0_111_0;
+        rs.rng = sts2_core::RunRngSet::new_for(
+            rs.game_version,
+            rs.game_version.run_seed_hash("AA65047"),
+        );
+        rs.acts[0].event_ids_shuffled = vec!["EndlessConveyor"];
+        rs.relics.push(RelicId::Planisphere);
+        rs.max_potion_slots = 2;
+        rs.potions = vec![PotionKind::EntropicBrew, PotionKind::BloodPotion];
+        rs.current_hp = rs.max_hp - 1;
+        rs.enter_room(Room::at(MapCoord::new(0, 1), MapPointType::Unknown, RoomType::Event));
+        assert_eq!(rs.current_hp, rs.max_hp);
+        bind_pending_event_callback(&mut rs);
+
+        // At full HP the same roll would give Jelly Liver (a transform).
+        assert_eq!(present(&rs).unwrap()[0].loc_key, dish_option_key(DISH_FRIED_EEL));
+        resolve_by_index(&mut rs, 0).unwrap();
+        assert_eq!(rs.master_deck.len(), 1);
+        assert_eq!(rs.event_state.rng.as_ref().unwrap().counter(), 1);
+        assert_eq!(present(&rs).unwrap()[0].loc_key, dish_option_key(DISH_SPICY_SNAPPY));
+    }
 
     #[test]
     fn endless_conveyor_grab_deducts_grab_cost() {
