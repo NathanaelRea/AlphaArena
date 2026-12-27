@@ -6477,6 +6477,7 @@ pub(crate) fn resolve_auto_played_card_with(
             return;
         }
         state.pending_autoplay_resume = Some(crate::PendingAutoplayResume {
+            resume_draw_first: state.pending_draw_resume.is_some(),
             finish: fin,
             remaining: smallvec::SmallVec::new(),
             force_exhaust,
@@ -6745,6 +6746,7 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
             // the batch until the player answers this choice as well.
             if auto_play_choice_should_surface(state) && state.pending_autoplay_resume.is_none() {
                 state.pending_autoplay_resume = Some(crate::PendingAutoplayResume {
+                    resume_draw_first: state.pending_draw_resume.is_some(),
                     finish: AutoPlayFinish {
                         top_uid,
                         target_uid,

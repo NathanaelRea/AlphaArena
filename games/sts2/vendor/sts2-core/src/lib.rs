@@ -2166,6 +2166,9 @@ pub struct PendingPlay {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingAutoplayResume {
+    /// A draw already suspended when this card paused belongs to its effect.
+    /// A draw suspended later (e.g. the draw that triggered Hellraiser) waits.
+    pub(crate) resume_draw_first: bool,
     /// The post-dispatch tail of the suspended card's `resolve_auto_played_card`.
     pub(crate) finish: crate::combat_loop::AutoPlayFinish,
     /// The not-yet-played remaining collected cards (Phase-2 of
@@ -6713,12 +6716,16 @@ fn resolve_choice_atomic(
         }
     }
     state.flush_pending_relic_after_shuffle();
-    if state.pending_choice.is_none() && state.pending_autoplay_resume.is_none() {
+    if state.pending_choice.is_none()
+        && state.pending_autoplay_resume.as_ref().is_none_or(|play| play.resume_draw_first)
+    {
         if let Some(pdr) = state.pending_draw_resume.take() {
             if let Some(r) = state.resume_suspended_draw(pdr) {
                 return r;
             }
         }
+    }
+    if state.pending_choice.is_none() && state.pending_autoplay_resume.is_none() {
         // Finish the draw triggered by damage before the next monster
         // acts or the next player turn draws its hand.
         if state.pending_enemy_exec_resume.is_some() {
@@ -6763,6 +6770,7 @@ fn resolve_choice_atomic(
     if state.pending_choice.is_none() {
         if let Some(resume) = state.pending_autoplay_resume.take() {
             let crate::PendingAutoplayResume {
+                resume_draw_first: _,
                 finish,
                 remaining,
                 force_exhaust,

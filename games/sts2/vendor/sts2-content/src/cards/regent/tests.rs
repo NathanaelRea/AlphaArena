@@ -1169,6 +1169,43 @@ fn photon_cut_empty_hand_skips_putback_choice() {
 }
 
 #[test]
+fn mayhem_waits_for_glimmers_draw_and_putback_after_stratagem() {
+    use sts2_core::{combat_loop::start_player_turn, resolve_choice_atomic_apply, StepResult};
+
+    install_pool();
+    let (mut state, _) = fresh_state_with_enemy(200);
+    state.init_player_creature();
+    apply_power_to_player(&mut state, PowerKind::Stratagem, 1);
+    apply_power_to_player(&mut state, PowerKind::Mayhem, 2);
+    for _ in 0..5 {
+        let strike = push_hand_card(&mut state, CardId::StrikeRegent);
+        state.player.draw.push(strike);
+    }
+    let glimmer = push_hand_skill(&mut state, CardId::Glimmer);
+    let defend = push_hand_skill(&mut state, CardId::DefendRegent);
+    let a = push_hand_card(&mut state, CardId::StrikeRegent);
+    let b = push_hand_card(&mut state, CardId::StrikeRegent);
+    state.player.hand.clear();
+    state.player.draw.extend([glimmer, defend]);
+    state.player.discard.extend([a, b]);
+
+    state.phase = sts2_core::CombatPhase::PlayerTurnStart;
+    state.round = 2;
+    assert_eq!(start_player_turn(&mut state), StepResult::PendingChoice);
+    assert_eq!(state.pending_choice.as_ref().unwrap().kind, ChoiceKind::AddFromDrawToHand);
+    assert_eq!(resolve_choice_atomic_apply(&mut state, &[0]), StepResult::PendingChoice);
+    let choice = state.pending_choice.as_ref().unwrap();
+    assert_eq!(choice.kind, ChoiceKind::PutBack);
+    assert_eq!(choice.options.len(), 7);
+    assert!(state.player.discard.is_empty());
+    assert_eq!(state.player.block, 0);
+
+    resolve_choice_atomic_apply(&mut state, &[0]);
+    assert_eq!(state.player.discard.as_slice(), &[glimmer, defend]);
+    assert_eq!(state.player.block, 5);
+}
+
+#[test]
 fn glimmer_opens_putback_choice_over_hand() {
     install_pool();
     let (mut state, _e) = fresh_state_with_enemy(200);
