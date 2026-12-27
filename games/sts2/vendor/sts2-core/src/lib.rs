@@ -5346,7 +5346,6 @@ impl CombatState {
                     if !is_x_cost_card {
                         c.set_drawn_cost(rolled, &self.combat_log);
                         c.set_combat_var(crate::cards::VarKey::StompCostReductionThisTurn, 0);
-                        c.set_combat_var(crate::cards::VarKey::CostAbsolutelySet, 1);
                     }
                 }
             }
@@ -5449,7 +5448,6 @@ impl CombatState {
                     if let Some(c) = self.cards.get_mut(idx) {
                         c.set_drawn_cost(rolled, &self.combat_log);
                         c.set_combat_var(crate::cards::VarKey::StompCostReductionThisTurn, 0);
-                        c.set_combat_var(crate::cards::VarKey::CostAbsolutelySet, 1);
                     }
                 }
             }
@@ -5527,7 +5525,6 @@ impl CombatState {
                 if let Some(c) = self.cards.get_mut(idx) {
                     c.set_drawn_cost(rolled, &self.combat_log);
                     c.set_combat_var(crate::cards::VarKey::StompCostReductionThisTurn, 0);
-                    c.set_combat_var(crate::cards::VarKey::CostAbsolutelySet, 1);
                 }
             }
             self.bind_drawn_card_with_chains(idx, chains_stacks);

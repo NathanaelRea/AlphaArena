@@ -765,6 +765,9 @@ impl Card {
 
     pub(crate) fn set_drawn_cost(&mut self, rolled: i8, log: &crate::TurnEvents) {
         self.set_random_cost(rolled, log);
+        // Slither and Confused both set an absolute cost. A cost upgrade
+        // caps the roll at the new printed cost, preserving cheaper rolls.
+        self.set_combat_var(VarKey::CostAbsolutelySet, 1);
         self.combat_vars.zero(VarKey::CostReductionUntilPlayed);
     }
 
@@ -3462,6 +3465,20 @@ mod tests {
             let mut discounted = Card { cost, ..base };
             discounted.apply_upgrade_delta(&base, &upgraded);
             assert_eq!(discounted.cost, expected);
+        }
+    }
+
+    #[test]
+    fn cost_upgrade_caps_slither_rolls_at_the_upgraded_cost() {
+        let mut base = sample_card(1);
+        base.card_id = CardId::BarricadeCard;
+        base.cost = 3;
+        let upgraded = Card { cost: 2, ..base };
+        for (roll, expected) in [(0, 0), (1, 1), (2, 2), (3, 2)] {
+            let mut card = base.clone();
+            card.set_drawn_cost(roll, &crate::TurnEvents::default());
+            card.apply_upgrade_delta(&base, &upgraded);
+            assert_eq!(card.cost, expected);
         }
     }
 
