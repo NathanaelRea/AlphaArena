@@ -12286,6 +12286,43 @@ mod tests {
     }
 
     #[test]
+    fn music_box_copy_misses_the_ethereal_discount_from_the_play_that_created_it() {
+        use sts2_core::card_effects::spawn_card_into_hand;
+        use sts2_core::cards::CardId;
+        use sts2_core::combat_loop::{auto_play_specific_card, play_card};
+        use sts2_core::hooks::effective_card_cost;
+
+        crate::relics::dispatch::ensure_installed();
+        crate::cards::dispatch::ensure_installed();
+        for auto in [false, true] {
+            let mut state = CombatState::default();
+            equip_relic(&mut state, RelicKind::MusicBox);
+            state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+            state.player.energy = 3;
+            state.spawn_enemy(sts2_core::MonsterKind::FlailKnight);
+            let player = state.player.creature_uid.unwrap();
+            apply_power_to_creature(&mut state, player, PowerKind::Hex, 2);
+            state.combat_log.ethereal_cards_played_this_combat = 4;
+            let cry = crate::cards::spec_index::card_pod_from_id(CardId::BansheesCry, false).unwrap();
+            let original = spawn_card_into_hand(&mut state, cry);
+            let other = spawn_card_into_hand(&mut state, cry);
+            assert_eq!(effective_card_cost(&state, original), 1);
+            if auto {
+                state.player.draw.push(state.player.hand.remove(0));
+                assert!(auto_play_specific_card(&mut state, original, false));
+            } else {
+                play_card(&mut state, 0, None);
+            }
+            assert_eq!(effective_card_cost(&state, original), 0);
+            assert_eq!(effective_card_cost(&state, other), 0);
+            let copy = state.player.hand[1];
+            assert_eq!(effective_card_cost(&state, copy), 1);
+            play_card(&mut state, 0, None);
+            assert_eq!(effective_card_cost(&state, copy), 0);
+        }
+    }
+
+    #[test]
     fn music_box_only_returns_attacks_that_were_played() {
         use sts2_core::cards::CardId;
         use sts2_core::combat_loop::{end_turn_dispatch, play_card};
