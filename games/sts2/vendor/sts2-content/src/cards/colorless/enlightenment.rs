@@ -9,7 +9,27 @@ pub(crate) fn play_enlightenment(state: &mut CombatState, _t: Option<CreatureUid
         let idx = uid.0.get() as usize - 1;
         if let Some(card) = state.cards.get_mut(idx) {
             let stable = card.cost_before_play_discounts();
-            if card.is_x_cost() || stable < i32::from(ENLIGHTENMENT_COST_CAP) {
+            if card.is_x_cost() {
+                continue;
+            }
+            if !this_turn_only && card.combat_var(VarKey::SneckoRollLive) != 0 {
+                // Cap the roll and the cost it will revert to independently.
+                // Even a zero roll can hide a cost above one.
+                let original =
+                    i32::from(card.cost) - card.combat_var(VarKey::SneckoCostDeltaThisTurn);
+                let capped = i32::from(card.cost.min(ENLIGHTENMENT_COST_CAP));
+                card.set_combat_var(
+                    VarKey::SneckoCostDeltaThisTurn,
+                    capped - original.min(i32::from(ENLIGHTENMENT_COST_CAP)),
+                );
+                if original > i32::from(ENLIGHTENMENT_COST_CAP) {
+                    card.set_combat_var(
+                        VarKey::SneckoRollLive,
+                        sts2_core::cards::SNECKO_ROLL_FLAG_PREOWNED,
+                    );
+                }
+            }
+            if stable < i32::from(ENLIGHTENMENT_COST_CAP) {
                 continue;
             }
             let excess = i32::from(card.cost - ENLIGHTENMENT_COST_CAP);

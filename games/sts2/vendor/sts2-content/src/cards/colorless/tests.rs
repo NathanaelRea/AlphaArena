@@ -4710,6 +4710,36 @@ fn enlightenment_does_not_restore_an_expired_snecko_roll_on_later_play() {
 }
 
 #[test]
+fn upgraded_enlightenment_caps_both_snecko_roll_and_restored_cost() {
+    use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+
+    for original in [0, 1, 2, 5] {
+        for roll in 0..=3 {
+            let (mut state, _) = fresh_state(CardId::Enlightenment, 0, 0);
+            state.cards[0].upgraded = true;
+            let mut card = card_from_spec(&crate::cards::ironclad::strike_ironclad::spec());
+            card.cost = roll;
+            card.set_combat_var(VarKey::CostAbsolutelySet, 1);
+            card.set_combat_var(
+                VarKey::SneckoRollLive,
+                sts2_core::cards::SNECKO_ROLL_RAISED_FLAG,
+            );
+            card.set_combat_var(VarKey::SneckoCostDeltaThisTurn, i32::from(roll - original));
+            let uid = spawn_card_into_pile(&mut state, card, PileKind::Hand);
+            let idx = uid.0.get() as usize - 1;
+            let _ = play_enlightenment(&mut state, None);
+            assert_eq!(state.cards[idx].cost, roll.min(1));
+            state.restore_snecko_costs_for_turn_start();
+            assert_eq!(state.cards[idx].cost, original.min(1));
+            assert_eq!(
+                state.cards[idx].combat_var(VarKey::CostAbsolutelySet),
+                i32::from(original > 1)
+            );
+        }
+    }
+}
+
+#[test]
 fn enlightenment_cap_tracks_cost_upgrades_before_and_after_play() {
     use sts2_core::card_effects::{spawn_card_into_pile, upgrade_card_uid, PileKind};
     use sts2_core::hooks::effective_card_cost;
