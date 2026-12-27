@@ -526,7 +526,7 @@ fn resolve_evoke(state: &mut CombatState, orb: Orb) -> SmallVec<[CreatureUid; 4]
 /// `passive_tick`'s turn-end semantics). This function ports the
 /// `OrbQueue::trigger_first_passive` surface that `GoldPlatedCables`
 /// drives from `after_side_turn_start` (Plasma branch) and
-/// `before_turn_end` (non-Plasma branch) — both arms route through
+/// the legacy `before_turn_end` (non-Plasma branch) — both arms route through
 /// the same single-orb passive, and Plasma must fire `+1 energy`
 /// in the turn-start arm.
 ///
@@ -654,6 +654,18 @@ pub fn trigger_first_orb_passive_n(state: &mut CombatState, times: u32) {
 /// fire; Dark accumulates damage; Plasma is inert; Focus enters
 /// additively for the damage / block / stored amounts.
 pub fn passive_tick(state: &mut CombatState) {
+    // In v0.111 both front-orb triggers follow end-turn relics such as
+    // Screaming Flagon. Take the snapshot after the extra trigger so it
+    // includes the updated Dark charge or Glass damage.
+    if state.game_version >= crate::GameVersion::V0_111_0
+        && state.relics.owns(crate::RelicKind::GoldPlatedCables)
+    {
+        if let Some(idx) = state.player.orbs.slots.iter().position(|o| !o.is_empty()) {
+            if !matches!(state.player.orbs.slots[idx], Orb::Plasma) {
+                trigger_orb_passive_at(state, idx);
+            }
+        }
+    }
     let focus = focus_bonus(state);
     // Take a snapshot of orb kinds so we can mutate `state.player.orbs`
     // (Dark stored amount) without borrow-checker pain mid-iter.

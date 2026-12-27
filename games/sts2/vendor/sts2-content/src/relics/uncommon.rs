@@ -973,7 +973,7 @@ fn listener_gold_plated_cables_after_side_turn_start(
     EffectResult::Resolved
 }
 
-/// `GoldPlatedCables::before_turn_end` — on player-side turn end, if
+/// Legacy `GoldPlatedCables::before_turn_end` — on player-side turn end, if
 /// the front-most filled orb is NOT Plasma, re-fire its passive.
 /// Mirrors Python's `_trigger_first_passive_if(plasma=False)` arm —
 /// covers Lightning, Frost, Dark, and Glass via
@@ -983,7 +983,8 @@ fn listener_gold_plated_cables_before_turn_end(
     side: Side,
 ) -> EffectResult {
     use sts2_core::orbs::{trigger_first_orb_passive, Orb};
-    if side != Side::Player {
+    // In v0.111 the extra trigger is part of orbs::passive_tick.
+    if side != Side::Player || state.game_version >= sts2_core::GameVersion::V0_111_0 {
         return EffectResult::NotImplemented;
     }
     if !state.relics.owns(RelicKind::GoldPlatedCables) {
@@ -3279,6 +3280,41 @@ mod tests {
             .expect("enemy")
             .current_hp;
         assert_eq!(hp, 47, "Lightning re-fire deals 3 damage");
+    }
+
+    #[test]
+    fn gold_plated_cables_both_lightning_hits_follow_screaming_flagon_v0111() {
+        use std::num::NonZeroU32;
+        use sts2_core::{orbs, CombatPhase, GameVersion, Relic};
+
+        crate::relics::dispatch::ensure_installed();
+        let mut state = CombatState {
+            game_version: GameVersion::V0_111_0,
+            phase: CombatPhase::PlayerPlayPhase,
+            ..CombatState::default()
+        };
+        gold_plated_cables_setup(&mut state, true);
+        state.relics.push(Relic {
+            id: NonZeroU32::new(2).unwrap(),
+            kind: RelicKind::ScreamingFlagon,
+            counter: 0,
+            is_wax: false,
+            is_melted: false,
+        });
+        // The first target roll would hit the first enemy if it were still alive.
+        create_test_enemy(&mut state, 18);
+        let survivor = create_test_enemy(&mut state, 46);
+        orbs::channel_orb(&mut state, orbs::Orb::Lightning);
+
+        let _ = sts2_core::combat_loop::end_player_turn_phase_one(&mut state);
+
+        let enemy = state
+            .creatures
+            .iter()
+            .find(|c| c.id.get() == survivor)
+            .expect("survivor");
+        assert_eq!(enemy.current_hp, 46 - 20 - 3 - 3);
+        assert_eq!(state.run_rng.combat_targets.counter(), 2);
     }
 
     /// **GoldPlatedCables #4** — Plasma at turn-end is a no-op (the
