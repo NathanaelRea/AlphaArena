@@ -310,6 +310,22 @@ fn dsljq_up_my_sleeve_decrements_own_cost() {
     f(&mut state, None);
     assert_eq!(state.cards[0].cost, 0, "third play floors at 0");
 }
+
+#[test]
+fn up_my_sleeve_discounts_the_underlying_cost_after_enlightenment() {
+    use sts2_core::cards::VarKey;
+
+    let (mut state, _) = fresh_state(CardId::UpMySleeve, 0, 0);
+    let uid = state.cards[0].uid;
+    state.cards[0].set_combat_var(VarKey::WireCostStable, 2);
+    state.cards[0].set_combat_var(VarKey::WireCostExpiringOnPlay, 1);
+    state.cards[0].set_combat_var(VarKey::WireTransientCostThisTurn, 1);
+    play_up_my_sleeve(&mut state, None);
+    state.restore_wire_cost_expiring_on_play(uid);
+    state.restore_wire_transient_costs_for_turn_start();
+    assert_eq!(state.cards[0].cost, 1);
+}
+
 pin_registered!(pin_well_laid_plans, WellLaidPlans);
 pin_registered!(pin_abrasive, Abrasive);
 pin_registered!(pin_accelerant, Accelerant);
