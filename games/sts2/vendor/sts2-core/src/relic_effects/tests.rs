@@ -9381,6 +9381,24 @@ fn mummified_hand_full_hand_fallback_when_nothing_costs() {
     assert_eq!(freed, 1, "the 0-cost card is freed via the full-hand pool");
 }
 
+#[test]
+#[serial_test::serial(global_registry)]
+fn bookmark_ignores_centennial_puzzle_draws_from_constrict() {
+    ensure_installed();
+    let mut state = centennial_puzzle_state_with_draw_pile(3);
+    give_player_relic(&mut state, RelicKind::Bookmark);
+    for card in &mut state.cards {
+        card.cost = 1;
+    }
+    let player = state.player.creature_uid.unwrap();
+    apply_power_to_creature(&mut state, player, PowerKind::Constrict, 3);
+    state.phase = crate::CombatPhase::PlayerEndTurnPhaseOne;
+    let before = state.run_rng.combat_card_selection.counter();
+    let _ = crate::combat_loop::end_player_turn_phase_two(&mut state);
+    assert_eq!(state.player.hand.len(), 3);
+    assert_eq!(state.run_rng.combat_card_selection.counter(), before);
+}
+
 /// `Bookmark` (v0.107.1) reduces the cost of exactly ONE retained
 /// (post-flush hand) card by 1, picked via `CombatCardSelection`. With
 /// two eligible 2-cost cards, exactly one ends at cost 1.
@@ -9396,7 +9414,7 @@ fn bookmark_reduces_one_retained_card_cost() {
         state.cards.iter_mut().find(|c| c.uid == uid).unwrap().cost = 2;
         state.player.hand.push(uid);
     }
-    let _ = dispatch_after_turn_end(&mut state, Side::Player);
+    discount_retained_card(&mut state);
     let cost_a = hooks::effective_card_cost(&state, a);
     let cost_b = hooks::effective_card_cost(&state, b);
     assert_eq!(
@@ -9421,7 +9439,7 @@ fn bookmark_discounts_stack_until_the_card_is_played() {
     state.cards[0].cost = 2;
     state.player.hand.push(uid);
     for expected in [1, 0] {
-        let _ = dispatch_after_turn_end(&mut state, Side::Player);
+        discount_retained_card(&mut state);
         assert_eq!(hooks::effective_card_cost(&state, uid), expected);
     }
     state.phase = crate::CombatPhase::PlayerPlayPhase;
@@ -9431,7 +9449,7 @@ fn bookmark_discounts_stack_until_the_card_is_played() {
 }
 
 /// `Bookmark` is a no-op when no retained hand card costs energy
-/// (all 0-cost), and on the enemy side.
+/// (all 0-cost).
 #[test]
 #[serial_test::serial(global_registry)]
 fn bookmark_noop_without_costing_retained_card() {
@@ -9441,7 +9459,7 @@ fn bookmark_noop_without_costing_retained_card() {
     let z = push_card(&mut state, 80, crate::cards::CardType::Attack);
     state.cards.iter_mut().find(|c| c.uid == z).unwrap().cost = 0;
     state.player.hand.push(z);
-    let _ = dispatch_after_turn_end(&mut state, Side::Player);
+    discount_retained_card(&mut state);
     assert_eq!(
         state.cards.iter().find(|c| c.uid == z).unwrap().cost,
         0,

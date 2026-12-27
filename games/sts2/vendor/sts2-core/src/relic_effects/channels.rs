@@ -4868,19 +4868,19 @@ mod plan_tests {
     #[test]
     fn replacing_a_handler_replaces_its_guard() {
         super::super::ensure_installed();
-        let bookmark = |guards: Vec<(RelicId, RelicGuard)>| {
+        let kusarigama = |guards: Vec<(RelicId, RelicGuard)>| {
             guards
                 .into_iter()
-                .find(|&(id, _)| id == RelicId::Bookmark)
+                .find(|&(id, _)| id == RelicId::Kusarigama)
                 .map(|(_, guard)| guard)
         };
         assert_eq!(
-            bookmark(listener_guards_after_turn_end()),
-            Some(RelicGuard::Owned(RelicKind::Bookmark))
+            kusarigama(listener_guards_after_turn_end()),
+            Some(RelicGuard::Owned(RelicKind::Kusarigama))
         );
-        register_after_turn_end(RelicId::Bookmark, counting_after_turn_end);
+        register_after_turn_end(RelicId::Kusarigama, counting_after_turn_end);
         assert_eq!(
-            bookmark(listener_guards_after_turn_end()),
+            kusarigama(listener_guards_after_turn_end()),
             Some(RelicGuard::Always)
         );
         freeze_all_channels();

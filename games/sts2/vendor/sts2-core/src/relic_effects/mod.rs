@@ -231,7 +231,6 @@ pub fn install_default_registry() {
         sturdy_clamp::install();
         horn_cleat::install();
         sparkling_rouge::install();
-        bookmark::install();
         intimidating_helmet::install();
         orange_dough::install();
         vexing_puzzlebox::install();

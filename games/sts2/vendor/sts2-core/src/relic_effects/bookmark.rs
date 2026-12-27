@@ -2,12 +2,9 @@
 use super::prelude::*;
 use crate::cards::VarKey;
 
-pub(crate) fn on_after_turn_end_bookmark(state: &mut CombatState, side: Side) -> EffectResult {
-    if side != Side::Player {
-        return EffectResult::NotImplemented;
-    }
-    if !player_owns_relic(state, crate::RelicKind::Bookmark) {
-        return EffectResult::NotImplemented;
+pub(crate) fn discount_retained_card(state: &mut CombatState) {
+    if state.player.hand.is_empty() || !player_owns_relic(state, crate::RelicKind::Bookmark) {
+        return;
     }
     // Eligible = retained (post-flush hand) cards that still cost energy:
     // local cost > 0, non-X, not freed this turn.
@@ -25,7 +22,7 @@ pub(crate) fn on_after_turn_end_bookmark(state: &mut CombatState, side: Side) ->
         })
         .collect();
     if eligible.is_empty() {
-        return EffectResult::Resolved;
+        return;
     }
     let chosen = eligible[state
         .run_rng
@@ -36,13 +33,4 @@ pub(crate) fn on_after_turn_end_bookmark(state: &mut CombatState, side: Side) ->
         let discount = card.combat_var(VarKey::CostReductionUntilPlayed);
         card.set_combat_var(VarKey::CostReductionUntilPlayed, discount + 1);
     }
-    EffectResult::Resolved
-}
-
-pub(crate) fn install() {
-    register_owned_after_turn_end(
-        RelicId::Bookmark,
-        crate::RelicKind::Bookmark,
-        on_after_turn_end_bookmark as AfterTurnEndFn,
-    );
 }

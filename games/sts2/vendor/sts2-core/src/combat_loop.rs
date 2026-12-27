@@ -2197,6 +2197,9 @@ fn end_player_turn_phase_two_flush_tail(state: &mut CombatState) -> StepResult {
         }
     }
 
+    // Bookmark picks from the retained hand before turn-end powers can
+    // draw more cards (e.g. Constrict triggering Centennial Puzzle).
+    crate::relic_effects::bookmark::discount_retained_card(state);
     crate::coop::run_seat_stage(state, crate::coop::SeatRun::TurnEnd);
     if state.is_over {
         return check_combat_end(state);
