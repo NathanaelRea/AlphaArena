@@ -13,7 +13,7 @@ pub(crate) fn on_after_death_gremlin_horn(
     }
     state.gain_energy(GREMLIN_HORN_ENERGY);
     // A draw after the last kill must not consume next combat's random costs.
-    if state.combat_log.aoe_hit_in_progress {
+    if state.combat_log.aoe_hit_in_progress && state.enemy_uids.len() > 1 {
         // An all-enemies hit lands on every target before the game reacts
         // to the deaths, so the draw waits (and is dropped if that hit
         // ends the fight).

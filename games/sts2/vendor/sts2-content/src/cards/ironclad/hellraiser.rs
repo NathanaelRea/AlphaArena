@@ -171,6 +171,58 @@ mod tests {
         assert_eq!(state.run_rng.combat_targets.counter(), 2);
     }
 
+    fn hellraiser_with_gremlin_horn_against_waterfall_giant() -> CombatState {
+        use sts2_core::{Relic, RelicKind};
+
+        sts2_core::relic_effects::ensure_installed();
+        let (mut state, giant) = state_with_enemy_and_player_mirror(6);
+        let mut ai = crate::monsters::act1_underdocks::create_waterfall_giant_ai();
+        ai.set_owner(giant);
+        state.creatures[0].ai = Some(ai);
+        state.creatures[0].species = Some(MonsterKind::WaterfallGiant);
+        let player = state.player.creature_uid.unwrap();
+        apply_power_to_creature(&mut state, player, PowerKind::Hellraiser, 1);
+        apply_power_to_creature(&mut state, giant, PowerKind::SteamEruption, 24);
+        state
+            .relics
+            .push(Relic::new(NonZeroU32::MIN, RelicKind::GremlinHorn));
+        state
+    }
+
+    #[test]
+    fn gremlin_horn_strike_fizzles_before_waterfall_giant_revives() {
+        let mut state = hellraiser_with_gremlin_horn_against_waterfall_giant();
+        let subsequent = push_strike_in_draw(&mut state);
+        let horn = push_strike_in_draw(&mut state);
+        let lethal = push_strike_in_draw(&mut state);
+
+        // The Horn draw happens during the kill. The normal draw then resumes.
+        state.draw_into_hand(2);
+        assert_eq!(state.creatures[0].current_hp, 999_999_999 - 6);
+        assert_eq!(state.player.energy, 4);
+        assert_eq!(state.player.discard.as_slice(), [horn, lethal, subsequent]);
+        assert_eq!(
+            state.player.cards_played_this_turn[CardType::Attack.index()],
+            2
+        );
+        assert_eq!(state.run_rng.combat_targets.counter(), 2);
+    }
+
+    #[test]
+    fn gremlin_horn_draw_precedes_waterfall_giant_revive_on_area_kill() {
+        let mut state = hellraiser_with_gremlin_horn_against_waterfall_giant();
+        let horn = push_strike_in_draw(&mut state);
+        sts2_core::card_effects::deal_damage_to_all_alive_enemies(
+            &mut state,
+            6,
+            sts2_core::hooks::ValueProps::MOVE,
+            None,
+        );
+        assert_eq!(state.creatures[0].current_hp, 999_999_999);
+        assert_eq!(state.player.discard.as_slice(), [horn]);
+        assert_eq!(state.run_rng.combat_targets.counter(), 0);
+    }
+
     #[test]
     fn bsj93_hellraiser_via_mirror_path_autoplays_strike_on_draw() {
         let (mut state, enemy_uid) = state_with_enemy_and_player_mirror(100);

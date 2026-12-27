@@ -678,6 +678,11 @@ fn apply_damage_with_final_impl(
     // (`enemy_death_effects::finish_kill`) runs after the AfterDamageGiven
     // hooks further down.
     let mut death_power_fired: Option<crate::PowerKind> = None;
+    let death_ctx = hooks::AfterDeathCtx {
+        dead: target,
+        dead_side,
+    };
+    let mut relic_death_pending = just_died;
     if just_died {
         remove_constrict_from_dead_applier(state, target);
         remove_shrink_from_dead_applier(state, target);
@@ -695,15 +700,20 @@ fn apply_damage_with_final_impl(
             // gains its block).
             state.combat_log.aoe_deferred_deaths.push((target, dead_side));
         } else {
-            hooks::dispatch_after_death(
-                state,
-                &hooks::AfterDeathCtx {
-                    dead: target,
-                    dead_side,
-                },
-            );
+            hooks::dispatch_after_death(state, &death_ctx);
         }
         if dead_side == crate::Side::Enemy {
+            // Gremlin Horn draws while the Giant is still down. A targeted
+            // auto-play from that draw has no target until Steam Eruption revives it.
+            if state.creatures[creature_idx].powers.iter().any(|uid| {
+                state
+                    .powers
+                    .get_by_id(uid.0)
+                    .is_some_and(|p| p.kind == crate::PowerKind::SteamEruption && p.amount > 0)
+            }) {
+                let _ = crate::relic_effects::dispatch_after_death(state, &death_ctx);
+                relic_death_pending = false;
+            }
             death_power_fired = crate::enemy_death_effects::fire_for_owner(state, target);
         }
     }
@@ -820,14 +830,8 @@ fn apply_damage_with_final_impl(
 
     hooks::tally_hardened_shell_damage(state, target_ref, hp_loss);
 
-    if just_died {
-        let _ = crate::relic_effects::dispatch_after_death(
-            state,
-            &hooks::AfterDeathCtx {
-                dead: target,
-                dead_side,
-            },
-        );
+    if relic_death_pending {
+        let _ = crate::relic_effects::dispatch_after_death(state, &death_ctx);
     }
 
     if let Some(kind) = death_power_fired {

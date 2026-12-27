@@ -4023,17 +4023,12 @@ pub fn combat_is_ending(state: &CombatState) -> bool {
     }
     let mut any_primary_present = false;
     let mut alive_primary = 0usize;
-    let mut adaptable_corpse = false;
-    // Presence-summary gates hoisted out of the loop (bit-identical: with no
-    // live Minion / Adaptable power the per-creature scans always miss).
-    let minion_possible = state
-        .powers
-        .present_kinds()
-        .contains(crate::PowerKind::Minion);
-    let adaptable_possible = state
-        .powers
-        .present_kinds()
-        .contains(crate::PowerKind::Adaptable);
+    let mut pending_revive = false;
+    // Skip per-creature scans when no relevant powers are present.
+    let present = state.powers.present_kinds();
+    let minion_possible = present.contains(crate::PowerKind::Minion);
+    let revive_possible = present.contains(crate::PowerKind::Adaptable)
+        || present.contains(crate::PowerKind::SteamEruption);
     for uid in &state.enemy_uids {
         let Some(c) = crate::creature_by_id(&state.creatures, uid.0) else {
             continue;
@@ -4051,18 +4046,18 @@ pub fn combat_is_ending(state: &CombatState) -> bool {
         any_primary_present = true;
         if c.current_hp > 0 {
             alive_primary += 1;
-        } else if adaptable_possible
+        } else if revive_possible
             && c.powers.iter().any(|puid| {
-                state
-                    .powers
-                    .get_by_id(puid.0)
-                    .is_some_and(|p| p.kind == crate::PowerKind::Adaptable)
+                state.powers.get_by_id(puid.0).is_some_and(|p| {
+                    p.kind == crate::PowerKind::Adaptable
+                        || (p.kind == crate::PowerKind::SteamEruption && p.amount > 0)
+                })
             })
         {
-            adaptable_corpse = true;
+            pending_revive = true;
         }
     }
-    any_primary_present && alive_primary == 0 && !adaptable_corpse
+    any_primary_present && alive_primary == 0 && !pending_revive
 }
 
 #[must_use]
