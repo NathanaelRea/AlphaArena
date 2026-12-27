@@ -632,13 +632,8 @@ pub struct Card {
     /// mutators may follow as Phase-7 wires more replay-count surfaces
     /// (e.g. HiddenGem's upgrade-form `+= 4`). Bead `sts2-rs-6ynt.8.4`.
     pub base_replay_count: i32,
-    /// Per-instance absolute keyword set, set when this card's upgrade
-    /// changes its keywords (see [`KeywordOverride`]). `None` for every
-    /// un-upgraded card and every upgrade that leaves keywords intact —
-    /// in that case the engine-side `CardId`-keyed registries in
-    /// [`crate::card_effects`] remain authoritative. Populated by
-    /// `sts2-content`'s `apply_spec_upgrade` (creation path) and copied
-    /// forward by [`Card::upgrade`] (runtime path). Bead `sts2-rs-59atd`.
+    /// Absolute keyword set after upgrades and per-instance effects.
+    /// `None` defers to the `CardId` registries in [`crate::card_effects`].
     pub keyword_override: Option<KeywordOverride>,
     pub affliction: Option<crate::card_afflictions::CardAffliction>,
 }
@@ -1016,17 +1011,16 @@ impl Card {
         self.base_block = self
             .base_block
             .saturating_add(upgraded.base_block - base.base_block);
-        // Bead `sts2-rs-59atd`: carry the upgrade-aware keyword set
-        // forward. The factory's upgraded build runs
-        // `apply_spec_upgrade`, which stamps `keyword_override` from
-        // the `CardUpgradeDelta.keywords` table for the ~27 cards
-        // whose keywords change on upgrade (Aggression gains INNATE,
-        // BurningPact drops EXHAUST, …). Cards with no keyword delta
-        // leave `keyword_override == None` and continue to defer to
-        // the `CardId`-keyed registries. The upgraded set replaces the
-        // printed keywords, so reapply persistent enchantments to it.
-        if upgraded.keyword_override.is_some() {
-            self.keyword_override = upgraded.keyword_override;
+        // Apply only the printed keyword changes so effects such as
+        // Call of the Void's Ethereal survive an upgrade that adds Retain.
+        if let Some(after) = upgraded.keyword_override {
+            let before = base
+                .keyword_override
+                .unwrap_or_else(|| crate::card_effects::registry_keyword_override(self.card_id));
+            let current = self.keyword_override.unwrap_or(before);
+            let added = after.0 & !before.0;
+            let removed = before.0 & !after.0;
+            self.keyword_override = Some(KeywordOverride((current.0 & !removed) | added));
             crate::card_effects::apply_enchant_keywords(self);
         }
     }

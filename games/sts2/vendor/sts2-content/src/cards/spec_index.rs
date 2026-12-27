@@ -2959,6 +2959,23 @@ mod tests {
     }
 
     #[test]
+    fn keyword_upgrade_preserves_ethereal_from_call_of_the_void() {
+        use sts2_core::card_effects::apply_ethereal_keyword;
+        use sts2_core::cards::KeywordOverride as K;
+
+        crate::cards::dispatch::ensure_installed();
+        for (id, expected) in [
+            (CardId::Misery, K::ETHEREAL.with(K::RETAIN)),
+            (CardId::Graveblast, K::ETHEREAL),
+        ] {
+            let mut card = card_pod_from_id(id, false).unwrap();
+            apply_ethereal_keyword(&mut card);
+            assert!(card.upgrade_for(sts2_core::GameVersion::V0_111_0));
+            assert_eq!(card.keyword_override, Some(expected), "{id:?}");
+        }
+    }
+
+    #[test]
     fn keyword_upgrade_preserves_souls_power() {
         use sts2_core::card_effects::apply_enchant_keywords;
         use sts2_core::cards::{EnchantmentId, KeywordOverride};
