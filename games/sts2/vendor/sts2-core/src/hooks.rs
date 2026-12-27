@@ -7484,6 +7484,9 @@ fn after_damage_received_lanes(
 
     if damage > 0 && matches!(ctx.target, CreatureRef::Player) {
         inferno_on_player_hp_loss(state);
+        if state.side == Side::Player && power_kind_live(state, PowerKind::Inferno) {
+            crate::relic_effects::centennial_puzzle::on_player_hp_loss(state);
+        }
     }
 }
 
@@ -10202,7 +10205,12 @@ pub fn dispatch_after_current_hp_changed(
         crate::relic_effects::helpers::red_skull_check_hp(state);
     }
 
-    if hp_delta < 0 && state.player.creature_uid == Some(creature) {
+    // Inferno resolves before Centennial Puzzle. A lethal retaliation
+    // prevents the draw from reshuffling the discard pile.
+    if hp_delta < 0
+        && state.player.creature_uid == Some(creature)
+        && !(state.side == Side::Player && power_kind_live(state, PowerKind::Inferno))
+    {
         crate::relic_effects::centennial_puzzle::on_player_hp_loss(state);
     }
 

@@ -5733,6 +5733,32 @@ fn centennial_puzzle_state_with_draw_pile(n_cards: usize) -> CombatState {
 
 #[test]
 #[serial_test::serial(global_registry)]
+fn centennial_puzzle_reshuffles_only_if_inferno_leaves_an_enemy_alive() {
+    ensure_installed();
+    for enemy_hp in [6, 7] {
+        let mut state = centennial_puzzle_state_with_draw_pile(0);
+        state.side = crate::Side::Player;
+        let player = state.player.creature_uid.unwrap();
+        push_enemy(&mut state, 2, enemy_hp);
+        apply_power_to_creature(&mut state, player, PowerKind::Inferno, 6);
+        for id in 1..=3 {
+            let uid = push_card(&mut state, id, crate::cards::CardType::Skill);
+            state.player.discard.push(uid);
+        }
+        let before = state.run_rng.shuffle.counter();
+        crate::combat_loop::apply_damage_to_player(
+            &mut state,
+            CreatureRef::Player,
+            1,
+            ValueProps::UNPOWERED,
+            None,
+        );
+        assert_eq!(state.run_rng.shuffle.counter() > before, enemy_hp > 6);
+    }
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
 fn centennial_puzzle_reshuffles_before_painful_stabs_adds_a_wound() {
     ensure_installed();
     let mut state = centennial_puzzle_state_with_draw_pile(0);
