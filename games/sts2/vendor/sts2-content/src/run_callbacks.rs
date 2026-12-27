@@ -1352,6 +1352,50 @@ mod tests {
     }
 
     #[test]
+    fn prayer_wheel_order_accounts_for_auto_collected_gold() {
+        use sts2_core::runstate::{CardRewardReroll, Reward};
+        use RelicId::{AmethystAubergine, PrayerWheel};
+
+        crate::relics::dispatch::ensure_installed();
+        let fight = |relics: &[RelicId], gold, potion_odds| {
+            let callbacks = ContentCallbacks {
+                apply_combat_gold_and_potion: Some(apply_combat_gold_and_potion),
+                generate_card_reward_options: Some(generate_card_reward_options),
+                sls2_roll_card_reward: Some(sls2_roll_card_reward),
+                ..ContentCallbacks::default()
+            };
+            let mut rm = RunManager::new(42, CharacterId::Regent)
+                .with_game_version(sts2_core::GameVersion::V0_111_0)
+                .with_content_callbacks(callbacks);
+            let rs = &mut rm.run_state;
+            rs.sls2_real_mode = true;
+            rs.sls2_stage_rewards = true;
+            rs.relics.extend_from_slice(relics);
+            rs.last_combat_gold_proportion = gold;
+            rs.potion_reward_odds.current_value = potion_odds;
+            rm.debug_enter_combat(sts2_core::CombatState::default(), RoomType::Monster);
+            rm.resolve_combat_fast(0.0, true);
+            let [Reward::Card(second)] = rm.run_state.pending_rewards.as_slice() else {
+                panic!("expected one queued card reward");
+            };
+            (rm.card_reward_options().to_vec(), second.clone(), rm.run_state.rng.rewards)
+        };
+
+        let relics = [PrayerWheel, AmethystAubergine];
+        let (room, bonus, rng) = fight(&[PrayerWheel], 0.0, 0.0);
+        let (first, second, after) = fight(&relics, 0.0, 0.0);
+        assert_eq!(first, bonus.options);
+        assert_eq!(second.options, room);
+        assert_eq!(second.reroll, CardRewardReroll::Combat);
+        assert_eq!(after, rng);
+
+        // An extra room drop makes four entries and preserves roll order.
+        for (gold, odds) in [(1.0, 0.0), (0.0, 1.0)] {
+            assert_eq!(fight(&relics, gold, odds), fight(&[PrayerWheel], gold, odds));
+        }
+    }
+
+    #[test]
     fn lasting_candy_only_extends_the_room_reward_with_the_hunt() {
         use sts2_core::runstate::{CardRewardReroll, Reward};
 

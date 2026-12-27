@@ -2148,6 +2148,32 @@ impl RunManager {
             }
         }
         self.sls2_offer_modify_rewards(reward_room_type);
+        // The game's three-entry sort swaps the outer entries of
+        // [room cards, bonus cards, gold]. Gold is already credited here,
+        // but its position still determines which card offer appears first.
+        // Roll both in their original order before moving the entire offer.
+        let rs = &self.run_state;
+        if reward_room_type == crate::runstate::RoomType::Monster
+            && rs.sls2_stage_rewards
+            && rs.last_combat_gold_proportion <= 0.0
+            && extra_gold_draws == 0
+            && extra_rewards.is_empty()
+            && rs.sls2_staged_potions.is_empty()
+            && rs.relic_rewards.is_empty()
+            && rs.sls2_card_removal_rewards == 0
+            && matches!(rs.pending_rewards.as_slice(), [crate::runstate::Reward::Card(_)])
+            && rs.owns_active_relic(crate::RelicId::AmethystAubergine)
+        {
+            // The Hunt adds its cards before relics. Prayer Wheel adds
+            // them in acquisition order relative to Amethyst Aubergine.
+            use crate::RelicId::{AmethystAubergine, PrayerWheel};
+            if !rs.owns_active_relic(PrayerWheel)
+                || rs.relics.iter().position(|&r| r == PrayerWheel)
+                    < rs.relics.iter().position(|&r| r == AmethystAubergine)
+            {
+                self.sls2_bring_card_reward_forward(0);
+            }
+        }
         self.fire_before_combat_reward_offered(reward_room_type, card_options, elite_relic);
         ActionResult::Advanced
     }
