@@ -851,7 +851,7 @@ fn listener_history_course(state: &mut CombatState) -> EffectResult {
         card_uid: Some(new_uid),
         target,
         card_tags: dupe_tags,
-        energy_spent: 0,
+        energy_spent: state.cards[dupe_idx_for_cost].energy_spent,
     };
     let _ = sts2_core::relic_effects::dispatch_after_card_played(state, &played_ctx);
     let hook_played_ctx = sts2_core::hooks::CardCtx {

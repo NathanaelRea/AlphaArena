@@ -5070,7 +5070,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
         card_uid: Some(card_uid),
         target: target_uid,
         card_tags: card.tags,
-        energy_spent: 0,
+        energy_spent: resolved_cost,
     };
     let hook_played_ctx = hooks::CardCtx {
         card_id: Some(card.card_id),
@@ -6327,15 +6327,15 @@ pub(crate) fn resolve_auto_played_card_with(
         })
         .collect();
 
+    // Relics see the same energy value before and after the play. For an
+    // X-cost card Whispering Earring has already paid, so the card effect
+    // keeps the captured X while relics see the remaining energy.
+    let auto_energy_value = if state.cards[top_idx].is_x_cost() {
+        i32::from(state.player.energy)
+    } else {
+        state.cards[top_idx].energy_spent.max(0)
+    };
     if relic_channel_live(state, PlannedChannel::BeforeCardPlayed) {
-        // The cost the play was made at, read before a Free Attack /
-        // Free Skill charge was used up on it: a card played for free does
-        // not trigger Intimidating Helmet.
-        let auto_energy_value = if state.cards[top_idx].is_x_cost() {
-            i32::from(state.player.energy)
-        } else {
-            state.cards[top_idx].energy_spent.max(0)
-        };
         let before_played_ctx = crate::relic_effects::CardEventCtx {
             card_id: state.cards[top_idx].card_id,
             card_uid: Some(top_uid),
@@ -6435,6 +6435,7 @@ pub(crate) fn resolve_auto_played_card_with(
             skip_dispatch,
             corruption_active_pre_dispatch,
             auto_resolved_cost,
+            auto_energy_value,
             auto_card_is_ethereal,
             extra_plays: auto_extra_plays,
             saved_play_snapshots,
@@ -6482,6 +6483,7 @@ pub(crate) fn resolve_auto_played_card_with(
         skip_dispatch,
         corruption_active_pre_dispatch,
         auto_resolved_cost,
+        auto_energy_value,
         auto_card_is_ethereal,
         extra_plays: auto_extra_plays,
         saved_play_snapshots,
@@ -6508,6 +6510,7 @@ pub struct AutoPlayFinish {
     pub(crate) skip_dispatch: bool,
     pub(crate) corruption_active_pre_dispatch: bool,
     pub(crate) auto_resolved_cost: i32,
+    auto_energy_value: i32,
     pub(crate) auto_card_is_ethereal: bool,
     pub(crate) extra_plays: i32,
     pub(crate) saved_play_snapshots:
@@ -6536,6 +6539,7 @@ impl Clone for AutoPlayFinish {
             skip_dispatch: self.skip_dispatch,
             corruption_active_pre_dispatch: self.corruption_active_pre_dispatch,
             auto_resolved_cost: self.auto_resolved_cost,
+            auto_energy_value: self.auto_energy_value,
             auto_card_is_ethereal: self.auto_card_is_ethereal,
             extra_plays: self.extra_plays,
             saved_play_snapshots: self.saved_play_snapshots.clone(),
@@ -6553,6 +6557,7 @@ impl PartialEq for AutoPlayFinish {
             && self.skip_dispatch == other.skip_dispatch
             && self.corruption_active_pre_dispatch == other.corruption_active_pre_dispatch
             && self.auto_resolved_cost == other.auto_resolved_cost
+            && self.auto_energy_value == other.auto_energy_value
             && self.auto_card_is_ethereal == other.auto_card_is_ethereal
             && self.extra_plays == other.extra_plays
             && self.saved_play_snapshots == other.saved_play_snapshots
@@ -6612,6 +6617,7 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
         skip_dispatch,
         corruption_active_pre_dispatch,
         auto_resolved_cost,
+        auto_energy_value,
         auto_card_is_ethereal,
         extra_plays,
         saved_play_snapshots,
@@ -6664,7 +6670,7 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
         card_uid: Some(top_uid),
         target: target_uid,
         card_tags: top_card_tags,
-        energy_spent: 0,
+        energy_spent: auto_energy_value,
     };
     hooks::calamity_after_card_played(state, top_card_type);
     if relic_channel_live(state, PlannedChannel::AfterCardPlayed) {
@@ -6731,6 +6737,7 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
                         skip_dispatch,
                         corruption_active_pre_dispatch,
                         auto_resolved_cost,
+                        auto_energy_value,
                         auto_card_is_ethereal,
                         extra_plays: extra_plays - replay - 1,
                         saved_play_snapshots,
@@ -7077,6 +7084,38 @@ mod tests {
                 c.intent.is_some(),
                 "enemy intent should be Some after start_combat"
             );
+        }
+    }
+
+    #[test]
+    fn ivory_tile_uses_play_energy_even_when_whispering_earring_already_paid_x() {
+        use crate::{card_effects, Relic, RelicKind};
+
+        crate::relic_effects::ensure_installed();
+        for (earring, cost, expected_energy) in [(false, -1, 1), (true, -1, 0), (true, 3, 1)] {
+            let mut state = state_with_cultists(1);
+            state.player.energy = 3;
+            state.relics.push(Relic::new(
+                NonZeroU32::new(1).unwrap(),
+                RelicKind::IvoryTile,
+            ));
+            let mut card = n4wd_x_cost_skill(1);
+            card.cost = cost;
+            let uid = card_effects::spawn_card_into_hand(&mut state, card);
+            if earring {
+                state.phase = CombatPhase::PlayerTurnStart;
+                state.relics.push(Relic::new(
+                    NonZeroU32::new(2).unwrap(),
+                    RelicKind::WhisperingEarring,
+                ));
+                whispering_earring_auto_play(&mut state);
+            } else {
+                state.phase = CombatPhase::PlayerPlayPhase;
+                let _ = play_card(&mut state, 0, None);
+            }
+
+            assert_eq!(state.cards[uid.0.get() as usize - 1].energy_spent, 3);
+            assert_eq!(state.player.energy, expected_energy, "earring={earring}, cost={cost}");
         }
     }
 

@@ -1310,7 +1310,7 @@ mod tests {
     // Single-channel `after_card_played` listener: when the just-played
     // card spent at least `IVORY_TILE_THRESHOLD = 3` energy, gain
     // `IVORY_TILE_ENERGY = 1` via the existing `CombatState::gain_energy`
-    // surface. Mirrors Python's `card.energy_spent` field read.
+    // surface.
 
     #[cfg(test)]
     fn ivory_tile_push_card_energy(
@@ -1378,7 +1378,7 @@ mod tests {
             card_uid: Some(card_uid),
             target: None,
             card_tags: card.tags,
-            energy_spent: 0,
+            energy_spent: card.energy_spent,
         }
     }
 
