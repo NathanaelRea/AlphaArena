@@ -10968,17 +10968,43 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
         }
     }
 
-    // Iron Club draws after the player's power hits (a lethal Panache
-    // prevents a reshuffle), but before the enemy adds Wither to hand.
-    if state.relics.owns(crate::RelicKind::IronClub) {
-        if let Some(club) = state
-            .relics
-            .iter_mut()
-            .find(|r| r.kind == crate::RelicKind::IronClub && !r.is_melted)
-        {
-            club.counter = club.counter.saturating_add(1);
-            if club.counter % IRON_CLUB_CARD_THRESHOLD == 0 {
-                let _ = state.draw_into_hand_card_effect(1);
+    // Power hits and their death reactions (including Gremlin Horn) finish
+    // before these relics add cards, in equip order, ahead of Wither.
+    let music_box_attack = is_attack && state.relics.owns(crate::RelicKind::MusicBox);
+    if state.relics.owns(crate::RelicKind::IronClub) || music_box_attack {
+        for index in 0..state.relics.len() {
+            let relic = &mut state.relics[index];
+            if relic.is_melted {
+                continue;
+            }
+            match relic.kind {
+                crate::RelicKind::IronClub => {
+                    relic.counter = relic.counter.saturating_add(1);
+                    if relic.counter % IRON_CLUB_CARD_THRESHOLD == 0 {
+                        let _ = state.draw_into_hand_card_effect(1);
+                    }
+                }
+                crate::RelicKind::RazorTooth if music_box_attack => {
+                    if let Some(uid) = ctx.card_uid {
+                        crate::relic_effects::razor_tooth::upgrade_played_card(state, uid);
+                    }
+                }
+                crate::RelicKind::MusicBox if is_attack => {
+                    let Some(uid) = ctx.card_uid else { continue };
+                    if relic.counter >> 2 != uid.0.get() as i32 {
+                        continue;
+                    }
+                    relic.counter = 1;
+                    let card = state.cards[uid.0.get() as usize - 1];
+                    let copy = crate::card_effects::spawn_card_into_hand(state, card);
+                    crate::card_effects::set_card_var(
+                        state,
+                        copy,
+                        crate::cards::VarKey::EtherealThisCombat,
+                        1,
+                    );
+                }
+                _ => {}
             }
         }
     }

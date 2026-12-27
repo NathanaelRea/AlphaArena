@@ -6667,7 +6667,6 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
         let _ = crate::relic_effects::dispatch_after_card_played(state, &played_ctx);
         state.combat_log.resolving_auto_play = prev;
     }
-    state.restore_wire_cost_expiring_on_play(top_uid);
     let hook_played_ctx = CardCtx {
         card_id: Some(top_card_id),
         card_uid: Some(top_uid),
@@ -6678,6 +6677,8 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
         crate::enchantment_hooks::dispatch_after_card_played(state, top_uid);
     }
     hooks::dispatch_after_card_played(state, &hook_played_ctx);
+    // As on a hand play, Music Box copies the current cost before it expires.
+    state.restore_wire_cost_expiring_on_play(top_uid);
 
     flush_rupture_deferred_strength(state);
 

@@ -1,5 +1,5 @@
 use sts2_core::card_effects::{
-    apply_power_to_creature, generate_free_attack_in_hand, set_card_var, spawn_card_into_hand,
+    apply_power_to_creature, generate_free_attack_in_hand, set_card_var,
     EffectResult,
 };
 use sts2_core::cards::{CardType, VarKey};
@@ -704,10 +704,7 @@ pub fn install_pool() {
     // `Relic.counter`. The Ethereal-on-clone bit rides on the per-card
     // `VarKey::EtherealThisCombat` slot (honored by the end-of-turn
     // ethereal sweep in `combat_loop::end_player_turn_phase_two`).
-    register_after_card_played(
-        RelicId::MusicBox,
-        listener_music_box_card_played as AfterCardPlayedFn,
-    );
+    // The copy is created in hooks::dispatch_after_card_played after power hits.
     sts2_core::relic_effects::register_before_card_played(
         RelicId::MusicBox,
         listener_music_box_before_card_played as sts2_core::relic_effects::BeforeCardPlayedFn,
@@ -1933,34 +1930,6 @@ fn listener_music_box_before_card_played(state: &mut CombatState, ctx: &CardEven
         return EffectResult::NotImplemented;
     }
     relic.counter |= (uid.0.get() as i32) << 2;
-    EffectResult::Resolved
-}
-
-fn listener_music_box_card_played(state: &mut CombatState, ctx: &CardEventCtx) -> EffectResult {
-    let Some(played_uid) = ctx.card_uid else {
-        return EffectResult::NotImplemented;
-    };
-    let idx = played_uid.0.get() as usize - 1;
-    if state.cards.get(idx).is_none() {
-        return EffectResult::NotImplemented;
-    }
-    let mut consumed = false;
-    for relic in &mut state.relics {
-        if relic.is_melted {
-            continue;
-        }
-        if relic.kind == RelicKind::MusicBox && relic.counter >> 2 == played_uid.0.get() as i32 {
-            relic.counter = 0b01;
-            consumed = true;
-            break;
-        }
-    }
-    if !consumed {
-        return EffectResult::NotImplemented;
-    }
-    let cloned = state.cards[idx];
-    let new_uid = spawn_card_into_hand(state, cloned);
-    set_card_var(state, new_uid, VarKey::EtherealThisCombat, 1);
     EffectResult::Resolved
 }
 
@@ -9044,7 +9013,9 @@ mod tests {
         use sts2_core::Relic;
         state.player.current_hp = 80;
         state.player.max_hp = 80;
-        let _ = state.init_player_creature();
+        if state.player.creature_uid.is_none() {
+            state.init_player_creature();
+        }
         state.sync_player_creature();
         let id = NonZeroU32::new(state.relics.len() as u32 + 1).expect("non-zero");
         state.relics.push(Relic {
@@ -12179,10 +12150,7 @@ mod tests {
     }
 
     #[cfg(test)]
-    fn music_box_play_card(
-        state: &mut CombatState,
-        card_type: sts2_core::cards::CardType,
-    ) -> sts2_core::relic_effects::CardEventCtx {
+    fn music_box_play_card(state: &mut CombatState, card_type: sts2_core::cards::CardType) {
         use sts2_core::cards::{Card, CardId};
         let c = Card {
             card_id: CardId::StrikeIronclad,
@@ -12190,12 +12158,72 @@ mod tests {
             ..Card::pod_defaults()
         };
         let uid = state.add_card_to_draw_pile(c);
-        sts2_core::relic_effects::CardEventCtx {
+        state.player.draw.remove(0);
+        state.player.play.push(uid);
+        let ctx = sts2_core::relic_effects::CardEventCtx {
             card_id: CardId::StrikeIronclad,
             card_uid: Some(uid),
             target: None,
             card_tags: sts2_core::cards::CardTags::NONE,
             energy_spent: 0,
+        };
+        sts2_core::relic_effects::dispatch_before_card_played(state, &ctx);
+        sts2_core::hooks::dispatch_after_card_played(
+            state,
+            &sts2_core::hooks::CardCtx {
+                card_uid: Some(uid),
+                card_type: Some(card_type),
+                ..Default::default()
+            },
+        );
+    }
+
+    #[test]
+    fn music_box_copies_after_gremlin_horn_draws_on_a_serpent_form_kill() {
+        use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+        use sts2_core::cards::CardId;
+
+        crate::relics::dispatch::ensure_installed();
+        crate::cards::dispatch::ensure_installed();
+        let mut state = CombatState::default();
+        equip_relic(&mut state, RelicKind::MusicBox);
+        equip_relic(&mut state, RelicKind::GremlinHorn);
+        state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+        state.spawn_enemy(sts2_core::MonsterKind::Nibbit);
+        state.spawn_enemy(sts2_core::MonsterKind::Nibbit);
+        let player = state.player.creature_uid.unwrap();
+        apply_power_to_creature(&mut state, player, PowerKind::SerpentForm, 100);
+        let deflect = crate::cards::spec_index::card_pod_from_id(CardId::Deflect, false).unwrap();
+        let draw = state.add_card_to_draw_pile(deflect);
+        let slice = crate::cards::spec_index::card_pod_from_id(CardId::Slice, false).unwrap();
+        let _ = spawn_card_into_pile(&mut state, slice, PileKind::Hand);
+        let _ = sts2_core::combat_loop::play_card(&mut state, 0, Some(0));
+        assert_eq!(state.player.hand.len(), 2);
+        assert_eq!(state.player.hand[0], draw);
+    }
+
+    #[test]
+    fn music_box_and_iron_club_add_cards_in_equip_order() {
+        use sts2_core::cards::{Card, CardId, CardType};
+
+        crate::relics::dispatch::ensure_installed();
+        for box_first in [false, true] {
+            let mut state = CombatState::default();
+            if box_first {
+                equip_relic(&mut state, RelicKind::MusicBox);
+            }
+            equip_relic(&mut state, RelicKind::IronClub);
+            state.relics.last_mut().unwrap().counter = 3;
+            if !box_first {
+                equip_relic(&mut state, RelicKind::MusicBox);
+            }
+            let draw = state.add_card_to_draw_pile(Card {
+                card_id: CardId::DefendIronclad,
+                ..Card::pod_defaults()
+            });
+            music_box_play_card(&mut state, CardType::Attack);
+            assert_eq!(state.player.hand.len(), 2);
+            assert_eq!(state.player.hand[usize::from(box_first)], draw);
         }
     }
 
@@ -12207,16 +12235,14 @@ mod tests {
     #[test]
     fn music_box_clones_first_attack_then_latches() {
         use sts2_core::cards::{CardType, VarKey};
-        use sts2_core::relic_effects::dispatch_after_card_played;
         crate::relics::dispatch::ensure_installed();
         let mut state = CombatState::default();
         equip_relic(&mut state, RelicKind::MusicBox);
         assert_eq!(music_box_counter(&state), 0, "latch starts clear");
 
         // First Attack → clone into hand, latch set.
-        let ctx = music_box_play_card(&mut state, CardType::Attack);
         let hand_before = state.player.hand.len();
-        let _ = dispatch_after_card_played(&mut state, &ctx);
+        music_box_play_card(&mut state, CardType::Attack);
         assert_eq!(
             state.player.hand.len(),
             hand_before + 1,
@@ -12235,9 +12261,8 @@ mod tests {
         );
 
         // Second Attack → latched, no further clone.
-        let ctx2 = music_box_play_card(&mut state, CardType::Attack);
         let hand_now = state.player.hand.len();
-        let _ = dispatch_after_card_played(&mut state, &ctx2);
+        music_box_play_card(&mut state, CardType::Attack);
         assert_eq!(
             state.player.hand.len(),
             hand_now,
@@ -12250,13 +12275,11 @@ mod tests {
     #[test]
     fn music_box_ignores_non_attack_cards() {
         use sts2_core::cards::CardType;
-        use sts2_core::relic_effects::dispatch_after_card_played;
         crate::relics::dispatch::ensure_installed();
         let mut state = CombatState::default();
         equip_relic(&mut state, RelicKind::MusicBox);
-        let ctx = music_box_play_card(&mut state, CardType::Skill);
         let hand_before = state.player.hand.len();
-        let _ = dispatch_after_card_played(&mut state, &ctx);
+        music_box_play_card(&mut state, CardType::Skill);
         assert_eq!(
             state.player.hand.len(),
             hand_before,
