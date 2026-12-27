@@ -2312,7 +2312,7 @@ fn listener_leafy_poultice(rs: &mut RunState) -> EffectResult {
         ) else {
             continue;
         };
-        let Some(card) = crate::cards::spec_index::card_pod_from_id(new_id, false) else {
+        let Some(card) = crate::cards::v0111::card_pod_for(new_id, false, rs.game_version) else {
             continue;
         };
         indices.push(deck_idx);
@@ -6324,6 +6324,30 @@ mod tests {
             defends, 0,
             "the Defend at index 2 must be transformed (a `!=` match would skip it)"
         );
+    }
+
+    #[test]
+    fn listener_leafy_poultice_preserves_versioned_exhaust_in_deck() {
+        use sts2_core::{cards::CardId, potions::CharacterId, GameVersion};
+
+        let version = GameVersion::V0_111_0;
+        let mut rs = crate::run_callbacks::new_run_manager_for_character_with_ascension_for(
+            version,
+            version.run_seed_hash("AA53265"),
+            CharacterId::Defect,
+            0,
+        )
+        .run_state;
+        rs.last_obtained_relic = Some(RelicId::LeafyPoultice);
+        let _ = listener_leafy_poultice(&mut rs);
+
+        // Grave of the Forgotten checks the master deck before combat normalization.
+        let shatter = rs
+            .master_deck
+            .iter()
+            .find(|c| c.card_id == CardId::Shatter)
+            .unwrap();
+        assert!(sts2_core::card_effects::card_exhausts_inst(shatter));
     }
 
     /// Bead `sts2-rs-beda`: the transform leg is deterministic under a
