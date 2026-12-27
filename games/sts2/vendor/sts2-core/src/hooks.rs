@@ -4484,20 +4484,11 @@ pub fn before_turn_end(
                     power: PowerKind::TheBomb,
                 });
             }
-            for enemy_uid in state.enemy_uids.iter().copied() {
-                let alive = state
-                    .creatures
-                    .iter()
-                    .any(|c| c.id == enemy_uid.0 && c.current_hp > 0);
-                if alive {
-                    effects.push(Effect::DealHpLoss {
-                        dealer: owner,
-                        target: CreatureRef::Enemy(enemy_uid),
-                        amount: power.counter,
-                        props: ValueProps::UNPOWERED,
-                    });
-                }
-            }
+            effects.push(Effect::DealAreaDamage {
+                dealer: owner,
+                amount: power.counter,
+                props: ValueProps::UNPOWERED,
+            });
             effects.push(Effect::RemovePower { listener });
             Some(effects)
         }
@@ -20945,6 +20936,22 @@ mod tests {
 
         let rocket = state.creatures.iter().find(|c| c.id.get() == 11).unwrap();
         assert_eq!((rocket.current_hp, rocket.block), (92, 99));
+    }
+
+    #[test]
+    fn the_bomb_hits_both_arms_before_crab_rage_grants_block() {
+        let mut state = kaiser_crab_scenario();
+        let crusher = state.creatures.iter_mut().find(|c| c.id.get() == 10).unwrap();
+        crusher.current_hp = 28;
+        let player = state.player.creature_uid.unwrap();
+        crate::card_effects::apply_power_to_creature(&mut state, player, PowerKind::TheBomb, 1);
+        let bomb = state.powers.iter_mut().find(|p| p.kind == PowerKind::TheBomb).unwrap();
+        bomb.counter = 40;
+
+        dispatch_before_turn_end(&mut state, &TurnSideCtx { side: Side::Player });
+
+        let rocket = state.creatures.iter().find(|c| c.id.get() == 11).unwrap();
+        assert_eq!((rocket.current_hp, rocket.block), (60, 99));
     }
 
     #[test]
