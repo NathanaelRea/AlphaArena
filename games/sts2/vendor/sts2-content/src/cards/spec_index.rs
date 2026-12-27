@@ -2959,6 +2959,24 @@ mod tests {
     }
 
     #[test]
+    fn keyword_upgrade_preserves_souls_power() {
+        use sts2_core::card_effects::apply_enchant_keywords;
+        use sts2_core::cards::{EnchantmentId, KeywordOverride};
+
+        crate::cards::dispatch::ensure_installed();
+        for (id, gained) in [
+            (CardId::BigBang, KeywordOverride::INNATE),
+            (CardId::Wisp, KeywordOverride::RETAIN),
+        ] {
+            let mut card = card_pod_from_id(id, false).unwrap();
+            card.set_enchantment(EnchantmentId::SoulsPower, 1);
+            apply_enchant_keywords(&mut card);
+            assert!(card.upgrade_for(sts2_core::GameVersion::V0_111_0));
+            assert_eq!(card.keyword_override, Some(gained), "{id:?}");
+        }
+    }
+
+    #[test]
     fn regent_cards_build_as_pod_with_csharp_stats() {
         let card = card_pod_from_id(CardId::AstralPulse, false)
             .expect("Regent AstralPulse must be POD-constructible");

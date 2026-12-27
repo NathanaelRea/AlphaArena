@@ -1023,11 +1023,11 @@ impl Card {
         // whose keywords change on upgrade (Aggression gains INNATE,
         // BurningPact drops EXHAUST, …). Cards with no keyword delta
         // leave `keyword_override == None` and continue to defer to
-        // the `CardId`-keyed registries. Unlike the stat fields this
-        // is an absolute set, not an additive delta — the upgraded
-        // build already encodes the final keyword set.
+        // the `CardId`-keyed registries. The upgraded set replaces the
+        // printed keywords, so reapply persistent enchantments to it.
         if upgraded.keyword_override.is_some() {
             self.keyword_override = upgraded.keyword_override;
+            crate::card_effects::apply_enchant_keywords(self);
         }
     }
 
