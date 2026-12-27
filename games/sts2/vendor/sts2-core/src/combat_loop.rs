@@ -5020,6 +5020,17 @@ pub(crate) fn check_for_empty_hand(state: &mut CombatState) {
     }
 }
 
+// Danse Macabre sees the current cost on each play. The previous play
+// can change it (e.g. Borrowed Time), but X retains the original spend.
+fn replay_power_cost(state: &CombatState, uid: crate::CardUid, original: i32) -> i32 {
+    let card = &state.cards[uid.0.get() as usize - 1];
+    if card.is_x_cost() {
+        original
+    } else {
+        hooks::effective_card_cost_inst(state, card, uid)
+    }
+}
+
 /// Pre-play hooks shared by replays from hand and auto-play.
 fn before_card_replay(
     state: &mut CombatState,
@@ -5209,7 +5220,11 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
             break;
         }
         before_card_replay(state, played_ctx, resolved_cost);
-        crate::hooks::dispatch_before_card_played_powers(state, resolved_cost, card_is_ethereal);
+        crate::hooks::dispatch_before_card_played_powers(
+            state,
+            replay_power_cost(state, card_uid, resolved_cost),
+            card_is_ethereal,
+        );
         crate::hooks::juggling_before_card_played_v0111(state, card_uid, card.card_type);
         let _ = consume_free_card_power(state, card.card_type);
         // Stomp's shave is a `BeforeCardPlayed` hook — pre-body, once per
@@ -5282,7 +5297,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
             before_card_replay(state, played_ctx, resolved_cost);
             crate::hooks::dispatch_before_card_played_powers(
                 state,
-                resolved_cost,
+                replay_power_cost(state, card_uid, resolved_cost),
                 card_is_ethereal,
             );
             crate::hooks::juggling_before_card_played_v0111(state, card_uid, card.card_type);
@@ -6708,7 +6723,7 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
             before_card_replay(state, played_ctx, state.cards[top_idx].energy_spent);
             crate::hooks::dispatch_before_card_played_powers(
                 state,
-                auto_resolved_cost,
+                replay_power_cost(state, top_uid, auto_resolved_cost),
                 auto_card_is_ethereal,
             );
             crate::hooks::juggling_before_card_played_v0111(state, top_uid, top_card_type);
