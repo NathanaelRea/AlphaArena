@@ -4291,6 +4291,29 @@ fn play_anointed_caps_rares_by_free_hand_space() {
 }
 
 #[test]
+fn play_anointed_shuffles_rares_even_with_a_full_hand() {
+    install_pool();
+    let (mut state, _) = fresh_state(CardId::Anointed, 0, 0);
+    let hand = push_hand_strikes(&mut state, sts2_core::cards::HAND_LIMIT);
+    for id in [
+        CardId::Bombardment,
+        CardId::Anger,
+        CardId::Anointed,
+        CardId::HeavenlyDrill,
+    ] {
+        push_draw_card_id(&mut state, id);
+    }
+    let draw = state.player.draw.clone();
+    let before = state.run_rng.combat_card_selection.counter();
+
+    let _ = play_anointed(&mut state, None);
+
+    assert_eq!(state.player.hand.as_slice(), hand.as_slice());
+    assert_eq!(state.player.draw, draw);
+    assert_eq!(state.run_rng.combat_card_selection.counter(), before + 2);
+}
+
+#[test]
 fn gang_up_deals_flat_base_in_solo_ignoring_player_own_hits() {
     install_pool();
     let (mut state, euid) = fresh_state(CardId::GangUp, 0, 0);

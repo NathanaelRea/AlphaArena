@@ -3,9 +3,7 @@ use super::prelude::*;
 
 pub(crate) fn play_anointed(state: &mut CombatState, _t: Option<CreatureUid>) -> EffectResult {
     let free = sts2_core::cards::HAND_LIMIT.saturating_sub(state.player.hand.len());
-    if free == 0 {
-        return EffectResult::Resolved;
-    }
+    // Even with a full hand, auto-play shuffles the rares before taking zero.
     // Rares in draw-pile order (the input order TakeRandom's UnstableShuffle
     // permutes — order is load-bearing for RNG parity).
     let mut rare_uids: Vec<CardUid> = state
