@@ -54,7 +54,7 @@ const PUBLIC: [(usize, &str); 21] = [
 ];
 
 pub fn schema() -> Value {
-    let record = EntityType::new("record", 320)
+    let record = EntityType::new("record", 768)
         .names("content")
         .fields([
             Field::cat_size("kind", 24),
