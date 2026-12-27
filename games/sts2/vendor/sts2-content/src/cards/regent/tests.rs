@@ -1902,6 +1902,28 @@ fn stardust_stops_rolling_targets_when_only_minions_remain() {
 }
 
 #[test]
+fn stardust_leaves_the_sealed_throne_stars_for_the_next_play() {
+    install_pool();
+    for stars in [0, 3] {
+        let (mut state, _) = fresh_state_with_enemy(200);
+        state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+        state.player.stars = stars;
+        apply_power_to_player(&mut state, PowerKind::TheSealedThrone, 1);
+        apply_power_to_player(&mut state, PowerKind::ChildOfTheStars, 2);
+        push_hand_skill(&mut state, CardId::Stardust);
+        push_hand_skill(&mut state, CardId::Stardust);
+
+        for hits in [stars, stars + 1] {
+            let _ = sts2_core::combat_loop::play_card(&mut state, 0, None);
+            assert_eq!(state.player.stars, 1);
+            assert_eq!(state.player.block, 2 * i32::from(hits));
+            assert_eq!(state.creatures[0].current_hp, 200 - 5 * i32::from(hits));
+            assert_eq!(state.run_rng.combat_targets.counter(), hits as u32);
+        }
+    }
+}
+
+#[test]
 fn stardust_replays_use_the_original_star_payment() {
     install_pool();
     let (mut state, _) = fresh_state_with_enemy(200);

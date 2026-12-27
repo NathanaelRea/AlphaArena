@@ -1347,15 +1347,8 @@ fn whispering_earring_auto_play(state: &mut CombatState) {
             let cost = crate::hooks::effective_card_cost(state, uid);
             let _ = spend_card_energy(state, idx, cost);
             // The Earring pays stars and triggers Child of the Stars, but its
-            // auto-plays don't trigger Black Hole for the payment. Capture
-            // Stardust's X here so its body also sees an already-paid cost.
-            if state.cards[idx].card_id == cards::CardId::Stardust {
-                let spent = state.spend_stars_for_card(i32::from(state.player.stars));
-                state.cards[idx].set_combat_var(VarKey::AutoPlayStarX, spent + 1);
-            } else {
-                let star_cost = crate::effective_star_cost_in_combat(state, &state.cards[idx]);
-                state.spend_stars_for_card(star_cost);
-            }
+            // auto-plays don't trigger Black Hole for the payment.
+            spend_card_stars(state, idx);
             if combat_is_ending(state) {
                 continue;
             }
@@ -4681,8 +4674,7 @@ pub fn play_card(state: &mut CombatState, hand_index: u8, target: Option<u8>) ->
         );
     }
 
-    let star_cost = crate::effective_star_cost_in_combat(state, &card);
-    let stars_spent = state.spend_stars_for_card(star_cost);
+    let stars_spent = spend_card_stars(state, card_idx);
     if stars_spent > 0 && state.is_over {
         return if state.player_won {
             StepResult::CombatWon
@@ -4966,6 +4958,19 @@ fn consume_rebound_stack(state: &mut CombatState) {
             delta: -1,
         }],
     );
+}
+
+fn spend_card_stars(state: &mut CombatState, card_idx: usize) -> i32 {
+    if state.cards[card_idx].card_id == cards::CardId::Stardust {
+        // Pay X before The Sealed Throne grants stars. Store X + 1 so even
+        // a zero payment stays fixed through the card body and replays.
+        let spent = state.spend_stars_for_card(i32::from(state.player.stars));
+        state.cards[card_idx].set_combat_var(VarKey::AutoPlayStarX, spent + 1);
+        spent
+    } else {
+        let cost = crate::effective_star_cost_in_combat(state, &state.cards[card_idx]);
+        state.spend_stars_for_card(cost)
+    }
 }
 
 pub(crate) fn spend_card_energy(
