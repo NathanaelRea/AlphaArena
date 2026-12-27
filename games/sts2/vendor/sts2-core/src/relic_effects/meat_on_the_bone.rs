@@ -2,8 +2,8 @@
 use super::prelude::*;
 
 /// Meat on the Bone: on combat victory, heal 12 when hp is at most half of
-/// max hp. The game tests the threshold on the hp the combat ended with,
-/// before any other victory heal (Burning Blood, Black Blood), so
+/// max hp. The game tests the threshold after Chosen Cheese's max HP
+/// gain but before other victory heals (Burning Blood, Black Blood), so
 /// `dispatch_after_combat_victory` calls this ahead of its relic-id-ordered
 /// walk rather than from the walk.
 pub(crate) fn heal_at_combat_victory(state: &mut CombatState) {
@@ -18,7 +18,10 @@ pub(crate) fn heal_at_combat_victory(state: &mut CombatState) {
         .iter()
         .find(|c| c.id == uid.0)
         .map_or((0, 0), |c| (c.current_hp, c.max_hp));
-    if mx > 0 && cur <= mx * 50 / 100 {
+    // The run-side combat-end listener applies Chosen Cheese later. Include
+    // its pending gain to both HP values here without granting it twice.
+    let gain = i32::from(player_owns_relic(state, crate::RelicKind::ChosenCheese));
+    if mx > 0 && cur.saturating_add(gain) <= mx.saturating_add(gain) / 2 {
         state.creature_heal(uid, 12);
     }
 }

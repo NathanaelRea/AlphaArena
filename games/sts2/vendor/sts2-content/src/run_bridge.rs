@@ -1218,6 +1218,31 @@ mod tests {
     }
 
     #[test]
+    fn meat_on_the_bone_checks_hp_after_chosen_cheese() {
+        use sts2_core::RelicId::{ChosenCheese, MeatOnTheBone};
+
+        crate::relics::dispatch::ensure_installed();
+        sts2_core::relic_effects::ensure_installed();
+        for (hp, max_hp, relics, expected) in [
+            (40, 80, vec![MeatOnTheBone], (52, 80)),
+            (40, 80, vec![MeatOnTheBone, ChosenCheese], (41, 81)),
+            (40, 80, vec![ChosenCheese, MeatOnTheBone], (41, 81)),
+            (39, 79, vec![ChosenCheese, MeatOnTheBone], (52, 80)),
+        ] {
+            let mut rs = fresh_run();
+            rs.current_hp = hp;
+            rs.max_hp = max_hp;
+            rs.relics.extend(relics);
+            let mut combat = enter_combat(&rs, select_first(act1_normal_pool()));
+            combat.player_won = true;
+            let _ = sts2_core::relic_effects::dispatch_after_combat_victory(&mut combat);
+            exit_combat(&mut rs, &combat);
+            let _ = sts2_core::run_effects::dispatch_after_combat_end(&mut rs);
+            assert_eq!((rs.current_hp, rs.max_hp), expected, "{hp}/{max_hp}");
+        }
+    }
+
+    #[test]
     fn sword_of_stone_transforms_on_fifth_elite_win() {
         use sts2_core::runstate::RoomType::{Boss, Elite, Monster};
         use sts2_core::RelicId::{Anchor, SwordOfJade, SwordOfStone};
