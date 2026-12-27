@@ -5131,10 +5131,24 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
         // the next play calculates its block.
         crate::enchantment_hooks::dispatch_after_card_played(state, card_uid);
     };
-    // sls2：从重放的选牌续行时，第一次出牌的收尾已经做过，跳过
+    // Swift can pause its draw for Stratagem. Finish the draw before
+    // after-play listeners run, without firing the enchantment twice.
+    const AFTER_ENCHANTMENT: u8 = 3;
     if resume_stage == 0 {
+        crate::enchantment_hooks::dispatch_on_card_played(state, card_uid);
+        if state.pending_choice.is_some() {
+            if state.is_over {
+                resolve_inline_auto_play_choices(state);
+            } else {
+                let finish = CardPlayFinish { resume_stage: AFTER_ENCHANTMENT, ..fin_copy };
+                state.pending_play = Some(crate::PendingPlay { finish });
+                return StepResult::PendingChoice;
+            }
+        }
+    }
 
-    crate::enchantment_hooks::dispatch_on_card_played(state, card_uid);
+    // Replays have already finished the initial play.
+    if resume_stage == 0 || resume_stage == AFTER_ENCHANTMENT {
 
     if weighted_drain != 0 {
         state.player.energy = state.player.energy.saturating_sub(i32::from(weighted_drain)).max(0);
@@ -5228,7 +5242,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
     //
     // Combat-end short-circuit: if a replay killed the last enemy,
     // stop replaying to avoid `apply_damage` on an empty board.
-    } // sls2：resume_stage == 0
+    }
 
     let first_replay = if resume_stage == 1 { replays_done } else { 0 };
     let replay_count = if resume_stage == 2 { 0 } else { extra_plays.max(0) };
@@ -9547,6 +9561,37 @@ mod tests {
 
     fn cuid(n: u32) -> CardUid {
         CardUid::new(n).expect("non-zero")
+    }
+
+    #[test]
+    fn swift_waits_for_stratagem_before_withering_presence() {
+        use crate::card_effects::apply_power_to_creature;
+        use crate::cards::{CardId, EnchantmentId};
+        use crate::PowerKind;
+
+        let mut state = state_with_draw_cards(&[CardId::DefendRegent; 4], false);
+        state.player.current_hp = 80;
+        state.player.max_hp = 80;
+        state.player.energy = 1;
+        state.phase = CombatPhase::PlayerPlayPhase;
+        let player = state.init_player_creature();
+        let enemy = state.spawn_enemy(crate::MonsterKind::Nibbit);
+        apply_power_to_creature(&mut state, player, PowerKind::Stratagem, 1);
+        apply_power_to_creature(&mut state, enemy, PowerKind::WitheringPresence, 1);
+        state.cards[0].set_enchantment(EnchantmentId::Swift, 1);
+        state.player.draw.clear();
+        state.player.hand.push(cuid(1));
+        state.player.discard.extend([cuid(2), cuid(3), cuid(4)]);
+
+        assert_eq!(play_card(&mut state, 0, None), StepResult::PendingChoice);
+        assert!(state.player.hand.is_empty());
+        assert_eq!(state.combat_log.card_plays_finished_this_turn, 0);
+        crate::resolve_choice_atomic_apply(&mut state, &[0]);
+        assert_eq!(state.combat_log.card_plays_finished_this_turn, 1);
+        assert_eq!(state.player.hand.len(), 3);
+        let last = state.player.hand[2];
+        assert_eq!(state.cards[last.get() as usize - 1].card_id, CardId::Wither);
+        assert_eq!(state.player.discard.as_slice(), &[cuid(1)]);
     }
 
     /// Havoc (`auto_play_card_from_draw_top`) onto an unknown mixed middle:
