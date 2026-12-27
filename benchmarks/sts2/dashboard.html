@@ -549,7 +549,7 @@ function generalization(d) {
       'The familiar line pulling away while the unseen line flattens. That is memorizing starts, not learning to play.')+
     figure('Win rate','Share of games won on each panel. A small number of wins makes the gap noisy.',compare('win'),2,'%',true)+
     figure('Progress on unseen starts','Change in floor from initialization on exactly the same unseen starts.',[['Floor gain',r=>r.gain]],2,'',true,
-      'The line flattening or falling while training win rates keep rising.')+
+      'This line and the unseen win rate both flattening or falling. Floor alone levels off once most runs reach the last act.')+
     figure('Familiarity gap','Familiar minus unseen floor. Positive favors familiar starts. A gap near zero also occurs in a weak model.',[['Familiar minus unseen floor',r=>r.gap]],2,'',true,
       'The whole shaded band sitting above zero and widening from one checkpoint to the next.') :
     figure('Policy loss on held-out states','KL divergence from the teacher’s full action distribution, in nats. Lower is closer.',distill('kl'),5,'',false,
