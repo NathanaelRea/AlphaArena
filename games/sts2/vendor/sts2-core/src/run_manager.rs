@@ -2079,9 +2079,6 @@ impl RunManager {
                 self.fire_before_combat_reward_offered(reward_room_type, card_options, None);
                 return ActionResult::Advanced;
             }
-            if let Some(gen) = self.callbacks.generate_boss_relic_pool {
-                self.boss_relic_options = gen(&mut self.run_state);
-            }
             let reward_room_type = self
                 .run_state
                 .current_room
@@ -2343,7 +2340,7 @@ impl RunManager {
         // the caller on a zero-action CardReward screen. With a non-empty
         // offering `advance_after_card_reward` returns at its first guard,
         // so this is a no-op for the normal pick path; when empty it
-        // surfaces any queued relic-reward, the pre-generated boss-relic
+        // surfaces any queued relic-reward, the boss-relic
         // choice (boss combats), or finally the map.
         if self.card_reward_options.is_empty() {
             self.advance_after_card_reward();
@@ -2716,6 +2713,13 @@ impl RunManager {
         if std::mem::take(&mut self.resume_event_after_rewards) {
             self.phase = Phase::Event;
             return;
+        }
+        // Ancient eligibility uses the deck after boss rewards. A picked
+        // attack can be the third valid target for Tanx's Tri-Boomerang.
+        if self.pending_boss_act_advance {
+            if let Some(gen) = self.callbacks.generate_boss_relic_pool {
+                self.boss_relic_options = gen(&mut self.run_state);
+            }
         }
         if !self.boss_relic_options.is_empty() {
             if !self.run_state.sls2_real_mode {
@@ -5532,12 +5536,13 @@ mod tests {
     fn act1_boss_win_offers_card_reward_before_boss_relic() {
         fn cards(_rs: &mut RunState) -> Vec<crate::cards::CardId> {
             vec![
-                crate::cards::CardId::StrikeIronclad,
+                crate::cards::CardId::Bludgeon,
                 crate::cards::CardId::DefendIronclad,
                 crate::cards::CardId::Bash,
             ]
         }
-        fn pool_stub(_rs: &mut RunState) -> Vec<crate::RelicId> {
+        fn pool_stub(rs: &mut RunState) -> Vec<crate::RelicId> {
+            assert!(rs.master_deck.iter().any(|c| c.card_id == crate::cards::CardId::Bludgeon));
             vec![crate::RelicId::CallingBell, crate::RelicId::Anchor]
         }
         let cb = ContentCallbacks {
@@ -5572,8 +5577,7 @@ mod tests {
         );
         let deck_before = rm.run_state.master_deck.len();
 
-        // Picking a card adds it to the deck and then advances to the
-        // boss-relic choice (pre-generated at boss-win time).
+        // Picking a card adds it to the deck before rolling the boss relics.
         let result = rm.take_action(RunAction::PickCardReward { idx: Some(0) });
         assert_eq!(result, ActionResult::Advanced);
         assert_eq!(rm.run_state.master_deck.len(), deck_before + 1);
