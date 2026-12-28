@@ -4542,6 +4542,7 @@ mod tests {
             None,
         );
         assert_eq!(loss, 12, "first hit passes untouched (12 < 20 budget)");
+        apply_power_to_player_via_legacy_surface(&mut state, PowerKind::Envenom, 2);
         // Hit 2 (15): only 20-12=8 of the budget remains.
         let loss = apply_damage(
             &mut state,
@@ -4552,6 +4553,7 @@ mod tests {
             None,
         );
         assert_eq!(loss, 8, "second hit is capped at the remaining budget");
+        assert_eq!(creature_power_amount(&state, uid, PowerKind::Poison), 2);
         // Hit 3: budget exhausted — 0.
         let loss = apply_damage(
             &mut state,
@@ -4562,6 +4564,11 @@ mod tests {
             None,
         );
         assert_eq!(loss, 0, "the shell absorbs everything past its budget");
+        assert_eq!(
+            creature_power_amount(&state, uid, PowerKind::Poison),
+            2,
+            "Envenom adds no Poison when the shell prevents all HP loss",
+        );
         assert_eq!(
             state
                 .creatures

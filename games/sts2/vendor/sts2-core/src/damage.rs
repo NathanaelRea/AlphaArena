@@ -796,7 +796,7 @@ fn apply_damage_with_final_impl(
     hooks::dispatch_after_damage_given_enemy_target(
         state,
         &ctx,
-        unblocked,
+        modified_hp_loss,
         blocked.saturating_add(hp_loss),
         was_fully_blocked,
     );
