@@ -555,6 +555,12 @@ pub const STONE_OF_ALL_TIME: EventSpec = EventSpec {
 
 const SYMBIOTE_STREAM: &str = "SYMBIOTE";
 
+fn symbiote_options(state: &RunState, spec: &EventSpec) -> Vec<EventOptionInfo> {
+    let mut options = default_option_info_from_spec(state, spec);
+    options[0].enabled = state.master_deck.iter().any(enchantable_attack);
+    options
+}
+
 fn symbiote_approach(state: &mut RunState) -> EventOutcome {
     use sts2_core::cards::EnchantmentId;
     let eligible = state
@@ -642,7 +648,7 @@ pub const SYMBIOTE: EventSpec = EventSpec {
     id: EventId::Symbiote,
     python_name: "Symbiote",
     is_allowed: allowed_act_2_plus,
-    generate_options: default_option_info_from_spec,
+    generate_options: symbiote_options,
     options: SYMBIOTE_OPTIONS,
 };
 
@@ -1572,6 +1578,24 @@ mod tests {
             rs.pending_deck_enchants[0].type_restriction,
             Some(CardType::Attack)
         );
+    }
+
+    #[test]
+    fn symbiote_approach_requires_an_enchantable_attack() {
+        use crate::cards::spec_index::card_pod_from_id;
+        use sts2_core::cards::EnchantmentId;
+        let mut rs = fresh();
+        for id in [CardId::DefendDefect, CardId::GunkUp] {
+            rs.master_deck.push(card_pod_from_id(id, false).unwrap());
+        }
+        rs.master_deck[1].set_enchantment(EnchantmentId::Sharp, 2);
+        let options = (SYMBIOTE.generate_options)(&rs, &SYMBIOTE);
+        assert!(!options[0].enabled);
+        assert!(options[1].enabled);
+
+        rs.master_deck
+            .push(card_pod_from_id(CardId::FocusedStrikeCard, false).unwrap());
+        assert!((SYMBIOTE.generate_options)(&rs, &SYMBIOTE)[0].enabled);
     }
 
     #[test]
