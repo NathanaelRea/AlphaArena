@@ -1964,6 +1964,30 @@ mod tests {
     }
 
     #[test]
+    fn lethal_mercury_hourglass_stops_mayhem_before_reshuffle() {
+        use sts2_core::{card_effects::apply_power_to_creature, cards::CardId, PowerKind};
+        crate::relics::dispatch::ensure_installed();
+        let mut state = CombatState::default();
+        mercury_setup(&mut state, true, &[MERCURY_HOURGLASS_DAMAGE]);
+        let player = state.player.creature_uid.unwrap();
+        apply_power_to_creature(&mut state, player, PowerKind::Mayhem, 1);
+        for _ in 0..5 {
+            let uid = push_card_with_id(&mut state, CardId::DefendIronclad);
+            state.player.draw.push(uid);
+        }
+        for _ in 0..2 {
+            let uid = push_card_with_id(&mut state, CardId::DefendIronclad);
+            state.player.discard.push(uid);
+        }
+        state.phase = sts2_core::CombatPhase::PlayerTurnStart;
+        state.round = 2;
+        let before = state.run_rng.shuffle.counter();
+        let result = sts2_core::combat_loop::start_player_turn(&mut state);
+        assert_eq!(result, sts2_core::StepResult::CombatWon);
+        assert_eq!(state.run_rng.shuffle.counter(), before);
+    }
+
+    #[test]
     fn listener_mercury_hourglass_not_on_side_hook() {
         use sts2_core::relic_effects::dispatch_after_side_turn_start;
         crate::relics::dispatch::ensure_installed();

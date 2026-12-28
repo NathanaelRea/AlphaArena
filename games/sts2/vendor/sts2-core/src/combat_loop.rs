@@ -1188,7 +1188,12 @@ pub(crate) fn run_turn_start_relic_tail(
     if state.coop.seat_run.is_some() {
         return StepResult::Advanced;
     }
-    if !side_turn_start_fired && !combat_is_ending(state) {
+    // A turn-start relic can kill the last enemy. Resolve combat before
+    // Mayhem can reshuffle the discard pile for an automatic play.
+    if combat_is_ending(state) {
+        return check_combat_end(state);
+    }
+    if !side_turn_start_fired {
         crate::coop::run_seat_stage(state, crate::coop::SeatRun::Setup);
         if !state.is_over {
             fire_after_side_turn_start(state);
