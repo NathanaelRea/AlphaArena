@@ -6602,6 +6602,11 @@ pub fn update_surrounded_facing(state: &mut CombatState, target: CreatureUid) {
 /// The body of [`update_surrounded_facing`], run when its liveness bit is
 /// set.
 fn update_surrounded_facing_body(state: &mut CombatState, target: CreatureUid) {
+    // Later plays can retain a dead target (e.g. Knife Trap's remaining
+    // Shivs). Keep the facing set by the death of that enemy.
+    if !creature_uid_alive(state, target) {
+        return;
+    }
     let seated = state.player_power_uids();
     let Some((puid, facing)) = state
         .powers
@@ -21092,6 +21097,13 @@ mod tests {
             facing(&state),
             SURROUNDED_FACING_LEFT,
             "player re-faces toward the lone surviving arm"
+        );
+
+        update_surrounded_facing(&mut state, rocket);
+        assert_eq!(
+            facing(&state),
+            SURROUNDED_FACING_LEFT,
+            "an auto-play targeting the dead arm keeps the player facing the survivor"
         );
     }
 

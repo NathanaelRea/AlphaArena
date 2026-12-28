@@ -5098,12 +5098,9 @@ fn before_card_replay(
         };
         let _ = crate::relic_effects::dispatch_before_card_played(state, &ctx);
     }
-    // A nested play can turn the player away. Face the replay's original
-    // target again unless it died and Surrounded already faced the survivor.
+    // A nested play can turn the player away from the replay's target.
     if let Some(target) = played_ctx.target {
-        if crate::creature_by_id(&state.creatures, target.0).is_some_and(|c| c.current_hp > 0) {
-            hooks::update_surrounded_facing(state, target);
-        }
+        hooks::update_surrounded_facing(state, target);
     }
 }
 
