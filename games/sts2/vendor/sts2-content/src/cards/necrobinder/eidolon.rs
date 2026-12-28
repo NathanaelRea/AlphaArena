@@ -55,11 +55,80 @@ fn play_eidolon_v0111(state: &mut CombatState) -> EffectResult {
                 && !sts2_core::card_effects::card_unplayable_inst(card)
         })
         .collect();
-    for uid in picks {
+    play_ethereal_cards(state, 0, &picks, false);
+    EffectResult::Resolved
+}
+
+fn play_ethereal_cards(
+    state: &mut CombatState,
+    _iters: u32,
+    mut cards: &[sts2_core::CardUid],
+    force_exhaust: bool,
+) {
+    while let Some((&uid, rest)) = cards.split_first() {
         if sts2_core::combat_loop::combat_is_ending(state) || state.player.current_hp <= 0 {
             break;
         }
-        let _ = sts2_core::combat_loop::auto_play_specific_card_from_discard(state, uid, false);
+        let _ =
+            sts2_core::combat_loop::auto_play_specific_card_from_discard(state, uid, force_exhaust);
+        // A choice such as Seance must resolve before the next card leaves
+        // Exhaust. Keep the original order even if the choice changes a pile.
+        if let Some(resume) = state.pending_autoplay_resume.as_mut() {
+            if !rest.is_empty() {
+                resume.continuation = Some(sts2_core::AutoPlayLoopCont {
+                    resume_fn: play_ethereal_cards,
+                    iters: 0,
+                    uids: rest.iter().copied().collect(),
+                    force_exhaust,
+                });
+            }
+            break;
+        }
+        cards = rest;
     }
-    EffectResult::Resolved
+}
+
+#[test]
+fn eidolon_waits_for_each_seance_before_playing_fear() {
+    use crate::cards::spec_index::card_pod_from_id;
+    use sts2_core::{resolve_choice_atomic_apply, ChoiceKind, GameVersion, MonsterKind};
+
+    crate::cards::dispatch::install_default_registry();
+    sts2_core::register_card_factory(card_pod_from_id);
+    let mut state = CombatState::default();
+    state.game_version = GameVersion::V0_111_0;
+    state.player.current_hp = 80;
+    state.spawn_enemy(MonsterKind::Nibbit);
+    let hp = state.creatures[0].current_hp;
+    for id in [CardId::StrikeNecrobinder, CardId::DefendNecrobinder] {
+        spawn_card_into_pile(
+            &mut state,
+            card_pod_from_id(id, false).unwrap(),
+            PileKind::Draw,
+        );
+    }
+    for id in [CardId::Seance, CardId::Seance, CardId::Fear] {
+        spawn_card_into_pile(
+            &mut state,
+            card_pod_from_id(id, false).unwrap(),
+            PileKind::Exhaust,
+        );
+    }
+
+    play_eidolon(&mut state, None);
+    for remaining in [2, 1] {
+        assert_eq!(
+            state.pending_choice.as_ref().unwrap().kind,
+            ChoiceKind::TransformDrawCardToSoul
+        );
+        assert_eq!(state.player.exhaust.len(), remaining);
+        assert_eq!(state.creatures[0].current_hp, hp);
+        assert_eq!(state.run_rng.combat_targets.counter(), 0);
+        resolve_choice_atomic_apply(&mut state, &[0]);
+    }
+    assert!(state.pending_choice.is_none());
+    assert!(state.pending_autoplay_resume.is_none());
+    assert!(state.player.exhaust.is_empty());
+    assert_eq!(state.creatures[0].current_hp, hp - 7);
+    assert_eq!(state.run_rng.combat_targets.counter(), 1);
 }
