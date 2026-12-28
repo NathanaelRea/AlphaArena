@@ -1502,6 +1502,29 @@ fn thrash_folds_calculated_damage_of_exhausted_mind_blast() {
 }
 
 #[test]
+fn thrash_folds_unleash_damage_at_exhaust_time() {
+    install_pool();
+    for (upgraded, second_hit) in [(false, 16), (true, 19)] {
+        let (mut state, enemy) = fresh_state_with_enemy(200);
+        state.summon_osty(6);
+        push_play_card(&mut state, CardId::Thrash, 4, 0);
+        let unleash = push_hand_card(&mut state, CardId::Unleash);
+        let card = &mut state.cards[unleash.0.get() as usize - 1];
+        card.base_damage = 0;
+        card.upgraded = upgraded;
+
+        let _ = dispatch(&mut state, CardId::Thrash, Some(enemy));
+        assert_eq!(state.player.exhaust.as_slice(), &[unleash]);
+        assert_eq!(state.creatures[0].current_hp, 192);
+
+        // Each hit keeps 4 + (6 or 9) + the original 6 HP even as Osty grows.
+        state.summon_osty(5);
+        let _ = dispatch(&mut state, CardId::Thrash, Some(enemy));
+        assert_eq!(state.creatures[0].current_hp, 192 - 2 * second_hit);
+    }
+}
+
+#[test]
 fn thrash_fold_ignores_vulnerable_on_the_player() {
     install_pool();
     let (mut state, enemy) = fresh_state_with_enemy(200);

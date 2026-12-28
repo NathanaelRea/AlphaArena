@@ -184,6 +184,7 @@ fn exhaust_fold_base_damage(state: &CombatState, uid: sts2_core::CardUid) -> i32
         CardId::Supermassive => {
             crate::cards::regent::supermassive::preview_supermassive(state, card, None)
         }
+        CardId::Unleash => crate::cards::necrobinder::unleash::preview_unleash(state, card, None),
         _ => card.base_damage,
     }
 }
