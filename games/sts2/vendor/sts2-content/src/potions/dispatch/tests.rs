@@ -1156,6 +1156,49 @@ fn distilled_chaos_auto_plays_top_three_from_draw() {
 }
 
 #[test]
+fn distilled_chaos_ends_turn_after_void_form_and_begone_resolve_in_either_order() {
+    use crate::cards::spec_index::card_pod_from_id;
+    use sts2_core::cards::CardId::{Begone, DefendRegent, VoidForm};
+    use sts2_core::potions::CharacterId;
+    use sts2_core::{Action, StepResult};
+
+    ensure_installed();
+    crate::cards::dispatch::ensure_installed();
+    for batch in [
+        [VoidForm, DefendRegent, Begone],
+        [Begone, DefendRegent, VoidForm],
+    ] {
+        let mut state = fresh_state_for_character(CharacterId::Regent);
+        push_enemy(&mut state, 2, 40);
+        state.phase = CombatPhase::PlayerPlayPhase;
+        state.round = 1;
+        state.player.potions.push(PotionKind::DistilledChaos);
+        for _ in 0..2 {
+            let defend = card_pod_from_id(DefendRegent, false).unwrap();
+            sts2_core::card_effects::spawn_card_into_hand(&mut state, defend);
+        }
+        for id in batch {
+            let card = card_pod_from_id(id, false).unwrap();
+            sts2_core::card_effects::spawn_card_into_draw_pile_bottom(&mut state, card);
+        }
+
+        let drink = Action::DrinkPotion {
+            potion_slot: 0,
+            target: None,
+        };
+        assert_eq!(
+            sts2_core::apply(&mut state, drink),
+            StepResult::PendingChoice
+        );
+        assert_eq!(state.round, 1);
+        resolve_choice_pick(&mut state, 0);
+        assert_eq!(state.round, 2);
+        assert_eq!(state.player_power_amount(PowerKind::VoidForm), 2);
+        assert!(!state.player.request_end_turn_after_play);
+    }
+}
+
+#[test]
 fn distilled_chaos_waits_for_stratagem_then_the_collected_cards_choice() {
     use crate::cards::spec_index::card_pod_from_id;
     use sts2_core::cards::CardId;

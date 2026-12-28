@@ -6453,33 +6453,11 @@ fn apply_action_inner(state: &mut CombatState, action: Action) -> StepResult {
             }
             let kind = state.player.remove_potion_at(slot);
             let _ = potion_effects::dispatch(state, kind, resolved_target);
-            if state.pending_choice.is_some() {
-                state.pending_potion_hook_resume = Some(PendingPotionHookResume {
-                    kind,
-                    target: resolved_target,
-                });
-            } else {
-                let _ = relic_effects::dispatch_after_potion_used(state, kind, resolved_target);
-                crate::combat_loop::check_for_empty_hand(state);
-            }
-            let ended = if state.enemy_uids.is_empty() {
-                StepResult::Advanced
-            } else {
-                combat_loop::check_combat_end(state)
+            let potion = PendingPotionHookResume {
+                kind,
+                target: resolved_target,
             };
-            // Guarded on `is_over` for the same reason the play path is: a
-            // finished combat has no live decision to surface, and the choice
-            // dies with it.
-            if state.pending_choice.is_some() && !state.is_over {
-                return StepResult::PendingChoice;
-            }
-            if state.player.request_end_turn_after_play {
-                state.player.request_end_turn_after_play = false;
-                if state.phase == CombatPhase::PlayerPlayPhase && !state.is_over {
-                    return combat_loop::end_turn_dispatch(state);
-                }
-            }
-            ended
+            finish_potion_use(state, potion).unwrap_or(StepResult::Advanced)
         }
         Action::Channel { orb, .. } => {
             // Bead sts2-rs-spy (P7-7). Direct channel for scripted-play
@@ -6505,6 +6483,43 @@ fn apply_action_inner(state: &mut CombatState, action: Action) -> StepResult {
             resolve_choice_action(state, &selection, /*flush_played=*/ true)
         }
     }
+}
+
+// An auto-played Void Form ends the turn only after the whole potion
+// resolves, including any choices opened by other cards in the batch.
+fn finish_potion_use(state: &mut CombatState, potion: PendingPotionHookResume) -> Option<StepResult> {
+    if state.pending_choice.is_some() {
+        state.pending_potion_hook_resume = Some(potion);
+    } else {
+        let _ = relic_effects::dispatch_after_potion_used(state, potion.kind, potion.target);
+        combat_loop::check_for_empty_hand(state);
+    }
+    let ended = if state.enemy_uids.is_empty() {
+        StepResult::Advanced
+    } else {
+        combat_loop::check_combat_end(state)
+    };
+    if state.pending_choice.is_some() && !state.is_over {
+        return Some(StepResult::PendingChoice);
+    }
+    if std::mem::take(&mut state.player.request_end_turn_after_play)
+        && state.phase == CombatPhase::PlayerPlayPhase
+        && !state.is_over
+    {
+        return Some(combat_loop::end_turn_dispatch(state));
+    }
+    (ended != StepResult::Advanced).then_some(ended)
+}
+
+fn resume_potion_if_ready(state: &mut CombatState) -> Option<StepResult> {
+    if state.pending_choice.is_some()
+        || state.pending_draw_resume.is_some()
+        || state.pending_autoplay_resume.is_some()
+    {
+        return None;
+    }
+    let potion = state.pending_potion_hook_resume.take()?;
+    finish_potion_use(state, potion)
 }
 
 pub fn resolve_choice_atomic_apply(state: &mut CombatState, selection: &[u8]) -> StepResult {
@@ -6787,24 +6802,8 @@ fn resolve_choice_atomic(
         state.pending_turn_setup_resume = false;
         return crate::combat_loop::continue_player_turn_setup(state);
     }
-    if state.pending_choice.is_none()
-        && state.pending_draw_resume.is_none()
-        && state.pending_autoplay_resume.is_none()
-    {
-        if let Some(resume) = state.pending_potion_hook_resume.take() {
-            let _ =
-                crate::relic_effects::dispatch_after_potion_used(state, resume.kind, resume.target);
-            crate::combat_loop::check_for_empty_hand(state);
-            // Mirror the `Action::DrinkPotion` arm's post-hook combat-end
-            // check (no shipped AfterPotionUsed listener is lethal today,
-            // but the arm runs it and staying in step is cheap).
-            if !state.enemy_uids.is_empty() {
-                let ended = crate::combat_loop::check_combat_end(state);
-                if !matches!(ended, StepResult::Advanced) {
-                    return ended;
-                }
-            }
-        }
+    if let Some(result) = resume_potion_if_ready(state) {
+        return result;
     }
     if state.pending_choice.is_none() {
         if let Some(resume) = state.pending_autoplay_resume.take() {
@@ -6914,26 +6913,7 @@ fn resolve_choice_atomic(
                     return r;
                 }
             }
-            if state.pending_choice.is_none()
-                && state.pending_draw_resume.is_none()
-                && state.pending_autoplay_resume.is_none()
-            {
-                if let Some(resume) = state.pending_potion_hook_resume.take() {
-                    let _ = crate::relic_effects::dispatch_after_potion_used(
-                        state,
-                        resume.kind,
-                        resume.target,
-                    );
-                    crate::combat_loop::check_for_empty_hand(state);
-                    if !state.enemy_uids.is_empty() {
-                        let ended = crate::combat_loop::check_combat_end(state);
-                        if !matches!(ended, StepResult::Advanced) {
-                            return ended;
-                        }
-                    }
-                }
-            }
-            return StepResult::Advanced;
+            return resume_potion_if_ready(state).unwrap_or(StepResult::Advanced);
         }
     }
     // Parity bug `combat_select_ironclad`: resume the end-turn dispatch chain
