@@ -28,13 +28,7 @@ pub(crate) fn drink_touch_of_insanity(
         [uid] => {
             // FirstOrDefault: a single cost-bearing card, set free directly.
             let idx = uid.0.get() as usize - 1;
-            state.cards[idx].cost = 0;
-            state.cards[idx].set_combat_var(sts2_core::cards::VarKey::StarCostFreeThisCombat, 1);
-            state.cards[idx].set_combat_var(sts2_core::cards::VarKey::CostAbsolutelySet, 1);
-            state.cards[idx]
-                .set_combat_var(sts2_core::cards::VarKey::StompCostReductionThisTurn, 0);
-            state.cards[idx]
-                .set_combat_var(sts2_core::cards::VarKey::PinpointCostReductionThisTurn, 0);
+            state.cards[idx].make_free_this_combat(&state.combat_log);
         }
         _ => {
             let options: Vec<sts2_core::ChoiceOption> = candidates

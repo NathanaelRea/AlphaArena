@@ -804,6 +804,17 @@ impl Card {
         self.combat_vars.zero(VarKey::CostReductionUntilPlayed);
     }
 
+    /// Touch of Insanity supersedes earlier temporary cost changes. Expire
+    /// Oil first so its turn-start restore cannot undo the new cost.
+    pub fn make_free_this_combat(&mut self, log: &crate::TurnEvents) {
+        self.expire_snecko_roll(log);
+        self.cost = 0;
+        self.set_combat_var(VarKey::StarCostFreeThisCombat, 1);
+        self.set_combat_var(VarKey::CostAbsolutelySet, 1);
+        self.combat_vars.zero(VarKey::StompCostReductionThisTurn);
+        self.combat_vars.zero(VarKey::PinpointCostReductionThisTurn);
+    }
+
     pub fn expire_snecko_roll(&mut self, log: &crate::TurnEvents) {
         let live = self.combat_var(VarKey::SneckoRollLive);
         let banked = self.combat_var(VarKey::SneckoCostDeltaThisTurn);

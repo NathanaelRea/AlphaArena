@@ -1958,6 +1958,32 @@ fn touch_of_insanity_offers_zero_cost_attacks_under_tangled() {
     assert_eq!(choice.options[0].card_uid, Some(attack));
 }
 
+#[test]
+fn touch_of_insanity_overrides_snecko_oil_after_turn_start() {
+    use sts2_core::cards::VarKey;
+    ensure_installed();
+    for (seed, roll, choose) in [(4, 1, false), (0, 2, true), (6, 3, true)] {
+        let mut state = fresh_state_with_player(80, 80);
+        let uid = push_test_card(&mut state, 1, 2, false);
+        state.player.hand.push(uid);
+        state.run_rng.combat_energy_costs = sts2_core::dotnet_rng::Rng::new(seed);
+        dispatch(&mut state, PotionKind::SneckoOil, None);
+        assert_eq!(state.cards[0].cost, roll);
+        if choose {
+            let other = push_test_card(&mut state, 2, 1, false);
+            state.player.hand.push(other);
+        }
+        dispatch(&mut state, PotionKind::TouchOfInsanity, None);
+        if choose {
+            let selection = smallvec::smallvec![0];
+            sts2_core::apply(&mut state, sts2_core::Action::ResolveChoice { selection });
+        }
+        state.restore_snecko_costs_for_turn_start();
+        assert_eq!(state.cards[0].cost, 0, "Oil rolled {roll}");
+        assert_eq!(state.cards[0].combat_var(VarKey::CostAbsolutelySet), 1);
+    }
+}
+
 /// Bead `sts2-rs-1xmxp`: a single cost-bearing card → FirstOrDefault
 /// auto-free, no prompt.
 #[test]

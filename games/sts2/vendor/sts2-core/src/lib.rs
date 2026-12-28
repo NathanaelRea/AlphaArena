@@ -7701,13 +7701,7 @@ fn resolve_make_free_in_hand(state: &mut CombatState, pc: &PendingChoice, select
     };
     let idx = uid.0.get() as usize - 1;
     if let Some(c) = state.cards.get_mut(idx) {
-        c.cost = 0;
-        c.set_combat_var(crate::cards::VarKey::StarCostFreeThisCombat, 1);
-        c.set_combat_var(crate::cards::VarKey::CostAbsolutelySet, 1);
-        // The card stays free: a discount banked this turn (Stomp,
-        // Pinpoint) must not be added back at the next turn start.
-        c.set_combat_var(crate::cards::VarKey::StompCostReductionThisTurn, 0);
-        c.set_combat_var(crate::cards::VarKey::PinpointCostReductionThisTurn, 0);
+        c.make_free_this_combat(&state.combat_log);
     }
 }
 
