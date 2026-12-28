@@ -4033,7 +4033,8 @@ pub fn combat_is_ending(state: &CombatState) -> bool {
     let present = state.powers.present_kinds();
     let minion_possible = present.contains(crate::PowerKind::Minion);
     let revive_possible = present.contains(crate::PowerKind::Adaptable)
-        || present.contains(crate::PowerKind::SteamEruption);
+        || present.contains(crate::PowerKind::SteamEruption)
+        || present.contains(crate::PowerKind::Stock);
     for uid in &state.enemy_uids {
         let Some(c) = crate::creature_by_id(&state.creatures, uid.0) else {
             continue;
@@ -4055,7 +4056,8 @@ pub fn combat_is_ending(state: &CombatState) -> bool {
             && c.powers.iter().any(|puid| {
                 state.powers.get_by_id(puid.0).is_some_and(|p| {
                     p.kind == crate::PowerKind::Adaptable
-                        || (p.kind == crate::PowerKind::SteamEruption && p.amount > 0)
+                        || (matches!(p.kind, crate::PowerKind::SteamEruption | crate::PowerKind::Stock)
+                            && p.amount > 0)
                 })
             })
         {

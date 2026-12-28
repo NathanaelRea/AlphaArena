@@ -703,13 +703,16 @@ fn apply_damage_with_final_impl(
             hooks::dispatch_after_death(state, &death_ctx);
         }
         if dead_side == crate::Side::Enemy {
-            // Gremlin Horn draws while the Giant is still down. A targeted
-            // auto-play from that draw has no target until Steam Eruption revives it.
+            // Gremlin Horn draws before the Giant revives or Stock spawns
+            // the next Axebot. A targeted auto-play can't hit the new phase.
             if state.creatures[creature_idx].powers.iter().any(|uid| {
                 state
                     .powers
                     .get_by_id(uid.0)
-                    .is_some_and(|p| p.kind == crate::PowerKind::SteamEruption && p.amount > 0)
+                    .is_some_and(|p| {
+                        matches!(p.kind, crate::PowerKind::SteamEruption | crate::PowerKind::Stock)
+                            && p.amount > 0
+                    })
             }) {
                 let _ = crate::relic_effects::dispatch_after_death(state, &death_ctx);
                 relic_death_pending = false;

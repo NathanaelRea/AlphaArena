@@ -190,6 +190,34 @@ mod tests {
     }
 
     #[test]
+    fn gremlin_horn_strike_fizzles_before_stock_spawns_the_next_axebot() {
+        use sts2_core::{Relic, RelicKind};
+
+        crate::cards::dispatch::install_default_registry();
+        sts2_core::relic_effects::ensure_installed();
+        let (mut state, bot) = state_with_enemy_and_player_mirror(6);
+        state.game_version = sts2_core::GameVersion::V0_111_0;
+        state.creatures[0].species = Some(MonsterKind::Axebot);
+        let player = state.player.creature_uid.unwrap();
+        apply_power_to_creature(&mut state, player, PowerKind::Hellraiser, 1);
+        apply_power_to_creature(&mut state, bot, PowerKind::Stock, 1);
+        state
+            .relics
+            .push(Relic::new(NonZeroU32::MIN, RelicKind::GremlinHorn));
+        let horn = push_strike_in_draw(&mut state);
+
+        let _ = deal_damage_player_to_enemy(&mut state, bot, 6);
+        let next = state
+            .creatures
+            .iter()
+            .find(|c| c.species == Some(MonsterKind::Axebot) && c.id != bot.0)
+            .expect("Stock spawned a replacement");
+        assert_eq!(next.current_hp, next.max_hp);
+        assert_eq!(state.player.discard.as_slice(), [horn]);
+        assert_eq!(state.run_rng.combat_targets.counter(), 0);
+    }
+
+    #[test]
     fn gremlin_horn_strike_fizzles_before_waterfall_giant_revives() {
         let mut state = hellraiser_with_gremlin_horn_against_waterfall_giant();
         let subsequent = push_strike_in_draw(&mut state);
