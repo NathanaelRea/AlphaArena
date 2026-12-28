@@ -3020,6 +3020,37 @@ fn nightmare_one_hand_card_auto_picks_and_clones_three_before_hand_draw() {
 }
 
 #[test]
+fn nightmare_and_infinite_blades_generate_in_application_order() {
+    use sts2_core::card_effects::spawn_card_into_hand;
+    use sts2_core::hooks::dispatch_before_hand_draw_powers;
+
+    sts2_core::register_card_factory(crate::cards::spec_index::card_pod_from_id);
+    for nightmare_first in [true, false] {
+        let (mut state, _) = fresh_state(CardId::Nightmare, 0, 0);
+        let card = crate::cards::status::card_from_spec(&super::hand_trick::spec());
+        spawn_card_into_hand(&mut state, card);
+        if nightmare_first {
+            let _ = play_nightmare(&mut state, None);
+            let _ = play_infinite_blades(&mut state, None);
+        } else {
+            let _ = play_infinite_blades(&mut state, None);
+            let _ = play_nightmare(&mut state, None);
+        }
+        state.player.hand.clear();
+        dispatch_before_hand_draw_powers(&mut state);
+        let ids: Vec<_> = state
+            .player
+            .hand
+            .iter()
+            .map(|uid| state.cards[uid.get() as usize - 1].card_id)
+            .collect();
+        let mut expected = vec![CardId::HandTrick; 3];
+        expected.insert(if nightmare_first { 3 } else { 0 }, CardId::Shiv);
+        assert_eq!(ids, expected);
+    }
+}
+
+#[test]
 fn nightmare_copies_keep_bullet_time_after_the_original_is_played() {
     use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
     use sts2_core::hooks::{dispatch_before_hand_draw_powers, effective_card_cost};

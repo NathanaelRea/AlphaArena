@@ -9959,11 +9959,10 @@ pub(crate) fn resume_after_foregone_choice(state: &mut CombatState) {
 fn run_before_hand_draw_powers(state: &mut CombatState, resuming: bool) {
     // Keep first-application order. Generators share the card RNG and the
     // hand limit, so their effects must run in order, even before the draw.
-    let mut generators: SmallVec<[(PowerKind, i32); 4]> = SmallVec::new();
+    let mut generators: SmallVec<[(PowerKind, i32, PowerUid); 4]> = SmallVec::new();
     let mut foregone_total: i32 = 0;
     let mut foregone_position = None;
     let mut foregone_uids: SmallVec<[PowerUid; 2]> = SmallVec::new();
-    let mut nightmare_jobs: SmallVec<[(PowerUid, Option<CardUid>, i32); 2]> = SmallVec::new();
     // Walk the mirror and legacy power lists once, skipping shared entries.
     {
         let mirror: &[PowerUid] = state
@@ -9988,12 +9987,12 @@ fn run_before_hand_draw_powers(state: &mut CombatState, resuming: bool) {
                     | PowerKind::SpectrumShift
                     | PowerKind::CreativeAi
                     | PowerKind::HelloWorld => {
-                        if let Some((_, amount)) =
-                            generators.iter_mut().find(|(kind, _)| *kind == power.kind)
+                        if let Some((_, amount, _)) =
+                            generators.iter_mut().find(|(kind, _, _)| *kind == power.kind)
                         {
                             *amount = amount.saturating_add(power.amount);
                         } else {
-                            generators.push((power.kind, power.amount));
+                            generators.push((power.kind, power.amount, uid));
                         }
                     }
                     PowerKind::ForegoneConclusion => {
@@ -10002,14 +10001,8 @@ fn run_before_hand_draw_powers(state: &mut CombatState, resuming: bool) {
                         foregone_uids.push(uid);
                     }
                     PowerKind::Nightmare => {
-                        // counter == 0 ⇒ "not set" (either never stashed, or
-                        // lost in a wire round-trip). Clone only when a uid is
-                        // recoverable AND clones remain to emit, but ALWAYS
-                        // queue the job so the power is removed either way.
-                        let card_uid = (power.amount > 0 && power.counter > 0)
-                            .then(|| CardUid::new(power.counter as u32))
-                            .flatten();
-                        nightmare_jobs.push((uid, card_uid, power.amount));
+                        // Each instance has its own card and place in the generation order.
+                        generators.push((power.kind, power.amount, uid));
                     }
                     _ => {}
                 }
@@ -10080,30 +10073,29 @@ fn run_before_hand_draw_powers(state: &mut CombatState, resuming: bool) {
         }
     }
     generate_before_draw(state, after);
-
-    for (puid, card_uid, count) in nightmare_jobs {
-        let saved = &mut state.player.nightmare_cards;
-        let template = saved
-            .iter()
-            .position(|(id, _)| *id == puid)
-            .map(|i| saved.remove(i).1)
-            // Reconstructed powers may carry only the original uid.
-            .or_else(|| crate::card_by_uid(&state.cards, card_uid?).copied());
-        if let Some(mut template) = template {
-            let _ = template.clear_affliction();
-            clone_template_to_hand(state, template, count);
-        }
-        let pid = puid.0;
-        state.powers.retain(|p| p.id != pid);
-        state.player.powers.retain(|u| u.0 != pid);
-        for c in &mut state.creatures {
-            c.powers.retain(|u| u.0 != pid);
-        }
-    }
 }
 
-fn generate_before_draw(state: &mut CombatState, generators: &[(PowerKind, i32)]) {
-    for &(kind, amount) in generators {
+fn generate_before_draw(state: &mut CombatState, generators: &[(PowerKind, i32, PowerUid)]) {
+    for &(kind, amount, puid) in generators {
+        if kind == PowerKind::Nightmare {
+            let saved = &mut state.player.nightmare_cards;
+            let template = saved
+                .iter()
+                .position(|(id, _)| *id == puid)
+                .map(|i| saved.remove(i).1)
+                // Reconstructed powers may carry only the original uid.
+                .or_else(|| {
+                    let counter = state.powers.get_by_id(puid.0)?.counter;
+                    let uid = CardUid::new(u32::try_from(counter).ok()?)?;
+                    crate::card_by_uid(&state.cards, uid).copied()
+                });
+            if let Some(mut template) = template {
+                let _ = template.clear_affliction();
+                clone_template_to_hand(state, template, amount);
+            }
+            state.drop_power(puid.0);
+            continue;
+        }
         if amount <= 0 {
             continue;
         }
