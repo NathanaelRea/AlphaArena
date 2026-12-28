@@ -2764,14 +2764,15 @@ pub fn enemy_turn_exec(state: &mut CombatState) -> StepResult {
 
     // Step 3+: the perform walk (with per-monster `on_move_performed`) and the phase
     // advance live in [`run_enemy_perform_walk`] so a mid-turn blocking player
-    // choice can suspend the walk until the next monster may act.
-    run_enemy_perform_walk(state, acting_enemies, 0)
+    // choice can suspend the walk between hits or monsters.
+    run_enemy_perform_walk(state, acting_enemies, 0, None)
 }
 
 fn run_enemy_perform_walk(
     state: &mut CombatState,
     acting_enemies: smallvec::SmallVec<[(CreatureUid, Option<Intent>); 8]>,
     start_index: usize,
+    mut resume: Option<crate::PendingMultiAttack>,
 ) -> StepResult {
     // Step 3: per alive enemy, perform their current intent; check
     // combat-end after each perform. The `perform_intent` helper
@@ -2788,6 +2789,7 @@ fn run_enemy_perform_walk(
     // multi-state monsters collapse to their turn-0 intent forever.
     let mut slot = start_index;
     while slot < acting_enemies.len() {
+        let mut multi_attack = resume.take();
         let (enemy_uid, _) = acting_enemies[slot];
         slot += 1;
         // An earlier move can kill a later attacker via Necro Mastery.
@@ -2801,10 +2803,21 @@ fn run_enemy_perform_walk(
         }
         let intent = c.intent;
         let performed_state = c.ai.as_ref().map(crate::monster_ai::MonsterAi::current_state_id);
-        if let Some(ai) = state.creatures[idx].ai.as_mut() {
-            ai.begin_move();
+        if multi_attack.is_none() {
+            if let Some(ai) = state.creatures[idx].ai.as_mut() {
+                ai.begin_move();
+            }
         }
-        let result = perform_intent(state, enemy_uid, intent);
+        let result = perform_intent_with_resume(state, enemy_uid, intent, &mut multi_attack);
+        if multi_attack.is_some() {
+            // The move is still in progress. Record it only after its last hit.
+            state.pending_enemy_exec_resume = Some(crate::PendingEnemyExecResume {
+                acting: acting_enemies,
+                next_index: slot - 1,
+                multi_attack,
+            });
+            return StepResult::PendingChoice;
+        }
         if let (Some(performed), Some(idx)) = (
             performed_state,
             crate::creature_pos(&state.creatures, enemy_uid.0),
@@ -2868,6 +2881,7 @@ fn run_enemy_perform_walk(
             state.pending_enemy_exec_resume = Some(crate::PendingEnemyExecResume {
                 acting: acting_enemies,
                 next_index: slot,
+                multi_attack: None,
             });
             return StepResult::PendingChoice;
         }
@@ -2896,7 +2910,7 @@ pub(crate) fn resume_enemy_turn_exec(state: &mut CombatState) -> StepResult {
     let Some(parked) = state.pending_enemy_exec_resume.take() else {
         return StepResult::Advanced;
     };
-    let walk = run_enemy_perform_walk(state, parked.acting, parked.next_index);
+    let walk = run_enemy_perform_walk(state, parked.acting, parked.next_index, parked.multi_attack);
     if !matches!(walk, StepResult::Advanced) {
         // Either combat ended mid-walk, or a LATER monster raised its own
         // blocking choice (a second KnowledgeDemon in one roster) and re-parked.
@@ -3002,11 +3016,22 @@ pub(crate) fn dispatch_after_death_listeners(state: &mut CombatState) {
     }
 }
 
+#[cfg(test)]
 fn perform_intent(
     state: &mut CombatState,
     enemy_uid: CreatureUid,
     intent: Option<Intent>,
 ) -> StepResult {
+    perform_intent_with_resume(state, enemy_uid, intent, &mut None)
+}
+
+fn perform_intent_with_resume(
+    state: &mut CombatState,
+    enemy_uid: CreatureUid,
+    intent: Option<Intent>,
+    multi_attack: &mut Option<crate::PendingMultiAttack>,
+) -> StepResult {
+    let resume = multi_attack.take();
     let dealer = CreatureRef::Enemy(enemy_uid);
     // Forensics frame (`damage_trace`): names the acting monster and its
     // telegraphed intent, so a trace row separates "the enemy hit me" from
@@ -3024,7 +3049,7 @@ fn perform_intent(
     } else {
         None
     };
-    if crate::event_log::armed(state) {
+    if resume.is_none() && crate::event_log::armed(state) {
         let who = crate::event_log::LogCreature::of_uid(state, enemy_uid);
         let move_id = state
             .creatures
@@ -3164,14 +3189,24 @@ fn perform_intent(
             // `effect_fn` would fire on a dead enemy. Python guards
             // each hit on `dealer.is_alive` for the same reason.
             let suck = attacker_suck_amount(state, enemy_uid);
-            let mut sucked_hits = 0_i32;
-            for _ in 0..hits {
+            let mut sucked_hits = resume.map_or(0, |r| r.sucked_hits);
+            let hits = resume.map_or(hits, |r| r.remaining_hits);
+            for remaining_hits in (1..=hits).rev() {
                 let dealer_alive = state
                     .creatures
                     .iter()
                     .any(|c| c.id == enemy_uid.0 && c.current_hp > 0);
                 if !dealer_alive {
                     break;
+                }
+                // Centennial Puzzle can reshuffle into a Stratagem choice.
+                // Finish that draw before applying any more damage.
+                if state.pending_choice.is_some() {
+                    *multi_attack = Some(crate::PendingMultiAttack {
+                        remaining_hits,
+                        sucked_hits,
+                    });
+                    return StepResult::PendingChoice;
                 }
                 let hp_before = (suck > 0).then(|| suck_witness(state));
                 let result = apply_damage_to_player(state, dealer, damage, props, None);

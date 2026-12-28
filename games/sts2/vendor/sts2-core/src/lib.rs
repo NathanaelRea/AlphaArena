@@ -2273,6 +2273,15 @@ pub struct PendingEnemyExecResume {
     /// Index into [`Self::acting`] of the next monster to perform. Everything
     /// below it has already performed (and recorded its intent history).
     pub next_index: usize,
+    /// When a hit opens a choice, resume the same monster before recording its move.
+    pub multi_attack: Option<PendingMultiAttack>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PendingMultiAttack {
+    pub remaining_hits: u8,
+    /// Suck grants Strength once, after all hits of the move.
+    pub sucked_hits: i32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -6787,8 +6796,8 @@ fn resolve_choice_atomic(
         }
     }
     if state.pending_choice.is_none() && state.pending_autoplay_resume.is_none() {
-        // Finish the draw triggered by damage before the next monster
-        // acts or the next player turn draws its hand.
+        // Finish the draw triggered by damage before the next hit,
+        // the next monster or the next player turn.
         if state.pending_enemy_exec_resume.is_some() {
             return crate::combat_loop::resume_enemy_turn_exec(state);
         }
