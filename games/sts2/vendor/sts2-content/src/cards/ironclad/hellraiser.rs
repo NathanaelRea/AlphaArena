@@ -171,6 +171,43 @@ mod tests {
         assert_eq!(state.run_rng.combat_targets.counter(), 2);
     }
 
+    #[test]
+    fn gremlin_horn_strike_hits_before_crab_rage_grants_block() {
+        use sts2_core::{Relic, RelicKind};
+
+        sts2_core::relic_effects::ensure_installed();
+        for area in [false, true] {
+            let (mut state, rocket) = state_with_enemy_and_player_mirror(6);
+            state.creatures[0].species = Some(MonsterKind::Rocket);
+            state.apply_creature_spawn_buffs(rocket);
+            let crusher = state.spawn_enemy(MonsterKind::Crusher);
+            let player = state.player.creature_uid.unwrap();
+            apply_power_to_creature(&mut state, player, PowerKind::Hellraiser, 1);
+            state
+                .relics
+                .push(Relic::new(NonZeroU32::MIN, RelicKind::GremlinHorn));
+            let strike = push_strike_in_draw(&mut state);
+
+            if area {
+                sts2_core::card_effects::deal_damage_to_all_alive_enemies(
+                    &mut state,
+                    6,
+                    sts2_core::hooks::ValueProps::MOVE,
+                    None,
+                );
+            } else {
+                let _ = deal_damage_player_to_enemy(&mut state, rocket, 6);
+            }
+
+            let survivor = state.creatures.iter().find(|c| c.id == crusher.0).unwrap();
+            assert_eq!(survivor.max_hp - survivor.current_hp, if area { 12 } else { 6 });
+            assert_eq!(survivor.block, 99);
+            assert_eq!(state.player.discard.as_slice(), [strike]);
+            assert_eq!(state.player.energy, 4);
+            assert_eq!(state.run_rng.combat_targets.counter(), 1);
+        }
+    }
+
     fn hellraiser_with_gremlin_horn_against_waterfall_giant() -> CombatState {
         use sts2_core::{Relic, RelicKind};
 

@@ -217,15 +217,18 @@ pub(crate) fn deal_area_damage(
     }
     state.combat_log.aoe_hit_in_progress = outer_aoe;
     if !outer_aoe {
-        for (dead, dead_side) in std::mem::take(&mut state.combat_log.aoe_deferred_deaths) {
+        // Isolate this hit's deaths from any nested attack played by the
+        // Horn draw. The survivors react only after the draw resolves.
+        let deaths = std::mem::take(&mut state.combat_log.aoe_deferred_deaths);
+        let owed = std::mem::take(&mut state.combat_log.aoe_deferred_horn_draws);
+        if owed > 0 && !crate::combat_loop::combat_is_ending(state) {
+            let _ = crate::cards::draw_via_state(state, i32::from(owed));
+        }
+        for (dead, dead_side) in deaths {
             crate::hooks::dispatch_after_death(
                 state,
                 &crate::hooks::AfterDeathCtx { dead, dead_side },
             );
-        }
-        let owed = std::mem::take(&mut state.combat_log.aoe_deferred_horn_draws);
-        if owed > 0 && !crate::combat_loop::combat_is_ending(state) {
-            let _ = crate::cards::draw_via_state(state, i32::from(owed));
         }
     }
     (total, kills)
