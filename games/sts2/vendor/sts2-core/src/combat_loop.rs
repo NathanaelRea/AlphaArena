@@ -4904,14 +4904,14 @@ pub fn card_is_ethereal_at_play(state: &CombatState, card: &crate::cards::Card) 
         || state.player_power_amount(crate::PowerKind::Hex) > 0
 }
 
-// Cards created by the card effect itself (e.g. Dual Wield) see this play.
-// Cards added by after-play listeners (e.g. Music Box) only see later plays.
-fn record_ethereal_play(state: &mut CombatState, cards_before_listeners: usize) {
+// Cards created by the effect itself or by Calamity see this play.
+// Later copies from relics such as Music Box only see subsequent plays.
+fn record_ethereal_play(state: &mut CombatState, cards_before_relics: usize) {
     state.combat_log.ethereal_cards_played_this_combat = state
         .combat_log
         .ethereal_cards_played_this_combat
         .saturating_add(1);
-    state.discount_existing_banshees_cries(cards_before_listeners);
+    state.discount_existing_banshees_cries(cards_before_relics);
 }
 
 /// Reserve the return before the card can play another attack. Uproar
@@ -5143,6 +5143,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
             bump_void_form_play_tally(state);
         }
         hooks::calamity_after_card_played(state, card.card_type);
+        let cards_before_relics = state.cards.len();
         if relic_channel_live(state, PlannedChannel::AfterCardPlayed) {
             let _ = crate::relic_effects::dispatch_after_card_played(state, &played_ctx);
         }
@@ -5155,6 +5156,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
         // Goopy grows after each resolved play, including replays, before
         // the next play calculates its block.
         crate::enchantment_hooks::dispatch_after_card_played(state, card_uid);
+        cards_before_relics
     };
     // Swift can pause its draw for Stratagem. Finish the draw before
     // after-play listeners run, without firing the enchantment twice.
@@ -5199,8 +5201,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
 
     // Music Box copies the attack with its current discounts. Expire
     // the original's on-play cost only after the listeners have run.
-    let cards_before_listeners = state.cards.len();
-    after_play(state, extra_plays <= 0 && !echo_this_card);
+    let cards_before_relics = after_play(state, extra_plays <= 0 && !echo_this_card);
 
     let kept_free_riders = {
         let c = &state.cards[card_idx];
@@ -5243,7 +5244,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
     }
 
     if card_is_ethereal_at_play(state, &card) {
-        record_ethereal_play(state, cards_before_listeners);
+        record_ethereal_play(state, cards_before_relics);
     }
 
     if card.card_type == crate::cards::CardType::Skill {
@@ -5308,8 +5309,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
         // The card's enchantment acts on every play of the card, replays included
         // (an Adroit card played twice gains its Block twice).
         crate::enchantment_hooks::dispatch_on_card_played(state, card_uid);
-        let cards_before_listeners = state.cards.len();
-        after_play(state, replay_i + 1 == replay_count && !echo_this_card);
+        let cards_before_relics = after_play(state, replay_i + 1 == replay_count && !echo_this_card);
         state.combat_log.player_card_plays_this_combat = state
             .combat_log
             .player_card_plays_this_combat
@@ -5327,7 +5327,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
                 state.player.cards_played_this_turn[idx].saturating_add(1);
         }
         if card_is_ethereal_at_play(state, &card) {
-            record_ethereal_play(state, cards_before_listeners);
+            record_ethereal_play(state, cards_before_relics);
         }
         if card.card_type == crate::cards::CardType::Skill {
             state.discount_pinpoint_on_skill_played();
@@ -5387,8 +5387,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
             // The card's enchantment acts on every play of the card, replays included
             // (an Adroit card played twice gains its Block twice).
             crate::enchantment_hooks::dispatch_on_card_played(state, card_uid);
-            let cards_before_listeners = state.cards.len();
-            after_play(state, true);
+            let cards_before_relics = after_play(state, true);
             flush_rupture_deferred_strength(state);
             // Bead `sts2-rs-r6l9`: count each Echo replay in the
             // per-turn play buckets (matches Python's per-iteration
@@ -5413,7 +5412,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
             // Combat-long ETHEREAL tally also counts each Echo replay (mirrors
             // the per-turn tally above).
             if card_is_ethereal_at_play(state, &card) {
-                record_ethereal_play(state, cards_before_listeners);
+                record_ethereal_play(state, cards_before_relics);
             }
             if card.card_type == crate::cards::CardType::Skill {
                 state.discount_pinpoint_on_skill_played();
@@ -6028,7 +6027,7 @@ fn auto_play_tally_finished(
     state: &mut CombatState,
     card_type: crate::cards::CardType,
     card_idx: usize,
-    cards_before_listeners: usize,
+    cards_before_relics: usize,
 ) {
     let idx = card_type.index();
     state.player.cards_played_this_turn[idx] =
@@ -6038,7 +6037,7 @@ fn auto_play_tally_finished(
         .get(card_idx)
         .is_some_and(|c| card_is_ethereal_at_play(state, c))
     {
-        record_ethereal_play(state, cards_before_listeners);
+        record_ethereal_play(state, cards_before_relics);
     }
     if card_type == crate::cards::CardType::Skill {
         state.discount_pinpoint_on_skill_played();
@@ -6682,8 +6681,8 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
         card_tags: top_card_tags,
         energy_spent: auto_energy_value,
     };
-    let cards_before_listeners = state.cards.len();
     hooks::calamity_after_card_played(state, top_card_type);
+    let cards_before_relics = state.cards.len();
     if relic_channel_live(state, PlannedChannel::AfterCardPlayed) {
         // sls2：自动打出的 AfterCardPlayed 带 `IsAutoPlay`（Brilliant Scarf 等不计数），借 resolving_auto_play 标出
         let prev = std::mem::replace(&mut state.combat_log.resolving_auto_play, true);
@@ -6705,7 +6704,7 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
 
     flush_rupture_deferred_strength(state);
 
-    auto_play_tally_finished(state, top_card_type, top_idx, cards_before_listeners);
+    auto_play_tally_finished(state, top_card_type, top_idx, cards_before_relics);
     crate::card_effects::fire_late_effects(state, &hook_played_ctx);
 
     if !skip_dispatch {
@@ -6773,8 +6772,8 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
                 .combat_log
                 .card_plays_finished_this_turn
                 .saturating_add(1);
-            let cards_before_listeners = state.cards.len();
             hooks::calamity_after_card_played(state, top_card_type);
+            let cards_before_relics = state.cards.len();
             if relic_channel_live(state, PlannedChannel::AfterCardPlayed) {
                 // sls2：同上，自动打出
                 let prev = std::mem::replace(&mut state.combat_log.resolving_auto_play, true);
@@ -6784,7 +6783,7 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
             crate::enchantment_hooks::dispatch_after_card_played(state, top_uid);
             hooks::dispatch_after_card_played(state, &hook_played_ctx);
             flush_rupture_deferred_strength(state);
-            auto_play_tally_finished(state, top_card_type, top_idx, cards_before_listeners);
+            auto_play_tally_finished(state, top_card_type, top_idx, cards_before_relics);
             crate::card_effects::fire_late_effects(state, &hook_played_ctx);
         }
     }
