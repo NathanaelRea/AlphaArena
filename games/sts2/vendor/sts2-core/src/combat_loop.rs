@@ -1261,7 +1261,9 @@ fn run_auto_pre_play(
         });
         if let Some(mayhem_uid) = mayhem_uid {
             let amount = state.powers.get_by_id(mayhem_uid.0).map_or(0, |p| p.amount);
-            if amount > 0 {
+            // Turn-start relics can kill the last enemy before is_over is set.
+            // Collecting Mayhem's cards would already consume shuffle RNG.
+            if amount > 0 && !combat_is_ending(state) {
                 let ap = crate::PendingAutoplay {
                     remaining: amount,
                     collected: smallvec::SmallVec::new(),
@@ -8449,6 +8451,42 @@ mod tests {
             turret.block, 25,
             "Rampart grants its 25 block AFTER the boulder lands",
         );
+    }
+
+    #[test]
+    #[serial_test::serial(global_registry)]
+    fn turn_start_mayhem_reshuffles_only_if_enemy_survives_hourglass() {
+        crate::card_effects::ensure_installed();
+        crate::relic_effects::install_default_registry();
+        for (hp, shuffle_calls) in [(3, 0), (4, 3)] {
+            let mut state = state_with_cultists(1);
+            state.phase = CombatPhase::PlayerTurnStart;
+            state.round = 2;
+            state.creatures[0].current_hp = hp;
+            let player = state.init_player_creature();
+            crate::card_effects::apply_power_to_creature(&mut state, player, PowerKind::Mayhem, 1);
+            state.relics.push(crate::Relic {
+                id: NonZeroU32::new(1).unwrap(),
+                kind: crate::RelicKind::MercuryHourglass,
+                counter: 0,
+                is_wax: false,
+                is_melted: false,
+            });
+
+            // The normal draw empties the pile. Only Mayhem needs to reshuffle.
+            for _ in 0..9 {
+                push_strike_to_hand(&mut state);
+            }
+            state.player.draw.extend(state.player.hand.drain(..5));
+            state.player.discard.extend(state.player.hand.drain(..));
+            let before = state.run_rng.shuffle.counter();
+            assert_eq!(start_player_turn(&mut state), StepResult::CombatWon);
+            assert_eq!(
+                state.run_rng.shuffle.counter() - before,
+                shuffle_calls,
+                "hp={hp}"
+            );
+        }
     }
 
     #[test]
