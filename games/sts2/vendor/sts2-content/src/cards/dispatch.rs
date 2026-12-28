@@ -98,14 +98,6 @@ pub fn install_default_registry() {
         super::colorless::helpers::transform_card_to_random_for_hook,
     );
 
-    // Bead `sts2-rs-jxz`: Regent forge trampoline. `FurnacePower`'s
-    // `after_side_turn_start` body in core defers a forge through
-    // `Effect::Forge`, resolved via `card_effects::forge` → this content-side
-    // `combat_forge` (which must mint a `SovereignBlade` from a content
-    // `CardSpec`). Card-triggered forges (TheSmith / RefineBlade / …) call
-    // `combat_forge` directly; this only wires the power-triggered path.
-    card_effects::register_forge(super::regent::helpers::combat_forge);
-
     install_exhaust_keywords();
     // Bead `sts2-rs-6ynt.3.3`: sibling pass for the ETHEREAL keyword.
     // `combat_loop::end_player_turn_phase_two` consults this registry

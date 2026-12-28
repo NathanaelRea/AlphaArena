@@ -2335,6 +2335,44 @@ fn big_bang_grants_resources() {
     assert_eq!(state.player.hand.len() - hand_before, 2);
 }
 
+#[test]
+fn big_bang_waits_for_stratagem_and_the_draw_before_granting_resources() {
+    use sts2_core::{
+        combat_loop::play_card, resolve_choice_atomic_apply, CombatPhase, Side, StepResult,
+    };
+
+    crate::cards::dispatch::ensure_installed();
+    let (mut state, _) = fresh_state_with_enemy(200);
+    state.init_player_creature();
+    state.side = Side::Player;
+    state.phase = CombatPhase::PlayerPlayPhase;
+    state.player.energy = 0;
+    apply_power_to_player(&mut state, PowerKind::Stratagem, 1);
+    let bang = push_hand_skill(&mut state, CardId::BigBang);
+    let a = push_hand_skill(&mut state, CardId::DefendRegent);
+    let b = push_hand_skill(&mut state, CardId::DefendRegent);
+    state.player.hand.truncate(1);
+    state.player.discard.extend([a, b]);
+
+    assert_eq!(play_card(&mut state, 0, None), StepResult::PendingChoice);
+    let pick = state.pending_choice.as_ref().unwrap();
+    assert_eq!(pick.kind, ChoiceKind::AddFromDrawToHand);
+    assert_eq!((state.player.energy, state.player.stars), (0, 0));
+    assert!(state.player.hand.is_empty());
+    assert_eq!(sovereign_blade_total_damage(&state), 0);
+
+    resolve_choice_atomic_apply(&mut state, &[0]);
+    assert_eq!((state.player.energy, state.player.stars), (1, 1));
+    assert_eq!(state.player.hand.len(), 3);
+    let last = state.player.hand[2];
+    assert_eq!(
+        state.cards[last.0.get() as usize - 1].card_id,
+        CardId::SovereignBlade
+    );
+    assert_eq!(sovereign_blade_total_damage(&state), 15);
+    assert!(state.player.exhaust.contains(&bang));
+}
+
 /// Bombardment: pure damage.
 #[test]
 fn bombardment_deals_damage() {

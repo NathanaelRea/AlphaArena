@@ -2098,6 +2098,7 @@ pub enum PostChoiceEffect {
     PutBackFromHand,
     AutoPlaySkillFromHand,
     LosePlayerMaxHp(i32),
+    BigBang(Option<CardUid>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -7571,6 +7572,16 @@ fn apply_post_choice_effect(state: &mut CombatState, effect: Option<PostChoiceEf
             crate::card_effects::request_hand_selection(state, ChoiceKind::PutBack, 1);
         }
         Some(PostChoiceEffect::AutoPlaySkillFromHand) => choose_skill_to_auto_play(state),
+        Some(PostChoiceEffect::BigBang(source)) => {
+            state.player.energy = state.player.energy.saturating_add(1);
+            state.gain_stars(1);
+            // Match forge_from_card for fixtures without a player creature.
+            let forger = state
+                .player
+                .creature_uid
+                .unwrap_or(CreatureUid(NonZeroU32::MIN));
+            let _ = crate::card_effects::forge(state, forger, 5, source);
+        }
         Some(PostChoiceEffect::LosePlayerMaxHp(amount)) => {
             if let Some(uid) = state.player.creature_uid {
                 let _ = state.creature_lose_max_hp(uid, amount);
