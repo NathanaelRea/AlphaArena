@@ -1227,6 +1227,34 @@ fn jackpot_damages_and_generates_three_cards() {
 }
 
 #[test]
+fn lethal_jackpot_rolls_three_cards_without_feeding_another_stampede() {
+    use sts2_core::hooks::{apply_effect, Effect};
+
+    install_pool();
+    let (mut state, _) = fresh_state(CardId::Jackpot, 25, 0);
+    add_player_creature(&mut state);
+    state.player.character = Some(sts2_core::potions::CharacterId::Ironclad);
+    state.creatures[0].current_hp = 1;
+    let jackpot = state.player.play.pop().unwrap();
+    state.player.hand.push(jackpot);
+    let generation = state.run_rng.combat_card_generation.counter();
+    let shuffle = state.run_rng.shuffle.counter();
+
+    apply_effect(
+        &mut state,
+        Effect::AutoPlayRandomAttacksFromHand { count: 2 },
+    );
+
+    assert!(sts2_core::combat_loop::combat_is_ending(&state));
+    assert_eq!(
+        state.run_rng.combat_card_generation.counter() - generation,
+        3
+    );
+    assert_eq!(state.run_rng.shuffle.counter() - shuffle, 1);
+    assert!(state.player.hand.is_empty());
+}
+
+#[test]
 fn jackpot_ironclad_pool_excludes_demonic_shield() {
     use crate::cards::ironclad::specs::ironclad_combat_generatable_specs;
     use crate::cards::types::CardRarity;
