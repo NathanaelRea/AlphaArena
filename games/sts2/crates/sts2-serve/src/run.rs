@@ -138,6 +138,9 @@ pub struct RunSession {
     /// can only cancel once per shop visit.
     shop_cancel_used: bool,
     shop_removal_failed: bool,
+    /// Options present before the first pick. Miniature Tent keeps the site
+    /// open, but a relic found by Dig adds its option only at the next site.
+    rest_offered: Vec<sts2_core::runstate::RestSiteOption>,
     /// Rest-site options already used at this site, while it stays open
     /// (Miniature Tent). Cleared when the site closes.
     rest_used: Vec<std::mem::Discriminant<sts2_core::runstate::RestSiteOption>>,
@@ -195,7 +198,7 @@ impl RunSession {
         // 正式游戏的分支（与 C# 引擎的 FidelityPatches 一致）
         rm.run_state.sls2_real_mode = true;
         sts2_content::run_callbacks::initialize_run_setup(&mut rm);
-        let mut r = Self { rm, outer_rewards: Vec::new(), sel: Selection::default(), in_combat: false, rewards: None, deck_select: None, shop_cancel_used: false, shop_removal_failed: false, rest_used: Vec::new(), cook_open: false, cook_cancelled: false, neow_pending: true, obs_event_combat: false, crystal: None, last_event_key: String::new(), kind: String::new(), choices: Vec::new() };
+        let mut r = Self { rm, outer_rewards: Vec::new(), sel: Selection::default(), in_combat: false, rewards: None, deck_select: None, shop_cancel_used: false, shop_removal_failed: false, rest_offered: Vec::new(), rest_used: Vec::new(), cook_open: false, cook_cancelled: false, neow_pending: true, obs_event_combat: false, crystal: None, last_event_key: String::new(), kind: String::new(), choices: Vec::new() };
         r.refresh();
         Ok(r)
     }
@@ -486,22 +489,23 @@ impl RunSession {
                 use sts2_core::runstate::RestSiteOption as O;
                 let rs = &self.rm.run_state;
                 let opts = rs.rest_site_options();
-                let enabled = |o: &O| match o {
-                    O::Smith { enabled } | O::Cook { enabled } => *enabled,
-                    O::Lift { lifts_done } => *lifts_done < 3,
-                    O::Mend => false,
-                    _ => true,
+                let available = |o: &O| {
+                    let kind = std::mem::discriminant(o);
+                    o.enabled()
+                        && !matches!(o, O::Mend)
+                        && !(self.cook_cancelled && matches!(o, O::Cook { .. }))
+                        && !self.rest_used.contains(&kind)
+                        && (self.rest_used.is_empty()
+                            || self.rest_offered.iter().any(|old| std::mem::discriminant(old) == kind))
                 };
-                // Options already used at this site are gone.
-                let used = |o: &O| self.rest_used.contains(&std::mem::discriminant(o)) || (self.cook_cancelled && matches!(o, O::Cook { .. }));
-                let can_smith = opts.iter().any(|o| matches!(o, O::Smith { enabled: true }) && !used(o));
+                let can_smith = opts.iter().any(|o| matches!(o, O::Smith { .. }) && available(o));
                 // 满血屏蔽（C# RestDecision）：能锻造、休息一点血都回不了、又没有附带效果（Stone Humidifier、Dream Catcher、Tiny Mailbox）
                 let extra = [sts2_core::RelicId::StoneHumidifier, sts2_core::RelicId::DreamCatcher, sts2_core::RelicId::TinyMailbox]
                     .iter()
                     .any(|r| rs.owns_active_relic(*r));
                 let mask_heal = can_smith && rs.current_hp >= rs.max_hp && !extra;
                 for (i, o) in opts.iter().enumerate() {
-                    if !enabled(o) || used(o) || (matches!(o, O::Rest) && mask_heal) {
+                    if !available(o) || (matches!(o, O::Rest) && mask_heal) {
                         continue;
                     }
                     self.choices.push(RunChoice::Rest(i));
@@ -1105,8 +1109,12 @@ impl RunSession {
             }
             RunChoice::Rest(i) => {
                 // Miniature Tent keeps the other options available after this one.
-                let opt = self.rm.run_state.rest_site_options()[i];
+                let opts = self.rm.run_state.rest_site_options();
+                let opt = opts[i];
                 if !self.rest_used.is_empty() || !self.rm.run_state.should_disable_remaining_rest_site_options(opt) {
+                    if self.rest_used.is_empty() {
+                        self.rest_offered = opts;
+                    }
                     self.rest_used.push(std::mem::discriminant(&opt));
                 }
                 self.rm.take_action(RunAction::RestOption { idx: i });
@@ -1522,6 +1530,30 @@ mod tests {
         }
         assert_eq!(run.kind, "GameOver");
         assert!(run.rm.run_state.player_won);
+    }
+
+    #[test]
+    fn miniature_tent_defers_new_relic_options_until_the_next_site() {
+        use sts2_core::RelicId;
+
+        let mut run = RunSession::start(&json!({"seed": "TENT"})).unwrap();
+        run.neow_pending = false;
+        let rs = &mut run.rm.run_state;
+        rs.relics.extend([RelicId::MiniatureTent, RelicId::Shovel]);
+        rs.relic_grab_bag_by_rarity.clear();
+        rs.relic_grab_bag_fallback = vec![RelicId::Girya];
+        rs.current_hp = rs.max_hp;
+        run.rm.enter_rest_site();
+        run.refresh();
+        assert_eq!(run.choices_json(), json!([["rest", "SMITH"], ["rest", "DIG"]]));
+        run.step(1).unwrap();
+        assert!(run.rm.run_state.owns_active_relic(RelicId::Girya));
+        assert_eq!(run.choices_json(), json!([["rest", "SMITH"], ["leave"]]));
+
+        run.step(1).unwrap();
+        run.rm.enter_rest_site();
+        run.refresh();
+        assert_eq!(run.choices_json(), json!([["rest", "SMITH"], ["rest", "DIG"], ["rest", "LIFT"]]));
     }
 
     #[test]
