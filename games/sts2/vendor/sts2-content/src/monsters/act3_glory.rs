@@ -276,44 +276,6 @@ fn remove_power_from_creature(state: &mut CombatState, creature: CreatureUid, ki
     }
 }
 
-fn aeonglass_creature_id(state: &CombatState) -> Option<std::num::NonZeroU32> {
-    state
-        .creatures
-        .iter()
-        .find(|c| {
-            c.powers.iter().any(|pu| {
-                state
-                    .powers
-                    .iter()
-                    .any(|p| p.id == pu.0 && p.kind == PowerKind::WitheringPresence)
-            })
-        })
-        .map(|c| c.id)
-}
-
-pub(crate) fn aeonglass_wither_upgrade_count(state: &CombatState) -> i32 {
-    aeonglass_creature_id(state)
-        .and_then(|cid| state.creatures.iter().find(|c| c.id == cid))
-        .and_then(|c| c.ai.as_ref())
-        .map_or(0, sts2_core::monster_ai::MonsterAi::counter)
-}
-
-/// Set the Aeonglass `WitherUpgradeCount` on the boss's `MonsterAi` counter.
-/// No-op if the boss / its AI is absent.
-fn aeonglass_set_wither_upgrade_count(state: &mut CombatState, value: i32) {
-    let Some(cid) = aeonglass_creature_id(state) else {
-        return;
-    };
-    if let Some(ai) = state
-        .creatures
-        .iter_mut()
-        .find(|c| c.id == cid)
-        .and_then(|c| c.ai.as_mut())
-    {
-        ai.set_counter(value);
-    }
-}
-
 fn aeonglass_bump_existing_withers(state: &mut CombatState) {
     use sts2_core::cards::{CardId, VarKey};
     let wither_uids: smallvec::SmallVec<[usize; 8]> = state
@@ -344,7 +306,6 @@ fn aeonglass_ebb_effect(state: &mut CombatState, owner: CreatureUid) {
 fn aeonglass_increasing_intensity_effect(state: &mut CombatState, owner: CreatureUid) {
     use sts2_core::ascension::{get_value_if_ascension, AscensionLevel::DeadlyEnemies};
     use sts2_core::card_effects::PileKind;
-    use sts2_core::cards::VarKey;
 
     let base_strength = crate::ascension_scaling::scaled_buff(
         state.ascension,
@@ -356,23 +317,20 @@ fn aeonglass_increasing_intensity_effect(state: &mut CombatState, owner: Creatur
     );
     let wither_amount = get_value_if_ascension(state.ascension, DeadlyEnemies, 2, 1);
 
-    // AdditionalStrength == WitherUpgradeCount BEFORE this move's increment.
-    let count_before = aeonglass_wither_upgrade_count(state);
-
-    // 1. Bump every existing Wither (+1 level).
     aeonglass_bump_existing_withers(state);
-    // 2. WitherUpgradeCount++.
+    // Increase intensity before generating Withers so they enter at the new level.
+    let ai = state
+        .creatures
+        .iter_mut()
+        .find(|c| c.id == owner.0)
+        .and_then(|c| c.ai.as_mut());
+    let count_before = ai.as_deref().map_or(0, MonsterAi::counter);
     let count_after = count_before + 1;
-    aeonglass_set_wither_upgrade_count(state, count_after);
-    // 3. Add `wither_amount` Withers, each matched to the new upgrade count.
+    if let Some(ai) = ai {
+        ai.set_counter(count_after);
+    }
     for _ in 0..wither_amount {
-        let card_uid = crate::cards::status::spawn_wither(state, PileKind::Discard);
-        for _ in 0..count_after {
-            if let Some(card) = state.cards.get_mut(card_uid.0.get() as usize - 1) {
-                let next = card.combat_var(VarKey::WitherFakeUpgradeLevel) + 1;
-                card.set_combat_var(VarKey::WitherFakeUpgradeLevel, next);
-            }
-        }
+        crate::cards::status::spawn_wither(state, PileKind::Discard);
     }
     sts2_core::card_effects::apply_power_to_creature(
         state,
@@ -3230,6 +3188,35 @@ mod tests {
         let mut levels = wither_levels(&state);
         levels.sort_unstable();
         assert_eq!(levels, vec![2, 2], "both Withers synced to upgrade count 2");
+    }
+
+    #[test]
+    fn aeonglass_nightmare_copies_add_current_intensity_to_saved_wither_level() {
+        use sts2_core::cards::CardId;
+        use sts2_core::{CombatState, MonsterKind};
+
+        crate::cards::silent::install_pool();
+        let mut state = CombatState::default();
+        state.player.current_hp = 80;
+        state.player.max_hp = 80;
+        state.init_player_creature();
+        let owner = state.spawn_enemy(MonsterKind::Aeonglass);
+        state.set_creature_ai(owner, create_aeonglass_ai());
+
+        aeonglass_increasing_intensity_effect(&mut state, owner);
+        let wither = state.player.discard.pop().unwrap();
+        state.player.hand.push(wither);
+        let nightmare = sts2_core::card_effects::lookup(CardId::Nightmare).unwrap();
+        let _ = nightmare(&mut state, None);
+        state.player.discard.push(state.player.hand.pop().unwrap());
+
+        // Nightmare saved level 1. Aeonglass reaches intensity 2 before the copies arrive.
+        aeonglass_increasing_intensity_effect(&mut state, owner);
+        sts2_core::hooks::dispatch_before_hand_draw_powers(&mut state);
+        assert_eq!(state.player.hand.len(), 3);
+        state.phase = sts2_core::CombatPhase::PlayerEndTurnPhaseOne;
+        let _ = sts2_core::combat_loop::end_player_turn_phase_two(&mut state);
+        assert_eq!(state.player.current_hp, 80 - 3 * 12);
     }
 
     #[test]

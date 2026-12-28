@@ -722,13 +722,7 @@ pub fn transform_card_to_random_for_hook(
         .run_rng
         .combat_card_selection
         .next_int_exclusive(0, pool.len() as i32) as usize;
-    let mut replacement = card_from_spec(&pool[idx]);
-    // A transformed Wither starts at the same level as one created by Aeonglass.
-    if replacement.card_id == CardId::Wither {
-        for _ in 0..crate::monsters::act3_glory::aeonglass_wither_upgrade_count(state) {
-            crate::cards::status::wither::fake_upgrade(&mut replacement);
-        }
-    }
+    let replacement = card_from_spec(&pool[idx]);
     sts2_core::card_effects::transform_card_in_place(state, card_uid, replacement)
 }
 

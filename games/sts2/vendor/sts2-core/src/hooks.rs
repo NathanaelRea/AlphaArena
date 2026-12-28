@@ -10339,28 +10339,12 @@ pub(crate) fn withering_presence_after_card_played(state: &mut CombatState, _ctx
         if played < total {
             continue;
         }
-        // Reached `amount` cards: reset the countdown and add a Wither,
-        // FakeUpgraded once per accumulated `WitherUpgradeCount` (the owning
-        // monster's AI counter; 0 if no AI is attached).
+        // Reached `amount` cards. Reset the countdown and generate a Wither.
         if let Some(p) = state.powers.get_mut_by_id(pid) {
             p.counter = 0;
         }
-        let upgrade_count = state
-            .creatures
-            .iter()
-            .find(|c| c.id == cid)
-            .and_then(|c| c.ai.as_ref())
-            .map_or(0, crate::monster_ai::MonsterAi::counter)
-            .max(0);
-        let card_uid =
-            crate::card_effects::spawn_wither_into_pile(state, crate::card_effects::PileKind::Hand);
+        crate::card_effects::spawn_wither_into_pile(state, crate::card_effects::PileKind::Hand);
         crate::event_log::flash_power(state, CreatureUid(cid), PowerKind::WitheringPresence);
-        for _ in 0..upgrade_count {
-            if let Some(card) = state.cards.get_mut(card_uid.0.get() as usize - 1) {
-                let next = card.combat_var(crate::cards::VarKey::WitherFakeUpgradeLevel) + 1;
-                card.set_combat_var(crate::cards::VarKey::WitherFakeUpgradeLevel, next);
-            }
-        }
     }
 }
 

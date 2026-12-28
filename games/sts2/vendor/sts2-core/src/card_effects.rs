@@ -1738,6 +1738,7 @@ pub(crate) fn fire_card_generated_for_combat_powers(
     uid: CardUid,
     added_by_player: bool,
 ) {
+    fire_withering_presence_on_card_generation(state, uid);
     fire_smokestack_on_status_generation(state, uid, added_by_player);
     fire_arsenal_strength_on_card_generation(state, uid, added_by_player);
     fire_pillar_of_creation_block_on_card_generation(state, uid, added_by_player);
@@ -1785,6 +1786,34 @@ pub(crate) fn fire_pillar_of_creation_block_on_card_generation(
     }
     crate::event_log::flash_player_power(state, crate::PowerKind::PillarOfCreation);
     let _ = gain_block_player_unpowered(state, block);
+}
+
+fn fire_withering_presence_on_card_generation(state: &mut CombatState, uid: CardUid) {
+    let Some(card) = state.cards.get_mut(uid.0.get() as usize - 1) else {
+        return;
+    };
+    if card.card_id != CardId::Wither {
+        return;
+    }
+    // Nightmare copies retain the level saved at selection and gain the
+    // current intensity when generated, just like a fresh Wither.
+    let intensity = state
+        .creatures
+        .iter()
+        .find(|c| {
+            c.powers.iter().any(|uid| {
+                state
+                    .powers
+                    .get_by_id(uid.0)
+                    .is_some_and(|p| p.kind == PowerKind::WitheringPresence)
+            })
+        })
+        .and_then(|c| c.ai.as_ref())
+        .map_or(0, crate::monster_ai::MonsterAi::counter);
+    if intensity > 0 {
+        let level = card.combat_var(VarKey::WitherFakeUpgradeLevel);
+        card.set_combat_var(VarKey::WitherFakeUpgradeLevel, level + intensity);
+    }
 }
 
 pub(crate) fn fire_smokestack_on_status_generation(
@@ -1940,8 +1969,7 @@ fn wither_card_pod() -> crate::cards::Card {
 
 /// Spawn one [`CardId::Wither`] into `pile`, firing the
 /// `after_card_entered_combat` buses (same path as the content-side
-/// `cards::status::spawn_wither`). The returned [`CardUid`] lets the caller
-/// `FakeUpgrade` the fresh instance (Aeonglass `WitherUpgradeCount` sync).
+/// `cards::status::spawn_wither`). Withering Presence applies on generation.
 /// Bead `sts2-rs-v0107-content-port-wb8lk.2`.
 pub fn spawn_wither_into_pile(state: &mut CombatState, pile: PileKind) -> CardUid {
     spawn_card_into_pile_with_origin(state, wither_card_pod(), pile, false)
