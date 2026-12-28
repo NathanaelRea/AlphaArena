@@ -709,13 +709,18 @@ impl RunSession {
             return;
         }
         if matches!(ds.kind, DeckKind::Claws) {
-            // Sort by each card's position among the remaining options when picked.
+            // Sort by the remaining deck position at each pick, including cards
+            // such as Ascender's Bane that are absent from the selection options.
             // With three picks, .NET can swap tied cards when the last one sorts first.
             let mut picks: Vec<(usize, usize)> = ds
                 .picked
                 .iter()
                 .enumerate()
-                .map(|(n, &p)| (p - ds.picked[..n].iter().filter(|&&q| q < p).count(), ds.options[p]))
+                .map(|(n, &p)| {
+                    let index = ds.options[p];
+                    let removed_before = ds.picked[..n].iter().filter(|&&q| ds.options[q] < index).count();
+                    (index - removed_before, index)
+                })
                 .collect();
             sts2_core::cards::dotnet_list_sort(&mut picks, &|a, b| a.0.cmp(&b.0));
             let picks: Vec<usize> = picks.into_iter().map(|(_, i)| i).collect();
@@ -1401,6 +1406,30 @@ mod tests {
     use super::*;
     use sts2_core::events::{EventEncounter, EventId};
     use sts2_core::potions::PotionKind;
+
+    #[test]
+    fn claws_counts_unselectable_cards_when_ordering_mauls() {
+        use sts2_content::cards::spec_index::card_pod_from_id;
+        use sts2_core::cards::CardId;
+
+        let mut run = RunSession::start(&json!({"seed": "CLAWS", "character": "IRONCLAD"})).unwrap();
+        let strike = card_pod_from_id(CardId::StrikeIronclad, false).unwrap();
+        let upgraded = card_pod_from_id(CardId::StrikeIronclad, true).unwrap();
+        let bane = card_pod_from_id(CardId::AscendersBane, false).unwrap();
+        run.rm.run_state.master_deck = vec![strike, strike, bane, upgraded];
+        run.rm.run_state.sls2_pending_claws = 6;
+        run.refresh();
+
+        // Strike+ is the last option left, but Bane still precedes it in the deck.
+        for choice in [1, 0, 0] {
+            run.step(choice).unwrap();
+        }
+        let deck = &run.rm.run_state.master_deck;
+        assert_eq!(deck[0].card_id, CardId::AscendersBane);
+        assert!(deck[1..].iter().all(|c| c.card_id == CardId::Maul));
+        assert!(!deck[2].upgraded);
+        assert!(deck[3].upgraded);
+    }
 
     #[test]
     fn claws_orders_tied_picks_when_the_third_card_sorts_first() {
