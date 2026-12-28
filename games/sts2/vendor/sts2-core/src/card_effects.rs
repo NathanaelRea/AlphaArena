@@ -2035,6 +2035,9 @@ pub fn stamp_entered_combat_cost_backfill(state: &mut CombatState, uid: CardUid)
         .max(0)
         .min(i32::from(card.cost.max(0)));
     if shave > 0 {
+        if card.card_id == crate::cards::CardId::BansheesCry {
+            card.discount_free_this_turn();
+        }
         card.cost -= shave as i8;
         let banked = card.combat_var(var);
         card.set_combat_var(var, banked.saturating_add(shave));

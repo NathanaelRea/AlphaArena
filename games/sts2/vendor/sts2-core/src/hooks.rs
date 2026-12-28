@@ -9556,6 +9556,11 @@ pub fn effective_card_cost_inst_with_mask(
         return 0;
     }
     let base_cost = if card_cost_locally_zeroed(state, card) {
+        if card.combat_var(crate::cards::VarKey::FreeThisTurn)
+            == crate::cards::FREE_THIS_TURN_BELOW_ZERO
+        {
+            return 0;
+        }
         0
     } else {
         i32::from(card.cost) - card.combat_var(crate::cards::VarKey::CostReductionUntilPlayed)

@@ -781,6 +781,32 @@ fn attack_potion_opens_choose_one_of_three_free() {
     );
 }
 
+#[test]
+fn attack_potion_banshees_cry_discounts_the_temporary_zero_cost() {
+    use sts2_core::cards::CardId;
+    use sts2_core::hooks::effective_card_cost;
+
+    ensure_installed();
+    for prior_plays in [1, 2, 0] {
+        let mut state = fresh_state_for_character(CharacterId::Necrobinder);
+        let player = state.player.creature_uid.unwrap();
+        apply_power_to_creature(&mut state, player, PowerKind::BorrowedTime, 1);
+        state.combat_log.ethereal_cards_played_this_combat = prior_plays;
+        open_generated_free_choice(&mut state, &[CardId::BansheesCry]);
+        resolve_choice_pick(&mut state, 0);
+        let uid = state.player.hand[0];
+        assert_eq!(effective_card_cost(&state, uid), i32::from(prior_plays == 0));
+
+        state.combat_log.ethereal_cards_played_this_combat += 1;
+        state.discount_banshees_cry_on_ethereal_played();
+        assert_eq!(effective_card_cost(&state, uid), 0);
+        state.restore_wire_cost_expiring_on_play(uid);
+        // Only the combat discount and Borrowed Time remain after play.
+        let discounted = 9 - 2 * (prior_plays as i32 + 1);
+        assert_eq!(effective_card_cost(&state, uid), discounted + 1);
+    }
+}
+
 /// A drink that both opens a card screen and ends the combat must report the
 /// ENDING, not the screen.
 ///

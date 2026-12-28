@@ -75,6 +75,7 @@ pub enum VarKey {
     GeneticAlgorithmBlock,
     /// Ritual Dagger / Rite of the Quill scaling damage.
     RitualDaggerDamage,
+    /// 1 sets the cost to zero. A later discount can push it below zero.
     FreeThisTurn,
     EtherealThisCombat,
     StarCostFreeThisCombat,
@@ -120,6 +121,10 @@ pub enum VarKey {
     /// Death discounts beyond zero. Negative Card::cost values denote special cards.
     MelancholyExcess,
 }
+
+/// A discount applied after [`VarKey::FreeThisTurn`] suppresses surcharges
+/// until the temporary cost expires or is replaced.
+pub(crate) const FREE_THIS_TURN_BELOW_ZERO: i32 = -1;
 
 /// [`VarKey::SneckoRollLive`]: the Snecko roll raised `CostAbsolutelySet`, so
 /// its expiry clears the flag.
@@ -736,6 +741,12 @@ impl Card {
         i32::from(self.cost)
             + self.combat_var(VarKey::StompCostReductionThisTurn)
             + self.combat_var(VarKey::PinpointCostReductionThisTurn)
+    }
+
+    pub(crate) fn discount_free_this_turn(&mut self) {
+        if self.combat_var(VarKey::FreeThisTurn) != 0 {
+            self.set_combat_var(VarKey::FreeThisTurn, FREE_THIS_TURN_BELOW_ZERO);
+        }
     }
 
     /// Only the discount that fit above zero is stored in the cost reduction

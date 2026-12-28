@@ -5847,6 +5847,7 @@ impl CombatState {
         use cards::VarKey;
         for c in self.cards.iter_mut().take(card_count) {
             if c.card_id == crate::cards::CardId::BansheesCry && c.cost > 0 {
+                c.discount_free_this_turn();
                 let discount = c.cost.min(2);
                 c.cost -= discount;
                 let key = VarKey::BansheesCryCostReduction;
@@ -7008,7 +7009,7 @@ fn resolve_add_generated_choice(
     let Some(opt) = selected_option(pc, selection) else {
         return;
     };
-    let card = if let Some(template) = opt
+    let mut card = if let Some(template) = opt
         .card_uid
         .and_then(|uid| state.cards.get(uid.0.get() as usize - 1).copied())
     {
@@ -7022,6 +7023,11 @@ fn resolve_add_generated_choice(
         };
         card
     };
+    // The temporary zero precedes entry discounts, including Ethereal
+    // cards played before Banshee's Cry was generated.
+    if free_this_turn {
+        card.set_combat_var(crate::cards::VarKey::FreeThisTurn, 1);
+    }
     let uid = crate::card_effects::spawn_card_into_hand_with_origin(state, card, true);
     if retained && state.player.hand.contains(&uid) {
         state.player.retain_this_turn.push(uid);
@@ -7031,12 +7037,6 @@ fn resolve_add_generated_choice(
                 .keyword_override
                 .unwrap_or_else(|| crate::card_effects::registry_keyword_override(c.card_id));
             c.keyword_override = Some(kw.with(crate::cards::KeywordOverride::RETAIN));
-        }
-    }
-    if free_this_turn {
-        let idx = uid.0.get() as usize - 1;
-        if let Some(c) = state.cards.get_mut(idx) {
-            c.set_combat_var(crate::cards::VarKey::FreeThisTurn, 1);
         }
     }
 }
