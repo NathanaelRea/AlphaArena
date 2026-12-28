@@ -4761,6 +4761,25 @@ fn enlightenment_cap_tracks_cost_upgrades_before_and_after_play() {
 }
 
 #[test]
+fn enlightenment_cap_survives_upgrade_when_it_matches_an_older_base_cost() {
+    use sts2_core::card_effects::{spawn_card_into_hand, upgrade_card_uid};
+    use sts2_core::hooks::effective_card_cost;
+
+    crate::cards::dispatch::ensure_installed();
+    let (mut state, _) = fresh_state(CardId::Enlightenment, 0, 0);
+    state.game_version = sts2_core::GameVersion::V0_111_0;
+    let outbreak = crate::cards::spec_index::card_pod_from_id(CardId::OutbreakCard, false).unwrap();
+    let uid = spawn_card_into_hand(&mut state, outbreak);
+    assert_eq!(effective_card_cost(&state, uid), 3);
+    let _ = play_enlightenment(&mut state, None);
+    assert!(upgrade_card_uid(&mut state, uid));
+    assert_eq!(effective_card_cost(&state, uid), 1);
+    state.restore_wire_transient_costs_for_turn_start();
+    state.restore_wire_cost_expiring_on_play(uid);
+    assert_eq!(effective_card_cost(&state, uid), 3);
+}
+
+#[test]
 fn music_box_copies_enlightenment_before_the_original_cost_resets() {
     use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
     use sts2_core::combat_loop::{auto_play_specific_card, play_card};

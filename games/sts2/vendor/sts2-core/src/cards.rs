@@ -937,7 +937,14 @@ impl Card {
         let Some(new) = factory(self.card_id, self.upgraded, version) else {
             return;
         };
-        if self.cost == old.cost && self.combat_var(VarKey::CostAbsolutelySet) == 0 {
+        // A temporary adjustment can land on the old build's base cost
+        // (e.g. Enlightenment caps Outbreak at one). Its expiry already
+        // restores the current build's cost.
+        if self.cost == old.cost
+            && self.combat_var(VarKey::CostAbsolutelySet) == 0
+            && self.combat_var(VarKey::WireTransientCostThisTurn) == 0
+            && self.combat_var(VarKey::WireCostExpiringOnPlay) == 0
+        {
             self.cost = new.cost;
         }
         if self.base_damage == old.base_damage {
