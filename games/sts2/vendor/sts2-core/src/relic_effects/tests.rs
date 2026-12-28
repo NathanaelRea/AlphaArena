@@ -5791,6 +5791,36 @@ fn centennial_puzzle_reshuffles_only_if_inferno_leaves_an_enemy_alive() {
 
 #[test]
 #[serial_test::serial(global_registry)]
+fn centennial_puzzle_reshuffles_only_if_necro_mastery_leaves_an_enemy_alive() {
+    ensure_installed();
+    for enemy_hp in [6, 7] {
+        let mut state = centennial_puzzle_state_with_draw_pile(0);
+        state.side = Side::Enemy;
+        let player = state.player.creature_uid.unwrap();
+        let enemy = push_enemy(&mut state, 2, enemy_hp);
+        state.summon_osty(6).unwrap();
+        apply_power_to_creature(&mut state, player, PowerKind::NecroMastery, 1);
+        for id in 1..=4 {
+            let uid = push_card(&mut state, id, crate::cards::CardType::Skill);
+            state.player.discard.push(uid);
+        }
+
+        let before = state.run_rng.shuffle.counter();
+        crate::combat_loop::apply_damage_to_player(
+            &mut state,
+            CreatureRef::Enemy(enemy),
+            13,
+            ValueProps::MOVE,
+            None,
+        );
+        assert_eq!(state.player.current_hp, 53);
+        let expected = if enemy_hp == 6 { 0 } else { 3 };
+        assert_eq!(state.run_rng.shuffle.counter() - before, expected);
+    }
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
 fn centennial_puzzle_reshuffles_before_painful_stabs_adds_a_wound() {
     ensure_installed();
     let mut state = centennial_puzzle_state_with_draw_pile(0);

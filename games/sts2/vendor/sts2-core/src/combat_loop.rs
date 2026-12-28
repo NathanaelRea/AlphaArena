@@ -3738,14 +3738,16 @@ pub fn apply_damage_to_player(
     state.sync_creature_block_from_player();
     state.sync_creature_current_hp_from_player();
 
-    if actual_hp_lost > 0 {
-        if let Some(player) = state.player.creature_uid {
-            hooks::dispatch_after_current_hp_changed(state, player, -actual_hp_lost);
-        }
-    }
+    // Resolve Osty's share before the player's overflow. Necro Mastery
+    // can end combat before Centennial Puzzle would reshuffle the discard.
     if let Some(osty_uid) = osty_reflect_uid {
         if state.player.current_hp > 0 {
             hooks::dispatch_after_current_hp_changed(state, osty_uid, -osty_absorbed_hp_loss);
+        }
+    }
+    if actual_hp_lost > 0 {
+        if let Some(player) = state.player.creature_uid {
+            hooks::dispatch_after_current_hp_changed(state, player, -actual_hp_lost);
         }
     }
 
