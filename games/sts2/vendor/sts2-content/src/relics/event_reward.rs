@@ -3242,6 +3242,57 @@ mod tests {
     }
 
     #[test]
+    fn forgotten_soul_waits_for_stratagem_only_when_joss_paper_was_obtained_first() {
+        crate::relics::dispatch::ensure_installed();
+        for joss_first in [true, false] {
+            let mut state = CombatState::default();
+            let player = init_player_uid(&mut state);
+            let enemy = push_cultist(&mut state);
+            state.enemy_uids.push(enemy);
+            if !joss_first {
+                push_relic(&mut state, RelicKind::ForgottenSoul);
+            }
+            push_relic_with_counter(&mut state, RelicKind::JossPaper, 4);
+            if joss_first {
+                push_relic(&mut state, RelicKind::ForgottenSoul);
+            }
+            sts2_core::card_effects::apply_power_to_creature(
+                &mut state,
+                player,
+                PowerKind::Stratagem,
+                1,
+            );
+            for _ in 0..2 {
+                let uid = push_skill_card(&mut state);
+                state.player.discard.push(uid);
+            }
+            let card = push_attack_card(&mut state);
+            state.player.hand.push(card);
+            let _ = sts2_core::card_effects::exhaust_card_uid(&mut state, card);
+            let hp = |state: &CombatState| {
+                sts2_core::creature_by_id(&state.creatures, enemy.0)
+                    .unwrap()
+                    .current_hp
+            };
+            assert_eq!(
+                state.pending_choice.as_ref().unwrap().kind,
+                sts2_core::ChoiceKind::AddFromDrawToHand
+            );
+            assert_eq!(hp(&state), if joss_first { 48 } else { 47 });
+            assert_eq!(
+                state.run_rng.combat_targets.counter(),
+                if joss_first { 0 } else { 1 }
+            );
+
+            let _ = sts2_core::resolve_choice_atomic_apply(&mut state, &[0]);
+            assert!(state.pending_choice.is_none());
+            assert_eq!(state.player.hand.len(), 2);
+            assert_eq!(hp(&state), 47);
+            assert_eq!(state.run_rng.combat_targets.counter(), 1);
+        }
+    }
+
+    #[test]
     fn exhaust_damage_relics_are_flat_unpowered_and_ignore_vulnerable() {
         crate::relics::dispatch::ensure_installed();
         let mut state = CombatState::default();

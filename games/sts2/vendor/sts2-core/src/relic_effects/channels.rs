@@ -2609,12 +2609,39 @@ pub fn dispatch_after_card_exhausted(state: &mut CombatState, ctx: &CardEventCtx
     // See `hooks::dispatch_after_card_exhausted`: Skittish block from an
     // earlier hit of this card is up before exhaust relics deal damage.
     crate::hooks::grant_latched_skittish(state);
+    // Joss Paper can interrupt the exhaust with a draw and a Stratagem pick.
+    // Only relics obtained before it have resolved when the pick opens.
+    if state.relics.owns(crate::RelicKind::JossPaper) {
+        return after_exhaust_in_obtain_order(state, ctx, 0);
+    }
     walk_guarded_event(
         registry_after_card_exhausted(),
         GuardedChannel::AfterCardExhausted,
         state,
         |f, state| f(state, ctx),
     )
+}
+
+pub(crate) fn after_exhaust_in_obtain_order(
+    state: &mut CombatState,
+    ctx: &CardEventCtx,
+    from: usize,
+) -> EffectResult {
+    let owned = collect_equip_order_listeners(registry_after_card_exhausted(), state);
+    let mut any_resolved = false;
+    for (i, (_, _, f)) in owned.iter().enumerate().skip(from) {
+        let drawing = state.pending_draw_resume.is_some();
+        any_resolved |= f(state, ctx) == EffectResult::Resolved;
+        if !drawing && state.pending_draw_resume.is_some() && i + 1 < owned.len() {
+            state.combat_log.after_exhaust_resume = Some((i + 1, *ctx));
+            break;
+        }
+    }
+    if any_resolved {
+        EffectResult::Resolved
+    } else {
+        EffectResult::NotImplemented
+    }
 }
 
 /// Dispatch `after_room_entered` to every registered listener.

@@ -2356,6 +2356,9 @@ pub struct TurnEvents {
     /// effect still has to run once the choice is made.
     pub before_hand_draw_resume_from: Option<u8>,
 
+    /// Remaining exhaust listeners when a relic's draw pauses for a choice.
+    pub after_exhaust_resume: Option<(usize, relic_effects::CardEventCtx)>,
+
     /// Creatures that died inside the current all-enemies hit; the other
     /// creatures' reactions to those deaths (Crab Rage) run once the hit
     /// has landed on every target.
@@ -5062,6 +5065,9 @@ impl CombatState {
             again.until_non_attack |= pdr.until_non_attack;
             again.post_effect = pdr.post_effect.or(again.post_effect);
             return Some(StepResult::PendingChoice);
+        }
+        if let Some((from, ctx)) = self.combat_log.after_exhaust_resume.take() {
+            relic_effects::after_exhaust_in_obtain_order(self, &ctx, from);
         }
         apply_post_choice_effect(self, pdr.post_effect);
         // A discard after the draw needs its own choice before the play can finish.

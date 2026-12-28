@@ -1574,9 +1574,6 @@ fn listener_burning_sticks(state: &mut CombatState, ctx: &CardEventCtx) -> Effec
     // player-generated for Pillar of Creation, Arsenal, etc.
     let cloned = state.cards[idx];
     sts2_core::card_effects::spawn_card_into_hand_with_origin(state, cloned, true);
-    // A Joss Paper obtained after this relic draws for the same exhaust
-    // only now (it left the draw to us; a no-op in every other case).
-    sts2_core::relic_effects::joss_paper::joss_paper_draw_if_threshold_met(state);
     EffectResult::Resolved
 }
 

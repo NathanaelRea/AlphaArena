@@ -18,35 +18,8 @@ pub(crate) fn on_after_card_exhausted_joss_paper(
     } else {
         return EffectResult::NotImplemented;
     }
-    // Relics answer an exhaust in the order they were obtained. Burning
-    // Sticks' listener is registered after this one, so when it sits earlier
-    // in the relic list and is about to copy this card, it makes the draw
-    // itself once the copy is in hand.
-    if burning_sticks_copies_first(state, _ctx) {
-        return EffectResult::Resolved;
-    }
     joss_paper_draw_if_threshold_met(state);
     EffectResult::Resolved
-}
-
-fn burning_sticks_copies_first(state: &CombatState, ctx: &CardEventCtx) -> bool {
-    let Some(card) = ctx
-        .card_uid
-        .and_then(|uid| state.cards.get(uid.0.get() as usize - 1))
-    else {
-        return false;
-    };
-    if card.card_type != crate::cards::CardType::Skill {
-        return false;
-    }
-    for r in state.relics.iter().filter(|r| !r.is_melted) {
-        match r.kind {
-            crate::RelicKind::JossPaper => return false,
-            crate::RelicKind::BurningSticks => return r.counter == 0,
-            _ => {}
-        }
-    }
-    false
 }
 
 pub(crate) fn on_after_turn_end_joss_paper(state: &mut CombatState, side: Side) -> EffectResult {
