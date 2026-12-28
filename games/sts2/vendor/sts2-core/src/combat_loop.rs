@@ -3116,18 +3116,10 @@ fn perform_intent(
             if let Some(effect) = attack_effect_fn {
                 effect(state, enemy_uid);
             }
-            let mut blew_up = false;
-            if let Some(c) = state
-                .creatures
-                .iter_mut()
-                .find(|c| c.id == enemy_uid.0 && c.current_hp > 0)
-            {
+            // Self-destruct fires its own death hooks even if retaliation
+            // already killed the attacker during the hit.
+            if let Some(c) = crate::creature_by_id_mut(&mut state.creatures, enemy_uid.0) {
                 c.current_hp = 0;
-                blew_up = true;
-            }
-            // A self-destruct bypasses normal damage. Notify both death
-            // channels unless a reaction to the hit already killed the dealer.
-            if blew_up {
                 let ctx = hooks::AfterDeathCtx {
                     dead: enemy_uid,
                     dead_side: crate::Side::Enemy,
@@ -11832,6 +11824,39 @@ mod tests {
             state.creatures[0].current_hp, 0,
             "DeathBlow kills the dealer after the hit lands"
         );
+    }
+
+    #[test]
+    #[serial_test::serial(global_registry)]
+    fn enemy_death_blow_triggers_death_hooks_again_after_lethal_thorns() {
+        crate::relic_effects::ensure_installed();
+        let mut state =
+            state_for_enemy_turn_exec(2, MonsterKind::GasBomb, Intent::DeathBlow { damage: 8 });
+        state.creatures[0].current_hp = 1;
+        state.creatures[1].intent = None;
+        let player = state.init_player_creature();
+        crate::card_effects::apply_power_to_creature(&mut state, player, PowerKind::Thorns, 3);
+        state.relics.push(crate::Relic {
+            id: NonZeroU32::new(1).unwrap(),
+            kind: crate::RelicKind::GremlinHorn,
+            counter: 0,
+            is_wax: false,
+            is_melted: false,
+        });
+        for i in 1..=2 {
+            let uid = CardUid::new(i).unwrap();
+            state.cards.push(cards::Card {
+                uid,
+                card_id: cards::CardId::Melancholy,
+                cost: 3,
+                ..cards::Card::pod_defaults()
+            });
+            state.player.draw.push(uid);
+        }
+
+        assert_eq!(enemy_turn_exec(&mut state), StepResult::Advanced);
+        assert_eq!(state.player.hand.len(), 2, "Gremlin Horn draws twice");
+        assert_eq!(state.cards[0].cost, 1, "Melancholy is discounted twice");
     }
 
     #[test]
