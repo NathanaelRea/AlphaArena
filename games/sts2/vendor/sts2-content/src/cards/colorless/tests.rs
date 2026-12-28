@@ -2938,6 +2938,35 @@ fn play_brightest_flame_draws_two_gains_energy_loses_max_hp() {
 }
 
 #[test]
+fn brightest_flame_grants_energy_before_stratagem_and_loses_max_hp_after_drawing() {
+    use sts2_core::{resolve_choice_atomic_apply, ChoiceKind, GameVersion};
+
+    install_pool();
+    let (mut state, _) = fresh_state(CardId::BrightestFlame, 0, 0);
+    state.game_version = GameVersion::V0_111_0;
+    add_player_creature(&mut state);
+    state.player.energy = 0;
+    play_stratagem(&mut state, None);
+    let first = push_draw_card_id(&mut state, CardId::Impatience);
+    push_draw_card_id(&mut state, CardId::Finesse);
+    push_draw_card_id(&mut state, CardId::FlashOfSteel);
+    state.player.discard.extend(state.player.draw.drain(1..));
+
+    play_brightest_flame(&mut state, None);
+    assert_eq!(state.player.hand.as_slice(), &[first]);
+    let pick = state.pending_choice.as_ref().unwrap();
+    assert_eq!(pick.kind, ChoiceKind::AddFromDrawToHand);
+    assert_eq!(state.player.energy, 2);
+    assert_eq!(state.player.max_hp, 80);
+
+    let _ = resolve_choice_atomic_apply(&mut state, &[0]);
+    assert_eq!(state.player.hand.len(), 3, "two draws plus the pick");
+    assert_eq!(state.player.energy, 2);
+    assert_eq!(state.player.max_hp, 78);
+    assert_eq!(state.player.current_hp, 78);
+}
+
+#[test]
 fn play_relax_gains_block_and_stacks_next_turn_powers() {
     use sts2_core::powers::PowerKind;
     install_pool();

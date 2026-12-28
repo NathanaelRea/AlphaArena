@@ -2097,6 +2097,7 @@ pub enum PostChoiceEffect {
     AddShivsToHand { count: u8, upgraded: bool },
     PutBackFromHand,
     AutoPlaySkillFromHand,
+    LosePlayerMaxHp(i32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -7555,6 +7556,11 @@ fn apply_post_choice_effect(state: &mut CombatState, effect: Option<PostChoiceEf
             crate::card_effects::request_hand_selection(state, ChoiceKind::PutBack, 1);
         }
         Some(PostChoiceEffect::AutoPlaySkillFromHand) => choose_skill_to_auto_play(state),
+        Some(PostChoiceEffect::LosePlayerMaxHp(amount)) => {
+            if let Some(uid) = state.player.creature_uid {
+                let _ = state.creature_lose_max_hp(uid, amount);
+            }
+        }
         Some(PostChoiceEffect::ApplyPlayerPower(kind, amount)) if amount > 0 => {
             if let Some(uid) = state.player.creature_uid {
                 crate::card_effects::apply_power_to_creature(state, uid, kind, amount);

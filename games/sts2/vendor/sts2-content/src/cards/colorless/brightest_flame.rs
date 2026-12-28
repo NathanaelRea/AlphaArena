@@ -5,18 +5,18 @@ pub(crate) fn play_brightest_flame(
     state: &mut CombatState,
     _t: Option<CreatureUid>,
 ) -> EffectResult {
-    let upgraded = current_upgraded(state);
-    let draws = if upgraded { 3 } else { 2 };
-    let energy = if upgraded { 3 } else { 2 };
-    let _ = sts2_core::cards::draw_via_state(state, draws);
-    state.gain_energy(energy);
-    if let Some(player_uid) = state.player.creature_uid {
-        let max_hp_loss = if crate::cards::v0111::is_v0111(state.game_version) {
-            2
-        } else {
-            1
-        };
-        let _ = state.creature_lose_max_hp(player_uid, max_hp_loss);
-    }
+    let amount = if current_upgraded(state) { 3 } else { 2 };
+    let max_hp_loss = if crate::cards::v0111::is_v0111(state.game_version) {
+        2
+    } else {
+        1
+    };
+    // Stratagem can interrupt the draw after the energy gain but before the HP loss.
+    state.gain_energy(amount);
+    sts2_core::cards::draw_then(
+        state,
+        amount,
+        sts2_core::PostChoiceEffect::LosePlayerMaxHp(max_hp_loss),
+    );
     EffectResult::Resolved
 }
