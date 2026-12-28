@@ -4705,10 +4705,40 @@ fn enlightenment_then_snecko_restores_the_original_cost_once_on_play() {
         card.cost = roll as i8;
 
         state.restore_wire_cost_expiring_on_play(uid);
-        state.cards[uid.get() as usize - 1].expire_snecko_roll();
+        state.cards[uid.get() as usize - 1].expire_snecko_roll(&state.combat_log);
         assert_eq!(effective_card_cost(&state, uid), 2);
         state.restore_wire_transient_costs_for_turn_start();
         assert_eq!(effective_card_cost(&state, uid), 2);
+    }
+}
+
+#[test]
+fn banshees_cry_keeps_ethereal_discounts_after_enlightenment_expires() {
+    use sts2_core::card_effects::spawn_card_into_hand;
+    use sts2_core::hooks::effective_card_cost;
+
+    for played in [false, true] {
+        for count in 1..=5 {
+            let (mut state, _) = fresh_state(CardId::Enlightenment, 0, 0);
+            let cry = card_from_spec(&crate::cards::necrobinder::banshees_cry::spec());
+            let uid = spawn_card_into_hand(&mut state, cry);
+            let _ = play_enlightenment(&mut state, None);
+            assert_eq!(effective_card_cost(&state, uid), 1);
+            for _ in 0..count {
+                state.combat_log.ethereal_cards_played_this_combat += 1;
+                state.discount_banshees_cry_on_ethereal_played();
+            }
+            assert_eq!(effective_card_cost(&state, uid), 0);
+            let expected = (9 - 2 * count).max(0);
+            if played {
+                state.restore_wire_cost_expiring_on_play(uid);
+                assert_eq!(effective_card_cost(&state, uid), expected);
+            }
+            state.restore_wire_transient_costs_for_turn_start();
+            assert_eq!(effective_card_cost(&state, uid), expected);
+            state.restore_wire_cost_expiring_on_play(uid);
+            assert_eq!(effective_card_cost(&state, uid), expected);
+        }
     }
 }
 

@@ -5828,12 +5828,19 @@ impl CombatState {
     }
 
     fn discount_existing_banshees_cries(&mut self, card_count: usize) {
+        use cards::VarKey;
         for c in self.cards.iter_mut().take(card_count) {
             if c.card_id == crate::cards::CardId::BansheesCry && c.cost > 0 {
                 let discount = c.cost.min(2);
                 c.cost -= discount;
-                let key = cards::VarKey::BansheesCryCostReduction;
+                let key = VarKey::BansheesCryCostReduction;
                 c.set_combat_var(key, c.combat_var(key) + i32::from(discount));
+                // The part applied immediately also lowers the cost against
+                // which Enlightenment's two expiry paths are reconciled.
+                if c.combat_var(VarKey::WireCostExpiringOnPlay) != 0 {
+                    let stable = c.combat_var(VarKey::WireCostStable);
+                    c.set_combat_var(VarKey::WireCostStable, stable - i32::from(discount));
+                }
             }
         }
     }
@@ -5981,7 +5988,7 @@ impl CombatState {
     /// The ungated arena walk of [`Self::restore_snecko_costs_for_turn_start`].
     fn restore_snecko_costs_walk(&mut self) {
         for c in &mut self.cards {
-            c.expire_snecko_roll();
+            c.expire_snecko_roll(&self.combat_log);
         }
     }
 
@@ -6012,6 +6019,7 @@ impl CombatState {
                 c.cost = c.cost.saturating_add(banked as i8);
                 c.set_combat_var(crate::cards::VarKey::WireTransientCostThisTurn, 0);
                 rebank_wire_cost_after_edge(c, crate::cards::VarKey::WireCostExpiringOnPlay);
+                c.restore_banshees_cry_discount(&self.combat_log);
             }
         }
     }
@@ -6033,6 +6041,7 @@ impl CombatState {
         c.cost = c.cost.saturating_add(banked as i8);
         c.set_combat_var(crate::cards::VarKey::WireCostExpiringOnPlay, 0);
         rebank_wire_cost_after_edge(c, crate::cards::VarKey::WireTransientCostThisTurn);
+        c.restore_banshees_cry_discount(&self.combat_log);
     }
 
     pub fn snecko_randomize_hand_costs(&mut self) {

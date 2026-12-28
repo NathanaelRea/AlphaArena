@@ -18,7 +18,7 @@ pub(crate) fn play_adaptive_strike(
         .expect("AdaptiveStrike: dispatch contract guarantees a Play-pile entry");
     let mut clone = state.cards[src_uid.0.get() as usize - 1];
     // The copy stays free when the original's Snecko Oil or Enlightenment expires.
-    clone.expire_snecko_roll();
+    clone.expire_snecko_roll(&state.combat_log);
     clone.combat_vars.zero(VarKey::WireTransientCostThisTurn);
     clone.combat_vars.zero(VarKey::WireCostExpiringOnPlay);
     clone.combat_vars.zero(VarKey::WireCostStable);

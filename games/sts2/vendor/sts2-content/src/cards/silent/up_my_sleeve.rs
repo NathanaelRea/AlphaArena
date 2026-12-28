@@ -11,7 +11,7 @@ pub(crate) fn play_up_my_sleeve(state: &mut CombatState, _t: Option<CreatureUid>
         // even when Enlightenment capped it or Snecko Oil rolled zero.
         state.restore_wire_cost_expiring_on_play(uid);
         if let Some(card) = state.cards.get_mut(uid.0.get() as usize - 1) {
-            card.expire_snecko_roll();
+            card.expire_snecko_roll(&state.combat_log);
             card.cost = card.cost.saturating_sub(1).max(0);
         }
     }

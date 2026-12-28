@@ -748,6 +748,26 @@ impl Card {
             .max(0)
     }
 
+    /// A temporary cap or roll can hide part of an Ethereal discount below
+    /// zero. Once both expire, apply the remainder to the restored cost.
+    pub(crate) fn restore_banshees_cry_discount(&mut self, log: &crate::TurnEvents) {
+        if self.card_id != CardId::BansheesCry
+            || self.combat_var(VarKey::SneckoRollLive) != 0
+            || self.combat_var(VarKey::WireTransientCostThisTurn) != 0
+            || self.combat_var(VarKey::WireCostExpiringOnPlay) != 0
+        {
+            return;
+        }
+        let excess = self.banshees_cry_excess(log) - self.combat_var(VarKey::BansheesCryExcessAtRoll);
+        // A high roll can also have absorbed more than the original cost.
+        let adjustment = excess.max(0).min(i32::from(self.cost));
+        if adjustment != 0 {
+            self.cost -= adjustment as i8;
+            let key = VarKey::BansheesCryCostReduction;
+            self.set_combat_var(key, self.combat_var(key) + adjustment);
+        }
+    }
+
     pub(crate) fn melancholy_cost(&self) -> i32 {
         i32::from(self.cost) - self.combat_var(VarKey::MelancholyExcess)
     }
@@ -784,7 +804,7 @@ impl Card {
         self.combat_vars.zero(VarKey::CostReductionUntilPlayed);
     }
 
-    pub fn expire_snecko_roll(&mut self) {
+    pub fn expire_snecko_roll(&mut self, log: &crate::TurnEvents) {
         let live = self.combat_var(VarKey::SneckoRollLive);
         let banked = self.combat_var(VarKey::SneckoCostDeltaThisTurn);
         if live == 0 && banked == 0 {
@@ -798,6 +818,7 @@ impl Card {
         self.set_combat_var(VarKey::SneckoCostDeltaThisTurn, 0);
         self.set_combat_var(VarKey::SneckoRollLive, 0);
         self.combat_vars.zero(VarKey::BansheesCryExcessAtRoll);
+        self.restore_banshees_cry_discount(log);
         let suspended = self.combat_var(VarKey::SneckoSuspendedReduction);
         if suspended > 0 {
             let active = self.combat_var(VarKey::CostReductionUntilPlayed);

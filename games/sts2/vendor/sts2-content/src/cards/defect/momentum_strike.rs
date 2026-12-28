@@ -15,7 +15,7 @@ pub(crate) fn play_momentum_strike(
         if let Some(card) = state.cards.get_mut(idx) {
             // End Snecko Oil's temporary roll before setting the combat cost
             // so post-play cleanup cannot undo the new cost.
-            card.expire_snecko_roll();
+            card.expire_snecko_roll(&state.combat_log);
             card.cost = 0;
         }
     }

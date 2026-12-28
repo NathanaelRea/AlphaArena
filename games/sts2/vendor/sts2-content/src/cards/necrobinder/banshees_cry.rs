@@ -46,6 +46,29 @@ fn banshees_cry_counts_ethereal_plays_before_generation() {
 }
 
 #[test]
+fn banshees_cry_keeps_the_full_discount_after_a_low_snecko_roll() {
+    use sts2_core::cards::VarKey;
+    use sts2_core::hooks::effective_card_cost;
+
+    for roll in 0..=3 {
+        let mut state = CombatState::default();
+        let uid = card_effects::spawn_card_into_hand(&mut state, card_from_spec(&spec()));
+        let card = &mut state.cards[0];
+        card.set_combat_var(VarKey::SneckoRollLive, 1);
+        card.set_combat_var(VarKey::SneckoCostDeltaThisTurn, roll - i32::from(card.cost));
+        card.cost = roll as i8;
+        state.combat_log.ethereal_cards_played_this_combat = 1;
+        state.discount_banshees_cry_on_ethereal_played();
+        assert_eq!(effective_card_cost(&state, uid), (roll - 2).max(0));
+        state.restore_snecko_costs_for_turn_start();
+        assert_eq!(effective_card_cost(&state, uid), 7);
+        let copy = state.cards[0];
+        let copy_uid = card_effects::spawn_card_into_hand(&mut state, copy);
+        assert_eq!(effective_card_cost(&state, copy_uid), 7);
+    }
+}
+
+#[test]
 fn banshees_cry_only_ignores_surcharges_when_discounted_past_zero() {
     use sts2_core::hooks::effective_card_cost;
 

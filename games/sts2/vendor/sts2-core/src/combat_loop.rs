@@ -5517,7 +5517,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
         let c = &mut state.cards[card_idx];
         c.set_combat_var(VarKey::FreeThisTurn, 0);
         c.set_combat_var(VarKey::FreeUntilPlayed, 0);
-        c.expire_snecko_roll();
+        c.expire_snecko_roll(&state.combat_log);
         c.combat_vars.zero(VarKey::CostReductionUntilPlayed);
     }
 
@@ -5593,7 +5593,7 @@ pub fn flush_played_cards_after_choice(state: &mut CombatState) {
             c.set_combat_var(crate::cards::VarKey::FreeThisTurn, 0);
             // sls2：与即时路径的 late clear 一致（这几项不再在出牌开始时清，见 finish_card_play）
             c.set_combat_var(crate::cards::VarKey::FreeUntilPlayed, 0);
-            c.expire_snecko_roll();
+            c.expire_snecko_roll(&state.combat_log);
             c.combat_vars.zero(crate::cards::VarKey::CostReductionUntilPlayed);
         }
         let corruption_exhausts_skill = card.card_type == cards::CardType::Skill
