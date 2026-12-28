@@ -6280,7 +6280,11 @@ fn rebank_wire_cost_after_edge(c: &mut crate::cards::Card, other: crate::cards::
         return;
     }
     let stable = c.combat_var(crate::cards::VarKey::WireCostStable);
-    c.set_combat_var(other, stable - c.cost_before_play_discounts());
+    // On play, Snecko Oil expires after Enlightenment. Exclude the roll
+    // here so turn end doesn't undo it a second time.
+    let restored = c.cost_before_play_discounts()
+        - c.combat_var(crate::cards::VarKey::SneckoCostDeltaThisTurn);
+    c.set_combat_var(other, stable - restored);
 }
 
 // ---------------------------------------------------------------------------

@@ -4690,6 +4690,29 @@ fn enlightenment_expires_once_on_play_or_turn_end() {
 }
 
 #[test]
+fn enlightenment_then_snecko_restores_the_original_cost_once_on_play() {
+    use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+    use sts2_core::hooks::effective_card_cost;
+
+    for roll in 0..=3 {
+        let (mut state, _) = fresh_state(CardId::Enlightenment, 0, 0);
+        let bash = card_from_spec(&crate::cards::ironclad::bash::spec());
+        let uid = spawn_card_into_pile(&mut state, bash, PileKind::Hand);
+        let _ = play_enlightenment(&mut state, None);
+        let card = &mut state.cards[uid.get() as usize - 1];
+        card.set_combat_var(VarKey::SneckoRollLive, 1);
+        card.set_combat_var(VarKey::SneckoCostDeltaThisTurn, roll - i32::from(card.cost));
+        card.cost = roll as i8;
+
+        state.restore_wire_cost_expiring_on_play(uid);
+        state.cards[uid.get() as usize - 1].expire_snecko_roll();
+        assert_eq!(effective_card_cost(&state, uid), 2);
+        state.restore_wire_transient_costs_for_turn_start();
+        assert_eq!(effective_card_cost(&state, uid), 2);
+    }
+}
+
+#[test]
 fn enlightenment_does_not_restore_an_expired_snecko_roll_on_later_play() {
     use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
     use sts2_core::hooks::effective_card_cost;
