@@ -6,48 +6,7 @@ pub(crate) fn play_decisions_decisions(
     _t: Option<CreatureUid>,
 ) -> EffectResult {
     let draws = if current_card_upgraded(state) { 5 } else { 3 };
-    let _ = sts2_core::cards::draw_via_state(state, draws);
-
-    let candidates: Vec<sts2_core::CardUid> = state
-        .player
-        .hand
-        .iter()
-        .copied()
-        .filter(|uid| {
-            let idx = uid.0.get() as usize - 1;
-            let card = &state.cards[idx];
-            card.card_type == CardType::Skill
-                && !sts2_core::card_effects::card_unplayable(card.card_id)
-        })
-        .collect();
-
-    match candidates.as_slice() {
-        [] => {}
-        &[uid] => sts2_core::auto_play_skill_three_times(state, uid),
-        // 2+ candidate Skills → surface a single-pick choice in hand order. The
-        // resolver auto-plays the chosen Skill 3 times.
-        _ => {
-            let options: Vec<sts2_core::ChoiceOption> = candidates
-                .iter()
-                .map(|&uid| {
-                    let idx = uid.0.get() as usize - 1;
-                    sts2_core::ChoiceOption {
-                        card_id: state.cards[idx].card_id,
-                        upgraded: state.cards[idx].upgraded,
-                        card_uid: Some(uid),
-                        source_pile: Some(sts2_core::cards::PileKind::Hand),
-                    }
-                })
-                .collect();
-            state.request_card_choice(
-                sts2_core::ChoiceKind::AutoPlaySkillFromHand,
-                options,
-                1,
-                1,
-                false,
-            );
-        }
-    }
+    sts2_core::cards::draw_then(state, draws, sts2_core::PostChoiceEffect::AutoPlaySkillFromHand);
     EffectResult::Resolved
 }
 

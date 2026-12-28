@@ -2596,6 +2596,45 @@ fn decisions_decisions_draws_three() {
 }
 
 #[test]
+fn decisions_decisions_waits_for_stratagem_and_includes_the_remaining_draws() {
+    use sts2_core::{
+        combat_loop::play_card, resolve_choice_atomic_apply, CombatPhase, Side, StepResult,
+    };
+
+    crate::cards::dispatch::ensure_installed();
+    let (mut state, _) = fresh_state_with_enemy(200);
+    state.init_player_creature();
+    state.side = Side::Player;
+    state.phase = CombatPhase::PlayerPlayPhase;
+    state.player.stars = 6;
+    apply_power_to_player(&mut state, PowerKind::Stratagem, 1);
+    let parent = push_hand_skill(&mut state, CardId::DecisionsDecisions);
+    let defend = push_hand_skill(&mut state, CardId::DefendRegent);
+    let a = push_hand_skill(&mut state, CardId::Venerate);
+    let b = push_hand_skill(&mut state, CardId::Venerate);
+    state.player.hand.truncate(2);
+    state.player.discard.extend([a, b]);
+
+    assert_eq!(play_card(&mut state, 0, None), StepResult::PendingChoice);
+    let pick = state.pending_choice.as_ref().unwrap();
+    assert_eq!(pick.kind, ChoiceKind::AddFromDrawToHand);
+    assert_eq!(state.player.block, 0);
+    assert_eq!(
+        resolve_choice_atomic_apply(&mut state, &[0]),
+        StepResult::PendingChoice
+    );
+    let skills = state.pending_choice.as_ref().unwrap();
+    assert_eq!(skills.kind, ChoiceKind::AutoPlaySkillFromHand);
+    assert_eq!(skills.options.len(), 3);
+    assert_eq!(skills.options[0].card_uid, Some(defend));
+    assert!(state.player.play.contains(&parent));
+
+    resolve_choice_atomic_apply(&mut state, &[0]);
+    assert_eq!(state.player.block, 15);
+    assert!(state.player.exhaust.contains(&parent));
+}
+
+#[test]
 fn decisions_decisions_surfaces_skill_select_with_multiple_skills() {
     crate::cards::dispatch::install_default_registry();
     sts2_core::register_card_factory(crate::cards::spec_index::card_pod_from_id);

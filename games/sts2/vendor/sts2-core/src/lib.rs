@@ -2096,6 +2096,7 @@ pub enum PostChoiceEffect {
     /// (Hidden Daggers: the discard happens before the Shivs arrive).
     AddShivsToHand { count: u8, upgraded: bool },
     PutBackFromHand,
+    AutoPlaySkillFromHand,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -7247,6 +7248,36 @@ fn resolve_transfigure_card_in_hand(state: &mut CombatState, pc: &PendingChoice,
     }
 }
 
+fn choose_skill_to_auto_play(state: &mut CombatState) {
+    let options: Vec<_> = state
+        .player
+        .hand
+        .iter()
+        .filter_map(|&uid| {
+            let card = card_by_uid(&state.cards, uid)?;
+            (card.card_type == cards::CardType::Skill
+                && !card_effects::card_unplayable(card.card_id))
+            .then_some(ChoiceOption {
+                card_id: card.card_id,
+                upgraded: card.upgraded,
+                card_uid: Some(uid),
+                source_pile: Some(cards::PileKind::Hand),
+            })
+        })
+        .collect();
+
+    match options.as_slice() {
+        [] => {}
+        [ChoiceOption {
+            card_uid: Some(uid),
+            ..
+        }] => {
+            with_nested_auto_play(state, |state| auto_play_skill_three_times(state, *uid));
+        }
+        _ => state.request_card_choice(ChoiceKind::AutoPlaySkillFromHand, options, 1, 1, false),
+    }
+}
+
 fn resolve_auto_play_skill_from_hand(
     state: &mut CombatState,
     pc: &PendingChoice,
@@ -7530,6 +7561,7 @@ fn apply_post_choice_effect(state: &mut CombatState, effect: Option<PostChoiceEf
         Some(PostChoiceEffect::PutBackFromHand) if !state.player.hand.is_empty() => {
             crate::card_effects::request_hand_selection(state, ChoiceKind::PutBack, 1);
         }
+        Some(PostChoiceEffect::AutoPlaySkillFromHand) => choose_skill_to_auto_play(state),
         Some(PostChoiceEffect::ApplyPlayerPower(kind, amount)) if amount > 0 => {
             if let Some(uid) = state.player.creature_uid {
                 crate::card_effects::apply_power_to_creature(state, uid, kind, amount);
