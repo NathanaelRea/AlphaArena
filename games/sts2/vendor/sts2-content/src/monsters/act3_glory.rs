@@ -5238,6 +5238,27 @@ mod tests {
     }
 
     #[test]
+    fn magi_knight_dampen_preserves_absolute_costs() {
+        use crate::cards::spec_index::card_pod_from_id;
+        use sts2_core::cards::{CardId, VarKey};
+
+        sts2_core::register_card_factory(card_pod_from_id);
+        let (mut combat, owner) = magi_knight_combat();
+        for roll in [None, Some(0), Some(1), Some(3)] {
+            let mut card = card_pod_from_id(CardId::Feral, true).unwrap();
+            if let Some(cost) = roll {
+                card.cost = cost;
+                card.set_combat_var(VarKey::CostAbsolutelySet, 1);
+            }
+            combat.add_card_to_draw_pile(card);
+        }
+        magi_knight_dampen_effect(&mut combat, owner);
+        assert!(combat.cards.iter().all(|c| !c.upgraded));
+        let costs: Vec<_> = combat.cards.iter().map(|c| c.cost).collect();
+        assert_eq!(costs, [2, 0, 1, 3]);
+    }
+
+    #[test]
     fn magi_knight_dampen_applies_and_stamps_applier() {
         let (mut combat, owner) = magi_knight_combat();
         magi_knight_dampen_effect(&mut combat, owner);

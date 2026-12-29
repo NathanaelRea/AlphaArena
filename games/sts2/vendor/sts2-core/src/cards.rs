@@ -1023,8 +1023,7 @@ impl Card {
         }
     }
 
-    /// [`Self::downgrade`] in game build `version` — the exact inverse of
-    /// [`Self::upgrade_for`]. The default build is exactly [`Self::downgrade`].
+    /// [`Self::downgrade`] using the printed values for game build `version`.
     pub fn downgrade_for(&mut self, version: crate::GameVersion) -> bool {
         if version.is_default() {
             return self.downgrade();
@@ -1113,10 +1112,8 @@ impl Card {
         }
     }
 
-    /// Revert a previously-upgraded card to its un-upgraded form. The
-    /// exact inverse of [`Self::upgrade`]: it subtracts the same
-    /// `upgrade_delta` (built from the registered card factory) that
-    /// `upgrade` added, and restores the un-upgraded keyword set.
+    /// Revert a previously-upgraded card to its un-upgraded form, preserving
+    /// absolute cost overrides and restoring the un-upgraded keyword set.
     /// Instance state (uid, combat_vars, enchantments, …) is preserved.
     ///
     /// Used by the `Reflections` event (`downgrade 2, upgrade 4`),
@@ -1148,7 +1145,11 @@ impl Card {
     }
 
     fn revert_upgrade_delta(&mut self, base: &Card, upgraded: &Card) {
-        self.cost = self.cost.saturating_sub(upgraded.cost - base.cost);
+        // Dampen changes the printed cost, but a cost already rolled by
+        // Confused still overrides it, even when the roll was zero.
+        if self.combat_var(VarKey::CostAbsolutelySet) == 0 {
+            self.cost = self.cost.saturating_sub(upgraded.cost - base.cost);
+        }
         self.base_damage = self
             .base_damage
             .saturating_sub(upgraded.base_damage - base.base_damage);
