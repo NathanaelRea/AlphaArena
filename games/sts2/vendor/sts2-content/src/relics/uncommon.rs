@@ -141,14 +141,13 @@ pub fn install_pool() {
         RelicId::Pantograph,
         listener_pantograph as AfterRoomEnteredRunFn,
     );
-    // Bead `sts2-rs-3wb0`: real `after_room_entered` listener for
-    // Planisphere's unknown-room heal (`HEAL = 4`). Python
-    // `uncommon.py::Planisphere`: on unknown-room entry, if alive,
-    // heal 4. Same channel + alive-gate as Pantograph (onyo), with
-    // `RoomType::Unknown` as the room-type predicate.
     register_after_room_entered(
         RelicId::Planisphere,
         listener_planisphere as AfterRoomEnteredRunFn,
+    );
+    register_before_combat_start(
+        RelicId::Planisphere,
+        listener_planisphere_combat_start as BeforeCombatStartFn,
     );
     // Bead `sts2-rs-9818`: real `on_card_added_to_deck` listener for
     // LuckyFysh's `GOLD = 15` per card added (Python
@@ -494,38 +493,51 @@ fn listener_pantograph(rs: &mut RunState, room_type: RoomType) -> EffectResult {
     EffectResult::Resolved
 }
 
-/// `Planisphere::after_room_entered` — heal `PLANISPHERE_HEAL`
-/// (= 4) on entry to an unknown room, gated on `current_hp > 0`
-/// (Python pin
-/// `sts2-rl-agent@01c094d:sts2_env/relics/uncommon.py::Planisphere`).
-///
-/// Python has a two-branch predicate: the `room_type.is_unknown`
-/// fast path + a fallback via `run_state.visited_map_coords[-1]
-/// .point_type.name == "UNKNOWN"`. The Rust port resolves both
-/// to `matches!(room_type, RoomType::Unknown)` because RunState
-/// doesn't track `visited_map_coords` or the act_map yet — when
-/// that surface lands, the fallback branch can be wired separately.
-/// Bead `sts2-rs-3wb0`.
+/// When a `?` opens directly into combat, Planisphere heals in relic
+/// acquisition order. An event that later starts a fight heals on entry.
 fn listener_planisphere(rs: &mut RunState, room_type: RoomType) -> EffectResult {
-    if !rs.owns_active_relic(RelicId::Planisphere) {
+    if !rs.owns_active_relic(RelicId::Planisphere) || rs.current_hp <= 0 {
         return EffectResult::NotImplemented;
     }
     if rs.game_version >= sts2_core::GameVersion::V0_111_0 {
         let at_unknown_point = rs.current_room.and_then(|r| r.map_point_type)
             == Some(sts2_core::map::MapPointType::Unknown);
-        if !at_unknown_point || rs.current_hp <= 0 {
+        if !at_unknown_point {
             return EffectResult::NotImplemented;
         }
-        rs.heal(PLANISPHERE_HEAL);
-        return EffectResult::Resolved;
-    }
-    if !matches!(room_type, RoomType::Unknown) {
-        return EffectResult::NotImplemented;
-    }
-    if rs.current_hp <= 0 {
+        if matches!(
+            room_type,
+            RoomType::Monster | RoomType::Elite | RoomType::Boss
+        ) {
+            rs.relic_counters.insert(RelicId::Planisphere, 1);
+            return EffectResult::Resolved;
+        }
+    } else if room_type != RoomType::Unknown {
         return EffectResult::NotImplemented;
     }
     rs.heal(PLANISPHERE_HEAL);
+    EffectResult::Resolved
+}
+
+fn listener_planisphere_combat_start(state: &mut CombatState) -> EffectResult {
+    let Some(relic) = state
+        .relics
+        .iter_mut()
+        .find(|r| !r.is_melted && r.kind == RelicKind::Planisphere && r.counter == 1)
+    else {
+        return EffectResult::NotImplemented;
+    };
+    relic.counter = 0;
+    // This room-entry heal doesn't trigger a combat HP change check.
+    // If Red Skull already granted Strength, it lasts until the next check.
+    if state.player.current_hp > 0 {
+        state.player.current_hp = state
+            .player
+            .current_hp
+            .saturating_add(PLANISPHERE_HEAL)
+            .min(state.player.max_hp);
+        state.sync_creature_current_hp_from_player();
+    }
     EffectResult::Resolved
 }
 
@@ -696,9 +708,6 @@ relic_factory!(pub pen_nib, PenNib, "PEN_NIB", Uncommon, RelicEffect::Noop);
 // — at combat start, push PotionShapedRock onto state.player.potions
 // (MAX_POTIONS cap respected). Factory body stays `Noop`.
 relic_factory!(pub petrified_toad, PetrifiedToad, "PETRIFIED_TOAD", Uncommon, RelicEffect::Noop);
-// Bead `sts2-rs-3wb0`: real listener (`listener_planisphere`)
-// registered via `register_after_room_entered` — heal 4 on Unknown
-// room entry (alive-gated). Factory body stays `Noop`.
 relic_factory!(pub planisphere, Planisphere, "PLANISPHERE", Uncommon, RelicEffect::Noop);
 relic_factory!(pub red_mask, RedMask, "RED_MASK", Common, RelicEffect::Noop);
 relic_factory!(pub regalite, Regalite, "REGALITE", Uncommon, RelicEffect::Noop);
@@ -1796,6 +1805,49 @@ mod tests {
             before_hp + PLANISPHERE_HEAL,
             "a Monster point does not heal"
         );
+    }
+
+    #[test]
+    fn planisphere_and_red_skull_resolve_in_acquisition_order_at_unknown_fights() {
+        use crate::monster_dispatch::MonsterSpawnArgs;
+        use sts2_core::map::{MapCoord, MapPointType};
+        use sts2_core::runstate::Room;
+        use sts2_core::RelicId::{Planisphere, RedSkull};
+
+        crate::relics::dispatch::ensure_installed();
+        sts2_core::relic_effects::ensure_installed();
+        for (relics, strength) in [([RedSkull, Planisphere], 3), ([Planisphere, RedSkull], 0)] {
+            let mut rs = RunState::new();
+            rs.game_version = sts2_core::GameVersion::V0_111_0;
+            rs.max_hp = 80;
+            rs.current_hp = 40;
+            rs.relics.extend(relics);
+            rs.enter_room(Room::at(
+                MapCoord::new(0, 1),
+                MapPointType::Unknown,
+                RoomType::Monster,
+            ));
+            let roster = [(sts2_core::MonsterKind::Nibbit, MonsterSpawnArgs::None, 45)];
+            let mut state =
+                crate::run_bridge::enter_combat_from_roster(&rs, &roster, RoomType::Monster);
+            assert_eq!(state.player.current_hp, 45);
+            assert_eq!(state.player_power_amount(PowerKind::Strength), strength);
+
+            let target = state.enemy_uids[0];
+            let damage = sts2_core::damage::apply_damage(
+                &mut state,
+                CreatureRef::Player,
+                target,
+                6,
+                ValueProps::MOVE,
+                None,
+            );
+            assert_eq!(damage, 6 + strength);
+            assert_eq!(state.player_power_amount(PowerKind::Strength), 0);
+            crate::run_bridge::exit_combat(&mut rs, &state);
+            assert_eq!(rs.current_hp, 45);
+            assert_eq!(rs.relic_counters[&Planisphere], 0);
+        }
     }
 
     /// No-op on non-Unknown room types.
