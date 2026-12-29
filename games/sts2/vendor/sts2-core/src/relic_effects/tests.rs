@@ -4476,6 +4476,45 @@ fn finish_card_of_type(state: &mut CombatState, card_type: crate::cards::CardTyp
 
 #[test]
 #[serial_test::serial(global_registry)]
+fn iron_club_rolls_confused_cost_only_before_a_lethal_relic_hit() {
+    use crate::cards::CardType;
+    ensure_installed();
+    for (kind, ty) in [
+        (RelicKind::Kusarigama, CardType::Attack),
+        (RelicKind::LetterOpener, CardType::Skill),
+        (RelicKind::LostWisp, CardType::Power),
+    ] {
+        for club_first in [false, true] {
+            let mut state = fresh_state_with_player(70, 70);
+            let player = state.player.creature_uid.unwrap();
+            apply_power_to_creature(&mut state, player, PowerKind::Confused, 1);
+            let _ = push_enemy(&mut state, 2, 5);
+            let mut order = [kind, RelicKind::IronClub];
+            if club_first {
+                order.reverse();
+            }
+            for relic in order {
+                give_player_relic(&mut state, relic);
+                state.relics.last_mut().unwrap().counter =
+                    if relic == RelicKind::IronClub { 3 } else { 2 };
+            }
+            let card = push_card(&mut state, 1, CardType::Attack);
+            state.cards[0].cost = 1;
+            state.player.draw.push(card);
+            let before = state.run_rng.combat_energy_costs.counter();
+            finish_card_of_type(&mut state, ty);
+            assert!(crate::combat_loop::combat_is_ending(&state));
+            assert_eq!(
+                state.run_rng.combat_energy_costs.counter() - before,
+                u32::from(club_first),
+                "{kind:?} with club_first={club_first}"
+            );
+        }
+    }
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
 fn serpent_form_hits_before_kusarigama_picks_a_target() {
     ensure_installed();
     let mut state = fresh_state_with_player(70, 70);

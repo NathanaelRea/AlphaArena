@@ -10973,10 +10973,18 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
         }
     }
 
-    // Power hits and their death reactions (including Gremlin Horn) finish
-    // before these relics modify the hand, in equip order, ahead of Wither.
+    // Power hits and their death reactions finish first. Resolve relics in
+    // equip order: a lethal hit before Iron Club prevents its reshuffle and
+    // Confused roll, while a later hit leaves those draws intact.
     let music_box_attack = is_attack && state.relics.owns(crate::RelicKind::MusicBox);
-    if state.relics.owns(crate::RelicKind::IronClub) || music_box_attack {
+    let iron_club = state.relics.owns(crate::RelicKind::IronClub);
+    let is_skill = ctx.card_type == Some(crate::cards::CardType::Skill);
+    if iron_club
+        || music_box_attack
+        || (is_skill && state.relics.owns(crate::RelicKind::LetterOpener))
+        || (is_attack && state.relics.owns(crate::RelicKind::Kusarigama))
+        || (is_power && state.relics.owns(crate::RelicKind::LostWisp))
+    {
         for index in 0..state.relics.len() {
             let relic = &mut state.relics[index];
             if relic.is_melted {
@@ -10989,7 +10997,21 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
                         let _ = state.draw_into_hand_card_effect(1);
                     }
                 }
-                crate::RelicKind::MummifiedHand if is_power => {
+                crate::RelicKind::LetterOpener if is_skill => {
+                    crate::relic_effects::letter_opener::on_skill_played(state);
+                }
+                crate::RelicKind::Kusarigama if is_attack => {
+                    crate::relic_effects::kusarigama::on_attack_played(state);
+                }
+                crate::RelicKind::LostWisp if is_power => {
+                    let _ = crate::card_effects::deal_damage_to_all_alive_enemies(
+                        state,
+                        8,
+                        ValueProps::UNPOWERED,
+                        None,
+                    );
+                }
+                crate::RelicKind::MummifiedHand if is_power && iron_club => {
                     crate::relic_effects::mummified_hand::free_random_hand_card(state);
                 }
                 crate::RelicKind::RazorTooth if music_box_attack => {
@@ -11020,27 +11042,6 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
     // Ally powers (including Calamity) add their cards before the enemy's Wither.
     if power_kind_live(state, PowerKind::WitheringPresence) {
         withering_presence_after_card_played(state, ctx);
-    }
-
-    // Resolve power hits first. Serpent Form rolls against the enemies
-    // alive before Letter Opener, Kusarigama or Lost Wisp deals damage.
-    if ctx.card_type == Some(crate::cards::CardType::Skill)
-        && state.relics.owns(crate::RelicKind::LetterOpener)
-    {
-        crate::relic_effects::letter_opener::on_skill_played(state);
-    }
-    if is_attack && state.relics.owns(crate::RelicKind::Kusarigama) {
-        crate::relic_effects::kusarigama::on_attack_played(state);
-    }
-    if ctx.card_type == Some(crate::cards::CardType::Power)
-        && state.relics.owns(crate::RelicKind::LostWisp)
-    {
-        let _ = crate::card_effects::deal_damage_to_all_alive_enemies(
-            state,
-            8,
-            ValueProps::UNPOWERED,
-            None,
-        );
     }
 
     if is_attack
