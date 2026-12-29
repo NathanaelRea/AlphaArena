@@ -669,6 +669,29 @@ fn lethality_boosts_both_uproar_hits_but_not_its_auto_played_strike() {
 }
 
 #[test]
+fn uproar_spends_vigor_before_seeker_strike_opens_a_choice() {
+    use crate::cards::colorless;
+
+    install_pool();
+    colorless::install_pool();
+    let (mut state, _) = fresh_state(CardId::Uproar, 6, 0);
+    apply_power_to_player(&mut state, PowerKind::Vigor, 8);
+    state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+    state.player.energy = 3;
+    let uproar = state.player.play.pop().unwrap();
+    state.player.hand.push(uproar);
+    state.add_card_to_draw_pile(card_from_spec(&colorless::seeker_strike::spec()));
+    for _ in 0..3 {
+        state.add_card_to_draw_pile(card_from_spec(&defend_defect::spec()));
+    }
+
+    let _ = sts2_core::combat_loop::play_card(&mut state, 0, Some(0));
+    assert!(state.pending_choice.is_some());
+    assert_eq!(state.creatures[0].current_hp, 100 - 2 * (6 + 8) - 9);
+    assert_eq!(state.player_power_amount(PowerKind::Vigor), 0);
+}
+
+#[test]
 fn gigantification_boosts_both_uproar_hits_but_not_its_auto_played_strike() {
     assert_eq!(
         uproar_with_strike_damage(PowerKind::Gigantification, 1),

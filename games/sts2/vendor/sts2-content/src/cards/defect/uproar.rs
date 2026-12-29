@@ -43,6 +43,7 @@ pub(crate) fn play_uproar(state: &mut CombatState, target: Option<CreatureUid>) 
             .stable_shuffle_by(pool.as_mut_slice(), &cmp);
         let chosen = pool[0];
         // Both hits belong to Uproar. The auto-play starts a separate attack.
+        sts2_core::hooks::consume_latched_vigor(state);
         sts2_core::hooks::consume_spent_gigantification(state);
         sts2_core::combat_loop::auto_play_specific_card(state, chosen, false);
     }
