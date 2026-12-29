@@ -2233,7 +2233,9 @@ fn end_player_turn_phase_two_flush_tail(state: &mut CombatState) -> StepResult {
     if state.coop.seat_run.is_some() {
         return StepResult::Advanced;
     }
-    let shadow_first = consuming_shadow_precedes_temp_focus(state);
+    // In v0.111 the ordered power walk handles Consuming Shadow itself.
+    let shadow_first = state.game_version < crate::GameVersion::V0_111_0
+        && consuming_shadow_precedes_temp_focus(state);
     if shadow_first {
         consuming_shadow_evoke(state);
         state.combat_log.block_before_late_turn_end = state.player.block;
@@ -2310,7 +2312,7 @@ fn advance_after_player_turn_end(state: &mut CombatState) {
 }
 
 /// The seated player's share of the side's `AfterTurnEnd` that is not on the
-/// power bus: their relics, Smoggy's Smog clear and ConsumingShadow's evokes.
+/// power bus: relics, Smoggy's Smog clear and pre-v0.111 Consuming Shadow.
 /// Run for us, then for each teammate seated.
 fn after_turn_end_seated(state: &mut CombatState) {
     after_turn_end_seated_inner(state, true);
@@ -2332,7 +2334,7 @@ fn consuming_shadow_precedes_temp_focus(state: &CombatState) -> bool {
 fn after_turn_end_seated_inner(state: &mut CombatState, with_consuming_shadow: bool) {
     crate::monster_power_effects::smoggy_after_side_turn_end(state);
 
-    if with_consuming_shadow {
+    if with_consuming_shadow && state.game_version < crate::GameVersion::V0_111_0 {
         let before = state.player.block;
         consuming_shadow_evoke(state);
         state.combat_log.block_before_late_turn_end += state.player.block - before;
@@ -2346,7 +2348,7 @@ fn after_turn_end_seated_inner(state: &mut CombatState, with_consuming_shadow: b
     });
 }
 
-fn consuming_shadow_evoke(state: &mut CombatState) {
+pub(crate) fn consuming_shadow_evoke(state: &mut CombatState) {
     if !state.is_over {
         let stacks = state.player_power_amount(crate::PowerKind::ConsumingShadow);
         if stacks > 0 && state.player.orbs.slots.iter().any(|o| !o.is_empty()) {
@@ -10486,6 +10488,37 @@ mod tests {
             .find(|p| p.kind == crate::PowerKind::RetainHand)
             .map(|p| p.amount);
         assert_eq!(amt, Some(1), "RetainHand decremented 2 -> 1 at turn end");
+    }
+
+    #[test]
+    fn consuming_shadow_and_lethal_doom_resolve_in_power_order() {
+        use crate::PowerKind::{ConsumingShadow, Doom};
+
+        // The Dark orb grows to 12 before the turn-end powers resolve.
+        for (powers, enemy_hp, expected) in [
+            ([ConsumingShadow, Doom], 12, StepResult::CombatWon),
+            ([Doom, ConsumingShadow], 12, StepResult::CombatLost),
+            ([ConsumingShadow, Doom], 13, StepResult::CombatLost),
+        ] {
+            let mut state = state_for_end_turn_phase_one(0);
+            state.game_version = crate::GameVersion::V0_111_0;
+            state.creatures[0].current_hp = enemy_hp;
+            state.player.current_hp = 3;
+            let player = state.init_player_creature();
+            state.player.orbs = crate::orbs::OrbSlots::with_capacity(1);
+            state.player.orbs.channel(crate::orbs::Orb::dark());
+            for kind in powers {
+                let amount = if kind == Doom { 3 } else { 1 };
+                crate::card_effects::apply_power_to_creature(&mut state, player, kind, amount);
+            }
+
+            assert_eq!(
+                end_turn_dispatch(&mut state),
+                expected,
+                "{powers:?}, {enemy_hp} HP"
+            );
+            assert_eq!(state.player.current_hp, if state.player_won { 3 } else { 0 });
+        }
     }
 
     #[test]

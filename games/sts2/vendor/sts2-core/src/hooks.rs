@@ -434,6 +434,7 @@ impl PowerHook {
             Self::AfterTurnEnd => AFTER_TURN_END_ARMS
                 .union(ON_TURN_END_ENEMY_SIDE_KINDS)
                 .union(Set::from_kinds(&[
+                    PowerKind::ConsumingShadow,
                     PowerKind::DarkEmbrace,
                     PowerKind::PaleBlueDot,
                     PowerKind::Skittish,
@@ -11966,7 +11967,9 @@ fn dispatch_after_turn_end_body(state: &mut CombatState, ctx: &TurnSideCtx) {
         .powers
         .present_kinds()
         .intersects(&AFTER_TURN_END_ARMS)
-        || (ordered_player_end && power_kind_live(state, PowerKind::DarkEmbrace))
+        || (ordered_player_end
+            && (power_kind_live(state, PowerKind::DarkEmbrace)
+                || power_kind_live(state, PowerKind::ConsumingShadow)))
     {
         if ordered_player_end {
             let mut player_uids = state.player_power_uids();
@@ -11984,6 +11987,22 @@ fn dispatch_after_turn_end_body(state: &mut CombatState, ctx: &TurnSideCtx) {
                 .chain(rest)
             {
                 if let ListenerRef::Power(uid) = listener {
+                    if state.powers.get_by_id(uid.0).is_some_and(|p| {
+                        p.kind == PowerKind::ConsumingShadow && player_uids.contains(&uid)
+                    }) {
+                        // Earlier powers can remove Focus or kill the player via Doom.
+                        // A lethal evoke ends combat before any later Doom can fire.
+                        apply_effects(state, &effects);
+                        effects.clear();
+                        crate::combat_loop::consuming_shadow_evoke(state);
+                        if !state.enemy_uids.is_empty() {
+                            crate::combat_loop::check_combat_end(state);
+                        }
+                        if state.is_over {
+                            return;
+                        }
+                        continue;
+                    }
                     if let Some(power) = state.powers.get_mut_by_id(uid.0).filter(|p| {
                         p.kind == PowerKind::DarkEmbrace
                             && p.counter > 0
