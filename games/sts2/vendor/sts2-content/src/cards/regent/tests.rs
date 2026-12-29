@@ -1897,6 +1897,46 @@ fn royal_gamble_grants_stars() {
     assert_eq!(state.player.stars, 9);
 }
 
+#[test]
+fn regent_cards_return_after_iron_club_draw_pauses_for_stratagem() {
+    use sts2_core::{combat_loop::play_card, resolve_choice_atomic_apply, CombatPhase, Side};
+
+    install_pool();
+    crate::relics::dispatch::ensure_installed();
+    for (id, target) in [(CardId::ShiningStrike, Some(0)), (CardId::ParticleWall, None)] {
+        let (mut state, _) = fresh_state_with_enemy(200);
+        state.init_player_creature();
+        state.side = Side::Player;
+        state.phase = CombatPhase::PlayerPlayPhase;
+        state.player.energy = 1;
+        state.relics.push(sts2_core::Relic {
+            id: NonZeroU32::new(1).unwrap(),
+            kind: sts2_core::RelicKind::IronClub,
+            counter: 3,
+            is_wax: false,
+            is_melted: false,
+        });
+        apply_power_to_player(&mut state, PowerKind::Stratagem, 1);
+        let played = push_hand_skill(&mut state, id);
+        push_hand_skill(&mut state, CardId::DefendRegent);
+        push_hand_skill(&mut state, CardId::Venerate);
+        state.player.discard.extend(state.player.hand.drain(1..));
+
+        play_card(&mut state, 0, target);
+        assert!(state.pending_choice.is_some());
+        assert!(state.player.play.contains(&played));
+        resolve_choice_atomic_apply(&mut state, &[0]);
+        assert!(state.player.play.is_empty());
+        if id == CardId::ShiningStrike {
+            assert_eq!(state.player.draw.first(), Some(&played));
+            assert_eq!(state.player.pinned_top.first(), Some(&played));
+        } else {
+            assert_eq!(state.player.hand.last(), Some(&played));
+        }
+        assert!(state.player.discard.is_empty());
+    }
+}
+
 /// ShiningStrike: damage + 2 Stars + reinsert resolving card on
 /// top of draw pile (`!exhausts` arm). Bead `sts2-rs-a649q`
 /// extends the damage+stars test to assert the grne-follow-up

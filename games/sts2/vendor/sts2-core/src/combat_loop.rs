@@ -5680,6 +5680,19 @@ pub fn flush_played_cards_after_choice(state: &mut CombatState) {
             fire_after_card_exhausted(state, card.card_id, uid, None, card.tags, card.card_type);
             continue;
         }
+        // An after-play draw can pause for a choice. As in finish_card_play,
+        // the card's own return takes priority over Rebound and Nostalgia.
+        match card.card_id {
+            cards::CardId::ShiningStrike => {
+                state.insert_card_into_draw_pile(uid, false);
+                continue;
+            }
+            cards::CardId::ParticleWall => {
+                state.move_card_to_hand(uid);
+                continue;
+            }
+            _ => {}
+        }
         let is_attack_or_skill = matches!(
             card.card_type,
             cards::CardType::Attack | cards::CardType::Skill
