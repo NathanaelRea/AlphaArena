@@ -9,20 +9,8 @@ run=$1
 export PATH="$PWD/.venv/bin:$PATH"
 here=benchmarks/sts2
 
-# RUN_DIR/throttle holds a percentage (1-99): the trainer and its actors run that share of every
-# 20 seconds and are paused for the rest, which leaves the GPU and CPU to other work. No file,
-# or 100, runs flat out. A change takes effect within 20 seconds.
-throttle() {
-  local pct on
-  pct=$(cat "$run/throttle" 2>/dev/null)
-  case "$pct" in ''|*[!0-9]*) pct=100 ;; esac
-  if [ "$pct" -ge 100 ] || [ "$pct" -lt 1 ]; then sleep 5; return; fi
-  on=$(( (20 * pct + 50) / 100 ))
-  sleep "$on"
-  kill -STOP -- -$pid 2>/dev/null
-  sleep $(( 20 - on ))
-  kill -CONT -- -$pid 2>/dev/null
-}
+# Pace actor rounds and GPU training batches without freezing the process group.
+export AA_TRAIN_THROTTLE="$run/throttle"
 
 while [ ! -e "$run/STOP" ]; do
   mix=$(python3 $here/curriculum.py "$run")
@@ -38,7 +26,7 @@ while [ ! -e "$run/STOP" ]; do
     while [ $SECONDS -lt $poll ]; do
       kill -0 $pid 2>/dev/null || break
       [ -e "$run/STOP" ] || [ -e "$run/RESTART" ] && break
-      throttle
+      sleep 5
     done
     python3 $here/prune_checkpoints.py "$run/checkpoints" > /dev/null 2>&1
     if [ -e "$run/STOP" ] || [ -e "$run/RESTART" ] || [ "$(python3 $here/curriculum.py "$run")" != "$mix" ]; then

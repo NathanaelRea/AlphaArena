@@ -8,6 +8,7 @@ from alphaarena.data import Json, Rng, now
 from alphaarena.model import Net, FramePointer, frame_pointer
 from alphaarena.model.tape import Vec, zeros, add_into
 from alphaarena.teacher.distill import Distiller
+from .throttle import TrainingPacer
 from .rollout import Step, Batch, Reward, gae, log_probs
 
 
@@ -236,6 +237,7 @@ def device_minibatch(
             frame_pointer(batch.trajectories[pair[0]].steps[pair[1]].frame)
         )
     var first = 0
+    var pacer = TrainingPacer()
     while first < size:
         var end = net.batch_end(frames, first)
         var part = List[FramePointer]()
@@ -320,6 +322,7 @@ def device_minibatch(
         phases.embed += net.gpu.value().seconds[6] - embed
         phases.slowest = max(phases.slowest, elapsed)
         first = end
+        pacer.pace(tick)
     if len(local) > 0 and len(local[0]) > 0:
         var nw = len(local)
         var np = len(net.grads)

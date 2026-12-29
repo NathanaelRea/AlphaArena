@@ -37,6 +37,9 @@ body,h1,h2,h3,p,figure,ul{margin:0}
 .tabs a:hover{color:var(--ink)}
 .tabs [aria-current]{color:var(--ink);font-weight:600;border-bottom-color:var(--ink)}
 .state{display:flex;align-items:center;gap:14px;margin-left:auto;font-size:13px;color:var(--ink2);white-space:nowrap}
+.throttle{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink2);white-space:nowrap}
+.throttle input{width:104px;accent-color:var(--s1);cursor:pointer}
+.throttle output{min-width:4ch;text-align:right;color:var(--ink);font-variant-numeric:tabular-nums}
 .chip{display:inline-flex;align-items:center;gap:7px;color:var(--ink);font-weight:550}
 .chip i{width:8px;height:8px;border-radius:50%;background:var(--ink2);flex:none}
 .chip.good i{background:var(--good)} .chip.warn i{background:var(--warn)} .chip.crit i{background:var(--crit)}
@@ -145,7 +148,8 @@ footer a{color:inherit;text-underline-offset:3px}
   .hero strong{font-size:64px;letter-spacing:-3px}
   .figs{gap:20px 32px}
   .fig strong{font-size:22px}
-  .state small{display:none}
+  .throttle{order:2;width:100%;margin-top:8px}
+  .throttle input{flex:1}
   .tabs{gap:20px}
   th,td{padding:9px 5px}
   .block{padding:22px 0 30px}
@@ -160,7 +164,13 @@ footer a{color:inherit;text-underline-offset:3px}
     <a href="#generalization">Generalization</a><a href="#parity">Parity</a>
   </nav>
   <div class="state" id="status" role="status">Connecting…</div>
+  <div class="throttle" title="Target training pace. Workers yield between batches. 100% runs at full speed.">
+    <label for="throttle">Throttle</label>
+    <input id="throttle" type="range" min="5" max="100" step="5" disabled>
+    <output for="throttle" id="percent"></output>
+  </div>
 </div></header>
+<div class="wrap" id="saveError" role="alert"></div>
 <main class="wrap">
   <div id="failure" role="alert"></div>
   <div id="view"></div>
@@ -666,8 +676,7 @@ function render(preserve=false) {
   const online=d.service==='active' && lag<300 && !d.stop;
   const [state,kind]=online?['Training','good']:d.stop?['Paused','warn']:d.service==='active'?['Stalled','crit']:
     d.service==='unknown'?['Unknown','']:['Stopped','crit'];
-  $('status').innerHTML=`${finite(learning.throttle)&&learning.throttle<100?'<small>'+num(learning.throttle)+'% throttle</small>':''}
-    <span class="chip ${kind}"><i></i>${state}</span>`;
+  $('status').innerHTML=`<span class="chip ${kind}"><i></i>${state}</span>`;
   const alarm=page!=='parity' && d.parity?.latest?.alarm;
   let body;
   try {body=view(d)} catch (error) {
@@ -688,7 +697,40 @@ function render(preserve=false) {
   if (focus>=0) focusables()[focus]?.focus({preventScroll:true});
   for (const [id,i] of cursors) $(id)?.restore?.(i);
 }
+const throttle=$('throttle');
+let editing=false, revision=0;
+function showThrottle(value) {
+  throttle.value=value;
+  $('percent').textContent=value+'%';
+  throttle.setAttribute('aria-valuetext',value+'% target pace');
+}
+throttle.oninput=()=>{
+  editing=true;
+  showThrottle(throttle.value);
+};
+throttle.onchange=async()=>{
+  const value=Number(throttle.value);
+  throttle.disabled=true;
+  $('saveError').textContent='';
+  try {
+    const response=await fetch('throttle',{method:'PUT',body:String(value),signal:AbortSignal.timeout(5000)});
+    if (!response.ok) throw Error(response.status);
+    data.learning.throttle=value;
+    render(true);
+  } catch {
+    showThrottle(data.learning.throttle??100);
+    $('saveError').textContent='Could not confirm throttle change. Check the next refresh.';
+  } finally {
+    revision++;
+    editing=false;
+    throttle.disabled=false;
+  }
+};
 function refresh() {
+  if (!editing && data.learning) {
+    showThrottle(data.learning.throttle??100);
+    throttle.disabled=location.protocol==='file:';
+  }
   render(true);
   $('refresh').textContent='Refreshed '+new Date().toLocaleTimeString()+' · checks every 15 seconds';
   $('failure').replaceChildren();
@@ -697,10 +739,12 @@ let busy=false;
 async function poll() {
   if (document.hidden || busy || location.protocol==='file:') return;
   busy=true;
+  const started=revision;
   try {
     const response=await fetch('data.json',{cache:'no-store',signal:AbortSignal.timeout(12000)});
     if (!response.ok) throw Error(response.status);
     const next=await response.json();
+    if (started!==revision) return;
     data=next;
     refresh();
   } catch (e) {

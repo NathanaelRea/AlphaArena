@@ -11,6 +11,7 @@ from alphaarena.model.gpu import limit_device_memory
 from alphaarena.hints import LookaheadHints, model_schema, lookahead_on
 from alphaarena.features.history import HistorySpec, GameHistory
 from alphaarena.eval.play import players_of, sample_settings
+from .throttle import TrainingPacer
 from .rollout import Batch, Trajectory, Step, log_probs, sample
 
 comptime CURRENT = 0
@@ -494,10 +495,12 @@ struct Worker(Movable):
         var turn = 0
         var logits = List[List[Float32]]()
         var values = List[Float32]()
+        var pacer = TrainingPacer()
         while (
             live or collected[0] < target
             or (second_target and collected[1] < second_target)
         ):
+            var round_start = now()
             # Each round every live env makes one decision. Games start and frames are read in
             # env order, the network seats' forward passes run together, then each env samples
             # and steps in order. A game starts only while the decisions recorded so far, counting
@@ -665,6 +668,7 @@ struct Worker(Movable):
                     if not games[env].active:
                         live -= 1
                     self.discard_check(batches[actor])
+            pacer.pace(round_start)
         if self.hints:
             batches[0].hints = self.hints.value().stats()
         var total = now() - began

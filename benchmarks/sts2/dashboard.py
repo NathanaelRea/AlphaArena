@@ -4,7 +4,7 @@
     python3 benchmarks/sts2/dashboard.py RUN_DIR [--host HOST] [--port PORT] [--unit UNIT]
 
 Shows curriculum, win rates, training metrics and optional diagnostic studies.
-All run files are read-only. Only the dashboard and its snapshot are served.
+Anyone with dashboard access can adjust RUN_DIR/throttle. Bind only on a trusted network.
 """
 
 import argparse
@@ -14,6 +14,7 @@ import os
 import re
 import sqlite3
 import subprocess
+import tempfile
 import threading
 import time
 from collections import deque
@@ -212,6 +213,14 @@ class Run:
             pass
         return None
 
+    def set_throttle(self, percent):
+        # The loop reads this asynchronously. A partial or empty file means full speed.
+        path = Path(self.run_dir) / "throttle"
+        with tempfile.TemporaryDirectory(dir=self.run_dir) as directory:
+            tmp = Path(directory) / "throttle"
+            tmp.write_text(f"{percent}\n")
+            tmp.replace(path)
+
     def _log_facts(self):
         mix, exits = None, []
         try:
@@ -353,18 +362,25 @@ def _page(snapshot):
     return page.replace("/*INIT*/null", init, 1).encode("utf-8")
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("run_dir")
-    ap.add_argument("--host", default="127.0.0.1")
-    ap.add_argument("--port", type=int, default=8377)
-    ap.add_argument("--unit", default="sts2-train")
-    ap.add_argument("--parity", help="directory written by parity.py")
-    ap.add_argument("--autofix", help="directory written by autofix.py")
-    args = ap.parse_args()
-    run = Run(args.run_dir, args.unit, args.parity, args.autofix)
-
+def _handler(run):
     class Handler(BaseHTTPRequestHandler):
+        def do_PUT(self):
+            # PUT requires a browser preflight across origins. We don't enable CORS.
+            if self.path != "/throttle":
+                return self.send_error(404)
+            length = self.headers.get("Content-Length")
+            if length not in ("1", "2", "3"):
+                return self.send_error(400)
+            raw = self.rfile.read(int(length))
+            if not raw.isdigit() or int(raw) not in range(5, 101, 5):
+                return self.send_error(400)
+            try:
+                run.set_throttle(int(raw))
+            except OSError:
+                return self.send_error(500, "Could not save throttle")
+            self.send_response(204)
+            self.end_headers()
+
         def do_GET(self):
             path = self.path.split("?")[0]
             if path in ("/", "/index.html"):
@@ -384,7 +400,21 @@ def main():
         def log_message(self, format, *args):
             pass
 
-    ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()
+    return Handler
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("run_dir")
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8377)
+    ap.add_argument("--unit", default="sts2-train")
+    ap.add_argument("--parity", help="directory written by parity.py")
+    ap.add_argument("--autofix", help="directory written by autofix.py")
+    args = ap.parse_args()
+    run = Run(args.run_dir, args.unit, args.parity, args.autofix)
+
+    ThreadingHTTPServer((args.host, args.port), _handler(run)).serve_forever()
 
 
 if __name__ == "__main__":
