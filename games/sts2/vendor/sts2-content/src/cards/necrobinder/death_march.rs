@@ -116,6 +116,28 @@ mod tests {
         assert_eq!(state.combat_log.cards_drawn_by_effect_this_turn, 2);
     }
 
+    #[test]
+    fn iteration_draws_before_the_turn_draw_fills_the_hand() {
+        let mut state = CombatState::default();
+        state.player.current_hp = 10;
+        apply_power_to_player(&mut state, PowerKind::Iteration, 3);
+        for i in 0..10 {
+            let id = if i == 2 {
+                CardId::Dazed
+            } else {
+                CardId::StrikeNecrobinder
+            };
+            let uid = mint(&mut state, id);
+            state.player.draw.push(uid);
+        }
+
+        // Dazed triggers all three effect draws, leaving room for only
+        // seven of the nine regular draws.
+        assert_eq!(state.draw_into_hand(9), 7);
+        assert_eq!(state.player.hand.len(), 10);
+        assert_eq!(state.combat_log.cards_drawn_by_effect_this_turn, 3);
+    }
+
     fn mint_into_play(state: &mut CombatState, upgraded: bool) -> sts2_core::CardUid {
         let mut card =
             crate::cards::spec_index::card_pod_from_id(CardId::DeathMarch, upgraded).expect("spec");
