@@ -5261,10 +5261,10 @@ impl CombatState {
         // replaces the per-drawn-card `player.powers` walk. Gated on the
         // `present_kinds` superset first: no live ChainsOfBinding anywhere ⇒
         // the walk would find nothing ⇒ 0, bit-identically.
-        let chains_stacks: u32 = if self
-            .powers
-            .present_kinds()
-            .contains(crate::powers::PowerKind::ChainsOfBinding)
+        // Enemy-turn draws (e.g. Gremlin Horn after a Doom kill) enter
+        // the next hand unbound, ahead of the player's first draws.
+        let chains_stacks: u32 = if self.side == Side::Player
+            && self.powers.present_kinds().contains(PowerKind::ChainsOfBinding)
         {
             let mut amt: i32 = 0;
             for puid in &self.player.powers {
@@ -15834,6 +15834,27 @@ mod tests {
         state.draw_into_hand(1);
         assert_eq!(state.player.hand.as_slice(), &[first, second]);
         assert_eq!(state.player.draw.as_slice(), &[third]);
+    }
+
+    #[test]
+    fn chains_of_binding_skips_enemy_turn_draws() {
+        let mut state = CombatState::default();
+        state.player.current_hp = 10;
+        apply_player_power_legacy(&mut state, PowerKind::ChainsOfBinding, 3);
+        for _ in 0..5 {
+            push_draw_test_card(&mut state);
+        }
+
+        state.side = Side::Enemy;
+        state.draw_into_hand_card_effect(1);
+        state.side = Side::Player;
+        state.combat_log.reset_per_turn();
+        state.draw_into_hand(4);
+
+        let bound: Vec<_> = state.cards.iter().enumerate()
+            .filter_map(|(i, c)| c.affliction.is_some().then_some(i))
+            .collect();
+        assert_eq!(bound, [1, 2, 3]);
     }
 
     #[test]
