@@ -783,6 +783,18 @@ impl Card {
         i32::from(self.cost) - self.combat_var(VarKey::MelancholyExcess)
     }
 
+    pub fn transfigure(&mut self) {
+        if !self.is_x_cost() && self.cost >= 0 {
+            // A death can discount Melancholy past its displayed cost of zero.
+            if self.card_id == CardId::Melancholy && self.melancholy_cost() < 0 {
+                self.set_melancholy_cost(self.melancholy_cost() + 1);
+            } else {
+                self.cost = self.cost.saturating_add(1);
+            }
+        }
+        self.base_replay_count = self.base_replay_count.saturating_add(1);
+    }
+
     pub(crate) fn set_melancholy_cost(&mut self, cost: i32) {
         self.cost = cost.max(0) as i8;
         if cost < 0 {

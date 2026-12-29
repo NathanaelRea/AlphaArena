@@ -1,7 +1,7 @@
 use super::prelude::*;
 
 /// Transfigure (Rare, 1 energy, Skill, Self, Exhaust). Choose a card in hand;
-/// increase its cost by 1 this combat (unless X-cost / already free below 0)
+/// increase its cost by 1 this combat (unless X-cost or unplayable)
 /// and make it Replay (play one extra time). Upgrade: removes Exhaust.
 pub(crate) fn play_transfigure(state: &mut CombatState, _t: Option<CreatureUid>) -> EffectResult {
     match state.player.hand.as_slice() {
@@ -38,10 +38,7 @@ pub(crate) fn play_transfigure(state: &mut CombatState, _t: Option<CreatureUid>)
 fn apply_transfigure_to(state: &mut CombatState, uid: sts2_core::CardUid) {
     let idx = uid.0.get() as usize - 1;
     if let Some(card) = state.cards.get_mut(idx) {
-        if !card.is_x_cost() && card.cost >= 0 {
-            card.cost = card.cost.saturating_add(1);
-        }
-        card.base_replay_count = card.base_replay_count.saturating_add(1);
+        card.transfigure();
     }
 }
 
@@ -159,6 +156,21 @@ mod tests {
             "lone card cost bumped +1"
         );
         assert_eq!(state.cards[a.0.get() as usize - 1].base_replay_count, 1);
+    }
+
+    #[test]
+    fn transfigure_spends_melancholys_excess_discount_before_raising_cost() {
+        let mut state = CombatState::default();
+        let uid = mint(&mut state, CardId::Melancholy);
+        state.player.hand.push(uid);
+        for _ in 0..4 {
+            state.reduce_melancholy_cost_on_death();
+        }
+        play_transfigure(&mut state, None);
+        assert_eq!(state.cards[0].cost, 0);
+        play_transfigure(&mut state, None);
+        assert_eq!(state.cards[0].cost, 1);
+        assert_eq!(state.cards[0].base_replay_count, 2);
     }
 
     #[test]

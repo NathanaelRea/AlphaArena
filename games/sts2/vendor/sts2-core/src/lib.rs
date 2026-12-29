@@ -7251,10 +7251,7 @@ fn resolve_transfigure_card_in_hand(state: &mut CombatState, pc: &PendingChoice,
     };
     let idx = uid.0.get() as usize - 1;
     if let Some(card) = state.cards.get_mut(idx) {
-        if !card.is_x_cost() && card.cost >= 0 {
-            card.cost = card.cost.saturating_add(1);
-        }
-        card.base_replay_count = card.base_replay_count.saturating_add(1);
+        card.transfigure();
     }
 }
 
