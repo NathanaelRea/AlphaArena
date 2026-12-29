@@ -21,6 +21,11 @@ pub(crate) fn on_after_side_turn_start_letter_opener(
 }
 
 pub(crate) fn on_skill_played(state: &mut CombatState) {
+    // A nested play can end combat and reset the counter before its
+    // enclosing Skill finishes (e.g. Beat Down).
+    if state.is_over {
+        return;
+    }
     let Some(relic) = letter_opener_relic_mut(state) else {
         return;
     };

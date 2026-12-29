@@ -1269,6 +1269,40 @@ mod tests {
     }
 
     #[test]
+    fn lethal_beat_down_leaves_letter_opener_reset() {
+        use crate::cards::spec_index::card_pod_from_id;
+        use sts2_core::cards::CardId::{BeatDown, StrikeIronclad};
+        use sts2_core::runstate::RoomType;
+        use sts2_core::RelicId::LetterOpener;
+
+        crate::cards::dispatch::ensure_installed();
+        sts2_core::relic_effects::ensure_installed();
+        let mut rs = fresh_run();
+        rs.game_version = sts2_core::GameVersion::V0_111_0;
+        rs.relics.push(LetterOpener);
+        rs.master_deck.clear();
+        for id in [BeatDown, StrikeIronclad, StrikeIronclad] {
+            rs.master_deck.push(card_pod_from_id(id, false).unwrap());
+        }
+        let nibbit = MonsterSpawnArgs::Nibbit {
+            is_alone: true,
+            is_front: true,
+        };
+        let roster = [(MonsterKind::Nibbit, nibbit, 6)];
+        let mut combat = enter_combat_from_roster(&rs, &roster, RoomType::Monster);
+        // Checking for a second Strike ends combat before Beat Down finishes.
+        for uid in combat.player.hand.clone() {
+            if combat.cards[uid.get() as usize - 1].card_id == StrikeIronclad {
+                sts2_core::cards::discard(&mut combat.player, uid).unwrap();
+            }
+        }
+        sts2_core::combat_loop::play_card(&mut combat, 0, None);
+        assert!(combat.player_won);
+        exit_combat(&mut rs, &combat);
+        assert_eq!(rs.relic_counters[&LetterOpener], 0);
+    }
+
+    #[test]
     fn exit_combat_flushes_relic_counters_back_to_run() {
         // The combat-side counter (e.g. EmberTea decremented this
         // fight) is written back keyed by RelicId for the next room.
