@@ -2263,6 +2263,32 @@ mod tests {
     }
 
     #[test]
+    fn waterfall_giant_revive_does_not_trigger_reaper_form_on_the_killing_hit() {
+        use sts2_core::card_effects::apply_power_to_creature;
+        use sts2_core::damage::apply_damage_with_final;
+        use sts2_core::hooks::{CreatureRef, ValueProps};
+
+        let (mut state, owner) = waterfall_giant_combat(30);
+        state.init_player_creature();
+        let player = state.player.creature_uid.unwrap();
+        apply_power_to_creature(&mut state, owner, PowerKind::SteamEruption, 24);
+        apply_power_to_creature(&mut state, player, PowerKind::ReaperForm, 1);
+        apply_power_to_creature(&mut state, player, PowerKind::Shroud, 3);
+
+        let hit = |state: &mut CombatState| {
+            apply_damage_with_final(state, CreatureRef::Player, owner, 30, ValueProps::MOVE)
+        };
+        assert!(hit(&mut state).was_target_killed);
+        assert_eq!(state.creatures[0].current_hp, 999_999_999);
+        assert_eq!(state.player.block, 0);
+
+        // A subsequent hit on the revived Giant can apply Doom as usual.
+        assert!(!hit(&mut state).was_target_killed);
+        assert_eq!(state.player.block, 3);
+        assert_eq!(creature_power_amount(&state, owner, PowerKind::Doom), 30);
+    }
+
+    #[test]
     fn waterfall_giant_doom_kill_heals_before_explosion() {
         use sts2_core::card_effects::apply_power_to_creature;
         use sts2_core::{Relic, RelicKind};

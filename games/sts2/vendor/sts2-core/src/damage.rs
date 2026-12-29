@@ -801,6 +801,7 @@ fn apply_damage_with_final_impl(
         modified_hp_loss,
         blocked.saturating_add(hp_loss),
         was_fully_blocked,
+        just_died,
     );
     // Resolve lethal-hit effects before cleaning up powers for revival.
     // Reattach and Adaptable also clear the killing hit's Monarch's Gaze.

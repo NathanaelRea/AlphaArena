@@ -7581,6 +7581,7 @@ pub fn dispatch_after_damage_given(
             unblocked_damage,
             total_damage,
             was_fully_blocked,
+            false,
         );
     });
 }
@@ -7597,6 +7598,7 @@ pub(crate) fn dispatch_after_damage_given_enemy_target(
     unblocked_damage: i32,
     total_damage: i32,
     was_fully_blocked: bool,
+    was_target_killed: bool,
 ) {
     debug_assert!(
         matches!(ctx.target, CreatureRef::Enemy(_)),
@@ -7610,6 +7612,7 @@ pub(crate) fn dispatch_after_damage_given_enemy_target(
             unblocked_damage,
             total_damage,
             was_fully_blocked,
+            was_target_killed,
         );
     });
 }
@@ -7622,6 +7625,7 @@ fn dispatch_after_damage_given_body(
     unblocked_damage: i32,
     total_damage: i32,
     was_fully_blocked: bool,
+    was_target_killed: bool,
 ) {
     // ── Read-only listener walk ─────────────────────────────────────────
     // Perf (sts2-rs-05mjm / #51): `after_damage_given` is a `noop_hook!` no-op
@@ -7670,7 +7674,7 @@ fn dispatch_after_damage_given_body(
     // Damage-triggered powers supply their own debuffs. Restore the card
     // source before the attack continues (e.g. Blight Strike's own Doom).
     without_card_source(state, |state| {
-        after_damage_given_powers(state, ctx, unblocked_damage, total_damage);
+        after_damage_given_powers(state, ctx, unblocked_damage, total_damage, was_target_killed);
     });
 }
 
@@ -7679,9 +7683,15 @@ fn after_damage_given_powers(
     ctx: &DamageCtx,
     unblocked_damage: i32,
     total_damage: i32,
+    was_target_killed: bool,
 ) {
     let mut died_during_doom = false;
-    if ctx.props.is_powered() && total_damage > 0 && power_kind_live(state, PowerKind::ReaperForm) {
+    // Reaper Form skips killing hits even if the target already revived (Steam Eruption).
+    if !was_target_killed
+        && ctx.props.is_powered()
+        && total_damage > 0
+        && power_kind_live(state, PowerKind::ReaperForm)
+    {
         let dealer_is_owner_or_pet = match ctx.dealer {
             CreatureRef::Player => true,
             CreatureRef::Enemy(uid) => state.player.pet_uid == Some(uid),
@@ -26463,7 +26473,7 @@ mod power_hook_liveness {
             }
             PowerHook::AfterDamageGiven | PowerHook::AfterDamageGivenEnemyTarget => {
                 for fully_blocked in [false, true] {
-                    super::dispatch_after_damage_given_body(s, &damage, 3, 5, fully_blocked);
+                    super::dispatch_after_damage_given_body(s, &damage, 3, 5, fully_blocked, false);
                 }
             }
             PowerHook::ModifyHpLost => {
