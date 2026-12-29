@@ -4,8 +4,11 @@ use super::prelude::*;
 pub(crate) fn play_glow(state: &mut CombatState, _t: Option<CreatureUid>) -> EffectResult {
     let stars = if current_card_upgraded(state) { 2 } else { 1 };
     gain_stars(state, stars);
-    let _ = sts2_core::cards::draw_via_state(state, 1);
-    apply_power_to_player(state, PowerKind::DrawCardsNextTurn, 1);
+    sts2_core::cards::draw_then(
+        state,
+        1,
+        sts2_core::PostChoiceEffect::ApplyPlayerPower(PowerKind::DrawCardsNextTurn, 1),
+    );
     EffectResult::Resolved
 }
 

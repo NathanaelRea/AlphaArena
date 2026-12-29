@@ -685,7 +685,7 @@ fn glitterstream_next_turn_block_carries_dexterity() {
     assert_eq!(player_has_power(&state, PowerKind::BlockNextTurn), Some(8));
 }
 
-/// Glow: 1 Star + draws 2 cards from the draw pile.
+/// Glow grants one star, draws one card now and one next turn.
 #[test]
 fn glow_gains_one_star_draws_one_and_arms_next_turn_draw() {
     install_pool();
@@ -708,6 +708,34 @@ fn glow_gains_one_star_draws_one_and_arms_next_turn_draw() {
             .map(|p| p.amount)
     });
     assert_eq!(dnt_amount, Some(1));
+}
+
+#[test]
+fn glow_grants_stars_before_stratagem_and_next_turn_draw_after_the_pick() {
+    use sts2_core::{
+        combat_loop::play_card, resolve_choice_atomic_apply, CombatPhase, Side, StepResult,
+    };
+
+    install_pool();
+    let (mut state, _) = fresh_state_with_enemy(200);
+    state.init_player_creature();
+    state.side = Side::Player;
+    state.phase = CombatPhase::PlayerPlayPhase;
+    state.player.energy = 1;
+    apply_power_to_player(&mut state, PowerKind::Stratagem, 1);
+    push_hand_skill(&mut state, CardId::Glow);
+    push_hand_skill(&mut state, CardId::DefendRegent);
+    push_hand_skill(&mut state, CardId::Venerate);
+    state.player.discard.extend(state.player.hand.drain(1..));
+
+    assert_eq!(play_card(&mut state, 0, None), StepResult::PendingChoice);
+    assert_eq!(state.player.stars, 1);
+    assert!(state.player.hand.is_empty());
+    assert_eq!(state.player_power_amount(PowerKind::DrawCardsNextTurn), 0);
+
+    resolve_choice_atomic_apply(&mut state, &[0]);
+    assert_eq!(state.player.hand.len(), 2, "Stratagem pick plus Glow draw");
+    assert_eq!(state.player_power_amount(PowerKind::DrawCardsNextTurn), 1);
 }
 
 /// Bead `sts2-rs-tc2ah`: upgraded Glow gains 2 stars (StarsVar
