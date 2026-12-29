@@ -378,6 +378,18 @@ pub fn dispatch_on_card_played(state: &mut CombatState, card_uid: CardUid) {
     on_card_played_stub(state, card_uid);
 }
 
+// Swift and Sown are spent when they trigger. After-play effects such as
+// Music Box must copy the card with that bonus already consumed.
+fn take_first_play_bonus(card: &mut Card, enchantment: EnchantmentId, bit: i32) -> i32 {
+    let amount = card.enchantment(enchantment);
+    let used = card.combat_var(VarKey::Generic);
+    if amount <= 0 || used & bit != 0 {
+        return 0;
+    }
+    card.set_combat_var(VarKey::Generic, used | bit);
+    amount
+}
+
 /// Per-card listener body.
 ///
 /// **Wave 2 (`sts2-rs-vkpir`) — dynamic damage triplet wired:**
@@ -405,21 +417,16 @@ pub fn dispatch_on_card_played(state: &mut CombatState, card_uid: CardUid) {
 ///     wiring; inert here by design.
 #[inline]
 fn on_card_played_stub(state: &mut CombatState, card_uid: CardUid) {
-    // Snapshot enchantment counters BEFORE any mutation — borrow
-    // discipline: the immutable borrow of `card_for` dies before we
-    // call `apply_damage_to_player` / `gain_block_player` (which
-    // need `&mut state`).
-    let (momentum_amount, has_corrupted, adroit_amount, swift_amount, sown_amount, used_bits) = {
-        let Some(card) = card_for(state, card_uid) else {
+    let (momentum_amount, has_corrupted, adroit_amount, swift_amount, sown_amount) = {
+        let Some(card) = crate::card_by_uid_mut(&mut state.cards, card_uid) else {
             return;
         };
         (
             card.enchantment(EnchantmentId::Momentum),
             card.has_enchantment(EnchantmentId::Corrupted),
             card.enchantment(EnchantmentId::Adroit),
-            card.enchantment(EnchantmentId::Swift),
-            card.enchantment(EnchantmentId::Sown),
-            card.combat_var(VarKey::Generic),
+            take_first_play_bonus(card, EnchantmentId::Swift, SWIFT_USED_BIT),
+            take_first_play_bonus(card, EnchantmentId::Sown, SOWN_USED_BIT),
         )
     };
 
@@ -447,16 +454,11 @@ fn on_card_played_stub(state: &mut CombatState, card_uid: CardUid) {
         crate::card_effects::gain_block_player(state, adroit_amount);
     }
 
-    // Swift: draw N cards on first play per combat. Python pin checks
-    // `not combat_vars[_used_key("Swift")]`; the marker is set in
-    // `after_card_played` immediately after this site resolves.
-    if swift_amount > 0 && (used_bits & SWIFT_USED_BIT) == 0 {
+    if swift_amount > 0 {
         let _ = state.draw_into_hand_card_effect(swift_amount);
     }
 
-    // Sown: gain N energy on first play per combat. Same first-play
-    // gate as Swift; marker set in after_card_played.
-    if sown_amount > 0 && (used_bits & SOWN_USED_BIT) == 0 {
+    if sown_amount > 0 {
         state.gain_energy(sown_amount);
     }
 }
@@ -466,8 +468,8 @@ fn on_card_played_stub(state: &mut CombatState, card_uid: CardUid) {
 // ---------------------------------------------------------------------------
 
 /// Fire enchantment `after_card_played` for a card whose effect has
-/// fully resolved. Marks first-play-only enchantments (Swift / Sown /
-/// Vigorous / Glam) as consumed and ticks Goopy's exhaust scaling.
+/// fully resolved. Marks Vigorous and Glam as consumed and ticks Goopy's
+/// exhaust scaling.
 ///
 /// Python entry: `enchantments.py:184` — `after_card_played(card)`.
 pub fn dispatch_after_card_played(state: &mut CombatState, card_uid: CardUid) {
@@ -480,16 +482,6 @@ pub fn dispatch_after_card_played(state: &mut CombatState, card_uid: CardUid) {
     after_card_played_stub(state, card_uid);
 }
 
-/// Per-card listener body.
-///
-/// **Wave 2 (`sts2-rs-vkpir`):** Vigorous-used bit.
-///
-/// **Wave 3 (`sts2-rs-g7rni`):** Swift / Sown / Glam consumed markers.
-/// Mirrors Python's `for name in ("Swift", "Sown", "Vigorous", "Glam"):
-/// if card.has_enchantment(name): card.combat_vars[_used_key(name)] = 1`
-/// at `enchantments.py:184-194`.
-///
-/// Pending (Wave 4+): Goopy exhaust scaling tick.
 #[inline]
 fn after_card_played_stub(state: &mut CombatState, card_uid: CardUid) {
     let idx = (card_uid.get() as usize).saturating_sub(1);
@@ -502,12 +494,6 @@ fn after_card_played_stub(state: &mut CombatState, card_uid: CardUid) {
     }
     if card.has_enchantment(EnchantmentId::Glam) {
         bits |= GLAM_USED_BIT;
-    }
-    if card.has_enchantment(EnchantmentId::Swift) {
-        bits |= SWIFT_USED_BIT;
-    }
-    if card.has_enchantment(EnchantmentId::Sown) {
-        bits |= SOWN_USED_BIT;
     }
     card.set_combat_var(VarKey::Generic, bits);
     if card.has_enchantment(EnchantmentId::Goopy) {
@@ -901,7 +887,7 @@ mod tests {
     }
 
     /// Swift: draw N on first play; subsequent plays of the same card
-    /// instance are inert (consumed marker set in after_card_played).
+    /// instance are inert.
     #[test]
     fn swift_first_play_draws_then_consumed() {
         let mut state = state_with_one_enchanted_card(EnchantmentId::Swift, 1);
@@ -925,8 +911,6 @@ mod tests {
         dispatch_on_card_played(&mut state, uid(1));
         assert_eq!(state.player.hand.len(), hand_before + 1, "Swift drew 1");
         assert_eq!(state.player.draw.len(), draw_before - 1);
-        // Set the consumed marker (Wave 3 after_card_played wiring).
-        dispatch_after_card_played(&mut state, uid(1));
         assert_eq!(
             state.cards[0].combat_var(VarKey::Generic) & 0b0100,
             0b0100,
@@ -945,7 +929,6 @@ mod tests {
         state.player.energy = 0;
         dispatch_on_card_played(&mut state, uid(1));
         assert_eq!(state.player.energy, 2);
-        dispatch_after_card_played(&mut state, uid(1));
         assert_eq!(
             state.cards[0].combat_var(VarKey::Generic) & 0b1000,
             0b1000,

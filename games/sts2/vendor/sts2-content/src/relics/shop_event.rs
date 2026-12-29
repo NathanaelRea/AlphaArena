@@ -12283,6 +12283,38 @@ mod tests {
     }
 
     #[test]
+    fn music_box_copies_spent_swift_and_sown_enchantments() {
+        use sts2_core::card_effects::spawn_card_into_hand;
+        use sts2_core::cards::{CardId, EnchantmentId};
+        use sts2_core::combat_loop::play_card;
+
+        crate::relics::dispatch::ensure_installed();
+        crate::cards::dispatch::ensure_installed();
+        for enchantment in [EnchantmentId::Swift, EnchantmentId::Sown] {
+            let mut state = CombatState::default();
+            equip_relic(&mut state, RelicKind::MusicBox);
+            state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+            state.player.energy = 3;
+            state.spawn_enemy(sts2_core::MonsterKind::FlailKnight);
+            let defend = crate::cards::spec_index::card_pod_from_id(CardId::DefendIronclad, false).unwrap();
+            state.add_card_to_draw_pile(defend);
+            state.add_card_to_draw_pile(defend);
+            let mut attack = crate::cards::spec_index::card_pod_from_id(CardId::Slice, false).unwrap();
+            attack.set_enchantment(enchantment, 1);
+            let _ = spawn_card_into_hand(&mut state, attack);
+
+            play_card(&mut state, 0, Some(0));
+            let draws = usize::from(enchantment == EnchantmentId::Swift);
+            let energy = 3 + i32::from(enchantment == EnchantmentId::Sown);
+            assert_eq!(state.player.hand.len(), draws + 1);
+            assert_eq!(state.player.energy, energy);
+            play_card(&mut state, draws as u8, Some(0));
+            assert_eq!(state.player.hand.len(), draws);
+            assert_eq!(state.player.energy, energy);
+        }
+    }
+
+    #[test]
     fn music_box_copy_misses_the_ethereal_discount_from_the_play_that_created_it() {
         use sts2_core::card_effects::spawn_card_into_hand;
         use sts2_core::cards::CardId;
