@@ -3024,12 +3024,9 @@ fn listener_arcane_scroll(rs: &mut RunState) -> EffectResult {
     ) else {
         return EffectResult::NotImplemented;
     };
-    // Build through the registered card factory so spec stats are
-    // populated (a bare `pod_defaults()` leaves base_damage/cost at the
-    // POD defaults — see the transform-leg fix in this file, GH#30).
-    let card = sts2_core::lookup_card_factory()
-        .and_then(|f| f(card_id, false))
-        .unwrap_or_else(|| {
+    // Deck effects such as War Paint need the same version used to roll the rare.
+    let card =
+        crate::cards::v0111::card_pod_for(card_id, false, rs.game_version).unwrap_or_else(|| {
             let mut c = sts2_core::Card::pod_defaults();
             c.card_id = card_id;
             c
@@ -10628,6 +10625,28 @@ mod tests {
         rs.last_obtained_relic = Some(RelicId::ArcaneScroll);
         let _ = sts2_core::run_effects::dispatch_after_obtained(&mut rs);
         assert_eq!(rs.master_deck.len(), before_len + 1);
+    }
+
+    #[test]
+    fn listener_arcane_scroll_outbreak_is_eligible_for_war_paint() {
+        use sts2_core::{cards::CardId, potions::CharacterId, GameVersion};
+
+        crate::relics::dispatch::ensure_installed();
+        let version = GameVersion::V0_111_0;
+        let mut rs = crate::run_callbacks::new_run_manager_for_character_with_ascension_for(
+            version,
+            version.run_seed_hash("AA58731"),
+            CharacterId::Silent,
+            7,
+        )
+        .run_state;
+        rs.master_deck.retain(|c| c.card_id == CardId::Survivor);
+        rs.obtain_relic(RelicId::ArcaneScroll);
+        assert_eq!(rs.master_deck[1].card_id, CardId::OutbreakCard);
+
+        // War Paint checks the master deck before combat normalizes the cards.
+        rs.obtain_relic(RelicId::WarPaint);
+        assert!(rs.master_deck[1].upgraded);
     }
 
     #[test]
