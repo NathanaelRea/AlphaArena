@@ -7679,6 +7679,7 @@ fn after_damage_given_powers(
     unblocked_damage: i32,
     total_damage: i32,
 ) {
+    let mut died_during_doom = false;
     if ctx.props.is_powered() && total_damage > 0 && power_kind_live(state, PowerKind::ReaperForm) {
         let dealer_is_owner_or_pet = match ctx.dealer {
             CreatureRef::Player => true,
@@ -7704,6 +7705,7 @@ fn after_damage_given_powers(
                     .sum();
                 if reaper_total > 0 {
                     let doom = total_damage.saturating_mul(reaper_total);
+                    let was_alive = creature_uid_alive(state, target_uid);
                     crate::card_effects::apply_power_to_creature_with_applier(
                         state,
                         target_uid,
@@ -7711,6 +7713,7 @@ fn after_damage_given_powers(
                         doom,
                         state.player.creature_uid,
                     );
+                    died_during_doom = was_alive && !creature_uid_alive(state, target_uid);
                 }
             }
         }
@@ -7778,7 +7781,9 @@ fn after_damage_given_powers(
         }
     }
 
-    if power_kind_live(state, PowerKind::SicEmPower) {
+    // A lethal Osty hit still triggers Sic 'Em. If Sleight of Flesh kills
+    // the survivor while Doom resolves, the mark is gone before its turn.
+    if !died_during_doom && power_kind_live(state, PowerKind::SicEmPower) {
         if let (CreatureRef::Enemy(dealer_uid), Some(pet_uid)) = (ctx.dealer, state.player.pet_uid)
         {
             if dealer_uid == pet_uid {
