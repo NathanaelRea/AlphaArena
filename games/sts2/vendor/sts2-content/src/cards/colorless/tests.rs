@@ -4747,6 +4747,26 @@ fn enlightenment_expires_once_on_play_or_turn_end() {
 }
 
 #[test]
+fn frantic_escape_keeps_its_cost_increase_after_enlightenment_expires() {
+    use sts2_core::card_effects::PileKind;
+    use sts2_core::hooks::effective_card_cost;
+
+    crate::cards::dispatch::ensure_installed();
+    let (mut state, _) = fresh_state(CardId::Enlightenment, 0, 0);
+    add_player_creature(&mut state);
+    state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+    state.player.energy = 3;
+    let uid = crate::cards::status::spawn_frantic_escape(&mut state, PileKind::Hand);
+    state.cards[uid.get() as usize - 1].cost = 2;
+    let _ = play_enlightenment(&mut state, None);
+    assert_eq!(effective_card_cost(&state, uid), 1);
+    sts2_core::combat_loop::play_card(&mut state, 0, None);
+    assert_eq!(effective_card_cost(&state, uid), 3);
+    state.restore_wire_transient_costs_for_turn_start();
+    assert_eq!(effective_card_cost(&state, uid), 3);
+}
+
+#[test]
 fn enlightenment_then_snecko_restores_the_original_cost_once_on_play() {
     use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
     use sts2_core::hooks::effective_card_cost;
