@@ -4521,6 +4521,31 @@ fn play_hidden_gem_upgraded_increments_replay_count_by_three() {
     );
 }
 
+#[test]
+fn hidden_gem_skips_active_replays_without_rolling_until_glam_is_used() {
+    use sts2_core::cards::EnchantmentId;
+
+    install_pool();
+    let (mut state, _) = fresh_state(CardId::HiddenGem, 0, 0);
+    let strike = crate::cards::ironclad::strike_ironclad::spec();
+    let glam = push_draw_card(&mut state, &strike).get() as usize - 1;
+    let spiral = push_draw_card(&mut state, &strike).get() as usize - 1;
+    state.cards[glam].set_enchantment(EnchantmentId::Glam, 1);
+    state.cards[spiral].set_enchantment(EnchantmentId::Spiral, 1);
+    let before = state.run_rng.combat_card_selection.counter();
+
+    assert_eq!(play_hidden_gem(&mut state, None), EffectResult::Resolved);
+    assert_eq!(state.run_rng.combat_card_selection.counter(), before);
+    assert_eq!(state.cards[glam].base_replay_count, 0);
+    assert_eq!(state.cards[spiral].base_replay_count, 0);
+
+    crate::enchantments::mark_glam_used(&mut state.cards[glam]);
+    assert_eq!(play_hidden_gem(&mut state, None), EffectResult::Resolved);
+    assert_eq!(state.run_rng.combat_card_selection.counter(), before + 1);
+    assert_eq!(state.cards[glam].base_replay_count, HIDDEN_GEM_REPLAY);
+    assert_eq!(state.cards[spiral].base_replay_count, 0);
+}
+
 /// HiddenGem with only a playable Status (FranticEscape) in the draw pile.
 /// Returns that card's `base_replay_count` after the play.
 fn hidden_gem_on_lone_frantic_escape(version: sts2_core::GameVersion) -> i32 {
