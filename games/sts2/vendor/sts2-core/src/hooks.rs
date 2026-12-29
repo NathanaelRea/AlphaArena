@@ -9465,11 +9465,23 @@ const MODIFY_CARD_COST_KINDS: crate::PowerKindSet = crate::PowerKindSet::from_ki
 /// then rejects the 3-cost play for lack of energy (GH bug report).
 #[must_use]
 pub fn card_cost_locally_zeroed(state: &CombatState, card: &crate::cards::Card) -> bool {
-    (card.card_id == crate::cards::CardId::Flatten
+    local_cost_override(state, card).is_some_and(|cost| cost <= 0)
+}
+
+/// Temporary local energy cost before global modifiers. A cost below zero
+/// also suppresses surcharges.
+#[must_use]
+pub fn local_cost_override(state: &CombatState, card: &crate::cards::Card) -> Option<i32> {
+    match card.combat_var(crate::cards::VarKey::FreeThisTurn) {
+        0 => {}
+        n if n > 0 => return Some(n - 1),
+        n => return Some(n),
+    }
+    ((card.card_id == crate::cards::CardId::Flatten
         && state.combat_log.osty_attacks_this_turn
             > card.combat_var(crate::cards::VarKey::OstyAttacksAtCostRoll))
-        || card.combat_var(crate::cards::VarKey::FreeThisTurn) != 0
-        || card.combat_var(crate::cards::VarKey::FreeUntilPlayed) != 0
+        || card.combat_var(crate::cards::VarKey::FreeUntilPlayed) != 0)
+        .then_some(0)
 }
 
 /// Resolve the play-time cost of a card in [`CombatState::cards`] by
@@ -9561,13 +9573,11 @@ pub fn effective_card_cost_inst_with_mask(
     {
         return 0;
     }
-    let base_cost = if card_cost_locally_zeroed(state, card) {
-        if card.combat_var(crate::cards::VarKey::FreeThisTurn)
-            == crate::cards::FREE_THIS_TURN_BELOW_ZERO
-        {
+    let base_cost = if let Some(cost) = local_cost_override(state, card) {
+        if cost < 0 {
             return 0;
         }
-        0
+        cost
     } else {
         i32::from(card.cost) - card.combat_var(crate::cards::VarKey::CostReductionUntilPlayed)
     };

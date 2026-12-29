@@ -75,7 +75,8 @@ pub enum VarKey {
     GeneticAlgorithmBlock,
     /// Ritual Dagger / Rite of the Quill scaling damage.
     RitualDaggerDamage,
-    /// 1 sets the cost to zero. A later discount can push it below zero.
+    /// Positive values store the temporary energy cost plus one (1 = free).
+    /// A later discount can push the cost below zero.
     FreeThisTurn,
     EtherealThisCombat,
     StarCostFreeThisCombat,
@@ -785,6 +786,11 @@ impl Card {
 
     pub fn transfigure(&mut self) {
         if !self.is_x_cost() && self.cost >= 0 {
+            // The increase applies after a temporary zero and survives its expiry.
+            let temporary = self.combat_var(VarKey::FreeThisTurn);
+            if temporary > 0 {
+                self.set_combat_var(VarKey::FreeThisTurn, temporary.saturating_add(1));
+            }
             // A death can discount Melancholy past its displayed cost of zero.
             if self.card_id == CardId::Melancholy && self.melancholy_cost() < 0 {
                 self.set_melancholy_cost(self.melancholy_cost() + 1);

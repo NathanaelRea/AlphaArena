@@ -457,9 +457,9 @@ fn card_cost(st: &CombatState, c: &Card, in_hand: bool) -> i32 {
     }
     if in_hand {
         sts2_core::hooks::effective_card_cost(st, c.uid)
-    } else if sts2_core::hooks::card_cost_locally_zeroed(st, c) {
+    } else if let Some(cost) = sts2_core::hooks::local_cost_override(st, c) {
         // 只计卡牌自身的修正（C# CostModifiers.Local）：本回合免费、打出前免费、打出前减费
-        0
+        cost.max(0)
     } else {
         // 本回合的随机费用（Snecko 类）：内核改在 cost 上、回合结束才还原；C# 打出时就清掉，牌堆里显示原费用
         let snecko = c.combat_var(sts2_core::cards::VarKey::SneckoCostDeltaThisTurn);

@@ -159,6 +159,20 @@ mod tests {
     }
 
     #[test]
+    fn transfigure_increases_temporary_and_combat_costs() {
+        let mut state = CombatState::default();
+        let uid = mint(&mut state, CardId::Bash);
+        state.player.hand.push(uid);
+        state.cards[0].set_combat_var(sts2_core::cards::VarKey::FreeThisTurn, 1);
+        for expected in 1..=2 {
+            play_transfigure(&mut state, None);
+            assert_eq!(sts2_core::hooks::effective_card_cost(&state, uid), expected);
+        }
+        state.restore_wire_cost_expiring_on_play(uid);
+        assert_eq!(sts2_core::hooks::effective_card_cost(&state, uid), 4);
+    }
+
+    #[test]
     fn transfigure_spends_melancholys_excess_discount_before_raising_cost() {
         let mut state = CombatState::default();
         let uid = mint(&mut state, CardId::Melancholy);
