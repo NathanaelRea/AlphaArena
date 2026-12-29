@@ -5129,8 +5129,18 @@ fn replay_power_cost(state: &CombatState, uid: crate::CardUid, original: i32) ->
 fn before_card_replay(
     state: &mut CombatState,
     played_ctx: crate::relic_effects::CardEventCtx,
+    card_type: cards::CardType,
     resolved_cost: i32,
 ) {
+    // Feral counts each earlier free attack play, including replays. Once
+    // active, it spends a return only on the original card's redirect.
+    if card_type == cards::CardType::Attack
+        && resolved_cost == 0
+        && state.player_power_amount(crate::PowerKind::Feral) == 0
+    {
+        let count = &mut state.combat_log.zero_cost_attacks_played_this_turn;
+        *count = count.saturating_add(1);
+    }
     if relic_channel_live(state, PlannedChannel::BeforeCardPlayed) {
         let ctx = crate::relic_effects::CardEventCtx {
             energy_spent: resolved_cost.max(0),
@@ -5322,7 +5332,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
         if multi_play_stops_v0111(state) {
             break;
         }
-        before_card_replay(state, played_ctx, resolved_cost);
+        before_card_replay(state, played_ctx, card.card_type, resolved_cost);
         crate::hooks::dispatch_before_card_played_powers(
             state,
             replay_power_cost(state, card_uid, resolved_cost),
@@ -5393,7 +5403,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
         }
         if echo_resumed || !multi_play_stops_v0111(state) {
             if !echo_resumed {
-            before_card_replay(state, played_ctx, resolved_cost);
+            before_card_replay(state, played_ctx, card.card_type, resolved_cost);
             crate::hooks::dispatch_before_card_played_powers(
                 state,
                 replay_power_cost(state, card_uid, resolved_cost),
@@ -6761,7 +6771,7 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
             if multi_play_stops_v0111(state) {
                 break;
             }
-            before_card_replay(state, played_ctx, state.cards[top_idx].energy_spent);
+            before_card_replay(state, played_ctx, top_card_type, state.cards[top_idx].energy_spent);
             crate::hooks::dispatch_before_card_played_powers(
                 state,
                 replay_power_cost(state, top_uid, auto_resolved_cost),

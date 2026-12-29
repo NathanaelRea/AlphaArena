@@ -162,6 +162,34 @@ pin_registered!(pin_turbo, Turbo);
 pin_registered!(pin_uproar, Uproar);
 
 #[test]
+fn feral_counts_free_attack_replays_only_before_it_is_applied() {
+    use sts2_core::combat_loop::play_card;
+
+    install_pool();
+    for already_active in [false, true] {
+        let (mut state, _) = fresh_state(CardId::Ftl, 5, 0);
+        state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+        let first = state.player.play.pop().unwrap();
+        state.player.hand.push(first);
+        state.cards[0].cost = 0;
+        state.cards[0].base_replay_count = 1;
+        let attack = card_from_spec(&go_for_the_eyes::spec());
+        let next = sts2_core::card_effects::spawn_card_into_hand(&mut state, attack);
+        if already_active {
+            apply_power_to_player(&mut state, PowerKind::Feral, 2);
+        }
+        let _ = play_card(&mut state, 0, Some(0));
+        if !already_active {
+            apply_power_to_player(&mut state, PowerKind::Feral, 2);
+        }
+        let index = state.player.hand.iter().position(|&uid| uid == next).unwrap();
+        let _ = play_card(&mut state, index as u8, Some(0));
+        assert_eq!(state.player.hand.contains(&next), already_active);
+        assert_eq!(state.player.discard.contains(&next), !already_active);
+    }
+}
+
+#[test]
 fn feral_reserves_the_return_before_uproar_plays_another_free_attack() {
     install_pool();
     let (mut state, _) = fresh_state(CardId::Uproar, 6, 0);
