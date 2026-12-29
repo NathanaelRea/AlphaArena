@@ -7658,7 +7658,15 @@ fn resolve_discard_from_hand(state: &mut CombatState, pc: &PendingChoice, select
         })
         .collect();
     let _ = crate::card_effects::discard_hand_cards_with_hooks(state, &uids);
-    apply_post_choice_effect(state, pc.post_effect);
+    // A discarded Sly card (e.g. Survivor) can request another discard.
+    // Finish that discard before granting the outer choice's reward.
+    if let Some(nested) = state.pending_choice.as_mut().filter(|choice| {
+        choice.kind == ChoiceKind::DiscardFromHand && choice.post_effect.is_none()
+    }) {
+        nested.post_effect = pc.post_effect;
+    } else {
+        apply_post_choice_effect(state, pc.post_effect);
+    }
 }
 
 fn resolve_discard_from_hand_and_draw(

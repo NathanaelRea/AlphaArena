@@ -3298,14 +3298,41 @@ fn nightmare_with_an_unrecoverable_card_still_expires_on_hand_draw() {
     }
 }
 
-/// Bead `sts2-rs-1xmxp`: with > 2 hand cards, HiddenDaggers opens a
-/// `DiscardFromHand` player choice (exactly 2) instead of a random
-/// discard, and spawns 2 Shivs. The Shivs are added immediately but
-/// are NOT offered as discard candidates (snapshot taken first);
-/// resolving the choice discards the 2 chosen sentinels.
+#[test]
+fn hidden_daggers_waits_for_sly_survivors_discard() {
+    install_pool();
+    sts2_core::register_card_factory(crate::cards::spec_index::card_pod_from_id);
+    let mut state = handtrick_state(4);
+    state.cards[0].card_id = CardId::HiddenDaggers;
+    state.cards[1].card_id = CardId::Survivor;
+    let survivor = state.player.hand[0];
+    state.player.sly_this_turn.push(survivor);
+    let kept = state.player.hand[3];
+
+    play_hidden_daggers(&mut state, None);
+    sts2_core::resolve_choice_atomic_apply(&mut state, &[0, 1]);
+    let choice = state.pending_choice.as_ref().expect("Survivor discard");
+    assert_eq!(choice.kind, sts2_core::ChoiceKind::DiscardFromHand);
+    assert_eq!(state.player.hand.len(), 2, "Shivs must wait for Survivor");
+
+    sts2_core::resolve_choice_atomic_apply(&mut state, &[0]);
+    assert!(state.pending_choice.is_none());
+    assert!(state.player.discard.contains(&survivor));
+    let hand: Vec<_> = state
+        .player
+        .hand
+        .iter()
+        .map(|uid| state.cards[uid.0.get() as usize - 1].card_id)
+        .collect();
+    assert_eq!(state.player.hand[0], kept);
+    assert_eq!(hand, [CardId::DefendSilent, CardId::Shiv, CardId::Shiv]);
+}
+
+/// Hidden Daggers adds two Shivs after the chosen discards resolve.
 #[test]
 fn play_hidden_daggers_opens_discard_choice_then_resolves() {
     install_pool();
+    sts2_core::register_card_factory(crate::cards::spec_index::card_pod_from_id);
     let (mut state, _) = fresh_state(CardId::HiddenDaggers, 0, 0);
     // Push 3 sentinel hand cards (uids 2..=4 — fresh_state used uid 1
     // for the play-pile card).
