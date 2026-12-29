@@ -936,6 +936,29 @@ fn push_draw_top_card(
     uid
 }
 
+#[test]
+fn howl_from_beyond_triggers_unceasing_top_before_the_hand_is_discarded() {
+    use crate::cards::spec_index::card_pod_from_id;
+    use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+
+    install_pool();
+    sts2_core::relic_effects::ensure_installed();
+    let (mut state, _) = fresh_state_with_enemy(100);
+    state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+    state.relics.push(sts2_core::Relic::new(
+        NonZeroU32::new(1).unwrap(),
+        sts2_core::RelicKind::UnceasingTop,
+    ));
+    let howl = card_pod_from_id(CardId::HowlFromBeyond, false).unwrap();
+    let strike = card_pod_from_id(CardId::StrikeIronclad, false).unwrap();
+    let exhausted = spawn_card_into_pile(&mut state, howl, PileKind::Exhaust);
+    let top = spawn_card_into_pile(&mut state, strike, PileKind::Draw);
+
+    sts2_core::combat_loop::end_player_turn_phase_one(&mut state);
+    assert_eq!(state.player.discard.as_slice(), &[exhausted]);
+    assert_eq!(state.player.hand.as_slice(), &[top]);
+}
+
 /// Havoc with a normal Attack (Strike-like) on top: the top card is
 /// played (damage dealt to the auto-resolved enemy target) and then
 /// force-exhausted. Mirrors Python's

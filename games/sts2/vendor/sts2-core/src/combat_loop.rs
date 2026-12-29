@@ -1584,7 +1584,16 @@ fn end_player_turn_phase_one_after_auto_post_play_stampede(state: &mut CombatSta
             if state.is_over {
                 break;
             }
+            let plays_started = state.player.card_plays_started_this_turn;
             auto_play_specific_card_from_exhaust_at_target(state, uid, None, false);
+            // Howl can play with an already empty hand after Stampede.
+            // A blocked Howl moves piles without triggering Unceasing Top.
+            if state.player.card_plays_started_this_turn != plays_started
+                && state.pending_choice.is_none()
+                && !combat_is_ending(state)
+            {
+                check_for_empty_hand(state);
+            }
         }
         // A lethal Howl ends combat during AutoPostPlay, before BeforeTurnEnd.
         match check_combat_end(state) {
