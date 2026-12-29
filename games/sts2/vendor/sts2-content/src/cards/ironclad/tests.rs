@@ -959,6 +959,46 @@ fn howl_from_beyond_triggers_unceasing_top_before_the_hand_is_discarded() {
     assert_eq!(state.player.hand.as_slice(), &[top]);
 }
 
+#[test]
+fn havoc_keeps_forced_exhaust_until_howl_plays_or_the_turn_ends() {
+    use crate::cards::spec_index::card_pod_from_id;
+    use sts2_core::combat_loop::{end_player_turn_phase_one, end_player_turn_phase_two, play_card};
+
+    install_pool();
+    for prior_plays in [1, 2] {
+        let (mut state, _) = fresh_state_with_enemy(100);
+        state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+        apply_power_to_player(&mut state, PowerKind::Sloth, 3);
+        apply_power_to_player(&mut state, PowerKind::FeelNoPain, 3);
+        state.player.card_plays_started_this_turn = prior_plays;
+        let havoc = card_pod_from_id(CardId::Havoc, true).unwrap();
+        spawn_card_into_pile(&mut state, havoc, PileKind::Hand);
+        let howl = card_pod_from_id(CardId::HowlFromBeyond, false).unwrap();
+        let uid = spawn_card_into_pile(&mut state, howl, PileKind::Draw);
+
+        play_card(&mut state, 0, None);
+        assert_eq!(state.player.exhaust.as_slice(), &[uid]);
+        assert_eq!(state.player.block, 3);
+        end_player_turn_phase_one(&mut state);
+        if prior_plays == 1 {
+            // Howl used the third play. Sloth blocks only its end-turn retry.
+            assert!(state.player.discard.contains(&uid));
+            assert_eq!(state.player.block, 3);
+        } else {
+            // Havoc used the third play. Both attempts exhaust Howl without damage.
+            assert_eq!(state.player.exhaust.as_slice(), &[uid]);
+            assert_eq!(state.player.block, 6);
+            assert_eq!(state.creatures[0].current_hp, 100);
+            end_player_turn_phase_two(&mut state);
+            state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+            state.player.card_plays_started_this_turn = 0;
+            end_player_turn_phase_one(&mut state);
+            assert!(state.player.discard.contains(&uid));
+            assert!(state.creatures[0].current_hp < 100);
+        }
+    }
+}
+
 /// Havoc with a normal Attack (Strike-like) on top: the top card is
 /// played (damage dealt to the auto-resolved enemy target) and then
 /// force-exhausted. Mirrors Python's

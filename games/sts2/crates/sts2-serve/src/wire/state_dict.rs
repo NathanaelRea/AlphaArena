@@ -28,6 +28,7 @@ pub const fn var_key_wire_name(k: VarKey) -> &'static str {
         VarKey::GeneticAlgorithmBlock => "genetic_algorithm_block",
         VarKey::RitualDaggerDamage => "ritual_dagger_damage",
         VarKey::FreeThisTurn => "free_this_turn",
+        VarKey::ForceExhaustThisTurn => "force_exhaust_this_turn",
         VarKey::EtherealThisCombat => "ethereal_this_combat",
         VarKey::StarCostFreeThisCombat => "star_cost_free_this_combat",
         VarKey::MakeItSoInterval => "make_it_so_interval",

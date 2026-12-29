@@ -6224,42 +6224,25 @@ pub(crate) fn resolve_auto_played_card_with(
                 .get(u.0.get() as usize - 1)
                 .is_some_and(|c| c.card_id == cards::CardId::Normality)
         });
-    // Once the fight is won, the remaining auto-plays of a batch (Distilled
-    // Chaos, Cascade) no longer resolve (e.g. Breakthrough's HP loss).
-    let fight_over = combat_is_ending(state);
-    if fight_over
-        || normality_blocks
-        || crate::card_effects::card_unplayable_inst(&state.cards[top_idx])
-    {
-        if state.player.play.contains(&top_uid) {
-            let self_exhausts = crate::card_effects::card_exhausts_inst(&state.cards[top_idx]);
-            let dest = if force_exhaust || self_exhausts {
-                PileKind::Exhaust
-            } else {
-                PileKind::Discard
-            };
-            let _ = cards::move_card(&mut state.player, top_uid, PileKind::Play, dest);
-            if matches!(dest, PileKind::Exhaust) {
-                fire_after_card_exhausted(
-                    state,
-                    top_card_id,
-                    top_uid,
-                    None,
-                    top_card_tags,
-                    top_card_type,
-                );
-            }
-        }
-        return;
-    }
-
     let missing_enemy = matches!(top_target_type, TargetType::Enemy)
         && target_override.is_none()
         && !state.enemy_uids.iter().any(|uid| {
             crate::creature_by_id(&state.creatures, uid.0).is_some_and(|c| c.current_hp > 0)
         });
-    if missing_enemy || (crate::card_effects::card_is_any_ally(top_card_id) && !state.has_any_ally_card_target()) {
+    let force_exhaust = force_exhaust || top_card.combat_var(VarKey::ForceExhaustThisTurn) != 0;
+    if combat_is_ending(state)
+        || normality_blocks
+        || crate::card_effects::card_unplayable_inst(top_card)
+        || missing_enemy
+        || (crate::card_effects::card_is_any_ally(top_card_id) && !state.has_any_ally_card_target())
+        || player_should_play_blocked(state, top_card)
+    {
         if state.player.play.contains(&top_uid) {
+            // A blocked play goes to its result pile without consuming Havoc's
+            // forced exhaust. Howl from Beyond can try again at turn end.
+            if force_exhaust {
+                state.cards[top_idx].set_combat_var(VarKey::ForceExhaustThisTurn, 1);
+            }
             let self_exhausts = crate::card_effects::card_exhausts_inst(&state.cards[top_idx]);
             let dest = if force_exhaust || self_exhausts {
                 PileKind::Exhaust
@@ -6281,29 +6264,9 @@ pub(crate) fn resolve_auto_played_card_with(
         return;
     }
 
-    if player_should_play_blocked(state, &state.cards[top_idx]) {
-        if state.player.play.contains(&top_uid) {
-            let self_exhausts = crate::card_effects::card_exhausts_inst(&state.cards[top_idx]);
-            let dest = if force_exhaust || self_exhausts {
-                PileKind::Exhaust
-            } else {
-                PileKind::Discard
-            };
-            let _ = cards::move_card(&mut state.player, top_uid, PileKind::Play, dest);
-            if matches!(dest, PileKind::Exhaust) {
-                fire_after_card_exhausted(
-                    state,
-                    top_card_id,
-                    top_uid,
-                    None,
-                    top_card_tags,
-                    top_card_type,
-                );
-            }
-        }
-        return;
+    if force_exhaust {
+        state.cards[top_idx].combat_vars.zero(VarKey::ForceExhaustThisTurn);
     }
-
     record_bound_play(state, top_idx);
 
     // An unplayable card discarded by Mayhem does not consume Echo Form.
@@ -6973,6 +6936,9 @@ fn clear_per_turn_card_vars(state: &mut CombatState) {
         // so the write would be a no-op and the card is skipped (J02).
         if card.card_id == cards::CardId::Flatten {
             card.combat_vars.zero(VarKey::OstyAttacksAtCostRoll);
+        }
+        if card.combat_vars.maybe_nonzero(VarKey::ForceExhaustThisTurn) {
+            card.combat_vars.zero(VarKey::ForceExhaustThisTurn);
         }
         if card.combat_vars.maybe_nonzero(VarKey::FreeThisTurn) {
             card.combat_vars.zero(VarKey::FreeThisTurn);

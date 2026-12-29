@@ -121,6 +121,8 @@ pub enum VarKey {
     BansheesCryExcessAtRoll,
     /// Death discounts beyond zero. Negative Card::cost values denote special cards.
     MelancholyExcess,
+    /// A blocked Havoc play still forces this card to exhaust on a retry this turn.
+    ForceExhaustThisTurn,
 }
 
 /// A discount applied after [`VarKey::FreeThisTurn`] suppresses surcharges
