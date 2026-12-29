@@ -2232,9 +2232,9 @@ pub enum EndTurnResume {
 
 #[derive(Clone, Debug)]
 pub struct AutoPlayLoopCont {
-    /// Re-entry point: `(state, remaining_iters, remaining_uids, force_exhaust)`.
+    /// Re-entry point: `(state, iters, remaining_uids, force_exhaust)`.
     pub resume_fn: fn(&mut CombatState, u32, &[CardUid], bool),
-    /// Remaining loop iterations for a count-driven loop (Catastrophe).
+    /// Picks already made by Catastrophe. Its limit can change during play.
     pub iters: u32,
     /// Not-yet-played captured cards for a fixed-list loop (BeatDown).
     pub uids: smallvec::SmallVec<[CardUid; 8]>,

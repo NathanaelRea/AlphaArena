@@ -487,6 +487,24 @@ fn catastrophe_auto_plays_picked_cards_to_discard() {
 }
 
 #[test]
+fn catastrophe_gains_a_third_pick_when_upgraded_during_play() {
+    install_pool();
+    let (mut state, _) = fresh_state(CardId::Catastrophe, 0, 0);
+    add_player_creature(&mut state);
+    // At least one of the first two picks upgrades the resolving card.
+    for _ in 0..3 {
+        push_draw_card_id(&mut state, CardId::Apotheosis);
+    }
+    push_draw_card_id(&mut state, CardId::Entrench);
+
+    let before = state.run_rng.shuffle.counter();
+    let _ = play_catastrophe(&mut state, None);
+    assert!(state.cards[0].upgraded);
+    assert_eq!(state.player.draw.len(), 1);
+    assert_eq!(state.run_rng.shuffle.counter() - before, 3 + 2 + 1);
+}
+
+#[test]
 fn catastrophe_keeps_shuffling_the_remaining_pool_after_lethal() {
     install_pool();
     let (mut state, _) = fresh_state(CardId::Catastrophe, 0, 0);
@@ -667,7 +685,7 @@ fn catastrophe_suspends_across_secret_technique_select() {
         .as_ref()
         .expect("loop suspended");
     let cont = resume.continuation.as_ref().expect("continuation recorded");
-    assert_eq!(cont.iters, 1, "one Catastrophe iteration still owed");
+    assert_eq!(cont.iters, 1, "one Catastrophe pick already made");
     assert_eq!(
         state.run_rng.shuffle.counter(),
         0,

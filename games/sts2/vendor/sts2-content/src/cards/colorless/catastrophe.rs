@@ -3,13 +3,14 @@ use super::prelude::*;
 
 /// Auto-play two random cards from the draw pile, or three when upgraded.
 pub(crate) fn play_catastrophe(state: &mut CombatState, _t: Option<CreatureUid>) -> EffectResult {
-    let cards: u32 = if current_upgraded(state) { 3 } else { 2 };
-    catastrophe_run(state, cards);
+    catastrophe_run(state, 0);
     EffectResult::Resolved
 }
 
-fn catastrophe_run(state: &mut CombatState, iters: u32) {
-    for n in 0..iters {
+fn catastrophe_run(state: &mut CombatState, mut picks: u32) {
+    // Apotheosis can upgrade Catastrophe in play, granting a third pick.
+    while picks < 2 + u32::from(current_upgraded(state)) {
+        picks += 1;
         let mut pool: SmallVec<[CardUid; 16]> = state
             .player
             .draw
@@ -64,7 +65,7 @@ fn catastrophe_run(state: &mut CombatState, iters: u32) {
         if let Some(resume) = state.pending_autoplay_resume.as_mut() {
             resume.continuation = Some(sts2_core::AutoPlayLoopCont {
                 resume_fn: catastrophe_resume,
-                iters: iters - n - 1,
+                iters: picks,
                 uids: SmallVec::new(),
                 force_exhaust: false,
             });
@@ -73,16 +74,14 @@ fn catastrophe_run(state: &mut CombatState, iters: u32) {
     }
 }
 
-/// Resume entry point stored on [`sts2_core::AutoPlayLoopCont`]: re-run the
-/// remaining Catastrophe iterations. The `uids` / `force_exhaust` slots are
-/// unused by this count-driven loop. Bead `sts2-rs-cata-suspend`.
+/// Resume after the nested card finishes, rechecking the live pick limit.
 fn catastrophe_resume(
     state: &mut CombatState,
-    iters: u32,
+    picks: u32,
     _uids: &[CardUid],
     _force_exhaust: bool,
 ) {
-    catastrophe_run(state, iters);
+    catastrophe_run(state, picks);
 }
 
 #[must_use]
