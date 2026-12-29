@@ -10943,7 +10943,7 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
     }
 
     // Power hits and their death reactions (including Gremlin Horn) finish
-    // before these relics add cards, in equip order, ahead of Wither.
+    // before these relics modify the hand, in equip order, ahead of Wither.
     let music_box_attack = is_attack && state.relics.owns(crate::RelicKind::MusicBox);
     if state.relics.owns(crate::RelicKind::IronClub) || music_box_attack {
         for index in 0..state.relics.len() {
@@ -10957,6 +10957,9 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
                     if relic.counter % IRON_CLUB_CARD_THRESHOLD == 0 {
                         let _ = state.draw_into_hand_card_effect(1);
                     }
+                }
+                crate::RelicKind::MummifiedHand if is_power => {
+                    crate::relic_effects::mummified_hand::free_random_hand_card(state);
                 }
                 crate::RelicKind::RazorTooth if music_box_attack => {
                     if let Some(uid) = ctx.card_uid {

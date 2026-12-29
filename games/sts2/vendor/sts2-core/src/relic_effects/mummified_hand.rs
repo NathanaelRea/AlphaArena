@@ -13,9 +13,14 @@ pub(crate) fn on_after_card_played_mummified_hand(
     };
     let is_power = crate::card_by_uid(&state.cards, played_uid)
         .is_some_and(|c| c.card_type == crate::cards::CardType::Power);
-    if !is_power {
+    // With Iron Club, pick in the equip-order loop that performs its draw.
+    if !is_power || state.relics.owns(crate::RelicKind::IronClub) {
         return EffectResult::NotImplemented;
     }
+    free_random_hand_card(state)
+}
+
+pub(crate) fn free_random_hand_card(state: &mut CombatState) -> EffectResult {
     let hand: Vec<crate::CardUid> = state.player.hand.iter().copied().collect();
     // Both Confused and cards like Modded can overwrite the instance cost.
     // Priority uses the base cost after enchantments. Tezcatara's Ember

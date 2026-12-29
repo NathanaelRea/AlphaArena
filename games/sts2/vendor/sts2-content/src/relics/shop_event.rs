@@ -9188,6 +9188,47 @@ mod tests {
     }
 
     #[test]
+    fn mummified_hand_can_free_iron_club_draw_only_when_equipped_later() {
+        use crate::cards::spec_index::card_pod_from_id;
+        use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+        use sts2_core::cards::CardId;
+
+        crate::relics::dispatch::ensure_installed();
+        crate::cards::dispatch::ensure_installed();
+        for club_first in [false, true] {
+            let mut state = CombatState::default();
+            let mut order = [RelicKind::MummifiedHand, RelicKind::IronClub];
+            if club_first {
+                order.reverse();
+            }
+            for kind in order {
+                equip_relic(&mut state, kind);
+                if kind == RelicKind::IronClub {
+                    state.relics.last_mut().unwrap().counter = 3;
+                }
+            }
+            state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+            state.player.energy = 1;
+            let _ = state.spawn_enemy(sts2_core::MonsterKind::Nibbit);
+            let power = card_pod_from_id(CardId::Inflame, false).unwrap();
+            let _ = spawn_card_into_pile(&mut state, power, PileKind::Hand);
+            let defend = card_pod_from_id(CardId::DefendIronclad, false).unwrap();
+            let draw = state.add_card_to_draw_pile(defend);
+            let before = state.run_rng.combat_card_selection.counter();
+            let _ = sts2_core::combat_loop::play_card(&mut state, 0, None);
+            assert_eq!(state.player.hand.as_slice(), &[draw]);
+            assert_eq!(
+                sts2_core::hooks::effective_card_cost(&state, draw),
+                i32::from(!club_first)
+            );
+            assert_eq!(
+                state.run_rng.combat_card_selection.counter() - before,
+                u32::from(club_first)
+            );
+        }
+    }
+
+    #[test]
     fn listener_iron_club_draws_every_fourth_card() {
         use sts2_core::cards::{Card, CardId, CardType};
         use sts2_core::hooks::{dispatch_after_card_played, CardCtx};
