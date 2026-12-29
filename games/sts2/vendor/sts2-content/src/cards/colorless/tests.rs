@@ -4765,6 +4765,29 @@ fn enlightenment_expires_once_on_play_or_turn_end() {
 }
 
 #[test]
+fn touch_of_insanity_supersedes_enlightenment_on_play_and_turn_end() {
+    use crate::potions::dispatch::touch_of_insanity::drink_touch_of_insanity;
+    use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+    use sts2_core::hooks::effective_card_cost;
+
+    for played in [false, true] {
+        let (mut state, _) = fresh_state(CardId::Enlightenment, 0, 0);
+        let bash = card_from_spec(&crate::cards::ironclad::bash::spec());
+        let uid = spawn_card_into_pile(&mut state, bash, PileKind::Hand);
+        let _ = play_enlightenment(&mut state, None);
+        assert_eq!(effective_card_cost(&state, uid), 1);
+        let _ = drink_touch_of_insanity(&mut state, None);
+        assert_eq!(effective_card_cost(&state, uid), 0);
+        if played {
+            state.restore_wire_cost_expiring_on_play(uid);
+            assert_eq!(effective_card_cost(&state, uid), 0);
+        }
+        state.restore_wire_transient_costs_for_turn_start();
+        assert_eq!(effective_card_cost(&state, uid), 0);
+    }
+}
+
+#[test]
 fn frantic_escape_keeps_its_cost_increase_after_enlightenment_expires() {
     use sts2_core::card_effects::PileKind;
     use sts2_core::hooks::effective_card_cost;

@@ -819,6 +819,10 @@ impl Card {
     /// Oil first so its turn-start restore cannot undo the new cost.
     pub fn make_free_this_combat(&mut self, log: &crate::TurnEvents) {
         self.expire_snecko_roll(log);
+        // Enlightenment must no longer restore the old cost on play or turn end.
+        self.combat_vars.zero(VarKey::WireTransientCostThisTurn);
+        self.combat_vars.zero(VarKey::WireCostExpiringOnPlay);
+        self.combat_vars.zero(VarKey::WireCostStable);
         self.cost = 0;
         self.set_combat_var(VarKey::StarCostFreeThisCombat, 1);
         self.set_combat_var(VarKey::CostAbsolutelySet, 1);
