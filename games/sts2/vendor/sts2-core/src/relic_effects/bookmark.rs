@@ -3,11 +3,14 @@ use super::prelude::*;
 use crate::cards::VarKey;
 
 pub(crate) fn discount_retained_card(state: &mut CombatState) {
-    if state.player.hand.is_empty() || !player_owns_relic(state, crate::RelicKind::Bookmark) {
+    if state.player.hand.is_empty()
+        || !player_owns_relic(state, crate::RelicKind::Bookmark)
+        || crate::combat_loop::combat_is_ending(state)
+    {
         return;
     }
-    // Eligible = retained (post-flush hand) cards that still cost energy:
-    // local cost > 0, non-X, not freed this turn.
+    // Use the card's own cost, including Flatten's Osty discount. Powers
+    // that make the next Attack or Skill free do not affect eligibility.
     let eligible: Vec<crate::CardUid> = state
         .player
         .hand
@@ -15,9 +18,10 @@ pub(crate) fn discount_retained_card(state: &mut CombatState) {
         .copied()
         .filter(|uid| {
             crate::card_by_uid(&state.cards, *uid).is_some_and(|c| {
-                i32::from(c.cost) > c.combat_var(VarKey::CostReductionUntilPlayed)
-                    && !c.is_x_cost()
-                    && c.combat_var(VarKey::FreeThisTurn) == 0
+                !c.is_x_cost()
+                    && hooks::local_cost_override(state, c).unwrap_or_else(|| {
+                        i32::from(c.cost) - c.combat_var(VarKey::CostReductionUntilPlayed)
+                    }) > 0
             })
         })
         .collect();

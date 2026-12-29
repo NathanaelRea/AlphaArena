@@ -2221,6 +2221,10 @@ fn end_player_turn_phase_two_flush_tail(state: &mut CombatState) -> StepResult {
     state.player.pending_retain_count = 0;
     state.player.sly_this_turn.clear();
 
+    // Bookmark sees the retained hand with this turn's discounts still
+    // active, before cleanup and before turn-end powers can draw cards.
+    crate::relic_effects::bookmark::discount_retained_card(state);
+
     // Step 6: end_of_turn_cleanup. Python iterates every pile (hand /
     // draw / discard / exhaust / play) and calls `card.end_of_turn_cleanup`
     // on each card — typically resetting `current_cost` to `cost`,
@@ -2245,9 +2249,6 @@ fn end_player_turn_phase_two_flush_tail(state: &mut CombatState) -> StepResult {
         }
     }
 
-    // Bookmark picks from the retained hand before turn-end powers can
-    // draw more cards (e.g. Constrict triggering Centennial Puzzle).
-    crate::relic_effects::bookmark::discount_retained_card(state);
     crate::coop::run_seat_stage(state, crate::coop::SeatRun::TurnEnd);
     if state.is_over {
         return check_combat_end(state);

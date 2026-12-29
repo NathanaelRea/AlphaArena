@@ -9589,6 +9589,40 @@ fn bookmark_reduces_one_retained_card_cost() {
 
 #[test]
 #[serial_test::serial(global_registry)]
+fn bookmark_checks_retained_cost_before_turn_discounts_expire() {
+    use crate::cards::{CardId, CardType, VarKey};
+    ensure_installed();
+    for (id, cost) in [(CardId::Flatten, 2), (CardId::Stomp, 3)] {
+        let mut state = fresh_state_with_player(70, 70);
+        give_player_relic(&mut state, RelicKind::Bookmark);
+        let _ = push_enemy(&mut state, 2, 30);
+        let uid = crate::CardUid::new(1).unwrap();
+        state.cards.push(crate::cards::Card {
+            uid,
+            card_id: id,
+            card_type: CardType::Attack,
+            cost,
+            ..crate::cards::Card::pod_defaults()
+        });
+        if id == CardId::Flatten {
+            state.combat_log.osty_attacks_this_turn = 1;
+        } else {
+            state.cards[0].cost = 0;
+            state.cards[0].set_combat_var(VarKey::StompCostReductionThisTurn, i32::from(cost));
+        }
+        state.player.hand.push(uid);
+        state.player.retain_this_turn.push(uid);
+        state.phase = crate::CombatPhase::PlayerEndTurnPhaseOne;
+        let before = state.run_rng.combat_card_selection.counter();
+        let _ = crate::combat_loop::end_player_turn_phase_two(&mut state);
+        assert_eq!(state.player.hand.as_slice(), &[uid]);
+        assert_eq!(state.run_rng.combat_card_selection.counter(), before);
+        assert_eq!(hooks::effective_card_cost(&state, uid), i32::from(cost));
+    }
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
 fn bookmark_discounts_stack_until_the_card_is_played() {
     ensure_installed();
     let mut state = fresh_state_with_player(70, 70);
