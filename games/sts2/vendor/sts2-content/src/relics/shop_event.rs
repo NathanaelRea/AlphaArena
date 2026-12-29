@@ -3192,10 +3192,7 @@ fn listener_toolbox_reset(state: &mut CombatState) -> EffectResult {
 /// — Python's `after_player_turn_start` is the player-side specialization
 /// of the general after-turn-start fire. Per-combat latch on Relic.counter.
 ///
-/// Divergence: Python applies the `retain` keyword (persistent across
-/// turns); the Rust port pushes the resolved uid into
-/// `player.retain_this_turn` (one-turn flag) at resolver time. If the
-/// player doesn't play the card on round 1, it discards at end-of-turn.
+/// The selected card gains Retain even if the opening hand is full.
 /// Bead `sts2-rs-70anj.3.13.cp`.
 fn listener_choices_paradox(state: &mut CombatState, side: Side) -> EffectResult {
     use sts2_core::{ChoiceKind, ChoiceOption};
@@ -11395,6 +11392,39 @@ mod tests {
             s.player.retain_this_turn.contains(&added_uid),
             "added card must be tagged for retain this turn",
         );
+    }
+
+    #[test]
+    fn choices_paradox_grants_retain_to_overflow_card() {
+        use sts2_core::potions::CharacterId;
+        use sts2_core::{apply, Action};
+
+        crate::relics::dispatch::ensure_installed();
+        let mut state = CombatState::default();
+        equip_relic(&mut state, RelicKind::ChoicesParadox);
+        state.round = 1;
+        state.player.character = Some(CharacterId::Defect);
+        for _ in 0..sts2_core::cards::HAND_LIMIT {
+            push_hand_strike(&mut state);
+        }
+        super::listener_choices_paradox(&mut state, Side::Player);
+        let choice = state.pending_choice.as_ref().expect("Choices Paradox choice");
+        let index = choice
+            .options
+            .iter()
+            .position(|opt| !sts2_core::card_effects::card_retain(opt.card_id))
+            .expect("a card without native Retain");
+        let _ = apply(
+            &mut state,
+            Action::ResolveChoice {
+                selection: smallvec::smallvec![index as u8],
+            },
+        );
+        let uid = state.player.discard[0];
+        assert!(sts2_core::card_effects::card_retain_inst(
+            &state.cards[uid.0.get() as usize - 1]
+        ));
+        assert!(!state.player.retain_this_turn.contains(&uid));
     }
 
     // -----------------------------------------------------------------

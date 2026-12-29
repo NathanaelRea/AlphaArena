@@ -1896,8 +1896,7 @@ pub enum ChoiceKind {
     /// describes a fresh card to allocate at resolve time. Used by
     /// Toolbox (3 colorless).
     AddGeneratedToHand,
-    /// Same as [`Self::AddGeneratedToHand`] but the resolved card is
-    /// tagged for retention this turn via `player.retain_this_turn`.
+    /// Same as [`Self::AddGeneratedToHand`] but the resolved card gains Retain.
     /// Used by ChoicesParadox (5 character cards, retain).
     AddGeneratedRetainedToHand,
     AddGeneratedFreeToHand,
@@ -6991,11 +6990,7 @@ fn selected_card_uid(pc: &PendingChoice, selection: &[u8]) -> Option<CardUid> {
 /// fresh `Card` POD from the chosen option's `(card_id, upgraded)` via
 /// the registered card factory, then routes it through
 /// [`crate::card_effects::spawn_card_into_hand`] (overflow → discard).
-/// When `retained` is true, the new uid is also pushed into
-/// `state.player.retain_this_turn` so the end-of-turn flush keeps it
-/// in hand for the current turn (ChoicesParadox semantics — pin
-/// `01c094d` Python uses the persistent `retain` keyword, the Rust
-/// port approximates with the one-turn retain flag).
+/// Choices Paradox grants Retain even when the card goes straight to discard.
 ///
 /// Selection is a length-1 slice of indices into `pc.options`. Empty
 /// selection is a defensive no-op (Toolbox / ChoicesParadox both pass
@@ -7029,16 +7024,12 @@ fn resolve_add_generated_choice(
     if free_this_turn {
         card.set_combat_var(crate::cards::VarKey::FreeThisTurn, 1);
     }
+    if retained {
+        crate::card_effects::apply_retain_keyword(&mut card);
+    }
     let uid = crate::card_effects::spawn_card_into_hand_with_origin(state, card, true);
     if retained && state.player.hand.contains(&uid) {
         state.player.retain_this_turn.push(uid);
-        let idx = uid.0.get() as usize - 1;
-        if let Some(c) = state.cards.get_mut(idx) {
-            let kw = c
-                .keyword_override
-                .unwrap_or_else(|| crate::card_effects::registry_keyword_override(c.card_id));
-            c.keyword_override = Some(kw.with(crate::cards::KeywordOverride::RETAIN));
-        }
     }
 }
 
