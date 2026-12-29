@@ -44,6 +44,7 @@ fn earring(melted: bool) -> Relic {
 
 struct Setup {
     draw: Vec<CardId>,
+    imbued: Option<CardId>,
     enemy_hps: Vec<i32>,
     relics: Vec<Relic>,
 }
@@ -52,6 +53,7 @@ impl Setup {
     fn new(draw: &[CardId]) -> Self {
         Self {
             draw: draw.to_vec(),
+            imbued: None,
             enemy_hps: vec![400],
             relics: vec![earring(false)],
         }
@@ -74,6 +76,9 @@ fn run_turn(setup: Setup, round: Option<u16>) -> (CombatState, Vec<CardUid>, Ste
     for &id in &setup.draw {
         let uid = CardUid::new(u32::try_from(cards.len() + 1).expect("fits")).expect("non-zero");
         let mut card = sts2_content::cards::spec_index::card_pod_from_id(id, false).expect("spec");
+        if setup.imbued == Some(id) {
+            card.set_enchantment(sts2_core::cards::EnchantmentId::Imbued, 1);
+        }
         card.uid = uid;
         cards.push(card);
         uids.push(uid);
@@ -293,6 +298,34 @@ fn melted_earring_does_nothing() {
     let (state, _, _) = run_turn_one(setup);
     assert_eq!(state.player.hand.len(), 5);
     assert_eq!(state.player.energy, 3);
+}
+
+#[test]
+fn earring_waits_for_the_players_imbued_survivor_discard() {
+    let mut setup = Setup::new(&[STRIKE, DEFEND, CardId::Survivor]);
+    setup.imbued = Some(CardId::Survivor);
+    let (mut state, _, start) = run_turn_one(setup);
+    assert_eq!(start, StepResult::PendingChoice);
+    assert_eq!(state.player.block, 8);
+    assert_eq!(state.player.energy, 4);
+    assert_eq!(ids(&state, &state.player.hand), vec![STRIKE, DEFEND]);
+    assert!(state.pending_choice.is_some());
+
+    let result = sts2_core::apply(
+        &mut state,
+        sts2_core::Action::ResolveChoice {
+            selection: smallvec::smallvec![0],
+        },
+    );
+    assert_eq!(result, StepResult::Advanced);
+    assert_eq!(state.player.block, 13);
+    assert_eq!(state.player.energy, 3);
+    assert_eq!(
+        ids(&state, &state.player.discard),
+        vec![STRIKE, CardId::Survivor, DEFEND]
+    );
+    assert_eq!(state.phase, CombatPhase::PlayerPlayPhase);
+    assert!(state.pending_choice.is_none());
 }
 
 #[test]

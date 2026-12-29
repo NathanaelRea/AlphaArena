@@ -1200,6 +1200,16 @@ pub(crate) fn run_turn_start_relic_tail(
         }
         if !state.is_over {
             crate::enchantment_hooks::dispatch_after_player_turn_start(state);
+            // An Imbued card can ask the player to choose. Finish that play
+            // before entering AutoPrePlay (including Whispering Earring).
+            if state.pending_choice.is_some() {
+                state.pending_cluster_resume = Some(crate::PendingClusterResume {
+                    snapshot,
+                    side_turn_start_fired: true,
+                    ..Default::default()
+                });
+                return StepResult::PendingChoice;
+            }
         }
     }
 
@@ -1458,6 +1468,10 @@ pub(crate) fn resume_player_turn_start_cluster(
             r.side_turn_start_fired,
             Some(r.autoplay),
         )
+    } else if r.side_turn_start_fired {
+        // The Imbued plays have finished. Keep the original power snapshot
+        // and skip the turn-start powers and relics that already ran.
+        run_auto_pre_play(state, r.snapshot)
     } else {
         run_after_player_turn_start_cluster(
             state,
