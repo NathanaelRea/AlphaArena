@@ -13,14 +13,11 @@ pub(crate) fn play_bone_shards(
         return EffectResult::Resolved;
     }
 
-    let (dmg, block) = if current_card_upgraded(state) {
-        (12, 12)
-    } else {
-        (9, 9)
-    };
-
+    let dmg = if current_card_upgraded(state) { 12 } else { 9 };
     deal_damage_from_osty_to_all_alive_enemies(state, dmg);
 
+    // Killing Magi Knight can lift Dampen before the block resolves.
+    let block = if current_card_upgraded(state) { 12 } else { 9 };
     gain_block_player(state, block);
 
     state.kill_osty();
