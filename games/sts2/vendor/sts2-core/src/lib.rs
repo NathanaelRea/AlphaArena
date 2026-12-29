@@ -2098,6 +2098,7 @@ pub enum PostChoiceEffect {
     AutoPlaySkillFromHand,
     LosePlayerMaxHp(i32),
     BigBang(Option<CardUid>),
+    AddWitherToHand(CreatureUid),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -7559,6 +7560,7 @@ fn apply_post_choice_effect(state: &mut CombatState, effect: Option<PostChoiceEf
             crate::card_effects::request_hand_selection(state, ChoiceKind::PutBack, 1);
         }
         Some(PostChoiceEffect::AutoPlaySkillFromHand) => choose_skill_to_auto_play(state),
+        Some(PostChoiceEffect::AddWitherToHand(owner)) => hooks::add_wither_to_hand(state, owner),
         Some(PostChoiceEffect::BigBang(source)) => {
             state.player.energy = state.player.energy.saturating_add(1);
             state.gain_stars(1);

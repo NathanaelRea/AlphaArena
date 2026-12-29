@@ -10379,9 +10379,19 @@ pub(crate) fn withering_presence_after_card_played(state: &mut CombatState, _ctx
         if let Some(p) = state.powers.get_mut_by_id(pid) {
             p.counter = 0;
         }
-        crate::card_effects::spawn_wither_into_pile(state, crate::card_effects::PileKind::Hand);
-        crate::event_log::flash_power(state, CreatureUid(cid), PowerKind::WitheringPresence);
+        // Iron Club can pause for Stratagem. The selected card and the
+        // interrupted draw both enter the hand before the enemy's Wither.
+        if let Some(draw) = state.pending_draw_resume.as_mut().filter(|d| d.post_effect.is_none()) {
+            draw.post_effect = Some(crate::PostChoiceEffect::AddWitherToHand(CreatureUid(cid)));
+        } else {
+            add_wither_to_hand(state, CreatureUid(cid));
+        }
     }
+}
+
+pub(crate) fn add_wither_to_hand(state: &mut CombatState, owner: CreatureUid) {
+    crate::card_effects::spawn_wither_into_pile(state, crate::card_effects::PileKind::Hand);
+    crate::event_log::flash_power(state, owner, PowerKind::WitheringPresence);
 }
 
 /// Every [`PowerKind`] a `player_power_uids`-consuming lane of

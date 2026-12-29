@@ -9147,6 +9147,34 @@ mod tests {
     // -----------------------------------------------------------------
 
     #[test]
+    fn iron_club_finishes_stratagem_draw_before_wither() {
+        use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+        use sts2_core::cards::CardId;
+        crate::relics::dispatch::ensure_installed();
+        crate::cards::dispatch::ensure_installed();
+        let mut state = CombatState::default();
+        equip_relic(&mut state, RelicKind::IronClub);
+        state.relics[0].counter = 3;
+        state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+        let enemy = state.spawn_enemy(sts2_core::MonsterKind::Nibbit);
+        let player = state.player.creature_uid.unwrap();
+        apply_power_to_creature(&mut state, player, PowerKind::Stratagem, 1);
+        apply_power_to_creature(&mut state, enemy, PowerKind::WitheringPresence, 1);
+        let slice = crate::cards::spec_index::card_pod_from_id(CardId::Slice, false).unwrap();
+        for pile in [PileKind::Discard, PileKind::Discard, PileKind::Hand] {
+            let _ = spawn_card_into_pile(&mut state, slice, pile);
+        }
+        let _ = sts2_core::combat_loop::play_card(&mut state, 0, Some(0));
+        assert!(state.pending_choice.is_some());
+        assert!(state.player.hand.is_empty());
+        let _ = sts2_core::resolve_choice_atomic_apply(&mut state, &[0]);
+        let hand: Vec<_> = state.player.hand.iter()
+            .map(|uid| state.cards[uid.0.get() as usize - 1].card_id)
+            .collect();
+        assert_eq!(hand, [CardId::Slice, CardId::Slice, CardId::Wither]);
+    }
+
+    #[test]
     fn lethal_panache_prevents_iron_club_reshuffle() {
         use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
         use sts2_core::cards::CardId;
