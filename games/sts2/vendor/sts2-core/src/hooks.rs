@@ -8710,8 +8710,8 @@ dispatch_fold_hook!(
 /// Block has **no cap pass** (Python `modify_block` does not iterate
 /// `modify_block_cap`); only the damage pipeline is capped.
 ///
-/// Phase 2 caveat: enchantment additive (`hooks.py:142-143`) is not
-/// threaded yet — same insertion-only deferral as `modify_damage`.
+/// Card enchantments add Block before multipliers, even for unpowered
+/// grants from the card itself (Entrench).
 #[must_use]
 pub fn modify_block(state: &CombatState, base_block: i32, ctx: &BlockCtx) -> i32 {
     // Single-pass listener fold (additive sum + multiplicative compose are
@@ -8759,8 +8759,8 @@ pub fn modify_block(state: &CombatState, base_block: i32, ctx: &BlockCtx) -> i32
 
     if matches!(ctx.target, CreatureRef::Player) {
         let card = match ctx.card_source {
-            _ if ctx.props.contains(ValueProps::UNPOWERED) => None,
             Some(uid) => crate::card_by_uid(&state.cards, uid),
+            None if ctx.props.contains(ValueProps::UNPOWERED) => None,
             None => crate::card_effects::resolving_card_inst(state),
         };
         if let Some(card) = card {

@@ -4084,6 +4084,24 @@ fn play_entrench_doubles_block() {
     assert_eq!(state.player.block, 14, "Entrench doubles current block");
 }
 
+#[test]
+fn entrench_adds_nimble_to_the_block_it_copies() {
+    install_pool();
+    for initial in [0, 5] {
+        let (mut state, _) = fresh_state(CardId::Entrench, 0, 0);
+        state.cards[0].set_enchantment(sts2_core::cards::EnchantmentId::Nimble, 2);
+        state.player.block = initial;
+        play_entrench(&mut state, None);
+        assert_eq!(state.player.block, 2 * initial + 2);
+
+        // A separate unpowered grant during the play has no card source.
+        assert_eq!(
+            sts2_core::card_effects::gain_block_player_unpowered(&mut state, 1),
+            1
+        );
+    }
+}
+
 // ---- Deep pin: Apotheosis ----
 /// Apotheosis = "Upgrade ALL cards in hand for combat." The upgrade
 /// machinery (P7) is not wired in this bead; the handler is a marker.
