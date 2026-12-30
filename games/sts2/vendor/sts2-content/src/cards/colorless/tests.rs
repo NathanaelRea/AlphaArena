@@ -4947,9 +4947,32 @@ fn upgraded_enlightenment_caps_both_snecko_roll_and_restored_cost() {
             assert_eq!(state.cards[idx].cost, original.min(1));
             assert_eq!(
                 state.cards[idx].combat_var(VarKey::CostAbsolutelySet),
-                i32::from(original > 1)
+                i32::from(original >= 1)
             );
         }
+    }
+}
+
+#[test]
+fn upgraded_enlightenment_keeps_one_cost_cards_capped_through_dampen() {
+    use crate::cards::spec_index::card_pod_from_id;
+    use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+    use sts2_core::hooks::effective_card_cost;
+
+    sts2_core::register_card_factory(card_pod_from_id);
+    for upgraded in [false, true] {
+        let (mut state, _) = fresh_state(CardId::Enlightenment, 0, 0);
+        state.cards[0].upgraded = upgraded;
+        let stars = card_pod_from_id(CardId::SevenStars, true).unwrap();
+        let uid = spawn_card_into_pile(&mut state, stars, PileKind::Hand);
+        assert_eq!(effective_card_cost(&state, uid), 1);
+        let _ = play_enlightenment(&mut state, None);
+        state.restore_wire_transient_costs_for_turn_start();
+        assert!(state.cards[uid.get() as usize - 1].downgrade());
+        assert_eq!(
+            effective_card_cost(&state, uid),
+            if upgraded { 1 } else { 2 }
+        );
     }
 }
 

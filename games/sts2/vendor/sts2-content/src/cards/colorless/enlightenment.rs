@@ -22,7 +22,7 @@ pub(crate) fn play_enlightenment(state: &mut CombatState, _t: Option<CreatureUid
                     VarKey::SneckoCostDeltaThisTurn,
                     capped - original.min(i32::from(ENLIGHTENMENT_COST_CAP)),
                 );
-                if original > i32::from(ENLIGHTENMENT_COST_CAP) {
+                if original >= i32::from(ENLIGHTENMENT_COST_CAP) {
                     card.set_combat_var(
                         VarKey::SneckoRollLive,
                         sts2_core::cards::SNECKO_ROLL_FLAG_PREOWNED,
@@ -69,11 +69,9 @@ pub(crate) fn play_enlightenment(state: &mut CombatState, _t: Option<CreatureUid
                         card.set_combat_var(key, (-excess).max(0));
                     }
                 }
-                if stable > i32::from(ENLIGHTENMENT_COST_CAP) {
-                    // A later upgrade can lower the cap, but cannot stack
-                    // its cost reduction on top of this combat-wide set.
-                    card.set_combat_var(VarKey::CostAbsolutelySet, 1);
-                }
+                // Even at exactly one, the cap survives a downgrade by Dampen.
+                // A later upgrade can still lower the cost below the cap.
+                card.set_combat_var(VarKey::CostAbsolutelySet, 1);
                 card.cost = card.cost.min(ENLIGHTENMENT_COST_CAP);
                 if discount > 0 && excess > 0 {
                     card.set_combat_var(
