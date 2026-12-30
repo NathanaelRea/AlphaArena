@@ -2066,6 +2066,19 @@ fn hand_trick_opens_sly_choice_with_two_skills() {
 }
 
 #[test]
+fn hand_trick_skips_the_copy_already_sly_from_master_planner() {
+    install_pool();
+    let mut state = handtrick_state(2);
+    let marked = state.player.hand[0];
+    let other = state.player.hand[1];
+    state.player.sly_this_combat.push(marked);
+
+    let _ = lookup(CardId::HandTrick).expect("registered")(&mut state, None);
+    assert!(state.pending_choice.is_none());
+    assert_eq!(state.player.sly_this_turn.as_slice(), &[other]);
+}
+
+#[test]
 fn hand_trick_auto_applies_sly_with_one_skill() {
     install_pool();
     let mut state = handtrick_state(1);
