@@ -357,10 +357,8 @@ pub(crate) fn unsettling_lamp_state(state: &CombatState) -> Option<i32> {
 
 pub(crate) fn unsettling_lamp_eligible(ctx: &crate::hooks::PowerAmountCtx) -> bool {
     let from_a_card = ctx.source_card.is_some();
-    let applier_ok = matches!(ctx.applier, None | Some(crate::hooks::CreatureRef::Player));
     let target_is_enemy = !matches!(ctx.target, crate::hooks::CreatureRef::Player);
     from_a_card
-        && applier_ok
         && target_is_enemy
         && (crate::afflictions::classify(ctx.power_kind).is_debuff()
             // A negative amount of an attribute power (Shared Fate's and

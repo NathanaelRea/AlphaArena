@@ -116,8 +116,8 @@ fn copy_debuffs_v0111(state: &mut CombatState, t: CreatureUid, original: &[(Powe
                 // separate debuff for Sleight of Flesh.
                 lose_enemy_strength_as_debuff(state, enemy, -amount);
             } else if kind == PowerKind::Imbalanced {
-                // The enemy's innate Imbalanced spreads without counting as
-                // a player debuff for Sleight of Flesh or Unsettling Lamp.
+                // Keep the enemy as the applier so this copy cannot trigger
+                // Sleight of Flesh or activate Unsettling Lamp.
                 card_effects::apply_power_to_creature_with_applier(
                     state,
                     enemy,
@@ -185,4 +185,36 @@ fn misery_copies_imbalanced_without_triggering_sleight_of_flesh() {
     );
     let enemy = sts2_core::creature_by_id(&state.creatures, other.0).unwrap();
     assert_eq!(enemy.current_hp, enemy.max_hp);
+}
+
+#[test]
+fn misery_doubles_imbalanced_only_after_weak_triggers_unsettling_lamp() {
+    crate::relics::dispatch::ensure_installed();
+    let mut state = CombatState::default();
+    state.game_version = sts2_core::GameVersion::V0_111_0;
+    let rock = state.spawn_enemy(sts2_core::MonsterKind::BowlbugRock);
+    let first = state.spawn_enemy(sts2_core::MonsterKind::BowlbugEgg);
+    let second = state.spawn_enemy(sts2_core::MonsterKind::BowlbugSilk);
+    apply_power_to_enemy(&mut state, rock, PowerKind::Weak, 1);
+    state.relics.push(sts2_core::Relic {
+        id: NonZeroU32::new(1).unwrap(),
+        kind: sts2_core::RelicKind::UnsettlingLamp,
+        counter: 0,
+        is_wax: false,
+        is_melted: false,
+    });
+    let mut card = card_from_spec(&spec());
+    card.uid = sts2_core::CardUid::new(1).unwrap();
+    state.player.play.push(card.uid);
+    state.cards.push(card);
+
+    play_misery(&mut state, Some(rock));
+
+    for (enemy, expected) in [(first, 1), (second, 2)] {
+        assert_eq!(
+            creature_power_amount(&state, enemy, PowerKind::Imbalanced),
+            expected
+        );
+        assert_eq!(creature_power_amount(&state, enemy, PowerKind::Weak), 2);
+    }
 }
