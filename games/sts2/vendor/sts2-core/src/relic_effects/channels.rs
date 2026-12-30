@@ -2776,12 +2776,21 @@ pub fn dispatch_before_turn_end(state: &mut CombatState, side: Side) -> EffectRe
     if state.relics.is_empty() {
         return EffectResult::NotImplemented;
     }
-    let mut any_resolved = false;
-    for f in owned_listeners(
+    // A block gain can roll a Juggernaut target before a later relic
+    // ends combat. Only a single listener can safely run in registry order.
+    let mut listeners = owned_listeners(
         registry_before_turn_end(),
         OwnedChannel::BeforeTurnEnd,
         state,
-    ) {
+    );
+    let Some(first) = listeners.next() else {
+        return EffectResult::NotImplemented;
+    };
+    if listeners.next().is_none() {
+        return first(state, side);
+    }
+    let mut any_resolved = false;
+    for (_, _, f) in collect_equip_order_listeners(registry_before_turn_end(), state) {
         if f(state, side) == EffectResult::Resolved {
             any_resolved = true;
         }

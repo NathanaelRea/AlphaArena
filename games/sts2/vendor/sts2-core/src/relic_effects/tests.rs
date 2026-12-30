@@ -3927,6 +3927,32 @@ fn serpent_form_rolls_before_letter_opener_can_kill_its_target() {
 
 #[test]
 #[serial_test::serial(global_registry)]
+fn cloak_clasp_rolls_juggernaut_only_before_lethal_stone_calendar() {
+    ensure_installed();
+    for clasp_first in [true, false] {
+        let mut state = fresh_state_with_player(70, 70);
+        state.round = 7;
+        let mut relics = [RelicKind::CloakClasp, RelicKind::StoneCalendar];
+        if !clasp_first {
+            relics.reverse();
+        }
+        for relic in relics {
+            give_player_relic(&mut state, relic);
+        }
+        let player = state.player.creature_uid.unwrap();
+        apply_power_to_creature(&mut state, player, PowerKind::Juggernaut, 6);
+        let card = push_card(&mut state, 1, crate::cards::CardType::Skill);
+        state.player.hand.push(card);
+        let enemy = push_enemy(&mut state, 2, 20);
+
+        dispatch_before_turn_end(&mut state, Side::Player);
+        assert_eq!(enemy_current_hp(&state, enemy), 0);
+        assert_eq!(state.run_rng.combat_targets.counter(), if clasp_first { 1 } else { 0 });
+    }
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
 fn letter_opener_aoe_on_third_skill() {
     ensure_installed();
     let mut state = fresh_state_with_player(70, 70);
