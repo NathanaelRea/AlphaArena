@@ -27,3 +27,30 @@ pub(crate) const fn spec() -> CardSpec {
 pub(crate) fn upgrade() -> Option<CardUpgradeDelta> {
     None
 }
+
+#[test]
+fn curl_up_blocks_sleight_of_flesh_damage_from_oblivion() {
+    super::install_pool();
+    crate::monsters::act2_hive::install_curl_up_handlers();
+    let mut state = CombatState {
+        ascension: 9,
+        ..Default::default()
+    };
+    let enemy = state.spawn_enemy(sts2_core::MonsterKind::LouseProgenitor);
+    state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+    state.player.max_hp = 80;
+    state.player.current_hp = 80;
+    state.player.energy = 1;
+    state.init_player_creature();
+    apply_power_to_player(&mut state, PowerKind::SleightOfFlesh, 9);
+    play_oblivion(&mut state, Some(enemy));
+    let hp = state.creatures[0].current_hp;
+    let strike = card_from_spec(&super::strike_necrobinder::spec());
+    card_effects::spawn_card_into_hand(&mut state, strike);
+
+    let _ = sts2_core::combat_loop::play_card(&mut state, 0, Some(0));
+
+    assert_eq!(creature_power_amount(&state, enemy, PowerKind::Doom), 3);
+    assert_eq!(state.creatures[0].block, 18 - 9);
+    assert_eq!(state.creatures[0].current_hp, hp - 6);
+}

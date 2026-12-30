@@ -10401,7 +10401,7 @@ pub(crate) fn add_wither_to_hand(state: &mut CombatState, owner: CreatureUid) {
 /// Subroutine), the ordered enemy-hitting walk (SerpentForm / Haunt /
 /// Panache), and the Juggling / Tender / Monologue lookups. When none is
 /// live the union build + all those lanes are skipped. The arena-wide lanes
-/// (Slow / Enrage / Oblivion / Strangle / Galvanic / CurlUp) do NOT read the
+/// (Slow / Enrage / CurlUp / Oblivion / Strangle / Galvanic) do NOT read the
 /// union — each has its own single-kind gate at its lane. See
 /// [`MODIFY_DAMAGE_ADDITIVE_KINDS`] on drift safety.
 const AFTER_CARD_PLAYED_PLAYER_REACT_KINDS: crate::PowerKindSet =
@@ -11141,6 +11141,36 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
         }
     }
 
+    // Curl Up waits for all hits of the card, then grants block before
+    // Oblivion applies Doom and can trigger Sleight of Flesh.
+    if power_kind_live(state, PowerKind::CurlUp) {
+        let latched: SmallVec<[(CreatureUid, i32, crate::PowerUid); 2]> = state
+            .powers
+            .iter()
+            .filter(|p| p.kind == PowerKind::CurlUp && p.counter == 1 && p.amount > 0)
+            .filter_map(|p| {
+                state
+                    .creatures
+                    .iter()
+                    .find(|c| c.powers.iter().any(|pu| pu.0 == p.id) && c.current_hp > 0)
+                    .map(|c| (CreatureUid(c.id), p.amount, crate::PowerUid(p.id)))
+            })
+            .collect();
+        for (owner, amount, pid) in latched {
+            apply_effects(
+                state,
+                &[Effect::GainBlockCreature {
+                    target: CreatureRef::Enemy(owner),
+                    amount,
+                }],
+            );
+            state.powers.retain(|p| p.id != pid.0);
+            for c in &mut state.creatures {
+                c.powers.retain(|u| u.0 != pid.0);
+            }
+        }
+    }
+
     if power_kind_live(state, PowerKind::Oblivion) {
         let oblivion_grants: SmallVec<[(CreatureUid, i32); 2]> = state
             .powers
@@ -11225,34 +11255,6 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
                 ValueProps::UNPOWERED.union(ValueProps::MOVE),
                 None,
             );
-        }
-    }
-
-    if power_kind_live(state, PowerKind::CurlUp) {
-        let latched: SmallVec<[(CreatureUid, i32, crate::PowerUid); 2]> = state
-            .powers
-            .iter()
-            .filter(|p| p.kind == PowerKind::CurlUp && p.counter == 1 && p.amount > 0)
-            .filter_map(|p| {
-                state
-                    .creatures
-                    .iter()
-                    .find(|c| c.powers.iter().any(|pu| pu.0 == p.id) && c.current_hp > 0)
-                    .map(|c| (CreatureUid(c.id), p.amount, crate::PowerUid(p.id)))
-            })
-            .collect();
-        for (owner, amount, pid) in latched {
-            apply_effects(
-                state,
-                &[Effect::GainBlockCreature {
-                    target: CreatureRef::Enemy(owner),
-                    amount,
-                }],
-            );
-            state.powers.retain(|p| p.id != pid.0);
-            for c in &mut state.creatures {
-                c.powers.retain(|u| u.0 != pid.0);
-            }
         }
     }
 
@@ -24436,7 +24438,7 @@ mod power_kind_mask_drift {
         // depends on the outer union gate having built the list: its kind
         // must ALSO be in the union mask (Afterimage / Juggling / Tender /
         // Monologue today). Arena-walking self-gated lanes (Slow / Enrage /
-        // Oblivion / Strangle / Galvanic / CurlUp / …) don't touch the list
+        // CurlUp / Oblivion / Strangle / Galvanic / …) don't touch the list
         // and need no union coverage.
         let gates = self_gates(body);
         assert!(
