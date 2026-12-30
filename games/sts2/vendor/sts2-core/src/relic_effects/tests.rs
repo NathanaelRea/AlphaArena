@@ -4806,6 +4806,34 @@ fn joss_paper_counter_persists_across_turns() {
 
 #[test]
 #[serial_test::serial(global_registry)]
+fn joss_paper_skips_the_whole_ethereal_batch_when_ashes_wins_during_exhaust() {
+    ensure_installed();
+    for joss_first in [false, true] {
+        let mut state = fresh_state_with_player(70, 70);
+        state.phase = crate::CombatPhase::PlayerPlayPhase;
+        let mut relics = [RelicKind::CharonsAshes, RelicKind::JossPaper];
+        if joss_first {
+            relics.reverse();
+        }
+        for kind in relics {
+            give_player_relic(&mut state, kind);
+        }
+        set_joss_paper_counter(&mut state, 3);
+        push_enemy(&mut state, 2, 5);
+        for id in 1..=2 {
+            let uid = push_card(&mut state, id, crate::cards::CardType::Skill);
+            state.player.hand.push(uid);
+            state.cards[id as usize - 1].set_combat_var(crate::cards::VarKey::EtherealThisCombat, 1);
+        }
+        let result = crate::combat_loop::end_turn_dispatch(&mut state);
+        assert_eq!(result, crate::StepResult::CombatWon);
+        assert_eq!(joss_paper_counter(&state), 3);
+        assert_eq!(state.combat_log.joss_paper_ethereal_count, 0);
+    }
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
 fn joss_paper_counts_ethereal_exhausts_when_consuming_shadow_wins() {
     ensure_installed();
     for (before, expected) in [(3, 4), (4, 0)] {

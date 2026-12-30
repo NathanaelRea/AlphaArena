@@ -2243,8 +2243,11 @@ fn end_player_turn_phase_two_flush_tail(state: &mut CombatState) -> StepResult {
     state.restore_wire_transient_costs_for_turn_start();
 
     if state.is_over || !state.enemy_uids.is_empty() {
+        // Joss Paper counts the Ethereal batch only if we reach AfterTurnEnd.
+        // Keep it out of the victory hook if an exhaust effect ended combat.
+        let ethereal_count = std::mem::take(&mut state.combat_log.joss_paper_ethereal_count);
         match check_combat_end(state) {
-            StepResult::Advanced => {}
+            StepResult::Advanced => state.combat_log.joss_paper_ethereal_count = ethereal_count,
             end => return end,
         }
     }
