@@ -4808,6 +4808,36 @@ fn enlightenment_expires_once_on_play_or_turn_end() {
 }
 
 #[test]
+fn enlightenment_keeps_bash_at_one_cost_through_replays() {
+    use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+    use sts2_core::combat_loop::{auto_play_specific_card, play_card};
+    use sts2_core::hooks::effective_card_cost;
+
+    crate::cards::dispatch::ensure_installed();
+    for auto in [false, true] {
+        let (mut state, _) = fresh_state(CardId::Enlightenment, 0, 0);
+        add_player_creature(&mut state);
+        state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+        state.player.energy = 3;
+        let player = state.player.creature_uid.unwrap();
+        apply_power_to_creature(&mut state, player, PowerKind::DanseMacabre, 4);
+        apply_power_to_creature(&mut state, player, PowerKind::Duplication, 1);
+        let bash = card_from_spec(&crate::cards::ironclad::bash::spec());
+        let uid = spawn_card_into_pile(&mut state, bash, PileKind::Hand);
+        let _ = play_enlightenment(&mut state, None);
+        if auto {
+            state.player.draw.push(state.player.hand.pop().unwrap());
+            assert!(auto_play_specific_card(&mut state, uid, false));
+        } else {
+            play_card(&mut state, 0, Some(0));
+        }
+        assert_eq!(state.creatures[0].current_hp, 80, "Bash hit twice");
+        assert_eq!(state.player.block, 0, "neither play triggers Danse Macabre");
+        assert_eq!(effective_card_cost(&state, uid), 2);
+    }
+}
+
+#[test]
 fn touch_of_insanity_supersedes_enlightenment_on_play_and_turn_end() {
     use crate::potions::dispatch::touch_of_insanity::drink_touch_of_insanity;
     use sts2_core::card_effects::{spawn_card_into_pile, PileKind};

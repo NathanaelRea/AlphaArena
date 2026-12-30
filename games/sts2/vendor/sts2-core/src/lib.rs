@@ -6042,6 +6042,11 @@ impl CombatState {
     }
 
     pub fn restore_wire_cost_expiring_on_play(&mut self, card_uid: crate::CardUid) {
+        self.clear_free_play_modifiers(card_uid);
+        self.restore_temporary_cost_cap(card_uid);
+    }
+
+    fn clear_free_play_modifiers(&mut self, card_uid: crate::CardUid) {
         let Some(c) = card_by_uid_mut(&mut self.cards, card_uid) else {
             return;
         };
@@ -6051,6 +6056,12 @@ impl CombatState {
         // never appends, so a v0.107.1 card is untouched.
         c.combat_vars
             .zero(crate::cards::VarKey::CostReductionUntilPlayed);
+    }
+
+    fn restore_temporary_cost_cap(&mut self, card_uid: crate::CardUid) {
+        let Some(c) = card_by_uid_mut(&mut self.cards, card_uid) else {
+            return;
+        };
         let banked = c.combat_var(crate::cards::VarKey::WireCostExpiringOnPlay);
         if banked == 0 {
             return;

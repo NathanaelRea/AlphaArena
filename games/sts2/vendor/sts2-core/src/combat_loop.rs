@@ -5287,31 +5287,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
 
     stamp_last_attack_skill_played(state, &card, card_uid);
 
-    // Music Box copies the attack with its current discounts. Expire
-    // the original's on-play cost only after the listeners have run.
     let cards_before_relics = after_play(state, extra_plays <= 0 && !echo_this_card);
-
-    let kept_free_riders = {
-        let c = &state.cards[card_idx];
-        (
-            c.combat_var(VarKey::FreeThisTurn),
-            c.combat_var(VarKey::FreeUntilPlayed),
-            c.combat_var(VarKey::CostReductionUntilPlayed),
-        )
-    };
-    state.restore_wire_cost_expiring_on_play(card_uid);
-    {
-        let c = &mut state.cards[card_idx];
-        if kept_free_riders.0 != 0 {
-            c.set_combat_var(VarKey::FreeThisTurn, kept_free_riders.0);
-        }
-        if kept_free_riders.1 != 0 {
-            c.set_combat_var(VarKey::FreeUntilPlayed, kept_free_riders.1);
-        }
-        if kept_free_riders.2 != 0 {
-            c.set_combat_var(VarKey::CostReductionUntilPlayed, kept_free_riders.2);
-        }
-    }
 
     // Bead `sts2-rs-22ttw`: apply RupturePower's deferred Strength now that
     // the card has fully resolved. See [`flush_rupture_deferred_strength`].
@@ -5529,6 +5505,10 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
             // below already no-ops on an empty board.)
         }
     }
+
+    // Enlightenment caps the cost for the whole play, including replays.
+    // Danse Macabre checks the current cost before each one.
+    state.restore_temporary_cost_cap(card_uid);
 
     if card.card_id == cards::CardId::Stardust {
         state.cards[card_idx].set_combat_var(VarKey::AutoPlayStarX, 0);
@@ -6781,7 +6761,7 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
     if !skip_dispatch {
         crate::enchantment_hooks::dispatch_after_card_played(state, top_uid);
     }
-    state.restore_wire_cost_expiring_on_play(top_uid);
+    state.clear_free_play_modifiers(top_uid);
 
     flush_rupture_deferred_strength(state);
 
@@ -6868,6 +6848,8 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
             crate::card_effects::fire_late_effects(state, &hook_played_ctx);
         }
     }
+
+    state.restore_temporary_cost_cap(top_uid);
 
     if top_card_id == cards::CardId::Stardust {
         state.cards[top_idx].set_combat_var(VarKey::AutoPlayStarX, 0);
