@@ -5238,6 +5238,26 @@ mod tests {
     }
 
     #[test]
+    fn magi_knight_dampen_preserves_banshees_cry_discounts_below_zero() {
+        use crate::cards::spec_index::card_pod_from_id;
+        use sts2_core::cards::CardId;
+
+        sts2_core::register_card_factory(card_pod_from_id);
+        for (plays, expected) in [(3, 3), (4, 1), (5, 0)] {
+            let (mut combat, owner) = magi_knight_combat();
+            let card = card_pod_from_id(CardId::BansheesCry, true).unwrap();
+            combat.add_card_to_draw_pile(card);
+            for _ in 0..plays {
+                combat.combat_log.ethereal_cards_played_this_combat += 1;
+                combat.discount_banshees_cry_on_ethereal_played();
+            }
+            magi_knight_dampen_effect(&mut combat, owner);
+            assert!(!combat.cards[0].upgraded);
+            assert_eq!(combat.cards[0].cost, expected, "{plays} Ethereal plays");
+        }
+    }
+
+    #[test]
     fn magi_knight_dampen_preserves_absolute_costs() {
         use crate::cards::spec_index::card_pod_from_id;
         use sts2_core::cards::{CardId, VarKey};

@@ -394,6 +394,8 @@ fn dampen_after_applied(
         if let Some(card) = state.cards.iter_mut().find(|c| c.uid == uid) {
             if card.upgraded {
                 card.downgrade_for(state.game_version);
+                // Raising the printed cost can expose Ethereal discounts below zero.
+                card.restore_banshees_cry_discount(&state.combat_log);
                 // Downgrading resets the keyword override to the base card's.
                 crate::card_effects::apply_enchant_keywords(card);
                 // Mark this card as downgraded by Dampen so we can re-upgrade
