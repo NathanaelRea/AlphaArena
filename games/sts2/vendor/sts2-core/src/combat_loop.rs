@@ -2615,6 +2615,8 @@ pub fn enemy_turn_start(state: &mut CombatState) -> StepResult {
 
     // Step 2: set side to Enemy.
     state.side = Side::Enemy;
+    // Iteration can trigger on the first Status drawn on either side's turn.
+    state.combat_log.status_cards_drawn_this_turn = 0;
     // Enemy-turn auto-plays have their own first attack/skill for effects
     // such as Nostalgia and Lethality. Reset before any draw can trigger one.
     state.player.cards_played_this_turn = [0; 5];

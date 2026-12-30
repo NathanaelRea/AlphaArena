@@ -6048,6 +6048,36 @@ fn centennial_puzzle_stratagem_pauses_draw_and_enemy_turn() {
 
 #[test]
 #[serial_test::serial(global_registry)]
+fn centennial_puzzle_can_trigger_iteration_again_on_the_enemy_turn() {
+    ensure_installed();
+    let mut state = centennial_puzzle_state_with_draw_pile(0);
+    let player = state.player.creature_uid.unwrap();
+    apply_power_to_creature(&mut state, player, PowerKind::Iteration, 2);
+    push_enemy(&mut state, 2, 30);
+    state.creatures.last_mut().unwrap().intent = Some(crate::Intent::Attack { damage: 5 });
+    for id in 1..=8 {
+        let kind = if id == 1 || id == 4 {
+            crate::cards::CardType::Status
+        } else {
+            crate::cards::CardType::Skill
+        };
+        let uid = push_card(&mut state, id, kind);
+        state.player.draw.push(uid);
+    }
+
+    state.side = Side::Player;
+    crate::cards::draw_via_state(&mut state, 1);
+    assert_eq!(state.player.hand.len(), 3);
+    state.player.hand.clear();
+
+    state.phase = crate::CombatPhase::EnemyTurnStart;
+    crate::combat_loop::enemy_turn_start(&mut state);
+    crate::combat_loop::enemy_turn_exec(&mut state);
+    assert_eq!(state.player.hand.len(), 5, "3 from Puzzle and 2 from Iteration");
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
 fn centennial_puzzle_first_damage_draws_three() {
     ensure_installed();
     let mut state = centennial_puzzle_state_with_draw_pile(5);
