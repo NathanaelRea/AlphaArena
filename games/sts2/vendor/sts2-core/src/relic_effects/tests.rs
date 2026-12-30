@@ -4806,6 +4806,34 @@ fn joss_paper_counter_persists_across_turns() {
 
 #[test]
 #[serial_test::serial(global_registry)]
+fn joss_paper_counts_ethereal_exhausts_when_consuming_shadow_wins() {
+    ensure_installed();
+    for (before, expected) in [(3, 4), (4, 0)] {
+        let mut state = joss_paper_state_with_draw_pile(0);
+        state.game_version = crate::GameVersion::V0_111_0;
+        state.phase = crate::CombatPhase::PlayerPlayPhase;
+        set_joss_paper_counter(&mut state, before);
+        let player = state.player.creature_uid.unwrap();
+        apply_power_to_creature(&mut state, player, PowerKind::ConsumingShadow, 1);
+        state.player.orbs = crate::orbs::OrbSlots::with_default_capacity();
+        crate::orbs::channel_orb(&mut state, crate::orbs::Orb::dark());
+        push_enemy(&mut state, 2, 5);
+        for id in 1..=3 {
+            let uid = push_card(&mut state, id, crate::cards::CardType::Skill);
+            state.player.hand.push(uid);
+        }
+        state.cards[0].set_combat_var(crate::cards::VarKey::EtherealThisCombat, 1);
+        let shuffle = state.run_rng.shuffle.counter();
+        let result = crate::combat_loop::end_turn_dispatch(&mut state);
+        assert_eq!(result, crate::StepResult::CombatWon);
+        assert_eq!(joss_paper_counter(&state), expected);
+        assert_eq!(state.run_rng.shuffle.counter(), shuffle);
+        assert!(state.player.hand.is_empty());
+    }
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
 fn joss_paper_after_combat_end_persists_counter() {
     ensure_installed();
     let mut state = joss_paper_state_with_draw_pile(0);

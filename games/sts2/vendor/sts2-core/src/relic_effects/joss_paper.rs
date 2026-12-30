@@ -55,7 +55,14 @@ pub fn joss_paper_draw_if_threshold_met(state: &mut CombatState) {
 }
 
 pub(crate) fn on_after_combat_end_joss_paper(state: &mut CombatState) -> EffectResult {
-    state.combat_log.joss_paper_ethereal_count = 0;
+    // Consuming Shadow can win after the Ethereal sweep but before turn-end
+    // relics run. Credit those exhausts without drawing after victory.
+    let banked = std::mem::take(&mut state.combat_log.joss_paper_ethereal_count);
+    if state.player_won && banked > 0 {
+        if let Some(r) = joss_paper_relic_mut(state) {
+            r.counter = r.counter.saturating_add(banked as i32) % JOSS_PAPER_EXHAUST_THRESHOLD;
+        }
+    }
     EffectResult::Resolved
 }
 
