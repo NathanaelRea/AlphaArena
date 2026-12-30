@@ -6508,61 +6508,12 @@ pub(crate) fn resolve_auto_played_card_with(
             .max(0);
     }
 
-    if auto_play_choice_should_surface(state) {
-        let fin = AutoPlayFinish {
-            top_uid,
-            target_uid,
-            force_exhaust,
-            skip_dispatch,
-            corruption_active_pre_dispatch,
-            auto_resolved_cost,
-            auto_energy_value,
-            auto_card_is_ethereal,
-            extra_plays: auto_extra_plays,
-            saved_play_snapshots,
-            draw_top_redirect,
-            feral_returns_to_hand,
-        };
-        // Nested auto-play (seed 2752 DISTILLED_CHAOS → HAVOC → BURNING_PACT):
-        // an INNER auto-play this card dispatched into already surfaced and
-        // parked its own finish on `pending_autoplay_resume`. We are the OUTER
-        // card unwinding up to the SAME gate while that inner select is still
-        // pending. Do NOT clobber the inner finish (that dropped the inner card
-        // entirely — it never left the Play pile); PUSH our tail onto the parent
-        // chain (inner→outer order) so the resume consumer finishes the inner
-        // card first, then us. Bead `sts2-rs` (#181), follow-up to
-        // `sts2-rs-cata-suspend`.
-        if let Some(resume) = state.pending_autoplay_resume.as_mut() {
-            let continuation = resume.continuation.take();
-            resume.parent_chain.push(AutoPlayParentFrame {
-                finish: fin,
-                remaining: smallvec::SmallVec::new(),
-                force_exhaust,
-                continuation,
-            });
-            return;
-        }
-        state.pending_autoplay_resume = Some(crate::PendingAutoplayResume {
-            resume_draw_first: state.pending_draw_resume.is_some(),
-            finish: fin,
-            remaining: smallvec::SmallVec::new(),
-            force_exhaust,
-            // The auto-play loop that drove this card (Catastrophe / BeatDown)
-            // fills `continuation` AFTER its `auto_play_specific_card*` call
-            // observes this suspend; the pre-collected draw-top variants
-            // (Cascade / Havoc / Mayhem) leave it `None`.
-            continuation: None,
-            parent_chain: smallvec::SmallVec::new(),
-        });
-        return;
-    }
-    resolve_inline_auto_play_choices(state);
-
     let fin = AutoPlayFinish {
         top_uid,
         target_uid,
         force_exhaust,
         skip_dispatch,
+        enchantment_resolved: false,
         corruption_active_pre_dispatch,
         auto_resolved_cost,
         auto_energy_value,
@@ -6573,6 +6524,41 @@ pub(crate) fn resolve_auto_played_card_with(
         feral_returns_to_hand,
     };
     finish_auto_played_card(state, fin);
+}
+
+fn suspend_auto_play(state: &mut CombatState, fin: AutoPlayFinish) {
+    let force_exhaust = fin.force_exhaust;
+    // Nested auto-play (seed 2752 DISTILLED_CHAOS → HAVOC → BURNING_PACT):
+    // an INNER auto-play this card dispatched into already surfaced and
+    // parked its own finish on `pending_autoplay_resume`. We are the OUTER
+    // card unwinding up to the SAME gate while that inner select is still
+    // pending. Do NOT clobber the inner finish (that dropped the inner card
+    // entirely — it never left the Play pile); PUSH our tail onto the parent
+    // chain (inner→outer order) so the resume consumer finishes the inner
+    // card first, then us. Bead `sts2-rs` (#181), follow-up to
+    // `sts2-rs-cata-suspend`.
+    if let Some(resume) = state.pending_autoplay_resume.as_mut() {
+        let continuation = resume.continuation.take();
+        resume.parent_chain.push(AutoPlayParentFrame {
+            finish: fin,
+            remaining: smallvec::SmallVec::new(),
+            force_exhaust,
+            continuation,
+        });
+        return;
+    }
+    state.pending_autoplay_resume = Some(crate::PendingAutoplayResume {
+        resume_draw_first: state.pending_draw_resume.is_some(),
+        finish: fin,
+        remaining: smallvec::SmallVec::new(),
+        force_exhaust,
+        // The auto-play loop that drove this card (Catastrophe / BeatDown)
+        // fills `continuation` AFTER its `auto_play_specific_card*` call
+        // observes this suspend; the pre-collected draw-top variants
+        // (Cascade / Havoc / Mayhem) leave it `None`.
+        continuation: None,
+        parent_chain: smallvec::SmallVec::new(),
+    });
 }
 
 /// Captured locals needed to run the post-dispatch *tail* of a single
@@ -6590,6 +6576,8 @@ pub struct AutoPlayFinish {
     pub(crate) target_uid: Option<CreatureUid>,
     pub(crate) force_exhaust: bool,
     pub(crate) skip_dispatch: bool,
+    /// A choice during the enchantment resumes after it, unlike a card-body choice.
+    enchantment_resolved: bool,
     pub(crate) corruption_active_pre_dispatch: bool,
     pub(crate) auto_resolved_cost: i32,
     auto_energy_value: i32,
@@ -6619,6 +6607,7 @@ impl Clone for AutoPlayFinish {
             target_uid: self.target_uid,
             force_exhaust: self.force_exhaust,
             skip_dispatch: self.skip_dispatch,
+            enchantment_resolved: self.enchantment_resolved,
             corruption_active_pre_dispatch: self.corruption_active_pre_dispatch,
             auto_resolved_cost: self.auto_resolved_cost,
             auto_energy_value: self.auto_energy_value,
@@ -6637,6 +6626,7 @@ impl PartialEq for AutoPlayFinish {
             && self.target_uid == other.target_uid
             && self.force_exhaust == other.force_exhaust
             && self.skip_dispatch == other.skip_dispatch
+            && self.enchantment_resolved == other.enchantment_resolved
             && self.corruption_active_pre_dispatch == other.corruption_active_pre_dispatch
             && self.auto_resolved_cost == other.auto_resolved_cost
             && self.auto_energy_value == other.auto_energy_value
@@ -6682,6 +6672,25 @@ fn auto_play_choice_should_surface(state: &CombatState) -> bool {
     true
 }
 
+/// The card effect and its enchantment can each pause the same play.
+/// In particular, Swift must finish drawing through a Stratagem choice
+/// before after-play hooks, disposal or the next autoplay.
+fn auto_play_effects_pending(state: &mut CombatState, fin: &mut AutoPlayFinish) -> bool {
+    if auto_play_choice_should_surface(state) {
+        return true;
+    }
+    resolve_inline_auto_play_choices(state);
+    if !fin.skip_dispatch && !fin.enchantment_resolved {
+        fin.enchantment_resolved = true;
+        crate::enchantment_hooks::dispatch_on_card_played(state, fin.top_uid);
+        if auto_play_choice_should_surface(state) {
+            return true;
+        }
+        resolve_inline_auto_play_choices(state);
+    }
+    false
+}
+
 /// Post-dispatch tail of a single auto-played card: the combat-wide play
 /// counter, `AfterCardPlayed` buses, per-turn tallies, the OneTwoPunch /
 /// HiddenGem replay loop, and the Play→Discard/Exhaust disposal. Extracted
@@ -6691,7 +6700,11 @@ fn auto_play_choice_should_surface(state: &CombatState) -> bool {
 /// select is answered). Statement order is unchanged from the former inline
 /// body, so driving a surfaced choice first-legal reproduces the prior
 /// behavior byte-for-byte.
-pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFinish) {
+pub(crate) fn finish_auto_played_card(state: &mut CombatState, mut fin: AutoPlayFinish) {
+    if auto_play_effects_pending(state, &mut fin) {
+        suspend_auto_play(state, fin);
+        return;
+    }
     let AutoPlayFinish {
         top_uid,
         target_uid,
@@ -6702,9 +6715,9 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
         auto_energy_value,
         auto_card_is_ethereal,
         extra_plays,
-        saved_play_snapshots,
         draw_top_redirect,
         feral_returns_to_hand,
+        ..
     } = fin;
     let top_idx = top_uid.0.get() as usize - 1;
     let top_card = &state.cards[top_idx];
@@ -6712,9 +6725,6 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
     let top_card_type = top_card.card_type;
     let top_card_tags = top_card.tags;
 
-    if !skip_dispatch {
-        crate::enchantment_hooks::dispatch_on_card_played(state, top_uid);
-    }
     state.combat_log.player_card_plays_this_combat = state
         .combat_log
         .player_card_plays_this_combat
@@ -6811,32 +6821,12 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
             // An Echo Form replay can ask for a different card. Suspend
             // before the replay's after-play hooks and retain the rest of
             // the batch until the player answers this choice as well.
-            if auto_play_choice_should_surface(state) && state.pending_autoplay_resume.is_none() {
-                state.pending_autoplay_resume = Some(crate::PendingAutoplayResume {
-                    resume_draw_first: state.pending_draw_resume.is_some(),
-                    finish: AutoPlayFinish {
-                        top_uid,
-                        target_uid,
-                        force_exhaust,
-                        skip_dispatch,
-                        corruption_active_pre_dispatch,
-                        auto_resolved_cost,
-                        auto_energy_value,
-                        auto_card_is_ethereal,
-                        extra_plays: extra_plays - replay - 1,
-                        saved_play_snapshots,
-                        draw_top_redirect,
-                        feral_returns_to_hand,
-                    },
-                    remaining: smallvec::SmallVec::new(),
-                    force_exhaust,
-                    continuation: None,
-                    parent_chain: smallvec::SmallVec::new(),
-                });
+            fin.enchantment_resolved = false;
+            if auto_play_effects_pending(state, &mut fin) {
+                fin.extra_plays = extra_plays - replay - 1;
+                suspend_auto_play(state, fin);
                 return;
             }
-            resolve_inline_auto_play_choices(state);
-            crate::enchantment_hooks::dispatch_on_card_played(state, top_uid);
             state.combat_log.player_card_plays_this_combat = state
                 .combat_log
                 .player_card_plays_this_combat
@@ -6941,7 +6931,7 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
         }
     }
 
-    for (id, kind, counter, skip) in saved_play_snapshots {
+    for (id, kind, counter, skip) in fin.saved_play_snapshots {
         if let Some(p) = state.powers.get_mut_by_id(id) {
             match kind {
                 crate::PowerKind::Monologue => p.skip_next_tick = skip,
@@ -9694,6 +9684,35 @@ mod tests {
 
     fn cuid(n: u32) -> CardUid {
         CardUid::new(n).expect("non-zero")
+    }
+
+    #[test]
+    fn auto_play_waits_for_swift_draw_before_finishing() {
+        use crate::card_effects::apply_power_to_creature;
+        use crate::cards::{CardId, EnchantmentId};
+        use crate::PowerKind;
+
+        let mut state = state_with_draw_cards(&[CardId::DefendIronclad; 4], false);
+        state.player.current_hp = 80;
+        state.player.max_hp = 80;
+        state.phase = CombatPhase::PlayerPlayPhase;
+        let player = state.init_player_creature();
+        state.spawn_enemy(crate::MonsterKind::Nibbit);
+        apply_power_to_creature(&mut state, player, PowerKind::Stratagem, 1);
+        state.cards[0].set_enchantment(EnchantmentId::Swift, 1);
+        state.player.draw.truncate(1);
+        state.player.discard.extend([cuid(2), cuid(3), cuid(4)]);
+
+        assert!(auto_play_specific_card(&mut state, cuid(1), false));
+        assert!(state.pending_choice.is_some());
+        assert!(state.player.discard.is_empty());
+        assert_eq!(state.combat_log.card_plays_finished_this_turn, 0);
+
+        crate::resolve_choice_atomic_apply(&mut state, &[0]);
+        assert_eq!(state.player.hand.len(), 2);
+        assert_eq!(state.combat_log.card_plays_finished_this_turn, 1);
+        assert_eq!(state.player.discard.as_slice(), &[cuid(1)]);
+        assert!(state.pending_autoplay_resume.is_none());
     }
 
     #[test]
