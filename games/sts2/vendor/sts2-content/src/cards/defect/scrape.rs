@@ -5,39 +5,7 @@ pub(crate) fn play_scrape(state: &mut CombatState, target: Option<CreatureUid>) 
     let t = target.expect("Scrape: Enemy-targeted");
     let base = current_card_damage(state);
     let _ = deal_damage_player_to_enemy(state, t, base);
-    let draws = if current_card_upgraded(state) { 5 } else { 4 };
-    // Track Scrape's own draws even when Hellraiser plays a Strike and
-    // a nested draw (e.g. Pommel Strike) takes its place in hand.
-    let mut drawn = smallvec::SmallVec::<[sts2_core::CardUid; 5]>::new();
-    for _ in 0..draws {
-        if sts2_core::cards::draw_via_state(state, 1) == 0 {
-            break;
-        }
-        if let Some(uid) = state.last_drawn_card {
-            drawn.push(uid);
-        }
-        if state.pending_choice.is_some() {
-            break;
-        }
-    }
-    let v0111 = state.game_version >= sts2_core::GameVersion::V0_111_0;
-    let to_discard: smallvec::SmallVec<[sts2_core::CardUid; 8]> = drawn
-        .into_iter()
-        .filter(|&uid| {
-            let idx = uid.0.get() as usize - 1;
-            let Some(card) = state.cards.get(idx) else {
-                return false;
-            };
-            if v0111 {
-                card.is_x_cost()
-                    || card.cost < 0
-                    || sts2_core::hooks::effective_card_cost_inst(state, card, uid) != 0
-            } else {
-                card.cost != 0
-            }
-        })
-        .collect();
-    sts2_core::card_effects::discard_drawn_cards_with_hooks(state, &to_discard);
+    sts2_core::card_effects::draw_for_scrape(state, current_card_upgraded(state));
     EffectResult::Resolved
 }
 

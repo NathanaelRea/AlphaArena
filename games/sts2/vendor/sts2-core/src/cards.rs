@@ -2559,6 +2559,7 @@ pub fn draw_after_explicit_shuffle(state: &mut crate::CombatState, n: i32) {
             from_hand_draw: false,
             resume_turn_setup: false,
             until_non_attack: false,
+            scrape: None,
             post_effect: None,
         });
     } else {

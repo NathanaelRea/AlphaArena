@@ -256,6 +256,51 @@ pin_registered!(pin_scavenge, Scavenge);
 pin_registered!(pin_scrape, Scrape);
 
 #[test]
+fn scrape_finishes_its_draw_after_stratagem_before_discarding() {
+    use sts2_core::card_effects::spawn_card_into_pile;
+    use sts2_core::{apply, combat_loop::play_card, Action, CombatPhase, Side, StepResult};
+
+    install_pool();
+    for upgraded in [false, true] {
+        let (mut state, _) = fresh_state(CardId::Scrape, 7, 0);
+        state.init_player_creature();
+        state.side = Side::Player;
+        state.phase = CombatPhase::PlayerPlayPhase;
+        state.player.energy = 3;
+        state.cards[0].upgraded = upgraded;
+        let scrape = state.player.play.pop().expect("Scrape in play");
+        state.player.hand.push(scrape);
+        apply_power_to_player(&mut state, PowerKind::Stratagem, 1);
+
+        let defend = card_from_spec(&defend_defect::spec());
+        let first = spawn_card_into_pile(&mut state, defend, PileKind::Draw);
+        let pick = spawn_card_into_pile(&mut state, defend, PileKind::Discard);
+        let claw = card_from_spec(&claw::spec());
+        for _ in 0..4 {
+            spawn_card_into_pile(&mut state, claw, PileKind::Discard);
+        }
+
+        assert_eq!(play_card(&mut state, 0, Some(0)), StepResult::PendingChoice);
+        assert_eq!(state.player.hand.as_slice(), &[first]);
+        assert!(state.player.discard.is_empty());
+        let choice = state.pending_choice.as_ref().expect("Stratagem pick");
+        let index = choice
+            .options
+            .iter()
+            .position(|o| o.card_uid == Some(pick))
+            .expect("Defend in reshuffle");
+        let selection = smallvec::smallvec![index as u8];
+        let _ = apply(&mut state, Action::ResolveChoice { selection });
+
+        assert_eq!(state.player.hand[0], pick, "Stratagem's pick is not a draw");
+        assert_eq!(state.player.hand.len(), if upgraded { 5 } else { 4 });
+        assert_eq!(state.player.draw.len(), if upgraded { 0 } else { 1 });
+        assert_eq!(state.player.discard.as_slice(), &[first, scrape]);
+        assert_eq!(state.combat_log.cards_discarded_this_turn, 1);
+    }
+}
+
+#[test]
 fn scrape_discards_hellraiser_strike_in_draw_order_but_keeps_its_nested_draw() {
     use crate::cards::ironclad;
     use sts2_core::card_effects::spawn_card_into_pile;

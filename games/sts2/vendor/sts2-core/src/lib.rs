@@ -2130,6 +2130,8 @@ pub struct PendingDrawResume {
     /// The suspended draw belongs to Pillage: once it completes, keep
     /// drawing while the last card drawn is an Attack.
     pub until_non_attack: bool,
+    /// Scrape waits for all its draws before discarding any of them.
+    pub scrape: Option<card_effects::ScrapeDraw>,
     /// Run after the last draw, even if another choice interrupts the resume.
     pub post_effect: Option<PostChoiceEffect>,
 }
@@ -4955,6 +4957,7 @@ impl CombatState {
                             from_hand_draw,
                             resume_turn_setup: false,
                             until_non_attack: false,
+                            scrape: None,
                             post_effect: None,
                         });
                         return moved;
@@ -5019,6 +5022,7 @@ impl CombatState {
                     from_hand_draw,
                     resume_turn_setup: false,
                     until_non_attack: false,
+                    scrape: None,
                     post_effect: None,
                 });
                 return moved;
@@ -5081,6 +5085,7 @@ impl CombatState {
             again.outer_hand_draw += pdr.outer_hand_draw;
             again.resume_turn_setup |= pdr.resume_turn_setup;
             again.until_non_attack |= pdr.until_non_attack;
+            again.scrape = pdr.scrape.or(again.scrape);
             again.post_effect = pdr.post_effect.or(again.post_effect);
             return Some(StepResult::PendingChoice);
         }
@@ -5091,6 +5096,12 @@ impl CombatState {
         // A discard after the draw needs its own choice before the play can finish.
         if self.pending_choice.is_some() {
             return Some(StepResult::PendingChoice);
+        }
+        if let Some(scrape) = pdr.scrape {
+            scrape.resolve(self);
+            if self.pending_choice.is_some() {
+                return Some(StepResult::PendingChoice);
+            }
         }
         if pdr.until_non_attack {
             // Pillage's draw was interrupted by a choice (Stratagem's pick

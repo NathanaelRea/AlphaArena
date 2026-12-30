@@ -1459,6 +1459,68 @@ pub fn discard_and_draw_with_hooks(
     })
 }
 
+/// Only Scrape's own draws count, even when Hellraiser plays a Strike
+/// that draws another card or Stratagem moves a card to hand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScrapeDraw {
+    drawn: [Option<CardUid>; 5],
+    upgraded: bool,
+}
+
+pub fn draw_for_scrape(state: &mut CombatState, upgraded: bool) {
+    ScrapeDraw {
+        drawn: [None; 5],
+        upgraded,
+    }
+    .resolve(state);
+}
+
+impl ScrapeDraw {
+    pub(crate) fn resolve(mut self, state: &mut CombatState) {
+        let count = if self.upgraded { 5 } else { 4 };
+        for slot in &mut self.drawn[..count] {
+            if slot.is_some() {
+                continue;
+            }
+            let moved = crate::cards::draw_via_state(state, 1);
+            *slot = state.last_drawn_card;
+            if let Some(draw) = state.pending_draw_resume.as_mut() {
+                // A reshuffle interrupted this slot before it was drawn.
+                // Retry it here after the pick so we capture its UID. If the
+                // card already arrived, let its nested draw finish first.
+                if moved == 0 {
+                    draw.remaining = 0;
+                }
+                draw.scrape = Some(self);
+                return;
+            }
+            if moved == 0 {
+                break;
+            }
+        }
+        let drawn = self.drawn;
+        let v0111 = state.game_version >= crate::GameVersion::V0_111_0;
+        let to_discard: smallvec::SmallVec<[crate::CardUid; 8]> = drawn
+            .into_iter()
+            .flatten()
+            .filter(|&uid| {
+                let idx = uid.0.get() as usize - 1;
+                let Some(card) = state.cards.get(idx) else {
+                    return false;
+                };
+                if v0111 {
+                    card.is_x_cost()
+                        || card.cost < 0
+                        || crate::hooks::effective_card_cost_inst(state, card, uid) != 0
+                } else {
+                    card.cost != 0
+                }
+            })
+            .collect();
+        discard_drawn_cards_with_hooks(state, &to_discard);
+    }
+}
+
 /// Scrape discards in draw order, including cards already played on draw.
 /// Each draw counts, even if a reshuffle let it draw the same card again.
 pub fn discard_drawn_cards_with_hooks(state: &mut CombatState, uids: &[CardUid]) {
