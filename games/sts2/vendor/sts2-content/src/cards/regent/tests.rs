@@ -1819,6 +1819,21 @@ fn resonance_buffs_self_and_weakens_enemies() {
 }
 
 #[test]
+fn resonance_triggers_sleight_of_flesh_only_on_unblocked_strength_loss() {
+    install_pool();
+    let (mut state, warded, exposed) = fresh_state_with_two_enemies(50, 50);
+    apply_power_to_player(&mut state, PowerKind::SleightOfFlesh, 9);
+    apply_power_to_enemy(&mut state, warded, PowerKind::Artifact, 1);
+    let _ = push_play_card(&mut state, CardId::Resonance, 0, 0);
+    let _ = dispatch(&mut state, CardId::Resonance, None);
+
+    assert_eq!(enemy_has_power(&state, warded, PowerKind::Artifact), None);
+    assert_eq!(state.creatures[0].current_hp, 50);
+    assert_eq!(enemy_has_power(&state, exposed, PowerKind::Strength), Some(-1));
+    assert_eq!(state.creatures[1].current_hp, 41);
+}
+
+#[test]
 fn unsettling_lamp_doubles_only_the_first_unblocked_resonance_drain_for_all_enemies() {
     install_pool();
     crate::relics::dispatch::ensure_installed();
