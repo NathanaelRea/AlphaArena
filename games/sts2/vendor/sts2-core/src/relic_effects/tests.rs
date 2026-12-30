@@ -4733,6 +4733,39 @@ fn joss_paper_stratagem_at_turn_end_pauses_before_first_enemy() {
 
 #[test]
 #[serial_test::serial(global_registry)]
+fn joss_paper_stratagem_pauses_later_turn_end_relics_only() {
+    ensure_installed();
+    for shield_first in [false, true] {
+        let mut state = fresh_state_with_player(70, 70);
+        state.phase = crate::CombatPhase::PlayerPlayPhase;
+        state.player.block = 10;
+        let mut relics = [RelicKind::JossPaper, RelicKind::ParryingShield];
+        if shield_first {
+            relics.reverse();
+        }
+        for relic in relics {
+            give_player_relic(&mut state, relic);
+        }
+        let player = state.player.creature_uid.unwrap();
+        apply_power_to_creature(&mut state, player, PowerKind::Stratagem, 1);
+        set_joss_paper_counter(&mut state, 4);
+        for id in 1..=8 {
+            let uid = push_card(&mut state, id, crate::cards::CardType::Skill);
+            state.player.hand.push(uid);
+        }
+        state.cards[0].set_combat_var(crate::cards::VarKey::EtherealThisCombat, 1);
+        let enemy = push_enemy(&mut state, 2, 30);
+
+        assert_eq!(crate::combat_loop::end_turn_dispatch(&mut state), crate::StepResult::PendingChoice);
+        assert_eq!(enemy_current_hp(&state, enemy), if shield_first { 24 } else { 30 });
+        let _ = crate::resolve_choice_atomic_apply(&mut state, &[0]);
+        assert_eq!(enemy_current_hp(&state, enemy), 24);
+        assert_eq!(state.round, 2);
+    }
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
 fn joss_paper_counter_persists_across_turns() {
     ensure_installed();
     let mut state = joss_paper_state_with_draw_pile(10);

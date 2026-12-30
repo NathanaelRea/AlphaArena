@@ -2627,21 +2627,38 @@ pub(crate) fn after_exhaust_in_obtain_order(
     ctx: &CardEventCtx,
     from: usize,
 ) -> EffectResult {
-    let owned = collect_equip_order_listeners(registry_after_card_exhausted(), state);
-    let mut any_resolved = false;
-    for (i, (_, _, f)) in owned.iter().enumerate().skip(from) {
+    let (result, next) = walk_until_draw_choice(
+        registry_after_card_exhausted(),
+        state,
+        from,
+        |f, state| f(state, ctx),
+    );
+    if let Some(next) = next {
+        state.combat_log.after_exhaust_resume = Some((next, *ctx));
+    }
+    result
+}
+
+/// Run owned relics in obtain order. If a draw opens a choice, return the
+/// first listener still owed after the draw finishes.
+fn walk_until_draw_choice<F: Copy + 'static>(
+    registry: &ChannelRegistry<F>,
+    state: &mut CombatState,
+    from: usize,
+    call: impl Fn(F, &mut CombatState) -> EffectResult,
+) -> (EffectResult, Option<usize>) {
+    let owned = collect_equip_order_listeners(registry, state);
+    let mut result = EffectResult::NotImplemented;
+    for (i, &(_, _, f)) in owned.iter().enumerate().skip(from) {
         let drawing = state.pending_draw_resume.is_some();
-        any_resolved |= f(state, ctx) == EffectResult::Resolved;
+        if call(f, state) == EffectResult::Resolved {
+            result = EffectResult::Resolved;
+        }
         if !drawing && state.pending_draw_resume.is_some() && i + 1 < owned.len() {
-            state.combat_log.after_exhaust_resume = Some((i + 1, *ctx));
-            break;
+            return (result, Some(i + 1));
         }
     }
-    if any_resolved {
-        EffectResult::Resolved
-    } else {
-        EffectResult::NotImplemented
-    }
+    (result, None)
 }
 
 /// Dispatch `after_room_entered` to every registered listener.
@@ -2781,12 +2798,27 @@ pub fn dispatch_after_turn_end(state: &mut CombatState, side: Side) -> EffectRes
     if is_empty_after_turn_end() {
         return EffectResult::NotImplemented;
     }
+    // Ethereal exhausts count toward Joss Paper here, after the hand flush.
+    if side == Side::Player && state.relics.owns(crate::RelicKind::JossPaper) {
+        return after_turn_end_in_obtain_order(state, 0);
+    }
     walk_guarded_event(
         registry_after_turn_end(),
         GuardedChannel::AfterTurnEnd,
         state,
         |f, state| f(state, side),
     )
+}
+
+pub(crate) fn after_turn_end_in_obtain_order(state: &mut CombatState, from: usize) -> EffectResult {
+    let (result, next) = walk_until_draw_choice(
+        registry_after_turn_end(),
+        state,
+        from,
+        |f, state| f(state, Side::Player),
+    );
+    state.combat_log.after_turn_end_resume = next;
+    result
 }
 
 /// Dispatch `after_damage_given` to every registered listener.

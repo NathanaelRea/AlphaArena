@@ -2369,6 +2369,9 @@ pub struct TurnEvents {
     /// Remaining exhaust listeners when a relic's draw pauses for a choice.
     pub after_exhaust_resume: Option<(usize, relic_effects::CardEventCtx)>,
 
+    /// Next turn-end relic after a suspended Joss Paper draw.
+    pub after_turn_end_resume: Option<usize>,
+
     /// Creatures that died inside the current all-enemies hit; the other
     /// creatures' reactions to those deaths (Crab Rage) run once the hit
     /// has landed on every target.

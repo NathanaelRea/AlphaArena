@@ -2267,7 +2267,10 @@ fn end_player_turn_phase_two_flush_tail(state: &mut CombatState) -> StepResult {
     hooks::dispatch_after_turn_end(state, &TurnSideCtx { side: Side::Player });
     after_turn_end_seated_inner(state, !shadow_first);
     crate::coop::each_teammate(state, after_turn_end_seated);
+    finish_player_turn_end(state)
+}
 
+fn finish_player_turn_end(state: &mut CombatState) -> StepResult {
     if state.is_over || !state.enemy_uids.is_empty() {
         match check_combat_end(state) {
             StepResult::Advanced => {}
@@ -2287,8 +2290,14 @@ fn end_player_turn_phase_two_flush_tail(state: &mut CombatState) -> StepResult {
 }
 
 pub(crate) fn resume_after_player_turn_end(state: &mut CombatState) -> StepResult {
-    advance_after_player_turn_end(state);
-    end_turn_dispatch_from(state, 2)
+    if let Some(from) = state.combat_log.after_turn_end_resume.take() {
+        crate::relic_effects::after_turn_end_in_obtain_order(state, from);
+    }
+    // Recheck combat end in case a deferred relic dealt lethal damage.
+    match finish_player_turn_end(state) {
+        StepResult::Advanced => end_turn_dispatch_from(state, 2),
+        other => other,
+    }
 }
 
 fn advance_after_player_turn_end(state: &mut CombatState) {
