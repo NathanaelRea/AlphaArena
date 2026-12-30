@@ -208,6 +208,46 @@ mod tests {
         }
     }
 
+    #[test]
+    fn gremlin_horn_strike_hits_before_the_lost_returns_strength() {
+        use sts2_core::{Relic, RelicKind};
+
+        crate::cards::dispatch::install_default_registry();
+        sts2_core::relic_effects::ensure_installed();
+        for area in [false, true] {
+            let (mut state, lost) = state_with_enemy_and_player_mirror(4);
+            state.creatures[0].species = Some(MonsterKind::TheLost);
+            state.apply_creature_spawn_buffs(lost);
+            let survivor = state.spawn_enemy(MonsterKind::TheForgotten);
+            let player = state.player.creature_uid.unwrap();
+            apply_power_to_creature(&mut state, player, PowerKind::Hellraiser, 1);
+            state
+                .relics
+                .push(Relic::new(NonZeroU32::MIN, RelicKind::GremlinHorn));
+            let strike = push_strike_in_draw(&mut state);
+            let ai = crate::monsters::act3_glory::create_the_lost_ai();
+            (ai.current_move().effect)(&mut state, lost);
+            assert_eq!(state.player_power_amount(PowerKind::Strength), -2);
+
+            if area {
+                sts2_core::card_effects::deal_damage_to_all_alive_enemies(
+                    &mut state,
+                    6,
+                    sts2_core::hooks::ValueProps::MOVE,
+                    None,
+                );
+            } else {
+                let _ = deal_damage_player_to_enemy(&mut state, lost, 6);
+            }
+
+            let target = state.creatures.iter().find(|c| c.id == survivor.0).unwrap();
+            assert_eq!(target.max_hp - target.current_hp, if area { 8 } else { 4 });
+            assert_eq!(state.player_power_amount(PowerKind::Strength), 0);
+            assert_eq!(state.player.discard.as_slice(), [strike]);
+            assert_eq!(state.run_rng.combat_targets.counter(), 1);
+        }
+    }
+
     fn hellraiser_with_gremlin_horn_against_waterfall_giant() -> CombatState {
         use sts2_core::{Relic, RelicKind};
 

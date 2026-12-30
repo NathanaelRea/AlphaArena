@@ -691,11 +691,17 @@ fn apply_damage_with_final_impl(
         arm_illusion_revive_telegraph(state, target);
         arm_adaptable_respawn_telegraph(state, target);
         arm_reattach_dead_state(state, target);
+        let mut defer_possess = false;
         if dead_side == crate::Side::Enemy {
-            // Gremlin Horn's draw and any auto-play resolve before the other
-            // arm gains Crab Rage block, the Giant revives or Stock spawns
-            // the next Axebot.
+            // Gremlin Horn's draw and any auto-play resolve before Crab Rage,
+            // revival, Stock, or the return of stolen Strength.
+            let returns_strength = state.creatures[creature_idx].powers.iter().any(|uid| {
+                state.powers.get_by_id(uid.0).is_some_and(|p| {
+                    p.kind == crate::PowerKind::PossessStrength && p.amount > 0
+                })
+            });
             if hooks::power_kind_live(state, crate::PowerKind::CrabRage)
+                || returns_strength
                 || state.creatures[creature_idx].powers.iter().any(|uid| {
                     state.powers.get_by_id(uid.0).is_some_and(|p| {
                         matches!(p.kind, crate::PowerKind::SteamEruption | crate::PowerKind::Stock)
@@ -705,6 +711,8 @@ fn apply_damage_with_final_impl(
             {
                 let _ = crate::relic_effects::dispatch_after_death(state, &death_ctx);
                 relic_death_pending = false;
+                // An area hit queues the draw until all targets have been hit.
+                defer_possess = returns_strength && state.combat_log.aoe_deferred_horn_draws > 0;
             }
         }
         // Bead `sts2-rs-ybtmu`: cross-creature power `AfterDeath` witness
@@ -714,11 +722,11 @@ fn apply_damage_with_final_impl(
             // An all-enemies hit lands on every target before the survivors
             // react to a death (a Crab Rage arm takes the hit first, then
             // gains its block).
-            state.combat_log.aoe_deferred_deaths.push((target, dead_side));
+            state.combat_log.aoe_deferred_deaths.push((target, dead_side, defer_possess));
         } else {
             hooks::dispatch_after_death(state, &death_ctx);
         }
-        if dead_side == crate::Side::Enemy {
+        if dead_side == crate::Side::Enemy && !defer_possess {
             death_power_fired = crate::enemy_death_effects::fire_for_owner(state, target);
         }
     }

@@ -2374,10 +2374,9 @@ pub struct TurnEvents {
     /// Next turn-end relic after a suspended Joss Paper draw.
     pub after_turn_end_resume: Option<usize>,
 
-    /// Creatures that died inside the current all-enemies hit; the other
-    /// creatures' reactions to those deaths (Crab Rage) run once the hit
-    /// has landed on every target.
-    pub aoe_deferred_deaths: SmallVec<[(CreatureUid, Side); 2]>,
+    /// Deaths whose reactions wait for the whole area hit and Gremlin Horn
+    /// draws. The flag indicates that the owner's death power also waits.
+    pub aoe_deferred_deaths: SmallVec<[(CreatureUid, Side, bool); 2]>,
 
     pub joss_paper_ethereal_count: u32,
 

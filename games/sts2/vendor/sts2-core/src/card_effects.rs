@@ -224,11 +224,16 @@ pub(crate) fn deal_area_damage(
         if owed > 0 && !crate::combat_loop::combat_is_ending(state) {
             let _ = crate::cards::draw_via_state(state, i32::from(owed));
         }
-        for (dead, dead_side) in deaths {
+        for (dead, dead_side, defer_possess) in deaths {
             crate::hooks::dispatch_after_death(
                 state,
                 &crate::hooks::AfterDeathCtx { dead, dead_side },
             );
+            if defer_possess {
+                if let Some(kind) = crate::enemy_death_effects::fire_for_owner(state, dead) {
+                    crate::enemy_death_effects::finish_kill(state, dead, kind);
+                }
+            }
         }
     }
     (total, kills)
