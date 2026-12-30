@@ -1841,6 +1841,27 @@ fn play_outbreak_stacks_11_outbreak() {
 }
 
 #[test]
+fn outbreak_finishes_accelerant_ticks_after_steam_eruption_strips_poison() {
+    let (mut state, enemy) = fresh_state(CardId::OutbreakCard, 0, 0);
+    state.game_version = sts2_core::GameVersion::V0_111_0;
+    let mut ai = crate::monsters::act1_underdocks::create_waterfall_giant_ai();
+    ai.set_owner(enemy);
+    let giant = &mut state.creatures[0];
+    giant.species = Some(MonsterKind::WaterfallGiant);
+    giant.monster_id = MonsterId("WaterfallGiant");
+    giant.ai = Some(ai);
+    giant.current_hp = 8;
+    apply_power_to_enemy(&mut state, enemy, PowerKind::SteamEruption, 15);
+    apply_power_to_player(&mut state, PowerKind::Accelerant, 2);
+
+    let _ = play_outbreak(&mut state, None);
+
+    // The first tick deals 9 and triggers the HP reset. Two ticks remain.
+    assert_eq!(state.creatures[0].current_hp, 999_999_999 - 8 - 7);
+    assert_eq!(power_amount_on_creature(&state, enemy, PowerKind::Poison), 0);
+}
+
+#[test]
 fn play_phantom_blades_stacks_9_phantom_blades() {
     install_pool();
     let (mut state, _) = fresh_state(CardId::PhantomBladesCard, 0, 0);

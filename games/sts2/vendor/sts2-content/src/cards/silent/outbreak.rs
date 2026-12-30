@@ -63,17 +63,15 @@ fn trigger_poison_v0111(state: &mut CombatState, e: CreatureUid) {
         return;
     }
     let iterations = amount.min(1 + accel);
-    for _ in 0..iterations {
-        let current = power_amount_on_creature(state, e, PowerKind::Poison);
-        if current <= 0 {
-            break;
-        }
+    // Like turn-start Poison, Outbreak schedules all ticks from the initial
+    // amount. Steam Eruption can strip Poison while the remaining ticks resolve.
+    for tick in 0..iterations {
         apply_effect(
             state,
             Effect::DealHpLoss {
                 dealer: CreatureRef::Enemy(e),
                 target: CreatureRef::Enemy(e),
-                amount: current,
+                amount: amount - tick,
                 props: ValueProps::UNBLOCKABLE.union(ValueProps::UNPOWERED),
             },
         );
@@ -82,7 +80,7 @@ fn trigger_poison_v0111(state: &mut CombatState, e: CreatureUid) {
             .iter()
             .any(|c| c.id == e.0 && c.current_hp > 0);
         if !alive {
-            continue;
+            break;
         }
         let poison_uid = state.creatures.iter().find(|c| c.id == e.0).and_then(|c| {
             c.powers.iter().copied().find(|p| {
