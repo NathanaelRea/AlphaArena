@@ -6906,7 +6906,9 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
             );
         } else if top_card_id == cards::CardId::ParticleWall {
             state.move_card_to_hand(top_uid);
-        } else if top_card_id == cards::CardId::ShiningStrike {
+        } else if top_card_id == cards::CardId::ShiningStrike && !combat_is_ending(state) {
+            // A lethal strike stays out of the draw pile when Catastrophe
+            // shuffles for its remaining picks.
             if let Some(pos) = state.player.play.iter().position(|&u| u == top_uid) {
                 state.player.play.remove(pos);
                 state.player.draw.insert(0, top_uid);

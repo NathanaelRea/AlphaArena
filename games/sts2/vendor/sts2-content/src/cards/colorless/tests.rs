@@ -528,6 +528,26 @@ fn catastrophe_keeps_shuffling_the_remaining_pool_after_lethal() {
 }
 
 #[test]
+fn catastrophe_excludes_lethal_shining_strike_from_remaining_picks() {
+    crate::cards::regent::install_pool();
+    let strike = crate::cards::regent::shining_strike::spec();
+    for (hp, expected_reads) in [(8, 3 + 2), (16, 3 + 3)] {
+        let (mut state, _) = fresh_state(CardId::Catastrophe, 0, 0);
+        add_player_creature(&mut state);
+        state.creatures[0].current_hp = hp;
+        for _ in 0..4 {
+            state.add_card_to_draw_pile(card_from_spec(&strike));
+        }
+
+        let before = state.run_rng.shuffle.counter();
+        let _ = play_catastrophe(&mut state, None);
+        assert_eq!(state.creatures[0].current_hp, 0);
+        // Only a nonlethal first strike returns to the pool for the second pick.
+        assert_eq!(state.run_rng.shuffle.counter() - before, expected_reads);
+    }
+}
+
+#[test]
 fn catastrophe_lethal_dagger_throw_leaves_the_remaining_draw_pile_intact() {
     install_pool();
     let (mut state, _) = fresh_state(CardId::Catastrophe, 0, 0);
