@@ -5232,6 +5232,23 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
     // Swift can pause its draw for Stratagem. Finish the draw before
     // after-play listeners run, without firing the enchantment twice.
     const AFTER_ENCHANTMENT: u8 = 3;
+    // An after-play draw (e.g. Iron Club) can pause for Stratagem. The pick
+    // and the draw take hand slots before late effects such as Make It So.
+    // Resume after the play tallies, without repeating the relic hooks.
+    const BEFORE_LATE_EFFECTS: u8 = 4;
+    const BEFORE_ECHO_LATE_EFFECTS: u8 = 5;
+    let pause_for_draw = |state: &mut CombatState, stage, done| {
+        if state.pending_draw_resume.is_none() || state.pending_choice.is_none() || state.is_over {
+            return false;
+        }
+        let finish = CardPlayFinish {
+            resume_stage: stage,
+            replays_done: done,
+            ..fin_copy
+        };
+        state.pending_play = Some(crate::PendingPlay { finish });
+        true
+    };
     if resume_stage == 0 {
         crate::enchantment_hooks::dispatch_on_card_played(state, card_uid);
         if state.pending_choice.is_some() {
@@ -5322,7 +5339,16 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
         state.discount_pinpoint_on_skill_played();
     }
 
-    crate::card_effects::fire_late_effects(state, &hook_played_ctx);
+    if pause_for_draw(state, BEFORE_LATE_EFFECTS, 0) {
+        return StepResult::PendingChoice;
+    }
+    }
+    if matches!(
+        resume_stage,
+        0 | AFTER_ENCHANTMENT | BEFORE_LATE_EFFECTS | BEFORE_ECHO_LATE_EFFECTS
+    ) {
+        crate::card_effects::fire_late_effects(state, &hook_played_ctx);
+    }
 
     // ── OneTwoPunch replay loop (bead `sts2-rs-76t5`) ────────────────────
     // Replay the card `extra_plays` additional times (mirrors the
@@ -5336,10 +5362,12 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
     //
     // Combat-end short-circuit: if a replay killed the last enemy,
     // stop replaying to avoid `apply_damage` on an empty board.
-    }
-
-    let first_replay = if resume_stage == 1 { replays_done } else { 0 };
-    let replay_count = if resume_stage == 2 { 0 } else { extra_plays.max(0) };
+    let first_replay = replays_done;
+    let replay_count = if matches!(resume_stage, 2 | BEFORE_ECHO_LATE_EFFECTS) {
+        0
+    } else {
+        extra_plays.max(0)
+    };
     for replay_i in first_replay..replay_count {
         // sls2：从这次重放的选牌续行：它的 OnPlay 已做完，直接接 AfterCardPlayed 起的收尾
         let resumed_here = resume_stage == 1 && replay_i == first_replay;
@@ -5404,6 +5432,9 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
             state.discount_pinpoint_on_skill_played();
         }
         // Per-replay `AfterCardPlayedLate` (see the initial-play site).
+        if pause_for_draw(state, BEFORE_LATE_EFFECTS, replay_i + 1) {
+            return StepResult::PendingChoice;
+        }
         crate::card_effects::fire_late_effects(state, &hook_played_ctx);
         if state.is_over {
             break;
@@ -5411,7 +5442,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
     }
 
     // sls2：resume_stage == 2 表示 Echo 重放的 OnPlay 已做完、选牌已交给玩家，续行只做收尾
-    if echo_this_card {
+    if echo_this_card && resume_stage != BEFORE_ECHO_LATE_EFFECTS {
         let echo_resumed = resume_stage == 2;
         if !echo_resumed {
             crate::event_log::flash_player_power(state, crate::PowerKind::EchoForm);
@@ -5489,6 +5520,9 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
                 state.discount_pinpoint_on_skill_played();
             }
             // Per-replay `AfterCardPlayedLate` (see the initial-play site).
+            if pause_for_draw(state, BEFORE_ECHO_LATE_EFFECTS, 0) {
+                return StepResult::PendingChoice;
+            }
             crate::card_effects::fire_late_effects(state, &hook_played_ctx);
             // (EchoForm now grants a single extra play, so there is no replay
             // loop to break out of on a combat-ending replay — the cleanup

@@ -3281,6 +3281,68 @@ fn make_it_so_damages() {
 }
 
 #[test]
+fn make_it_so_waits_for_stratagem_and_the_iron_club_draw() {
+    use sts2_core::{combat_loop::play_card, resolve_choice_atomic_apply, CombatPhase, Side};
+
+    install_pool();
+    crate::relics::dispatch::ensure_installed();
+    for (other_cards, replay, echo) in [
+        (9, false, false),
+        (0, false, false),
+        (0, true, false),
+        (0, false, true),
+    ] {
+        let (mut state, _) = fresh_state_with_enemy(200);
+        state.init_player_creature();
+        state.side = Side::Player;
+        state.phase = CombatPhase::PlayerPlayPhase;
+        state.player.energy = 1;
+        // The third Skill is also Iron Club's fourth play.
+        let extra = i32::from(replay || echo);
+        state.player.cards_played_this_turn[CardType::Skill as usize] = (2 - extra) as u32;
+        state.relics.push(sts2_core::Relic {
+            id: NonZeroU32::new(1).unwrap(),
+            kind: sts2_core::RelicKind::IronClub,
+            counter: 3 - extra,
+            is_wax: false,
+            is_melted: false,
+        });
+        apply_power_to_player(&mut state, PowerKind::Stratagem, 1);
+        if echo {
+            apply_power_to_player(&mut state, PowerKind::EchoForm, 1);
+        }
+        let played = push_hand_skill(&mut state, CardId::DefendRegent);
+        state.cards[0].base_replay_count = i32::from(replay);
+        for _ in 0..other_cards {
+            push_hand_skill(&mut state, CardId::DefendRegent);
+        }
+        let make_it_so = push_hand_skill(&mut state, CardId::MakeItSo);
+        let pick = push_hand_skill(&mut state, CardId::StrikeRegent);
+        let draw = push_hand_skill(&mut state, CardId::Venerate);
+        state.player.discard.extend(state.player.hand.drain(other_cards + 1..));
+
+        play_card(&mut state, 0, None);
+        let choice = state.pending_choice.as_ref().unwrap();
+        assert_eq!(state.player.hand.len(), other_cards);
+        assert!(state.player.draw.contains(&make_it_so));
+        // Keep Iron Club from drawing Make It So itself, regardless of the shuffle.
+        state.player.draw.sort_by_key(|&uid| uid == make_it_so);
+        let index = choice.options.iter().position(|c| c.card_uid == Some(pick)).unwrap();
+        resolve_choice_atomic_apply(&mut state, &[index as u8]);
+        assert_eq!(state.player.hand[other_cards], pick);
+        if other_cards == 9 {
+            assert_eq!(state.player.draw.as_slice(), &[draw]);
+            assert_eq!(state.player.discard.as_slice(), &[make_it_so, played]);
+        } else {
+            assert_eq!(state.player.hand.as_slice(), &[pick, draw, make_it_so]);
+            assert_eq!(state.player.discard.as_slice(), &[played]);
+        }
+        assert_eq!(state.relics[0].counter, 4);
+        assert_eq!(state.count_player_cards_played_this_turn(Some(CardType::Skill)), 3);
+    }
+}
+
+#[test]
 fn make_it_so_late_effect_returns_card_to_hand() {
     use sts2_core::cards::CardType;
     use sts2_core::hooks::CardCtx;
