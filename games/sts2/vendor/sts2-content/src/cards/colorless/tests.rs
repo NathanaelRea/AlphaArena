@@ -4904,6 +4904,35 @@ fn enlightenment_then_snecko_restores_the_original_cost_once_on_play() {
 }
 
 #[test]
+fn melancholy_keeps_death_discounts_after_enlightenment_expires() {
+    use sts2_core::card_effects::spawn_card_into_hand;
+    use sts2_core::hooks::effective_card_cost;
+
+    for played in [false, true] {
+        for deaths in 1..=4 {
+            let (mut state, _) = fresh_state(CardId::Enlightenment, 0, 0);
+            let card = card_from_spec(&crate::cards::necrobinder::melancholy::spec());
+            let uid = spawn_card_into_hand(&mut state, card);
+            let _ = play_enlightenment(&mut state, None);
+            assert_eq!(effective_card_cost(&state, uid), 1);
+            for _ in 0..deaths {
+                state.reduce_melancholy_cost_on_death();
+            }
+            assert_eq!(effective_card_cost(&state, uid), 0);
+            let expected = (3 - deaths).max(0);
+            if played {
+                state.restore_wire_cost_expiring_on_play(uid);
+                assert_eq!(effective_card_cost(&state, uid), expected);
+            }
+            state.restore_wire_transient_costs_for_turn_start();
+            assert_eq!(effective_card_cost(&state, uid), expected);
+            state.restore_wire_cost_expiring_on_play(uid);
+            assert_eq!(effective_card_cost(&state, uid), expected);
+        }
+    }
+}
+
+#[test]
 fn banshees_cry_keeps_ethereal_discounts_after_enlightenment_expires() {
     use sts2_core::card_effects::spawn_card_into_hand;
     use sts2_core::hooks::effective_card_cost;

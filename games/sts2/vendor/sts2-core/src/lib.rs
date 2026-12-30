@@ -3902,7 +3902,13 @@ impl CombatState {
         for uid in combat_pile_uids {
             if let Some(c) = self.cards.iter_mut().find(|c| c.uid == uid) {
                 if c.card_id == crate::cards::CardId::Melancholy {
+                    use cards::VarKey;
                     c.set_melancholy_cost(c.melancholy_cost() - 1);
+                    // Deaths also lower the cost remaining after Enlightenment expires.
+                    if c.combat_var(VarKey::WireCostExpiringOnPlay) != 0 {
+                        let stable = c.combat_var(VarKey::WireCostStable);
+                        c.set_combat_var(VarKey::WireCostStable, stable - 1);
+                    }
                 }
             }
         }
@@ -6036,9 +6042,8 @@ impl CombatState {
         for c in &mut self.cards {
             let banked = c.combat_var(crate::cards::VarKey::WireTransientCostThisTurn);
             if banked != 0 {
-                c.cost = c.cost.saturating_add(banked as i8);
                 c.set_combat_var(crate::cards::VarKey::WireTransientCostThisTurn, 0);
-                rebank_wire_cost_after_edge(c, crate::cards::VarKey::WireCostExpiringOnPlay);
+                restore_wire_cost(c, banked, crate::cards::VarKey::WireCostExpiringOnPlay);
                 c.restore_banshees_cry_discount(&self.combat_log);
             }
         }
@@ -6069,9 +6074,8 @@ impl CombatState {
         if banked == 0 {
             return;
         }
-        c.cost = c.cost.saturating_add(banked as i8);
         c.set_combat_var(crate::cards::VarKey::WireCostExpiringOnPlay, 0);
-        rebank_wire_cost_after_edge(c, crate::cards::VarKey::WireTransientCostThisTurn);
+        restore_wire_cost(c, banked, crate::cards::VarKey::WireTransientCostThisTurn);
         c.restore_banshees_cry_discount(&self.combat_log);
     }
 
@@ -6298,7 +6302,7 @@ impl CombatState {
     }
 }
 
-/// After one transient edge has restored its shave, recompute the OTHER
+/// Restore the expiring cost adjustment, then recompute the other
 /// bank against [`crate::cards::VarKey::WireCostStable`] instead of leaving it
 /// as the producer sent it.
 ///
@@ -6315,7 +6319,13 @@ impl CombatState {
 /// sends part of the trio, precisely because this reads the var back through a
 /// default-0 accessor and could not otherwise tell an absent `stable_cost` from
 /// a real zero.
-fn rebank_wire_cost_after_edge(c: &mut crate::cards::Card, other: crate::cards::VarKey) {
+fn restore_wire_cost(c: &mut Card, banked: i32, other: cards::VarKey) {
+    // Deaths can take Melancholy below zero while capped at one.
+    if c.card_id == cards::CardId::Melancholy {
+        c.set_melancholy_cost(c.melancholy_cost() + banked);
+    } else {
+        c.cost = c.cost.saturating_add(banked as i8);
+    }
     if c.combat_var(other) == 0 {
         return;
     }
@@ -6323,6 +6333,7 @@ fn rebank_wire_cost_after_edge(c: &mut crate::cards::Card, other: crate::cards::
     // On play, Snecko Oil expires after Enlightenment. Exclude the roll
     // here so turn end doesn't undo it a second time.
     let restored = c.cost_before_play_discounts()
+        - c.combat_var(cards::VarKey::MelancholyExcess)
         - c.combat_var(crate::cards::VarKey::SneckoCostDeltaThisTurn);
     c.set_combat_var(other, stable - restored);
 }
