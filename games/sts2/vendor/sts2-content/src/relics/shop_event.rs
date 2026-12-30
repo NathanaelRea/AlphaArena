@@ -12433,6 +12433,34 @@ mod tests {
     }
 
     #[test]
+    fn music_box_copies_vigorous_before_auto_play_spends_it() {
+        use sts2_core::cards::{CardId, EnchantmentId};
+        use sts2_core::combat_loop::{auto_play_specific_card, play_card};
+        use sts2_core::enchantment_hooks::enchant_damage_additive;
+
+        crate::relics::dispatch::ensure_installed();
+        crate::cards::dispatch::ensure_installed();
+        let mut state = CombatState::default();
+        equip_relic(&mut state, RelicKind::MusicBox);
+        state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+        state.player.energy = 3;
+        state.spawn_enemy(sts2_core::MonsterKind::FlailKnight);
+        let mut strike = crate::cards::spec_index::card_pod_from_id(CardId::StrikeIronclad, false).unwrap();
+        strike.set_enchantment(EnchantmentId::Vigorous, 8);
+        let original = state.add_card_to_draw_pile(strike);
+
+        assert!(auto_play_specific_card(&mut state, original, false));
+        let copy = state.player.hand[0];
+        let bonus = |state: &CombatState, uid: sts2_core::CardUid| {
+            enchant_damage_additive(&state.cards[uid.get() as usize - 1], true)
+        };
+        assert_eq!(bonus(&state, original), 0);
+        assert_eq!(bonus(&state, copy), 8);
+        play_card(&mut state, 0, Some(0));
+        assert_eq!(bonus(&state, copy), 0);
+    }
+
+    #[test]
     fn music_box_copy_misses_the_ethereal_discount_from_the_play_that_created_it() {
         use sts2_core::card_effects::spawn_card_into_hand;
         use sts2_core::cards::CardId;

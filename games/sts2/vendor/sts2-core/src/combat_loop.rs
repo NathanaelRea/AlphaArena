@@ -6742,11 +6742,11 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
         card_tags: top_card_tags,
         card_type: Some(top_card_type),
     };
+    // As on a hand play, Music Box copies the attack before Vigorous is spent.
+    hooks::dispatch_after_card_played(state, &hook_played_ctx);
     if !skip_dispatch {
         crate::enchantment_hooks::dispatch_after_card_played(state, top_uid);
     }
-    hooks::dispatch_after_card_played(state, &hook_played_ctx);
-    // As on a hand play, Music Box copies the current cost before it expires.
     state.restore_wire_cost_expiring_on_play(top_uid);
 
     flush_rupture_deferred_strength(state);
@@ -6827,8 +6827,8 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
                 let _ = crate::relic_effects::dispatch_after_card_played(state, &played_ctx);
                 state.combat_log.resolving_auto_play = prev;
             }
-            crate::enchantment_hooks::dispatch_after_card_played(state, top_uid);
             hooks::dispatch_after_card_played(state, &hook_played_ctx);
+            crate::enchantment_hooks::dispatch_after_card_played(state, top_uid);
             flush_rupture_deferred_strength(state);
             auto_play_tally_finished(state, top_card_type, top_idx, cards_before_relics);
             crate::card_effects::fire_late_effects(state, &hook_played_ctx);
