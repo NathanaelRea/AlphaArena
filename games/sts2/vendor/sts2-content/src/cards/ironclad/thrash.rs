@@ -184,6 +184,19 @@ fn exhaust_fold_base_damage(state: &CombatState, uid: sts2_core::CardUid) -> i32
         CardId::Supermassive => {
             crate::cards::regent::supermassive::preview_supermassive(state, card, None)
         }
+        // Thrash absorbs the per-hit Osty damage even without a living Osty.
+        // These attacks apply their upgrades in the play handler, so their
+        // stored base_damage still holds the unupgraded value.
+        CardId::BoneShards if upgraded => 12,
+        CardId::Fetch | CardId::RightHandHand | CardId::SicEm if upgraded => 6,
+        CardId::Flatten if upgraded => 16,
+        CardId::HighFive if upgraded => 13,
+        CardId::Poke | CardId::Rattle if upgraded => 9,
+        CardId::Snap if upgraded => 10,
+        CardId::Protector => {
+            crate::cards::necrobinder::protector::preview_protector(state, card, None)
+        }
+        CardId::Squeeze => crate::cards::necrobinder::squeeze::preview_squeeze(state, card, None),
         CardId::Unleash => crate::cards::necrobinder::unleash::preview_unleash(state, card, None),
         _ => card.base_damage,
     }

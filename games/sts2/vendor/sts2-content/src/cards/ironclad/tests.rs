@@ -1565,6 +1565,44 @@ fn thrash_folds_calculated_damage_of_exhausted_mind_blast() {
 }
 
 #[test]
+fn thrash_folds_osty_attack_damage_even_without_osty() {
+    use crate::cards::spec_index::card_pod_from_id;
+    use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+
+    install_pool();
+    for (id, base, plus) in [
+        (CardId::Flatten, 12, 16),
+        (CardId::BoneShards, 9, 12),
+        (CardId::Fetch, 3, 6),
+        (CardId::HighFive, 11, 13),
+        (CardId::Poke, 6, 9),
+        (CardId::Protector, 10, 15),
+        (CardId::Rattle, 7, 9),
+        (CardId::RightHandHand, 4, 6),
+        (CardId::SicEm, 5, 6),
+        (CardId::Snap, 7, 10),
+        (CardId::Squeeze, 25, 30),
+    ] {
+        for (upgraded, damage) in [(false, base), (true, plus)] {
+            let (mut state, enemy) = fresh_state_with_enemy(200);
+            push_play_card(&mut state, CardId::Thrash, 4, 0);
+            let attack = card_pod_from_id(id, upgraded).unwrap();
+            let uid = spawn_card_into_pile(&mut state, attack, PileKind::Hand);
+
+            let _ = dispatch(&mut state, CardId::Thrash, Some(enemy));
+            assert_eq!(state.player.exhaust.as_slice(), &[uid]);
+            assert_eq!(state.creatures[0].current_hp, 192);
+            let _ = dispatch(&mut state, CardId::Thrash, Some(enemy));
+            assert_eq!(
+                state.creatures[0].current_hp,
+                192 - 2 * (4 + damage),
+                "{id:?} upgraded={upgraded}"
+            );
+        }
+    }
+}
+
+#[test]
 fn thrash_folds_unleash_damage_at_exhaust_time() {
     install_pool();
     for (upgraded, second_hit) in [(false, 16), (true, 19)] {
