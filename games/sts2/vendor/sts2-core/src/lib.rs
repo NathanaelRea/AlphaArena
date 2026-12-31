@@ -2100,6 +2100,7 @@ pub enum PostChoiceEffect {
     LosePlayerMaxHp(i32),
     BigBang(Option<CardUid>),
     AddWitherToHand(CreatureUid),
+    GainEnergy(i32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -7547,6 +7548,7 @@ fn apply_post_choice_effect(state: &mut CombatState, effect: Option<PostChoiceEf
                 apply_player_power_legacy(state, PowerKind::Strength, amount);
             }
         }
+        Some(PostChoiceEffect::GainEnergy(amount)) => state.gain_energy(amount),
         Some(PostChoiceEffect::DrawCards(count)) if count > 0 => {
             let _ = crate::cards::draw_via_state(state, count);
         }

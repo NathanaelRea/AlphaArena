@@ -3471,6 +3471,29 @@ fn play_restlessness_empty_hand_draws_two_and_gains_two_energy() {
     assert_eq!(state.player.energy, 3, "gains 2 energy (1 + 2)");
 }
 
+#[test]
+fn restlessness_waits_for_stratagem_before_granting_energy() {
+    install_pool();
+    for (upgraded, amount) in [(false, 2), (true, 3)] {
+        let (mut state, _) = fresh_state(CardId::Restlessness, 0, 0);
+        add_player_creature(&mut state);
+        play_stratagem(&mut state, None);
+        state.cards[0].upgraded = upgraded;
+        state.player.energy = 0;
+        for _ in 0..4 {
+            push_draw_card_id(&mut state, CardId::DefendRegent);
+        }
+        state.player.discard.append(&mut state.player.draw);
+
+        play_restlessness(&mut state, None);
+        assert!(state.pending_choice.is_some());
+        assert_eq!(state.player.energy, 0);
+        sts2_core::resolve_choice_atomic_apply(&mut state, &[0]);
+        assert_eq!(state.player.hand.len(), 1 + amount as usize);
+        assert_eq!(state.player.energy, amount);
+    }
+}
+
 /// Restlessness with a non-empty hand: no-op (Python pin: `if combat.hand: return`).
 #[test]
 fn play_restlessness_nonempty_hand_is_noop() {

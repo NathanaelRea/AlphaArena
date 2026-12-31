@@ -5,11 +5,13 @@ pub(crate) fn play_restlessness(state: &mut CombatState, _t: Option<CreatureUid>
     if !state.player.hand.is_empty() {
         return EffectResult::Resolved;
     }
-    let upgraded = current_upgraded(state);
-    let draws = if upgraded { 3 } else { 2 };
-    let energy = if upgraded { 3 } else { 2 };
-    let _ = sts2_core::cards::draw_via_state(state, draws);
-    state.gain_energy(energy);
+    let amount = if current_upgraded(state) { 3 } else { 2 };
+    // Stratagem can pause the draw before Restlessness grants energy.
+    sts2_core::cards::draw_then(
+        state,
+        amount,
+        sts2_core::PostChoiceEffect::GainEnergy(amount),
+    );
     EffectResult::Resolved
 }
 
