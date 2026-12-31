@@ -6648,7 +6648,15 @@ fn dispatch_after_death_seated(state: &mut CombatState, ctx: &AfterDeathCtx) {
         }
     }
     apply_effects(state, &effects);
+}
+
+/// Cards react after relics. Gremlin Horn can draw Melancholy and reroll
+/// its cost before the discount for this death applies.
+pub(crate) fn dispatch_card_after_death(state: &mut CombatState) {
     state.reduce_melancholy_cost_on_death();
+    crate::coop::seat_pass(state, &(), |state, ()| {
+        state.reduce_melancholy_cost_on_death();
+    });
 }
 
 #[derive(Clone, Copy, Debug)]

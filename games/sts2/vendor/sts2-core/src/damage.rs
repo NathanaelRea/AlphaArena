@@ -847,6 +847,9 @@ fn apply_damage_with_final_impl(
     if relic_death_pending {
         let _ = crate::relic_effects::dispatch_after_death(state, &death_ctx);
     }
+    if just_died && !state.combat_log.aoe_hit_in_progress {
+        hooks::dispatch_card_after_death(state);
+    }
 
     if let Some(kind) = death_power_fired {
         crate::enemy_death_effects::finish_kill(state, target, kind);

@@ -220,9 +220,15 @@ pub(crate) fn deal_area_damage(
         // Isolate this hit's deaths from any nested attack played by the
         // Horn draw. The survivors react only after the draw resolves.
         let deaths = std::mem::take(&mut state.combat_log.aoe_deferred_deaths);
-        let owed = std::mem::take(&mut state.combat_log.aoe_deferred_horn_draws);
-        if owed > 0 && !crate::combat_loop::combat_is_ending(state) {
-            let _ = crate::cards::draw_via_state(state, i32::from(owed));
+        let mut owed = std::mem::take(&mut state.combat_log.aoe_deferred_horn_draws);
+        for &(_, dead_side, _) in &deaths {
+            // Each death's Horn draw precedes its Melancholy discount. A
+            // later draw may replace that discount with a new random cost.
+            if dead_side == crate::Side::Enemy && owed > 0 {
+                owed -= 1;
+                let _ = crate::cards::draw_via_state(state, 1);
+            }
+            hooks::dispatch_card_after_death(state);
         }
         for (dead, dead_side, defer_possess) in deaths {
             crate::hooks::dispatch_after_death(

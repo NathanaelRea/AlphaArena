@@ -3191,6 +3191,7 @@ fn perform_intent_with_resume(
                 };
                 hooks::dispatch_after_death(state, &ctx);
                 let _ = crate::relic_effects::dispatch_after_death(state, &ctx);
+                hooks::dispatch_card_after_death(state);
             }
         }
         Some(Intent::Escape) => {

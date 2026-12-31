@@ -6387,6 +6387,47 @@ fn gremlin_horn_fires_once_on_lethal_hit_via_apply_damage() {
 
 #[test]
 #[serial_test::serial(global_registry)]
+fn gremlin_horn_draws_before_each_melancholy_discount() {
+    use crate::cards::{Card, CardId};
+    use crate::hooks::{CreatureRef, ValueProps};
+
+    ensure_installed();
+    for area in [false, true] {
+        let (mut state, target) = gremlin_horn_state(9);
+        push_enemy(&mut state, 3, 9);
+        push_enemy(&mut state, 4, 20);
+        let player = state.player.creature_uid.unwrap();
+        crate::card_effects::apply_power_to_creature(&mut state, player, PowerKind::Confused, 1);
+        for _ in 0..2 {
+            state.add_card_to_draw_pile(Card {
+                card_id: CardId::Melancholy,
+                cost: 3,
+                ..Card::pod_defaults()
+            });
+        }
+        state.run_rng.combat_energy_costs = crate::DotNetRng::new(0);
+        let mut rng = state.run_rng.combat_energy_costs.clone();
+        let first = rng.next_int(0, 3);
+        if area {
+            crate::card_effects::deal_damage_to_all_alive_enemies(
+                &mut state, 9, ValueProps::NONE, None,
+            );
+            let second = rng.next_int(0, 3);
+            assert_eq!(state.cards[1].melancholy_cost(), first - 2);
+            assert_eq!(state.cards[0].melancholy_cost(), second - 1);
+        } else {
+            crate::damage::apply_damage(
+                &mut state, CreatureRef::Player, target, 9, ValueProps::NONE, None,
+            );
+            assert_eq!(state.cards[1].melancholy_cost(), first - 1);
+            assert_eq!(state.cards[0].melancholy_cost(), 2);
+        }
+        assert_eq!(state.run_rng.combat_energy_costs.counter(), rng.counter());
+    }
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
 fn gremlin_horn_noop_on_nonlethal_hit_via_apply_damage() {
     ensure_installed();
     let (mut state, uid) = gremlin_horn_state(15);
