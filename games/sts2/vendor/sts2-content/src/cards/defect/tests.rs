@@ -375,6 +375,21 @@ fn adaptive_strike_copy_stays_free_after_enlightenment_expires() {
 }
 
 #[test]
+fn all_for_one_leaves_surcharged_cards_in_discard() {
+    let (mut state, enemy) = fresh_state(CardId::AllForOne, 10, 0);
+    let claw = sts2_core::card_effects::spawn_card_into_pile(
+        &mut state,
+        card_from_spec(&claw::spec()),
+        PileKind::Discard,
+    );
+    apply_power_to_player(&mut state, PowerKind::BorrowedTime, 1);
+
+    let _ = play_all_for_one(&mut state, Some(enemy));
+    assert!(state.player.hand.is_empty());
+    assert_eq!(state.player.discard.as_slice(), &[claw]);
+}
+
+#[test]
 fn all_for_one_returns_effectively_free_cards_in_discard_order() {
     use sts2_core::card_effects::spawn_card_into_pile;
 

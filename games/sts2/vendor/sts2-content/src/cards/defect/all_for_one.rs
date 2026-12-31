@@ -8,9 +8,7 @@ pub(crate) fn play_all_for_one(
     let t = target.expect("AllForOne: Enemy-targeted");
     let base = current_card_damage(state);
     let _ = deal_damage_player_to_enemy(state, t, base);
-    // Corruption makes skills free in discard. A free next play (e.g.
-    // Synthesis or Pounce) only changes what can be played from hand.
-    let corruption = state.player_power_amount(PowerKind::Corruption) > 0;
+    // Check costs in discard, where Borrowed Time applies but free-next-play charges don't.
     let candidates: smallvec::SmallVec<[sts2_core::CardUid; 8]> =
         sts2_core::card_effects::search_pile(state, PileKind::Discard, |c| {
             c.cost >= 0
@@ -19,9 +17,7 @@ pub(crate) fn play_all_for_one(
                     c.card_type,
                     CardType::Attack | CardType::Skill | CardType::Power
                 )
-                && (i32::from(c.cost) <= c.combat_var(VarKey::CostReductionUntilPlayed)
-                    || sts2_core::hooks::card_cost_locally_zeroed(state, c)
-                    || (corruption && c.card_type == CardType::Skill))
+                && sts2_core::hooks::effective_card_cost_inst(state, c, c.uid) == 0
         });
     for uid in candidates {
         if let Some(pos) = state.player.discard.iter().position(|u| *u == uid) {
