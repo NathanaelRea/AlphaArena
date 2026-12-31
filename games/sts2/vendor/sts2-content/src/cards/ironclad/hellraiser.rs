@@ -314,6 +314,32 @@ mod tests {
     }
 
     #[test]
+    fn gremlin_horn_stratagem_pick_and_draw_precede_waterfall_giant_revive() {
+        let mut state = hellraiser_with_gremlin_horn_against_waterfall_giant();
+        let giant = state.enemy_uids[0];
+        let player = state.player.creature_uid.unwrap();
+        apply_power_to_creature(&mut state, player, PowerKind::Stratagem, 1);
+        push_strike_in_draw(&mut state);
+        push_strike_in_draw(&mut state);
+        state.player.discard.append(&mut state.player.draw);
+
+        let _ = deal_damage_player_to_enemy(&mut state, giant, 6);
+        assert!(state.pending_choice.is_some());
+        assert_eq!(state.player.energy, 4);
+        assert_eq!(state.creatures[0].current_hp, 0);
+        // A victory check during the pick must leave the revival pending.
+        sts2_core::combat_loop::check_combat_end(&mut state);
+        assert!(!state.is_over);
+        assert_eq!(state.creatures[0].current_hp, 0);
+
+        sts2_core::resolve_choice_atomic_apply(&mut state, &[0]);
+        assert_eq!(state.player.hand.len(), 1);
+        assert_eq!(state.player.discard.len(), 1);
+        assert_eq!(state.run_rng.combat_targets.counter(), 0);
+        assert_eq!(state.creatures[0].current_hp, 999_999_999);
+    }
+
+    #[test]
     fn gremlin_horn_draw_precedes_waterfall_giant_revive_on_area_kill() {
         let mut state = hellraiser_with_gremlin_horn_against_waterfall_giant();
         let horn = push_strike_in_draw(&mut state);

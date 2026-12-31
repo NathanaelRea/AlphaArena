@@ -709,8 +709,14 @@ fn apply_damage_with_final_impl(
                     })
                 })
             {
+                let draw_already_pending = state.pending_draw_resume.is_some();
                 let _ = crate::relic_effects::dispatch_after_death(state, &death_ctx);
                 relic_death_pending = false;
+                // Stratagem can interrupt the Horn draw. Keep the corpse
+                // untargetable through the pick and the resumed draw.
+                if !draw_already_pending && state.pending_draw_resume.is_some() {
+                    state.combat_log.after_death_resume = Some(target);
+                }
                 // An area hit queues the draw until all targets have been hit.
                 defer_possess = returns_strength && state.combat_log.aoe_deferred_horn_draws > 0;
             }
@@ -726,7 +732,10 @@ fn apply_damage_with_final_impl(
         } else {
             hooks::dispatch_after_death(state, &death_ctx);
         }
-        if dead_side == crate::Side::Enemy && !defer_possess {
+        if dead_side == crate::Side::Enemy
+            && !defer_possess
+            && state.combat_log.after_death_resume != Some(target)
+        {
             death_power_fired = crate::enemy_death_effects::fire_for_owner(state, target);
         }
     }

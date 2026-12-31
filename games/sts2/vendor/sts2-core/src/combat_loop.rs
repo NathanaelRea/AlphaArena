@@ -4164,6 +4164,12 @@ pub fn check_combat_end(state: &mut CombatState) -> StepResult {
         }
     }
 
+    // A potion can check for victory while Gremlin Horn is still drawing.
+    // Leave the pending death power for the draw to resolve.
+    if state.combat_log.after_death_resume.is_some() {
+        return StepResult::Advanced;
+    }
+
     let minion_possible = state
         .powers
         .present_kinds()

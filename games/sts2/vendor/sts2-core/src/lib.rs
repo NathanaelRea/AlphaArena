@@ -2365,6 +2365,9 @@ pub struct TurnEvents {
     /// hit; drawn once the hit has landed on every target.
     pub aoe_deferred_horn_draws: u8,
 
+    /// Enemy whose death power waits for a suspended Gremlin Horn draw.
+    pub after_death_resume: Option<CreatureUid>,
+
     /// Set while a relic's before-hand-draw choice (Toolbox) is open: the
     /// position, in obtain order, of the first relic whose before-hand-draw
     /// effect still has to run once the choice is made.
@@ -5080,6 +5083,11 @@ impl CombatState {
             again.scrape = pdr.scrape.or(again.scrape);
             again.post_effect = pdr.post_effect.or(again.post_effect);
             return Some(StepResult::PendingChoice);
+        }
+        if let Some(owner) = self.combat_log.after_death_resume.take() {
+            if let Some(kind) = enemy_death_effects::fire_for_owner(self, owner) {
+                enemy_death_effects::finish_kill(self, owner, kind);
+            }
         }
         if let Some((from, ctx)) = self.combat_log.after_exhaust_resume.take() {
             relic_effects::after_exhaust_in_obtain_order(self, &ctx, from);
