@@ -30,12 +30,12 @@ use sts2_core::card_effects::{
 use sts2_core::hooks::{self, BlockCtx, BlockGainedCtx, CreatureRef, ValueProps};
 use sts2_core::powers::PowerKind;
 use sts2_core::relic_effects::{
-    register_after_card_played, register_after_player_turn_start, register_after_side_turn_start,
+    register_after_player_turn_start, register_after_side_turn_start, register_before_card_played,
     register_before_combat_start, register_before_side_turn_start, register_before_turn_end,
     register_modify_damage_additive, register_modify_damage_multiplicative,
     register_owned_after_card_entered_combat, register_owned_after_combat_end,
     register_owned_after_potion_used, register_owned_before_hand_draw,
-    register_modify_vulnerable_multiplier, AfterCardEnteredCombatFn, AfterCardPlayedFn,
+    register_modify_vulnerable_multiplier, AfterCardEnteredCombatFn, BeforeCardPlayedFn,
     AfterCombatEndFn, AfterPlayerTurnStartFn, AfterPotionUsedFn, AfterSideTurnStartFn,
     BeforeCombatStartFn, BeforeHandDrawFn, BeforeSideTurnStartFn, BeforeTurnEndFn, CardEventCtx,
     ModifyDamageAdditiveFn, ModifyDamageCtx, ModifyDamageMultiplicativeFn,
@@ -122,9 +122,9 @@ pub fn install_pool() {
         RelicId::PenNib,
         listener_pen_nib_modify_damage as ModifyDamageMultiplicativeFn,
     );
-    register_after_card_played(
+    register_before_card_played(
         RelicId::PenNib,
-        listener_pen_nib_after_card_played as AfterCardPlayedFn,
+        listener_pen_nib_before_card_played as BeforeCardPlayedFn,
     );
     register_after_obtained(RelicId::Pear, listener_pear as AfterObtainedRunFn);
     register_should_gain_gold(
@@ -770,22 +770,20 @@ fn listener_pen_nib_modify_damage(state: &CombatState, ctx: &hooks::DamageCtx) -
     if !is_player_or_osty {
         return DamageMul::ONE;
     }
-    if (relic.counter + pen_nib_pending_attacks(state)) % PEN_NIB_THRESHOLD != 0 {
+    if pen_nib_attack_number(state, relic.counter) % PEN_NIB_THRESHOLD != 0 {
         return DamageMul::ONE;
     }
     DamageMul::new(2, 1)
 }
 
-/// Attacks being played that Pen Nib has not counted yet (at least the one
-/// whose damage is being computed).
-fn pen_nib_pending_attacks(state: &CombatState) -> i32 {
-    // Nested attacks (e.g. Uproar) resolve before the outer attack's after-play hook.
-    let pending = state.player.play.iter().filter(|&&uid| {
-        sts2_core::card_by_uid(&state.cards, uid)
-            .is_some_and(|c| c.card_type == sts2_core::cards::CardType::Attack
-                && c.combat_var(sts2_core::cards::VarKey::PendingBatchAutoPlay) == 0)
-    }).count() as i32;
-    pending.max(1)
+/// The resolving attack has already advanced the counter. Outside an
+/// attack, damage previews use the next attack instead.
+fn pen_nib_attack_number(state: &CombatState, counter: i32) -> i32 {
+    let attacking = sts2_core::card_effects::resolving_card_inst(state).is_some_and(|card| {
+        card.card_type == sts2_core::cards::CardType::Attack
+            && card.combat_var(sts2_core::cards::VarKey::PendingBatchAutoPlay) == 0
+    });
+    counter + i32::from(!attacking)
 }
 
 /// Rescales a damage value computed for the attack being played to the value
@@ -799,7 +797,7 @@ pub(crate) fn pen_nib_hand_card_rescale(state: &CombatState) -> (i64, i64) {
     else {
         return (1, 1);
     };
-    let played = relic.counter + pen_nib_pending_attacks(state);
+    let played = pen_nib_attack_number(state, relic.counter);
     let in_play_doubled = played % PEN_NIB_THRESHOLD == 0;
     let next_doubled = (played + 1) % PEN_NIB_THRESHOLD == 0;
     match (in_play_doubled, next_doubled) {
@@ -809,13 +807,9 @@ pub(crate) fn pen_nib_hand_card_rescale(state: &CombatState) -> (i64, i64) {
     }
 }
 
-/// `PenNib::after_card_played` listener body — bead `sts2-rs-w46z`.
-/// Increments the attacks-played counter when the just-played card
-/// was an `Attack`. Counter is the per-relic-instance scratch field
-/// (`Relic.counter`) — wraps at i32::MAX (saturating add); the
-/// `% THRESHOLD` predicate makes wrap-around behavior cosmetic in
-/// practice.
-fn listener_pen_nib_after_card_played(state: &mut CombatState, ctx: &CardEventCtx) -> EffectResult {
+/// Count each attack when it starts. The outer card stays in Play during
+/// after-play effects, including Iron Club draws that trigger Hellraiser.
+fn listener_pen_nib_before_card_played(state: &mut CombatState, ctx: &CardEventCtx) -> EffectResult {
     let Some(uid) = ctx.card_uid else {
         return EffectResult::NotImplemented;
     };
@@ -1035,7 +1029,7 @@ mod tests {
 
     /// Bead `sts2-rs-cr4y8`: PenNib must register both a
     /// `modify_damage_multiplicative` listener (for the ×2 on the 10th
-    /// attack) and an `after_card_played` listener (for the counter
+    /// attack) and a `before_card_played` listener (for the counter
     /// increment). The earlier `sts2-rs-w46z` port used the
     /// `modify_damage_additive` channel, which under-doubled flat
     /// bonuses; assert it is no longer registered there.
@@ -1052,9 +1046,44 @@ mod tests {
             "PenNib must NOT register a modify_damage_additive listener (moved to multiplicative)"
         );
         assert!(
-            sts2_core::relic_effects::lookup_after_card_played(RelicId::PenNib).is_some(),
-            "PenNib must register after_card_played listener"
+            sts2_core::relic_effects::lookup_before_card_played(RelicId::PenNib).is_some(),
+            "PenNib must register before_card_played listener"
         );
+    }
+
+    #[test]
+    fn pen_nib_counts_the_outer_attack_once_when_iron_club_triggers_hellraiser() {
+        use std::num::NonZeroU32;
+        use sts2_core::{cards::CardId, CombatPhase, Relic};
+
+        crate::cards::dispatch::ensure_installed();
+        crate::relics::dispatch::ensure_installed();
+        let strike = |upgraded| {
+            crate::cards::spec_index::card_pod_from_id(CardId::StrikeIronclad, upgraded).unwrap()
+        };
+        // Strike deals 6, then Hellraiser plays Strike+ for 9.
+        for (prior_attacks, damage) in [(7, 15), (8, 24), (9, 21)] {
+            let mut state = CombatState::default();
+            mercury_setup(&mut state, false, &[100]);
+            state.phase = CombatPhase::PlayerPlayPhase;
+            state.player.energy = 3;
+            let player = state.player.creature_uid.unwrap();
+            apply_power_to_creature(&mut state, player, PowerKind::Hellraiser, 1);
+            let mut nib = Relic::new(NonZeroU32::MIN, RelicKind::PenNib);
+            nib.counter = prior_attacks;
+            state.relics.push(nib);
+            let mut club = Relic::new(NonZeroU32::new(2).unwrap(), RelicKind::IronClub);
+            club.counter = 3;
+            state.relics.push(club);
+            sts2_core::card_effects::spawn_card_into_hand(&mut state, strike(false));
+            state.add_card_to_draw_pile(strike(true));
+
+            sts2_core::combat_loop::play_card(&mut state, 0, Some(0));
+
+            assert_eq!(state.creatures[1].current_hp, 100 - damage);
+            assert_eq!(state.relics[0].counter, prior_attacks + 2);
+            assert_eq!(state.run_rng.combat_targets.counter(), 1);
+        }
     }
 
     #[test]
