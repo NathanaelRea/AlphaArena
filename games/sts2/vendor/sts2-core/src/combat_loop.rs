@@ -3149,7 +3149,7 @@ fn perform_intent_with_resume(
     // Living Fog's new Gas Bomb is already present when Bloat damage is reflected.
     let effect_before_damage = matches!(intent, Some(Intent::Attack { .. }))
         && matches!(attack_move_id, Some("THIEVERY_MOVE" | "BLOAT"));
-    if effect_before_damage {
+    if effect_before_damage && resume.is_none() {
         if let Some(effect) = attack_effect_fn {
             effect(state, enemy_uid);
         }
@@ -3161,48 +3161,63 @@ fn perform_intent_with_resume(
     };
 
     match intent {
-        Some(Intent::Attack { damage }) => {
+        Some(
+            Intent::Attack { damage }
+            | Intent::DeathBlow { damage }
+            | Intent::MultiAttack { damage, .. },
+        ) => {
+            let hits = match intent {
+                Some(Intent::MultiAttack { hits, .. }) => hits,
+                _ => 1,
+            };
             let suck = attacker_suck_amount(state, enemy_uid);
-            let hp_before = (suck > 0).then(|| suck_witness(state));
-            let result = apply_damage_to_player(state, dealer, damage, props, None);
-            if let Some(end) = result {
-                return end;
+            let mut sucked_hits = resume.map_or(0, |r| r.sucked_hits);
+            let hits = resume.map_or(hits, |r| r.remaining_hits);
+            for remaining_hits in (0..hits).rev() {
+                let hp_before = (suck > 0).then(|| suck_witness(state));
+                if let Some(end) = apply_damage_to_player(state, dealer, damage, props, None) {
+                    return end;
+                }
+                hit_allies(state, dealer, damage, props);
+                if hp_before.is_some_and(|before| suck_hit_landed(state, before)) {
+                    sucked_hits += 1;
+                }
+                // Retaliation can kill the dealer. Drop further hits but still
+                // resolve the move effect (e.g. Gremlin Merc's Weak).
+                if (remaining_hits > 0 || state.pending_choice.is_some())
+                    && !crate::creature_by_id(&state.creatures, enemy_uid.0)
+                        .is_some_and(|c| c.current_hp > 0)
+                {
+                    break;
+                }
+                // A damage-triggered draw can pause for Stratagem even on the
+                // final hit. Resume with zero hits to run only the move's effects.
+                if state.pending_choice.is_some() {
+                    *multi_attack = Some(crate::PendingMultiAttack {
+                        remaining_hits,
+                        sucked_hits,
+                    });
+                    return StepResult::PendingChoice;
+                }
             }
-            hit_allies(state, dealer, damage, props);
             consume_attacker_vigor(state, enemy_uid);
-            let sucked_hits =
-                i32::from(hp_before.is_some_and(|before| suck_hit_landed(state, before)));
             apply_suck_strength(state, enemy_uid, suck, sucked_hits);
             if let Some(effect) = attack_effect_fn {
                 effect(state, enemy_uid);
             }
-        }
-        Some(Intent::DeathBlow { damage }) => {
-            let suck = attacker_suck_amount(state, enemy_uid);
-            let hp_before = (suck > 0).then(|| suck_witness(state));
-            let result = apply_damage_to_player(state, dealer, damage, props, None);
-            if let Some(end) = result {
-                return end;
-            }
-            hit_allies(state, dealer, damage, props);
-            consume_attacker_vigor(state, enemy_uid);
-            let sucked_hits =
-                i32::from(hp_before.is_some_and(|before| suck_hit_landed(state, before)));
-            apply_suck_strength(state, enemy_uid, suck, sucked_hits);
-            if let Some(effect) = attack_effect_fn {
-                effect(state, enemy_uid);
-            }
-            // Self-destruct fires its own death hooks even if retaliation
-            // already killed the attacker during the hit.
-            if let Some(c) = crate::creature_by_id_mut(&mut state.creatures, enemy_uid.0) {
-                c.current_hp = 0;
-                let ctx = hooks::AfterDeathCtx {
-                    dead: enemy_uid,
-                    dead_side: crate::Side::Enemy,
-                };
-                hooks::dispatch_after_death(state, &ctx);
-                let _ = crate::relic_effects::dispatch_after_death(state, &ctx);
-                hooks::dispatch_card_after_death(state);
+            if matches!(intent, Some(Intent::DeathBlow { .. })) {
+                // Self-destruct fires its own death hooks even if retaliation
+                // already killed the attacker during the hit.
+                if let Some(c) = crate::creature_by_id_mut(&mut state.creatures, enemy_uid.0) {
+                    c.current_hp = 0;
+                    let ctx = hooks::AfterDeathCtx {
+                        dead: enemy_uid,
+                        dead_side: crate::Side::Enemy,
+                    };
+                    hooks::dispatch_after_death(state, &ctx);
+                    let _ = crate::relic_effects::dispatch_after_death(state, &ctx);
+                    hooks::dispatch_card_after_death(state);
+                }
             }
         }
         Some(Intent::Escape) => {
@@ -3224,59 +3239,6 @@ fn perform_intent_with_resume(
                     state.sls2_escaped_species.push(k);
                 }
                 state.escaped_creatures += 1;
-            }
-        }
-        Some(Intent::MultiAttack { damage, hits }) => {
-            // Mirrors Python's `multi_attack_intent` at
-            // `sts2_env/monsters/intents.py`: one `deal_damage` call per
-            // hit, each running the full `modify_damage` / block /
-            // `modify_hp_lost` / `after_damage` cycle. The `hits` count
-            // is a `u8` (intent.rs); we cast to a loop counter directly.
-            //
-            // Bead sts2-rs-v7isp: between hits, re-check that the dealer
-            // is still alive. Reflective Thorns / FlameBarrier on the
-            // player can kill the dealer mid-chain (2nd hit reflects
-            // lethal damage back); without this guard the remaining
-            // hits would land from a 0-HP dealer and the post-loop
-            // `effect_fn` would fire on a dead enemy. Python guards
-            // each hit on `dealer.is_alive` for the same reason.
-            let suck = attacker_suck_amount(state, enemy_uid);
-            let mut sucked_hits = resume.map_or(0, |r| r.sucked_hits);
-            let hits = resume.map_or(hits, |r| r.remaining_hits);
-            for remaining_hits in (1..=hits).rev() {
-                let dealer_alive = state
-                    .creatures
-                    .iter()
-                    .any(|c| c.id == enemy_uid.0 && c.current_hp > 0);
-                if !dealer_alive {
-                    break;
-                }
-                // Centennial Puzzle can reshuffle into a Stratagem choice.
-                // Finish that draw before applying any more damage.
-                if state.pending_choice.is_some() {
-                    *multi_attack = Some(crate::PendingMultiAttack {
-                        remaining_hits,
-                        sucked_hits,
-                    });
-                    return StepResult::PendingChoice;
-                }
-                let hp_before = (suck > 0).then(|| suck_witness(state));
-                let result = apply_damage_to_player(state, dealer, damage, props, None);
-                if let Some(end) = result {
-                    return end;
-                }
-                hit_allies(state, dealer, damage, props);
-                if hp_before.is_some_and(|before| suck_hit_landed(state, before)) {
-                    sucked_hits += 1;
-                }
-            }
-            consume_attacker_vigor(state, enemy_uid);
-            apply_suck_strength(state, enemy_uid, suck, sucked_hits);
-            // The rest of the move still resolves when the dealer died
-            // mid-chain (Thorns): only its remaining hits are dropped, so a
-            // Gremlin Merc killed by its first hit still applies Weak.
-            if let Some(effect) = attack_effect_fn {
-                effect(state, enemy_uid);
             }
         }
         // ── Non-attack intents. ─────────────────────────────────────────

@@ -3753,6 +3753,65 @@ mod tests {
     }
 
     #[test]
+    fn knowledge_demon_ponder_waits_for_stratagem_after_damage() {
+        use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+        use sts2_core::cards::CardId;
+        use sts2_core::{apply, Action, ChoiceKind, CombatPhase, Relic, RelicKind, Side, StepResult};
+
+        crate::relics::dispatch::ensure_installed();
+        let mut state = CombatState::default();
+        state.player.current_hp = 80;
+        state.player.max_hp = 80;
+        let player = state.init_player_creature();
+        state.relics.push(Relic {
+            id: std::num::NonZeroU32::MIN,
+            kind: RelicKind::CentennialPuzzle,
+            counter: 0,
+            is_wax: false,
+            is_melted: false,
+        });
+        apply_power_to_creature(&mut state, player, PowerKind::Stratagem, 1);
+        let card = crate::cards::spec_index::card_pod_from_id(CardId::Slice, false).unwrap();
+        for _ in 0..9 {
+            let _ = spawn_card_into_pile(&mut state, card, PileKind::Discard);
+        }
+        let kd = spawn_monster(&mut state, MK::KnowledgeDemon);
+        let mut ai = create_knowledge_demon_ai();
+        ai.force_current_state("PONDER");
+        state.set_creature_ai(kd, ai);
+        let boss = sts2_core::creature_by_id_mut(&mut state.creatures, kd.0).unwrap();
+        boss.current_hp = 50;
+        boss.intent = Some(Intent::Attack { damage: 11 });
+        state.round = 4;
+        state.side = Side::Enemy;
+        state.phase = CombatPhase::EnemyTurnExec;
+
+        let boss_hp = |s: &CombatState| {
+            sts2_core::creature_by_id(&s.creatures, kd.0)
+                .unwrap()
+                .current_hp
+        };
+        let result = sts2_core::combat_loop::enemy_turn_exec(&mut state);
+        assert_eq!(result, StepResult::PendingChoice);
+        let choice = state.pending_choice.as_ref().unwrap();
+        assert_eq!(choice.kind, ChoiceKind::AddFromDrawToHand);
+        assert_eq!(state.player.current_hp, 69);
+        assert_eq!(boss_hp(&state), 50);
+        assert_eq!(creature_power_amount(&state, kd, PowerKind::Strength), 0);
+
+        let _ = apply(
+            &mut state,
+            Action::ResolveChoice {
+                selection: smallvec![0],
+            },
+        );
+        assert_eq!(state.player.current_hp, 69, "the attack only hits once");
+        assert_eq!(boss_hp(&state), 80);
+        assert_eq!(creature_power_amount(&state, kd, PowerKind::Strength), 2);
+        assert_eq!(state.phase, CombatPhase::PlayerPlayPhase);
+    }
+
+    #[test]
     fn knowledge_demon_curse_screen_opens_mid_enemy_turn() {
         use sts2_core::{apply, Action, ChoiceKind, CombatPhase, Side, StepResult};
 
