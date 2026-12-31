@@ -11007,13 +11007,15 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) -> usi
     // Confused roll, while a later hit leaves those draws intact.
     let cards_before_relics = state.cards.len();
     let music_box_attack = is_attack && state.relics.owns(crate::RelicKind::MusicBox);
-    let iron_club = state.relics.owns(crate::RelicKind::IronClub);
     let is_skill = ctx.card_type == Some(crate::cards::CardType::Skill);
-    if iron_club
+    if state.relics.owns(crate::RelicKind::IronClub)
         || music_box_attack
         || (is_skill && state.relics.owns(crate::RelicKind::LetterOpener))
         || (is_attack && state.relics.owns(crate::RelicKind::Kusarigama))
-        || (is_power && state.relics.owns(crate::RelicKind::LostWisp))
+        || (is_power
+            && (state.relics.owns(crate::RelicKind::LostWisp)
+                || state.relics.owns(crate::RelicKind::GamePiece)
+                || state.relics.owns(crate::RelicKind::MummifiedHand)))
     {
         for index in 0..state.relics.len() {
             let relic = &mut state.relics[index];
@@ -11041,7 +11043,12 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) -> usi
                         None,
                     );
                 }
-                crate::RelicKind::MummifiedHand if is_power && iron_club => {
+                // A Storm kill can draw via Gremlin Horn before any relic
+                // reacts to the Power. Game Piece draws in equip order.
+                crate::RelicKind::GamePiece if is_power => {
+                    crate::relic_effects::game_piece::on_power_played(state);
+                }
+                crate::RelicKind::MummifiedHand if is_power => {
                     crate::relic_effects::mummified_hand::free_random_hand_card(state);
                 }
                 crate::RelicKind::RazorTooth if music_box_attack => {

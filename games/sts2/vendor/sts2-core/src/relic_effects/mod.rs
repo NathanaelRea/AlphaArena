@@ -242,12 +242,10 @@ pub fn install_default_registry() {
         mini_regent::install();
         galactic_dust::install();
         razor_tooth::install();
-        mummified_hand::install();
         pocketwatch::install();
         rainbow_ring::install();
         tuning_fork::install();
         permafrost::install();
-        game_piece::install();
         mercury_hourglass::install();
         red_skull::install();
         centennial_puzzle::install();

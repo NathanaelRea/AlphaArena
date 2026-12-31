@@ -4304,9 +4304,7 @@ fn mummified_hand_frees_one_hand_card_this_turn_without_mutating_base_cost() {
         state.cards[idx].cost = 1;
         state.player.hand.push(uid);
     }
-    // Playing a Power (uid 3) triggers the relic.
-    let pow = push_card(&mut state, 3, crate::cards::CardType::Power);
-    let _ = dispatch_after_card_played(&mut state, &make_card_ctx(pow));
+    finish_card_of_type(&mut state, crate::cards::CardType::Power);
 
     let free = |uid: crate::CardUid| {
         state.cards[uid.0.get() as usize - 1].combat_var(crate::cards::VarKey::FreeThisTurn)
@@ -4325,6 +4323,60 @@ fn mummified_hand_frees_one_hand_card_this_turn_without_mutating_base_cost() {
 
 #[test]
 #[serial_test::serial(global_registry)]
+fn mummified_hand_can_free_the_gremlin_horn_draw_from_a_storm_kill() {
+    use crate::cards::CardType;
+    use crate::orbs::{Orb, OrbSlots};
+
+    ensure_installed();
+    let mut state = fresh_state_with_player(70, 70);
+    give_player_relic(&mut state, RelicKind::MummifiedHand);
+    give_player_relic(&mut state, RelicKind::GremlinHorn);
+    let _ = push_enemy(&mut state, 2, 6);
+    let _ = push_enemy(&mut state, 3, 30);
+    state.player.orbs = OrbSlots::with_capacity(1);
+    state.player.orbs.channel(Orb::Dark { stored: 6 });
+    let player = state.player.creature_uid.unwrap();
+    apply_power_to_creature(&mut state, player, PowerKind::Storm, 1);
+    let draw = push_card(&mut state, 1, CardType::Skill);
+    state.cards[0].cost = 2;
+    state.player.draw.push(draw);
+
+    let before = state.run_rng.combat_card_selection.counter();
+    hooks::arm_storm_snapshot(&mut state);
+    finish_card_of_type(&mut state, CardType::Power);
+    assert_eq!(state.player.hand.as_slice(), &[draw]);
+    assert_eq!(hooks::effective_card_cost(&state, draw), 0);
+    assert_eq!(state.run_rng.combat_card_selection.counter() - before, 1);
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
+fn mummified_hand_can_free_a_game_piece_draw_only_when_equipped_later() {
+    use crate::cards::CardType;
+
+    ensure_installed();
+    for draw_first in [false, true] {
+        let mut state = fresh_state_with_player(70, 70);
+        let mut order = [RelicKind::MummifiedHand, RelicKind::GamePiece];
+        if draw_first {
+            order.reverse();
+        }
+        for kind in order {
+            give_player_relic(&mut state, kind);
+        }
+        let draw = push_card(&mut state, 1, CardType::Skill);
+        state.cards[0].cost = 1;
+        state.player.draw.push(draw);
+        let before = state.run_rng.combat_card_selection.counter();
+        finish_card_of_type(&mut state, CardType::Power);
+        assert_eq!(state.player.hand.as_slice(), &[draw]);
+        assert_eq!(hooks::effective_card_cost(&state, draw), i32::from(!draw_first));
+        assert_eq!(state.run_rng.combat_card_selection.counter() - before, u32::from(draw_first));
+    }
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
 fn mummified_hand_skips_already_free_card() {
     ensure_installed();
     let mut state = fresh_state_with_player(70, 70);
@@ -4339,8 +4391,7 @@ fn mummified_hand_skips_already_free_card() {
     }
     state.cards[already_free.0.get() as usize - 1]
         .set_combat_var(crate::cards::VarKey::FreeThisTurn, 1);
-    let pow = push_card(&mut state, 3, crate::cards::CardType::Power);
-    let _ = dispatch_after_card_played(&mut state, &make_card_ctx(pow));
+    finish_card_of_type(&mut state, crate::cards::CardType::Power);
     assert_eq!(
         state.cards[fresh.0.get() as usize - 1].combat_var(crate::cards::VarKey::FreeThisTurn),
         1,
@@ -5429,10 +5480,8 @@ fn game_piece_state_with_draw_pile(n_cards: u32) -> CombatState {
 fn game_piece_power_draws_one_card() {
     ensure_installed();
     let mut state = game_piece_state_with_draw_pile(5);
-    let pow_uid = push_card(&mut state, 300, crate::cards::CardType::Power);
     let hand_before = state.player.hand.len();
-    let ctx = make_card_ctx(pow_uid);
-    let _ = dispatch_after_card_played(&mut state, &ctx);
+    finish_card_of_type(&mut state, crate::cards::CardType::Power);
     assert_eq!(
         state.player.hand.len(),
         hand_before + 1,
@@ -5445,10 +5494,8 @@ fn game_piece_power_draws_one_card() {
 fn game_piece_attack_does_not_draw() {
     ensure_installed();
     let mut state = game_piece_state_with_draw_pile(5);
-    let atk_uid = push_card(&mut state, 301, crate::cards::CardType::Attack);
     let hand_before = state.player.hand.len();
-    let ctx = make_card_ctx(atk_uid);
-    let _ = dispatch_after_card_played(&mut state, &ctx);
+    finish_card_of_type(&mut state, crate::cards::CardType::Attack);
     assert_eq!(
         state.player.hand.len(),
         hand_before,
@@ -5461,10 +5508,8 @@ fn game_piece_attack_does_not_draw() {
 fn game_piece_skill_does_not_draw() {
     ensure_installed();
     let mut state = game_piece_state_with_draw_pile(5);
-    let skl_uid = push_card(&mut state, 302, crate::cards::CardType::Skill);
     let hand_before = state.player.hand.len();
-    let ctx = make_card_ctx(skl_uid);
-    let _ = dispatch_after_card_played(&mut state, &ctx);
+    finish_card_of_type(&mut state, crate::cards::CardType::Skill);
     assert_eq!(
         state.player.hand.len(),
         hand_before,
@@ -5478,10 +5523,8 @@ fn game_piece_each_power_draws_independently() {
     ensure_installed();
     let mut state = game_piece_state_with_draw_pile(5);
     let hand_before = state.player.hand.len();
-    let p1 = push_card(&mut state, 310, crate::cards::CardType::Power);
-    let _ = dispatch_after_card_played(&mut state, &make_card_ctx(p1));
-    let p2 = push_card(&mut state, 311, crate::cards::CardType::Power);
-    let _ = dispatch_after_card_played(&mut state, &make_card_ctx(p2));
+    finish_card_of_type(&mut state, crate::cards::CardType::Power);
+    finish_card_of_type(&mut state, crate::cards::CardType::Power);
     assert_eq!(
         state.player.hand.len(),
         hand_before + 2,
@@ -9678,9 +9721,7 @@ fn mummified_hand_frees_favorable_hand_card() {
     // positionally — so push them in uid order starting at 1.
     let hand_card = push_card(&mut state, 1, crate::cards::CardType::Skill);
     state.player.hand.push(hand_card);
-    // The played Power.
-    let power = push_card(&mut state, 2, crate::cards::CardType::Power);
-    let _ = dispatch_after_card_played(&mut state, &make_card_ctx(power));
+    finish_card_of_type(&mut state, crate::cards::CardType::Power);
     let freed = state
         .cards
         .iter()
@@ -9704,13 +9745,12 @@ fn mummified_hand_void_form_waives_stars_and_energy_for_selection() {
     state.cards[0].cost = 2;
     state.cards[1].card_id = crate::cards::CardId::FallingStar;
     state.cards[1].cost = 0;
-    let power = push_card(&mut state, 3, crate::cards::CardType::Power);
     // Put the blade at the next random index in the two-card fallback pool.
     let mut rng = state.run_rng.combat_card_selection.clone();
     let index = rng.next_int_exclusive(0, 2) as usize;
     state.player.hand.push(stars);
     state.player.hand.insert(index, energy);
-    let _ = dispatch_after_card_played(&mut state, &make_card_ctx(power));
+    finish_card_of_type(&mut state, crate::cards::CardType::Power);
     assert_eq!(state.cards[0].combat_var(crate::cards::VarKey::FreeThisTurn), 1);
 }
 
@@ -9735,9 +9775,7 @@ fn mummified_hand_full_hand_fallback_when_nothing_costs() {
         .unwrap()
         .cost = 0;
     state.player.hand.push(hand_card);
-    let power = push_card(&mut state, 2, crate::cards::CardType::Power);
-    let result = dispatch_after_card_played(&mut state, &make_card_ctx(power));
-    assert_eq!(result, EffectResult::Resolved, "fallback pool still fires");
+    finish_card_of_type(&mut state, crate::cards::CardType::Power);
     let freed = state
         .cards
         .iter()
