@@ -942,19 +942,16 @@ fn listener_stone_cracker(state: &mut CombatState) -> EffectResult {
     if candidates.is_empty() {
         return EffectResult::NotImplemented;
     }
-    let cmp = |a: CardUid, b: CardUid| {
-        let ia = a.0.get() as usize - 1;
-        let ib = b.0.get() as usize - 1;
-        let (ca, cb) = (&state.cards[ia], &state.cards[ib]);
-        ca.card_id
-            .to_python_name()
-            .cmp(cb.card_id.to_python_name())
-            .then_with(|| u8::from(ca.upgraded).cmp(&u8::from(cb.upgraded)))
+    let sort_key = |uid: CardUid| {
+        let card = &state.cards[uid.get() as usize - 1];
+        let name = card.card_id.to_python_name();
+        // The game's IDs omit the Python suffix, so THUNDER precedes THUNDERCLAP.
+        (name.strip_suffix("_CARD").unwrap_or(name), card.upgraded)
     };
     state
         .run_rng
         .combat_card_selection
-        .stable_shuffle_by(candidates.as_mut_slice(), &cmp);
+        .stable_shuffle_by(&mut candidates, &|a, b| sort_key(a).cmp(&sort_key(b)));
     for uid in candidates.into_iter().take(STONE_CRACKER_CARDS as usize) {
         upgrade_card_uid(state, uid);
     }
@@ -3173,6 +3170,29 @@ mod tests {
         let uid = push_card_with_id(state, CardId::StrikeIronclad);
         state.player.draw.push(uid);
         uid
+    }
+
+    #[test]
+    fn listener_stone_cracker_sorts_by_game_card_id_before_shuffling() {
+        use sts2_core::{cards::CardId, GameVersion, RunRngSet};
+
+        let mut state = CombatState::default();
+        stone_cracker_setup(&mut state, true, false);
+        let version = GameVersion::V0_111_0;
+        state.game_version = version;
+        state.run_rng = RunRngSet::new_for(version, version.run_seed_hash("X1"));
+        for id in [CardId::ThunderCard, CardId::Thunderclap, CardId::Bash] {
+            let uid = push_card_with_id(&mut state, id);
+            state.player.draw.push(uid);
+        }
+
+        listener_stone_cracker(&mut state);
+
+        // The game upgrades Thunderclap and Bash on X1.
+        assert!(!state.cards[0].upgraded);
+        assert!(state.cards[1].upgraded);
+        assert!(state.cards[2].upgraded);
+        assert_eq!(state.run_rng.combat_card_selection.counter(), 2);
     }
 
     #[test]
