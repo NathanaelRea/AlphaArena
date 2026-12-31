@@ -11939,6 +11939,39 @@ fn dispatch_after_turn_end_seated(state: &mut CombatState, ctx: &TurnSideCtx) {
     });
 }
 
+/// Turn-end damage can strip powers while their effects are queued. The
+/// queued stat changes still resolve, but cleanup must not touch a new
+/// power that reused the old ID (e.g. Strength restored after Demise).
+fn apply_turn_end_effects(state: &mut CombatState, effects: &[Effect]) {
+    if !effects.iter().any(|e| {
+        matches!(
+            e,
+            Effect::DealHpLoss { .. } | Effect::DoomKillIfDoomed { .. }
+        )
+    }) {
+        return apply_effects(state, effects);
+    }
+    let listener_kind = |state: &CombatState, effect: &Effect| {
+        let listener = match effect {
+            Effect::RemovePower { listener }
+            | Effect::DecrementPowerAmount { listener, .. }
+            | Effect::TickPowerOrSkip { listener, .. }
+            | Effect::SetPowerCounter { listener, .. } => *listener,
+            _ => return None,
+        };
+        let ListenerRef::Power(uid) = listener else {
+            return None;
+        };
+        state.powers.get_by_id(uid.0).map(|p| p.kind)
+    };
+    let kinds: SmallVec<[_; 4]> = effects.iter().map(|e| listener_kind(state, e)).collect();
+    for (effect, expected) in effects.iter().zip(kinds) {
+        if listener_kind(state, effect) == expected {
+            apply_effect(state, *effect);
+        }
+    }
+}
+
 /// The body of [`dispatch_after_turn_end`], run when its liveness bit is set.
 fn dispatch_after_turn_end_body(state: &mut CombatState, ctx: &TurnSideCtx) {
     // Bead `sts2-rs-6ynt.6.1`: collect deferred effects from the
@@ -12035,7 +12068,7 @@ fn dispatch_after_turn_end_body(state: &mut CombatState, ctx: &TurnSideCtx) {
                     }) {
                         // Earlier powers can remove Focus or kill the player via Doom.
                         // A lethal evoke ends combat before any later Doom can fire.
-                        apply_effects(state, &effects);
+                        apply_turn_end_effects(state, &effects);
                         effects.clear();
                         crate::combat_loop::consuming_shadow_evoke(state);
                         if !state.enemy_uids.is_empty() {
@@ -12055,7 +12088,7 @@ fn dispatch_after_turn_end_body(state: &mut CombatState, ctx: &TurnSideCtx) {
                         // earlier expirations first, then read later powers anew.
                         let count = power.amount.saturating_mul(power.counter);
                         power.counter = 0;
-                        apply_effects(state, &effects);
+                        apply_turn_end_effects(state, &effects);
                         effects.clear();
                         let _ = state.draw_into_hand_card_effect(count);
                         continue;
@@ -12074,7 +12107,7 @@ fn dispatch_after_turn_end_body(state: &mut CombatState, ctx: &TurnSideCtx) {
             if !late.is_empty() {
                 // Parrying Shield reads the block left after Constrict's
                 // damage but before Disintegration's.
-                apply_effects(state, &effects);
+                apply_turn_end_effects(state, &effects);
                 effects.clear();
                 late_block_snapshot = !state.coop.seat_pass;
                 if late_block_snapshot {
@@ -12103,7 +12136,7 @@ fn dispatch_after_turn_end_body(state: &mut CombatState, ctx: &TurnSideCtx) {
     debug_assert_skipped_relic_walk(state, "after_turn_end", |listener| {
         after_turn_end(state, listener, ctx).is_none()
     });
-    apply_effects(state, &effects);
+    apply_turn_end_effects(state, &effects);
     if ctx.side == Side::Player && !state.coop.seat_pass && !late_block_snapshot {
         state.combat_log.block_before_late_turn_end = state.player.block;
     }

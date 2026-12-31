@@ -2263,6 +2263,44 @@ mod tests {
     }
 
     #[test]
+    fn waterfall_giant_restores_strength_only_when_crush_under_expires_after_lethal_demise() {
+        use sts2_core::card_effects::{apply_power_to_creature, apply_signed_attr_power};
+        use sts2_core::hooks::{dispatch_after_turn_end, TurnSideCtx};
+        use sts2_core::PowerKind::{CrushUnder, Demise, SteamEruption, Strength};
+
+        let demise = (Demise, 9);
+        let steam = (SteamEruption, 30);
+        let crush = (CrushUnder, 2);
+        for (order, expected) in [
+            ([demise, steam, crush], 2),
+            ([steam, demise, crush], 2),
+            ([steam, crush, demise], 0),
+        ] {
+            let (mut state, owner) = waterfall_giant_combat(5);
+            for (kind, amount) in order {
+                apply_power_to_creature(&mut state, owner, kind, amount);
+                if kind == CrushUnder {
+                    apply_signed_attr_power(&mut state, owner, Strength, -amount);
+                }
+            }
+            dispatch_after_turn_end(
+                &mut state,
+                &TurnSideCtx {
+                    side: sts2_core::Side::Enemy,
+                },
+            );
+            assert_eq!(creature_power_amount(&state, owner, SteamEruption), 30);
+            assert_eq!(creature_power_amount(&state, owner, Demise), 0);
+            assert_eq!(creature_power_amount(&state, owner, CrushUnder), 0);
+            assert_eq!(
+                creature_power_amount(&state, owner, Strength),
+                expected,
+                "{order:?}"
+            );
+        }
+    }
+
+    #[test]
     fn waterfall_giant_revive_does_not_trigger_reaper_form_on_the_killing_hit() {
         use sts2_core::card_effects::apply_power_to_creature;
         use sts2_core::damage::apply_damage_with_final;
