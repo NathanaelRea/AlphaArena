@@ -596,11 +596,14 @@ fn build_combat_for_room(
     // Thread the entering room's type onto the combat so round-1 draw
     // modifiers (BoomingConch's elite +2) and the boss-gated hooks
     // (SwordOfStone elite-victory counter, StoneCracker boss gate) see the
-    // right value — set inside `enter_combat_from_roster` BEFORE the opening
+    // right value — set inside `enter_combat_with_slots` BEFORE the opening
     // draw.
-    let mut combat = crate::run_bridge::enter_combat_from_roster(rs, &roster, room_type);
-    combat.assign_encounter_slots(enc.member_slots());
-    Some(combat)
+    Some(crate::run_bridge::enter_combat_with_slots(
+        rs,
+        &roster,
+        room_type,
+        enc.member_slots(),
+    ))
 }
 
 pub fn dump_roster_for_encounter(
@@ -627,10 +630,11 @@ pub fn dump_roster_for_encounter(
         .collect();
     // Roster-HP oracle dump: room type is irrelevant to the HP roll it
     // gates, so pass `Unknown` (no draw-modifier influence).
-    let state = crate::run_bridge::enter_combat_from_roster(
+    let state = crate::run_bridge::enter_combat_with_slots(
         rs,
         &roster,
         sts2_core::runstate::RoomType::Unknown,
+        enc.member_slots(),
     );
     let out = state
         .enemy_uids
@@ -2286,6 +2290,38 @@ mod tests {
         );
         // Cursor advanced (pull-then-increment).
         assert_eq!(rs.monster_combats_this_act, 1);
+    }
+
+    #[test]
+    fn build_combat_for_room_places_bots_before_fabricator_on_automatic_first_turn() {
+        use crate::cards::spec_index::card_pod_from_id;
+        use sts2_core::cards::CardId;
+
+        crate::cards::dispatch::ensure_installed();
+        let mut rs = RunState::new();
+        rs.character_id = CharacterId::Regent;
+        rs.act_index = 3;
+        rs.generated_rooms
+            .resize_with(3, GeneratedActRooms::default);
+        rs.generated_rooms[2]
+            .normal_encounters
+            .push("FABRICATOR_NORMAL");
+        rs.relics.push(sts2_core::RelicId::WhisperingEarring);
+        rs.master_deck
+            .push(card_pod_from_id(CardId::VoidForm, false).unwrap());
+
+        let combat = build_combat_for_room(&mut rs, 3, RoomType::Monster).unwrap();
+        assert_eq!(combat.turn_number(), 2);
+        let slots: Vec<_> = combat
+            .enemy_uids
+            .iter()
+            .map(|&uid| combat.enemy_slot(uid))
+            .collect();
+        // The opening move summons either one or two bots.
+        assert!(matches!(
+            slots.as_slice(),
+            [Some(0), Some(2)] | [Some(0), Some(1), Some(2)]
+        ));
     }
 
     #[test]

@@ -95,7 +95,7 @@ pub fn enter_combat(rs: &RunState, encounter: &EncounterSpec) -> CombatState {
     // Legacy [`EncounterSpec`] path: members carry pinned HP and no
     // spawn args. The EncounterDef-based run-loop builder
     // (`run_callbacks::build_combat_for_room_act1`) calls
-    // [`enter_combat_from_roster`] directly with rolled HP + real
+    // [`enter_combat_with_slots`] directly with rolled HP + real
     // [`MonsterSpawnArgs`]; this wrapper keeps the spec-driven callers
     // (scenario fixtures, the `select_encounter` fallback for Acts 2–3)
     // working unchanged.
@@ -174,6 +174,16 @@ pub fn enter_combat_from_roster(
     rs: &RunState,
     roster: &[(MonsterKind, MonsterSpawnArgs, i32)],
     room_type: sts2_core::runstate::RoomType,
+) -> CombatState {
+    enter_combat_with_slots(rs, roster, room_type, &[])
+}
+
+/// Build combat with the initial positions from [`crate::encounters::EncounterDef::member_slots`].
+pub fn enter_combat_with_slots(
+    rs: &RunState,
+    roster: &[(MonsterKind, MonsterSpawnArgs, i32)],
+    room_type: sts2_core::runstate::RoomType,
+    member_slots: &[u8],
 ) -> CombatState {
     use sts2_core::runstate::RoomType;
     let mut state = CombatState {
@@ -258,6 +268,9 @@ pub fn enter_combat_from_roster(
     state.act_index = rs.act_index;
 
     let uids = spawn_roster(&mut state, roster);
+    // Whispering Earring can play Void Form and advance through the first
+    // enemy turn during startup. Summoners already need their slots then.
+    state.assign_encounter_slots(member_slots);
     // Fur Coat: enemies in a room it marked start at 1 HP.
     state.fur_coat_room = rs.owns_active_relic(sts2_core::RelicId::FurCoat)
         && rs
