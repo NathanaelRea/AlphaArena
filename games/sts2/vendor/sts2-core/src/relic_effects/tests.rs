@@ -3631,11 +3631,7 @@ fn red_mask_noop_after_round_one() {
 }
 
 // -----------------------------------------------------------------
-// Bead `sts2-rs-80vi` — ArtOfWar four-channel body. The
-// after_card_played leg requires a real Attack-typed Card POD in
-// `state.cards`; these tests instead drive the counter bits
-// directly and exercise the observable energy-reset / turn-end /
-// combat-end channels through their public dispatchers.
+// Bead `sts2-rs-80vi` — ArtOfWar four-channel body.
 // -----------------------------------------------------------------
 
 fn set_art_of_war_counter(state: &mut CombatState, counter: i32) {
@@ -3653,6 +3649,31 @@ fn art_of_war_counter(state: &CombatState) -> i32 {
         .find(|r| r.kind == RelicKind::ArtOfWar)
         .map(|r| r.counter)
         .unwrap()
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
+fn art_of_war_counts_autoplayed_attacks_only_on_the_player_turn() {
+    ensure_installed();
+    for (side, expected_energy) in [(Side::Enemy, 4), (Side::Player, 3)] {
+        let mut state = fresh_state_with_player(70, 70);
+        give_player_relic(&mut state, RelicKind::ArtOfWar);
+        let strike = push_card(&mut state, 1, crate::cards::CardType::Attack);
+        state.side = side;
+        state.combat_log.resolving_auto_play = true;
+        let _ = dispatch_after_card_played(&mut state, &make_card_ctx(strike));
+        state.combat_log.resolving_auto_play = false;
+
+        state.side = Side::Player;
+        let _ = dispatch_after_turn_end(&mut state, Side::Player);
+        state.round += 1;
+        state.player.energy = 3;
+        let _ = dispatch_after_energy_reset(&mut state);
+        assert_eq!(
+            state.player.energy, expected_energy,
+            "attack on {side:?} turn"
+        );
+    }
 }
 
 #[test]

@@ -9,7 +9,9 @@ pub(crate) fn on_after_card_played_art_of_war(
     state: &mut CombatState,
     ctx: &CardEventCtx,
 ) -> EffectResult {
-    if !player_owns_relic(state, crate::RelicKind::ArtOfWar) {
+    // Hellraiser can play a Strike from a Centennial Puzzle draw on the
+    // enemy turn. Only attacks during the player's own turn count.
+    if state.side != Side::Player || !player_owns_relic(state, crate::RelicKind::ArtOfWar) {
         return EffectResult::NotImplemented;
     }
     let Some(uid) = ctx.card_uid else {
