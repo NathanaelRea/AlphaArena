@@ -1161,6 +1161,41 @@ const REPTILE_TRINKET_TEST_STRENGTH: i32 = 3;
 
 // ── sts2-rs-19hm7 — formerly-deferred d-rare-combat bodies ───────
 
+#[test]
+fn clarity_grants_its_power_after_stratagem_and_the_potion_draw() {
+    use crate::cards::spec_index::card_pod_from_id;
+    use sts2_core::cards::CardId;
+    use sts2_core::{Action, ChoiceKind, StepResult};
+
+    ensure_installed();
+    let mut state = fresh_state_for_character(CharacterId::Ironclad);
+    push_enemy(&mut state, 2, 40);
+    state.phase = CombatPhase::PlayerPlayPhase;
+    let player = state.player.creature_uid.unwrap();
+    apply_power_to_creature(&mut state, player, PowerKind::Stratagem, 1);
+    state.player.potions.push(PotionKind::Clarity);
+    for id in [CardId::DefendIronclad, CardId::StrikeIronclad] {
+        state.add_card_to_draw_pile(card_pod_from_id(id, false).unwrap());
+    }
+    state.player.discard.append(&mut state.player.draw);
+
+    let drink = Action::DrinkPotion {
+        potion_slot: 0,
+        target: None,
+    };
+    assert_eq!(
+        sts2_core::apply(&mut state, drink),
+        StepResult::PendingChoice
+    );
+    let choice = state.pending_choice.as_ref().unwrap();
+    assert_eq!(choice.kind, ChoiceKind::AddFromDrawToHand);
+    assert_eq!(state.player_power_amount(PowerKind::Clarity), 0);
+
+    resolve_choice_pick(&mut state, 0);
+    assert_eq!(state.player.hand.len(), 2, "Stratagem pick plus draw");
+    assert_eq!(state.player_power_amount(PowerKind::Clarity), 3);
+}
+
 /// DistilledChaos auto-plays the top 3 cards of the draw pile.
 #[test]
 fn distilled_chaos_auto_plays_top_three_from_draw() {
