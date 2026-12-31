@@ -2471,6 +2471,47 @@ fn calamity_generates_one_attack_into_hand_on_attack_played() {
 }
 
 #[test]
+fn calamity_and_serpent_form_kill_resolve_in_power_order() {
+    use sts2_core::combat_loop::{auto_play_specific_card, play_card};
+    use sts2_core::{PowerKind, Relic, RelicKind};
+
+    crate::cards::dispatch::ensure_installed();
+    crate::relics::dispatch::ensure_installed();
+    for auto in [false, true] {
+        for calamity_first in [false, true] {
+            let (mut state, _) = fresh_state(CardId::StrikeSilent, 6, 0);
+            add_player_creature(&mut state);
+            state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+            state.player.character = Some(sts2_core::CharacterId::Silent);
+            state.player.energy = 3;
+            state.spawn_enemy(MonsterKind::Nibbit);
+            state.relics.push(Relic::new(NonZeroU32::MIN, RelicKind::GremlinHorn));
+            let player = state.player.creature_uid.unwrap();
+            let mut powers = [(PowerKind::SerpentForm, 100), (PowerKind::Calamity, 1)];
+            if calamity_first {
+                powers.reverse();
+            }
+            for (kind, amount) in powers {
+                apply_power_to_creature(&mut state, player, kind, amount);
+            }
+            let draw = push_draw_card_id(&mut state, CardId::Deflect);
+            let uid = state.player.play.pop().unwrap();
+            let before = state.run_rng.combat_card_generation.counter();
+            if auto {
+                state.player.draw.push(uid);
+                assert!(auto_play_specific_card(&mut state, uid, false));
+            } else {
+                state.player.hand.push(uid);
+                play_card(&mut state, 0, Some(0));
+            }
+            assert_eq!(state.player.hand.len(), 2);
+            assert_eq!(state.player.hand[usize::from(calamity_first)], draw);
+            assert_eq!(state.run_rng.combat_card_generation.counter(), before + 1);
+        }
+    }
+}
+
+#[test]
 fn big_hat_samples_two_distinct_necrobinder_ethereal_cards() {
     use sts2_core::potions::CharacterId;
     crate::cards::dispatch::install_default_registry();

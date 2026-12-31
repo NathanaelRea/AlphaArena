@@ -10406,8 +10406,8 @@ pub(crate) fn add_wither_to_hand(state: &mut CombatState, owner: CreatureUid) {
 /// [`dispatch_after_card_played`] discriminates on: the commutative
 /// `pending` collection (Rage / Vigor / DevourLifePower /
 /// Gigantification), the armed-gate collections (Afterimage, Storm /
-/// Subroutine), the ordered enemy-hitting walk (SerpentForm / Haunt /
-/// Panache), and the Juggling / Tender / Monologue lookups. When none is
+/// Subroutine), the ordered reactions (SerpentForm / Haunt / Panache /
+/// Calamity), and the Juggling / Tender / Monologue lookups. When none is
 /// live the union build + all those lanes are skipped. The arena-wide lanes
 /// (Slow / Enrage / CurlUp / Oblivion / Strangle / Galvanic) do NOT read the
 /// union — each has its own single-kind gate at its lane. See
@@ -10424,6 +10424,7 @@ const AFTER_CARD_PLAYED_PLAYER_REACT_KINDS: crate::PowerKindSet =
         PowerKind::SerpentForm,
         PowerKind::Haunt,
         PowerKind::Panache,
+        PowerKind::Calamity,
         PowerKind::Juggling,
         PowerKind::Tender,
         PowerKind::Monologue,
@@ -10446,11 +10447,12 @@ const AFTER_CARD_PLAYED_PENDING_KINDS: crate::PowerKindSet = crate::PowerKindSet
 ]);
 const AFTER_CARD_PLAYED_SNAPSHOT_KINDS: crate::PowerKindSet =
     crate::PowerKindSet::from_kinds(&[PowerKind::Storm, PowerKind::Subroutine]);
-const AFTER_CARD_PLAYED_ORDERED_ENEMY_HIT_KINDS: crate::PowerKindSet =
+const AFTER_CARD_PLAYED_ORDERED_KINDS: crate::PowerKindSet =
     crate::PowerKindSet::from_kinds(&[
         PowerKind::SerpentForm,
         PowerKind::Haunt,
         PowerKind::Panache,
+        PowerKind::Calamity,
     ]);
 
 pub fn grant_latched_skittish(state: &mut CombatState) {
@@ -10568,13 +10570,7 @@ pub fn consume_spent_gigantification(state: &mut CombatState) {
     }
 }
 
-/// Calamity adds its attacks before relics (in particular Music Box)
-/// claim the remaining hand slots. Run this for each play, including replays.
-pub(crate) fn calamity_after_card_played(state: &mut CombatState, ty: crate::cards::CardType) {
-    if ty != crate::cards::CardType::Attack {
-        return;
-    }
-    let amount = state.player_power_amount(PowerKind::Calamity);
+fn calamity_after_attack(state: &mut CombatState, amount: i32) {
     if amount <= 0 {
         return;
     }
@@ -10607,7 +10603,9 @@ pub(crate) fn calamity_after_card_played(state: &mut CombatState, ty: crate::car
 
 pub const IRON_CLUB_CARD_THRESHOLD: i32 = 4;
 
-pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
+/// Returns the card count after player powers and before relic copies, so
+/// an Ethereal play discounts a Calamity-generated Banshee's Cry.
+pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) -> usize {
     // Skittish grants block after the attack's last hit, before powers like
     // Serpent Form deal damage, even when no after-play relics fired.
     if power_kind_live(state, PowerKind::Skittish) {
@@ -10880,18 +10878,20 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
     let ordered_walk_uids: &[crate::PowerUid] = if state
         .powers
         .present_kinds()
-        .intersects(&AFTER_CARD_PLAYED_ORDERED_ENEMY_HIT_KINDS)
+        .intersects(&AFTER_CARD_PLAYED_ORDERED_KINDS)
     {
         &player_power_uids
     } else {
         &[]
     };
     for uid in ordered_walk_uids.iter().copied() {
-        let kind = match state.powers.get_by_id(uid.0) {
-            Some(power) => power.kind,
-            None => continue,
+        let Some(power) = state.powers.get_by_id(uid.0) else {
+            continue;
         };
-        match kind {
+        match power.kind {
+            // Death reactions such as Gremlin Horn draw immediately, so
+            // Calamity must claim hand slots in power application order.
+            PowerKind::Calamity if is_attack => calamity_after_attack(state, power.amount),
             // SerpentForm: `counter` holds the pre-OnPlay AMOUNT snapshot (set
             // by the before-play arm; only instances armed BEFORE this card's
             // OnPlay fire, so a freshly-played SerpentForm card deals no
@@ -10984,6 +10984,7 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
     // Power hits and their death reactions finish first. Resolve relics in
     // equip order: a lethal hit before Iron Club prevents its reshuffle and
     // Confused roll, while a later hit leaves those draws intact.
+    let cards_before_relics = state.cards.len();
     let music_box_attack = is_attack && state.relics.owns(crate::RelicKind::MusicBox);
     let iron_club = state.relics.owns(crate::RelicKind::IronClub);
     let is_skill = ctx.card_type == Some(crate::cards::CardType::Skill);
@@ -11308,6 +11309,7 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
             }
         }
     }
+    cards_before_relics
 }
 
 fn reduce_midnight_costs_v0111(state: &mut CombatState) {
@@ -24126,7 +24128,7 @@ mod power_kind_mask_drift {
         "AFTER_CARD_PLAYED_PLAYER_REACT_KINDS",
         "AFTER_CARD_PLAYED_PENDING_KINDS",
         "AFTER_CARD_PLAYED_SNAPSHOT_KINDS",
-        "AFTER_CARD_PLAYED_ORDERED_ENEMY_HIT_KINDS",
+        "AFTER_CARD_PLAYED_ORDERED_KINDS",
     ];
 
     /// Kinds `dispatch_after_card_played` only ever APPLIES to a creature
@@ -24398,8 +24400,8 @@ mod power_kind_mask_drift {
                 super::AFTER_CARD_PLAYED_SNAPSHOT_KINDS,
             ),
             (
-                "AFTER_CARD_PLAYED_ORDERED_ENEMY_HIT_KINDS",
-                super::AFTER_CARD_PLAYED_ORDERED_ENEMY_HIT_KINDS,
+                "AFTER_CARD_PLAYED_ORDERED_KINDS",
+                super::AFTER_CARD_PLAYED_ORDERED_KINDS,
             ),
         ] {
             for &kind in PowerKind::all() {
@@ -24428,8 +24430,8 @@ mod power_kind_mask_drift {
                 "intersects(&AFTER_CARD_PLAYED_SNAPSHOT_KINDS)",
             ),
             (
-                "AFTER_CARD_PLAYED_ORDERED_ENEMY_HIT_KINDS",
-                super::AFTER_CARD_PLAYED_ORDERED_ENEMY_HIT_KINDS,
+                "AFTER_CARD_PLAYED_ORDERED_KINDS",
+                super::AFTER_CARD_PLAYED_ORDERED_KINDS,
                 "for uid in ordered_walk_uids",
             ),
         ] {

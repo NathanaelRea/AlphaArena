@@ -5222,8 +5222,6 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
         if last_play {
             bump_void_form_play_tally(state);
         }
-        hooks::calamity_after_card_played(state, card.card_type);
-        let cards_before_relics = state.cards.len();
         if relic_channel_live(state, PlannedChannel::AfterCardPlayed) {
             let _ = crate::relic_effects::dispatch_after_card_played(state, &played_ctx);
         }
@@ -5232,7 +5230,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
         if last_play {
             state.apply_black_hole_on_stars_event(stars_spent);
         }
-        hooks::dispatch_after_card_played(state, &hook_played_ctx);
+        let cards_before_relics = hooks::dispatch_after_card_played(state, &hook_played_ctx);
         // Goopy grows after each resolved play, including replays, before
         // the next play calculates its block.
         crate::enchantment_hooks::dispatch_after_card_played(state, card_uid);
@@ -6761,8 +6759,6 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, mut fin: AutoPlay
         card_tags: top_card_tags,
         energy_spent: auto_energy_value,
     };
-    hooks::calamity_after_card_played(state, top_card_type);
-    let cards_before_relics = state.cards.len();
     if relic_channel_live(state, PlannedChannel::AfterCardPlayed) {
         // sls2：自动打出的 AfterCardPlayed 带 `IsAutoPlay`（Brilliant Scarf 等不计数），借 resolving_auto_play 标出
         let prev = std::mem::replace(&mut state.combat_log.resolving_auto_play, true);
@@ -6776,7 +6772,7 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, mut fin: AutoPlay
         card_type: Some(top_card_type),
     };
     // As on a hand play, Music Box copies the attack before Vigorous is spent.
-    hooks::dispatch_after_card_played(state, &hook_played_ctx);
+    let cards_before_relics = hooks::dispatch_after_card_played(state, &hook_played_ctx);
     if !skip_dispatch {
         crate::enchantment_hooks::dispatch_after_card_played(state, top_uid);
     }
@@ -6832,15 +6828,13 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, mut fin: AutoPlay
                 .combat_log
                 .card_plays_finished_this_turn
                 .saturating_add(1);
-            hooks::calamity_after_card_played(state, top_card_type);
-            let cards_before_relics = state.cards.len();
             if relic_channel_live(state, PlannedChannel::AfterCardPlayed) {
                 // sls2：同上，自动打出
                 let prev = std::mem::replace(&mut state.combat_log.resolving_auto_play, true);
                 let _ = crate::relic_effects::dispatch_after_card_played(state, &played_ctx);
                 state.combat_log.resolving_auto_play = prev;
             }
-            hooks::dispatch_after_card_played(state, &hook_played_ctx);
+            let cards_before_relics = hooks::dispatch_after_card_played(state, &hook_played_ctx);
             crate::enchantment_hooks::dispatch_after_card_played(state, top_uid);
             flush_rupture_deferred_strength(state);
             auto_play_tally_finished(state, top_card_type, top_idx, cards_before_relics);
