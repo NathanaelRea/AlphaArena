@@ -4985,20 +4985,11 @@ impl CombatState {
                     .cards_drawn_by_effect_this_turn
                     .saturating_add(1);
             }
-            // A Strike that Hellraiser plays straight out of the draw never
-            // gets its enchantment's on-draw effect in the game (no Slither
-            // cost roll), so for those cards run the enchantment hook after
-            // the auto-play and only if the card stayed in hand.
-            let hellraiser_may_play = self.player_power_amount(PowerKind::Hellraiser) > 0
-                && self
-                    .cards
-                    .get(uid.0.get() as usize - 1)
-                    .is_some_and(|c| c.has_tag(crate::cards::CardTag::Strike));
-            if !hellraiser_may_play {
-                crate::enchantment_hooks::dispatch_on_card_drawn(self, uid, from_hand_draw);
-            }
+            // Powers resolve before the drawn card's enchantment. Pagestorm's
+            // nested draws take their rolls first, and a Strike played by
+            // Hellraiser has already left the hand when Slither would roll.
             self.invoke_card_drawn_for_newly_drawn(hand_len_before, from_hand_draw);
-            if hellraiser_may_play && self.player.hand.contains(&uid) {
+            if self.player.hand.contains(&uid) {
                 crate::enchantment_hooks::dispatch_on_card_drawn(self, uid, from_hand_draw);
             }
             // A draw made by what this card set off (a Pommel Strike that
@@ -5184,26 +5175,12 @@ impl CombatState {
     }
 
     fn invoke_batch_draw_hooks(&mut self, hand_len_before: usize, from_hand_draw: bool) {
-        // Under Confused the game handles the drawn cards one at a time:
-        // a Slither card takes its cost roll in its turn, between the
-        // Confused rolls of the cards drawn before and after it.
-        let enchant_per_card = self.player_power_amount(PowerKind::Confused) > 0;
-        if !enchant_per_card {
-            let drawn: smallvec::SmallVec<[crate::CardUid; 8]> = self.player.hand
-                [hand_len_before..]
-                .iter()
-                .copied()
-                .collect();
-            for uid in drawn {
-                crate::enchantment_hooks::dispatch_on_card_drawn(self, uid, from_hand_draw);
-            }
-        }
-        self.invoke_card_drawn_inner(hand_len_before, from_hand_draw, enchant_per_card);
+        self.invoke_card_drawn_inner(hand_len_before, from_hand_draw, true);
     }
 
-    /// `enchant_per_card`: also run each card's enchantment on-draw effect
-    /// (Slither's cost roll) here, just before its Confused roll, instead of
-    /// the caller running them for the whole batch beforehand.
+    /// Batch draws finish each card's enchantment before the next card's
+    /// Confused roll. For draws that can recurse, draw_suspending runs the
+    /// enchantment after the nested effects below have finished.
     fn invoke_card_drawn_inner(
         &mut self,
         hand_len_before: usize,
@@ -5338,17 +5315,6 @@ impl CombatState {
 
         for uid in drawn {
             let idx = (uid.get() as usize).saturating_sub(1);
-            // A Strike that Hellraiser may play takes the enchantment's
-            // effect only if it stays in hand (below).
-            let enchant_now = enchant_per_card
-                && !(has_hellraiser
-                    && self
-                        .cards
-                        .get(idx)
-                        .is_some_and(|c| c.has_tag(crate::cards::CardTag::Strike)));
-            if enchant_now {
-                crate::enchantment_hooks::dispatch_on_card_drawn(self, uid, from_hand_draw);
-            }
             let Some(card) = self.cards.get(idx) else {
                 continue;
             };
@@ -5391,11 +5357,7 @@ impl CombatState {
             }
             if card_id == crate::cards::CardId::KinglyKick {
                 if let Some(c) = self.cards.get_mut(idx) {
-                    // Slither sets the final cost over Kingly Kick's draw
-                    // discount. Its roll has already run in the draw hook.
-                    if !c.has_enchantment(crate::cards::EnchantmentId::Slither) {
-                        c.cost = c.cost.saturating_sub(1).max(0);
-                    }
+                    c.cost = c.cost.saturating_sub(1).max(0);
                 }
             }
             // Draw powers acquired before Chains resolve their nested draws
@@ -5478,9 +5440,6 @@ impl CombatState {
                 if chains_after_play {
                     self.bind_drawn_card_with_chains(idx, chains_stacks);
                 }
-                if enchant_per_card && !enchant_now {
-                    crate::enchantment_hooks::dispatch_on_card_drawn(self, uid, from_hand_draw);
-                }
                 if let Some(pos) = confused_after_play.iter().position(|u| *u == uid) {
                     // Not played after all: Confused rolls its cost as for any draw.
                     confused_after_play.remove(pos);
@@ -5489,6 +5448,9 @@ impl CombatState {
                         c.set_drawn_cost(rolled, &self.combat_log);
                         c.set_combat_var(crate::cards::VarKey::StompCostReductionThisTurn, 0);
                     }
+                }
+                if enchant_per_card {
+                    crate::enchantment_hooks::dispatch_on_card_drawn(self, uid, from_hand_draw);
                 }
             }
         }
@@ -15928,6 +15890,31 @@ mod tests {
     }
 
     #[test]
+    fn pagestorm_draw_resolves_between_confused_and_slither() {
+        let mut state = CombatState::default();
+        state.player.current_hp = 10;
+        apply_player_power_legacy(&mut state, PowerKind::Confused, 1);
+        apply_player_power_legacy(&mut state, PowerKind::Pagestorm, 1);
+        apply_player_power_legacy(&mut state, PowerKind::Hex, 2);
+        let first = push_draw_test_card(&mut state);
+        let second = push_draw_test_card(&mut state);
+        state.cards[0].set_enchantment(cards::EnchantmentId::Slither, 1);
+
+        state.run_rng.combat_energy_costs = crate::DotNetRng::new(7);
+        let mut rng = state.run_rng.combat_energy_costs.clone();
+        let _first_confused = rng.next_int(0, 3);
+        let second_confused = rng.next_int(0, 3) as i8;
+        let first_slither = rng.next_int(0, 3) as i8;
+        assert_ne!(second_confused, first_slither);
+
+        state.draw_into_hand(1);
+        assert_eq!(state.player.hand.as_slice(), &[first, second]);
+        assert_eq!(state.cards[0].cost, first_slither);
+        assert_eq!(state.cards[1].cost, second_confused);
+        assert_eq!(state.run_rng.combat_energy_costs.counter(), rng.counter());
+    }
+
+    #[test]
     fn pagestorm_chains_draws_under_hex() {
         let mut state = CombatState::default();
         state.player.current_hp = 10;
@@ -16108,7 +16095,7 @@ mod tests {
 
         let mut rng = state.run_rng.combat_energy_costs.clone();
         let first = rng.next_int(0, 3) as i8;
-        let _slither = rng.next_int(0, 3);
+        let _second_confused = rng.next_int(0, 3);
         let second = rng.next_int(0, 3) as i8;
         assert_eq!(cards::draw_via_state(&mut state, 2), 2);
         assert_eq!([state.cards[0].cost, state.cards[1].cost], [first, second]);
