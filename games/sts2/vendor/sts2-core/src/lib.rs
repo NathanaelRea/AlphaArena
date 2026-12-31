@@ -2094,6 +2094,7 @@ pub enum PostChoiceEffect {
     /// Add `count` Shivs to the hand once the choice has resolved
     /// (Hidden Daggers: the discard happens before the Shivs arrive).
     AddShivsToHand { count: u8, upgraded: bool },
+    AddBurnToDiscard,
     PutBackFromHand,
     AutoPlaySkillFromHand,
     LosePlayerMaxHp(i32),
@@ -7617,6 +7618,16 @@ fn apply_post_choice_effect(state: &mut CombatState, effect: Option<PostChoiceEf
             } else {
                 apply_player_power_legacy(state, kind, amount);
             }
+        }
+        Some(PostChoiceEffect::AddBurnToDiscard) => {
+            let burn = Card {
+                card_id: cards::CardId::Burn,
+                cost: -1,
+                card_type: cards::CardType::Status,
+                target_type: cards::TargetType::None,
+                ..Card::pod_defaults()
+            };
+            card_effects::spawn_card_into_pile(state, burn, card_effects::PileKind::Discard);
         }
         Some(PostChoiceEffect::AddShivsToHand { count, upgraded }) => {
             for _ in 0..count {

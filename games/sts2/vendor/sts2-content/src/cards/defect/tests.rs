@@ -256,6 +256,45 @@ pin_registered!(pin_scavenge, Scavenge);
 pin_registered!(pin_scrape, Scrape);
 
 #[test]
+fn overclock_adds_burn_only_after_stratagem_and_remaining_draws() {
+    use sts2_core::card_effects::spawn_card_into_pile;
+    use sts2_core::{apply, combat_loop::play_card, Action, CombatPhase, Side, StepResult};
+
+    install_pool();
+    for upgraded in [false, true] {
+        let (mut state, _) = fresh_state(CardId::Overclock, 0, 0);
+        state.init_player_creature();
+        state.side = Side::Player;
+        state.phase = CombatPhase::PlayerPlayPhase;
+        let overclock = state.player.play.pop().unwrap();
+        state.cards[0] = Card {
+            uid: overclock,
+            upgraded,
+            ..card_from_spec(&overclock::spec())
+        };
+        state.player.hand.push(overclock);
+        apply_power_to_player(&mut state, PowerKind::Stratagem, 1);
+
+        // Stratagem takes one, leaving only two cards for Overclock+ to draw.
+        let defend = card_from_spec(&defend_defect::spec());
+        for _ in 0..3 {
+            spawn_card_into_pile(&mut state, defend, PileKind::Discard);
+        }
+        assert_eq!(play_card(&mut state, 0, None), StepResult::PendingChoice);
+        assert!(state.player.discard.is_empty());
+        let selection = smallvec::smallvec![0];
+        let _ = apply(&mut state, Action::ResolveChoice { selection });
+
+        assert_eq!(state.player.hand.len(), 3);
+        assert!(state.player.draw.is_empty());
+        assert_eq!(state.player.discard.len(), 2);
+        let burn = state.player.discard[0];
+        assert_eq!(state.cards[burn.0.get() as usize - 1].card_id, CardId::Burn);
+        assert_eq!(state.player.discard[1], overclock);
+    }
+}
+
+#[test]
 fn scrape_finishes_its_draw_after_stratagem_before_discarding() {
     use sts2_core::card_effects::spawn_card_into_pile;
     use sts2_core::{apply, combat_loop::play_card, Action, CombatPhase, Side, StepResult};
