@@ -938,23 +938,14 @@ fn listener_history_course(state: &mut CombatState) -> EffectResult {
             sts2_core::cards::PileKind::Play,
             sts2_core::cards::PileKind::Exhaust,
         );
-        let exhaust_ctx = sts2_core::relic_effects::CardEventCtx {
+        sts2_core::combat_loop::fire_after_card_exhausted(
+            state,
             card_id,
-            card_uid: Some(new_uid),
-            target: None,
-            card_tags: dupe_tags,
-            energy_spent: 0,
-        };
-        let _ = sts2_core::relic_effects::dispatch_after_card_exhausted(state, &exhaust_ctx);
-        let hook_exhaust_ctx = sts2_core::hooks::CardCtx {
-            card_id: Some(card_id),
-            card_uid: Some(new_uid),
-            card_tags: dupe_tags,
-            card_type: Some(dupe_card_type),
-        };
-        // Play-time / Corruption exhaust — not the end-of-turn ethereal
-        // sweep (DarkEmbrace draws immediately). Bead `sts2-rs-umouk`.
-        sts2_core::hooks::dispatch_after_card_exhausted(state, &hook_exhaust_ctx, false);
+            new_uid,
+            None,
+            dupe_tags,
+            dupe_card_type,
+        );
     } else {
         // Remove the dupe BY UID. It is normally the Play-pile top, but a
         // blind `pop()` is the mechanism that turned any pile shift during the
@@ -3239,6 +3230,44 @@ mod tests {
             .find(|c| c.id == enemy.0)
             .expect("enemy row");
         assert_eq!(row.current_hp, 48 - 1);
+    }
+
+    #[test]
+    fn juggernaut_rolls_before_forgotten_soul_on_play_and_hand_exhaust() {
+        use crate::cards::spec_index::card_pod_from_id;
+        use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+        use sts2_core::cards::CardId;
+
+        crate::relics::dispatch::ensure_installed();
+        crate::cards::dispatch::install_default_registry();
+        for (card, left_damage, rolls) in [(CardId::Tremble, 1, 2), (CardId::SecondWind, 7, 3)] {
+            let mut state = CombatState::default();
+            let player = init_player_uid(&mut state);
+            let left = push_cultist(&mut state);
+            let right = push_cultist(&mut state);
+            state.enemy_uids.extend([left, right]);
+            push_relic(&mut state, RelicKind::ForgottenSoul);
+            apply_power_to_creature(&mut state, player, PowerKind::Juggernaut, 6);
+            apply_power_to_creature(&mut state, player, PowerKind::FeelNoPain, 3);
+            state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+            state.player.energy = 1;
+            let skill = card_pod_from_id(card, false).unwrap();
+            spawn_card_into_pile(&mut state, skill, PileKind::Hand);
+            let target = if card == CardId::SecondWind {
+                let defend = push_skill_card(&mut state);
+                state.player.hand.push(defend);
+                None
+            } else {
+                Some(0)
+            };
+
+            // Rolls go right, left, left. Second Wind also grants its own block.
+            state.run_rng.combat_targets = sts2_core::dotnet_rng::Rng::new(10);
+            sts2_core::combat_loop::play_card(&mut state, 0, target);
+            assert_eq!(enemy_hp(&state, right), 48 - 6);
+            assert_eq!(enemy_hp(&state, left), 48 - left_damage);
+            assert_eq!(state.run_rng.combat_targets.counter(), rolls);
+        }
     }
 
     #[test]

@@ -4485,16 +4485,10 @@ pub fn flush_rupture_deferred_strength(state: &mut CombatState) {
     }
 }
 
-/// Fire `after_card_exhausted` on both event buses — relic-effects first,
-/// then hooks — for a play-time / Corruption / pulled-from-Play exhaust.
-/// Mirrors Python's `fire_after_card_exhausted` at `combat.py:904`.
-///
-/// Not the end-of-turn ethereal sweep, so `caused_by_ethereal = false`
-/// (DarkEmbrace draws immediately; bead `sts2-rs-umouk`). The sweep site in
-/// [`end_player_turn_phase_two`] stays hand-written: it fires the buses in
-/// the opposite order and brackets the relic drain with
-/// `combat_log.exhaust_sweep_ethereal`.
-fn fire_after_card_exhausted(
+/// Resolve play-time exhausts in the same order as other exhausts. Powers
+/// run first so Feel No Pain can trigger Juggernaut before Forgotten Soul
+/// rolls its target. Ethereal exhausts defer draws and use a separate path.
+pub fn fire_after_card_exhausted(
     state: &mut CombatState,
     card_id: cards::CardId,
     card_uid: crate::CardUid,
@@ -4502,6 +4496,13 @@ fn fire_after_card_exhausted(
     card_tags: cards::CardTags,
     card_type: cards::CardType,
 ) {
+    let hook_exhaust_ctx = CardCtx {
+        card_id: Some(card_id),
+        card_uid: Some(card_uid),
+        card_tags,
+        card_type: Some(card_type),
+    };
+    hooks::dispatch_after_card_exhausted(state, &hook_exhaust_ctx, false);
     let exhaust_ctx = crate::relic_effects::CardEventCtx {
         card_id,
         card_uid: Some(card_uid),
@@ -4510,13 +4511,6 @@ fn fire_after_card_exhausted(
         energy_spent: 0,
     };
     let _ = crate::relic_effects::dispatch_after_card_exhausted(state, &exhaust_ctx);
-    let hook_exhaust_ctx = CardCtx {
-        card_id: Some(card_id),
-        card_uid: Some(card_uid),
-        card_tags,
-        card_type: Some(card_type),
-    };
-    hooks::dispatch_after_card_exhausted(state, &hook_exhaust_ctx, false);
 }
 
 pub(crate) fn history_course_replays(
