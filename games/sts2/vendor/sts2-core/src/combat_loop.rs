@@ -1691,6 +1691,18 @@ fn finish_end_player_turn_phase_one(state: &mut CombatState) -> StepResult {
         }
     }
 
+    // Each Regret counts the hand after turn-end powers and relics. A later
+    // Gremlin Horn draw from a Lightning kill cannot change that count, and
+    // a Regret drawn by the kill has no count of its own this turn.
+    let hand_size = i32::try_from(state.player.hand.len()).unwrap_or(i32::MAX);
+    for uid in &state.player.hand {
+        if let Some(card) = state.cards.get_mut(uid.0.get() as usize - 1) {
+            if card.card_id == cards::CardId::Regret {
+                card.set_combat_var(VarKey::RegretHandSize, hand_size);
+            }
+        }
+    }
+
     crate::orbs::passive_tick(state);
 
     match check_combat_end(state) {
@@ -1916,7 +1928,6 @@ pub fn end_player_turn_phase_two(state: &mut CombatState) -> StepResult {
 
     debug_assert_eq!(state.phase, CombatPhase::PlayerEndTurnPhaseOne);
 
-    let cards_in_hand_at_turn_end: i32 = i32::try_from(state.player.hand.len()).unwrap_or(i32::MAX);
     let player_has_hex = state.powers.present_kinds().contains(crate::PowerKind::Hex)
         && state.player.powers.iter().any(|puid| {
             state
@@ -2004,7 +2015,7 @@ pub fn end_player_turn_phase_two(state: &mut CombatState) -> StepResult {
         // The pre-loop filter already restricted to UIDs that resolve in
         // `state.cards`; the index lookup is safe.
         let card_id = state.cards[uid.0.get() as usize - 1].card_id;
-        let lost = execute_turn_end_in_hand_effect(state, uid, card_id, cards_in_hand_at_turn_end);
+        let lost = execute_turn_end_in_hand_effect(state, uid, card_id);
 
         flush_rupture_deferred_strength(state);
 
@@ -2017,7 +2028,7 @@ pub fn end_player_turn_phase_two(state: &mut CombatState) -> StepResult {
             for pending in turn_end_cards {
                 let id = state.cards[pending.0.get() as usize - 1].card_id;
                 if id == cards::CardId::Debt && state.player.hand.contains(&pending) {
-                    execute_turn_end_in_hand_effect(state, pending, id, cards_in_hand_at_turn_end);
+                    execute_turn_end_in_hand_effect(state, pending, id);
                 }
             }
             return StepResult::CombatLost;
@@ -2457,7 +2468,6 @@ fn execute_turn_end_in_hand_effect(
     state: &mut CombatState,
     card_uid: crate::CardUid,
     card_id: cards::CardId,
-    cards_in_hand_at_turn_end: i32,
 ) -> i32 {
     use crate::card_effects::apply_power_to_creature;
     match card_id {
@@ -2550,21 +2560,22 @@ fn execute_turn_end_in_hand_effect(
             }
             0
         }
-        // Apply unblockable HP loss equal to the snapshot of cards in
-        // hand at turn-end (Python `combat.py:2425-2434`). The snapshot
-        // is taken BEFORE any other end-of-turn discard touches the
-        // hand, so each REGRET in the same hand sees the same count.
         cards::CardId::Regret => {
+            let hand_size = state.cards[card_uid.0.get() as usize - 1]
+                .combat_var(VarKey::RegretHandSize);
+            if hand_size == 0 {
+                return 0;
+            }
             let _ = apply_damage_to_player(
                 state,
                 CreatureRef::Player,
-                cards_in_hand_at_turn_end,
+                hand_size,
                 ValueProps::UNBLOCKABLE
                     .union(ValueProps::UNPOWERED)
                     .union(ValueProps::MOVE),
                 Some(card_id),
             );
-            cards_in_hand_at_turn_end
+            hand_size
         }
         // Apply FRAIL 1 to owner (Python `combat.py:2437-2442`). Same
         // skip_next_tick divergence as DOUBT.
@@ -6961,6 +6972,9 @@ fn clear_per_turn_card_vars(state: &mut CombatState) {
         // so the write would be a no-op and the card is skipped (J02).
         if card.card_id == cards::CardId::Flatten {
             card.combat_vars.zero(VarKey::OstyAttacksAtCostRoll);
+        }
+        if card.card_id == cards::CardId::Regret {
+            card.combat_vars.zero(VarKey::RegretHandSize);
         }
         if card.combat_vars.maybe_nonzero(VarKey::ForceExhaustThisTurn) {
             card.combat_vars.zero(VarKey::ForceExhaustThisTurn);
@@ -15989,17 +16003,43 @@ mod tests {
         assert_eq!(frail.amount, 1);
     }
 
+    #[test]
+    #[serial_test::serial(global_registry)]
+    fn turn_end_regret_counts_only_the_hand_before_lightning_kills() {
+        crate::relic_effects::install_default_registry();
+        let mut state = state_with_cultists(2);
+        state.phase = CombatPhase::PlayerPlayPhase;
+        state.round = 1;
+        for enemy in &mut state.creatures {
+            enemy.current_hp = 3;
+        }
+        state.init_player_creature();
+        state.player.orbs = crate::orbs::OrbSlots::with_default_capacity();
+        state.player.orbs.channel(crate::orbs::Orb::Lightning);
+        state.relics.push(crate::Relic::new(
+            NonZeroU32::new(1).unwrap(),
+            crate::RelicKind::GremlinHorn,
+        ));
+        let held = CardUid::new(1).unwrap();
+        let drawn = CardUid::new(2).unwrap();
+        state.cards.push(mk_curse(held, CardId::Regret));
+        state.cards.push(mk_curse(drawn, CardId::Regret));
+        state.player.hand.push(held);
+        state.player.draw.push(drawn);
+
+        assert_eq!(end_player_turn_phase_one(&mut state), StepResult::Advanced);
+        assert_eq!(state.player.hand.as_slice(), &[held, drawn]);
+        assert_eq!(end_player_turn_phase_two(&mut state), StepResult::Advanced);
+        // The held copy counts itself. The copy drawn by Gremlin Horn costs no HP.
+        assert_eq!(state.player.current_hp, 80 - 1);
+    }
+
     /// REGRET: HP loss equals the snapshot of hand size at turn-end.
     /// With a 3-card hand of REGRET / REGRET / REGRET the snapshot is
     /// 3, and each card deals 3 UNBLOCKABLE HP loss — total 9.
     #[test]
     fn turn_end_regret_uses_hand_snapshot() {
-        let mut state = CombatState {
-            rng: crate::dotnet_rng::Rng::new(0_i32),
-            ..Default::default()
-        };
-        state.phase = CombatPhase::PlayerEndTurnPhaseOne;
-        state.round = 1;
+        let mut state = state_for_end_turn_phase_one(0);
         state.player.current_hp = 50;
         state.player.max_hp = 50;
         state.player.block = 99; // proves UNBLOCKABLE bypass.
@@ -16010,6 +16050,7 @@ mod tests {
             state.player.hand.push(uid);
         }
 
+        assert_eq!(end_player_turn_phase_one(&mut state), StepResult::Advanced);
         end_player_turn_phase_two(&mut state);
 
         // Each REGRET applies 3 HP loss (snapshot = 3). Total: 9. Block
@@ -16025,12 +16066,7 @@ mod tests {
     /// were re-evaluated.
     #[test]
     fn turn_end_regret_snapshot_is_pre_loop() {
-        let mut state = CombatState {
-            rng: crate::dotnet_rng::Rng::new(0_i32),
-            ..Default::default()
-        };
-        state.phase = CombatPhase::PlayerEndTurnPhaseOne;
-        state.round = 1;
+        let mut state = state_for_end_turn_phase_one(0);
         state.player.current_hp = 50;
         state.player.max_hp = 50;
         let _ = state.init_player_creature();
@@ -16038,9 +16074,10 @@ mod tests {
         let uid_burn = CardUid::new(2).expect("non-zero");
         state.cards.push(mk_curse(uid_regret, CardId::Regret));
         state.cards.push(mk_curse(uid_burn, CardId::Burn));
-        state.player.hand.push(uid_regret);
         state.player.hand.push(uid_burn);
+        state.player.hand.push(uid_regret);
 
+        assert_eq!(end_player_turn_phase_one(&mut state), StepResult::Advanced);
         end_player_turn_phase_two(&mut state);
 
         // REGRET reads snapshot=2 → 2 unblockable HP loss; BURN → 2

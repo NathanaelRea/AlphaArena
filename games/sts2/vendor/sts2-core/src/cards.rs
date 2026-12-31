@@ -123,6 +123,8 @@ pub enum VarKey {
     MelancholyExcess,
     /// A blocked Havoc play still forces this card to exhaust on a retry this turn.
     ForceExhaustThisTurn,
+    /// Hand size recorded by this Regret before the turn's orb passives.
+    RegretHandSize,
 }
 
 /// A discount applied after [`VarKey::FreeThisTurn`] suppresses surcharges
