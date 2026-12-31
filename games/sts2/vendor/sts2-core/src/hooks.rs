@@ -6641,13 +6641,34 @@ pub fn dispatch_after_death(state: &mut CombatState, ctx: &AfterDeathCtx) {
 /// [`dispatch_after_death`] for the seated player (and, outside a co-op seat pass,
 /// the enemies). Co-op teammates hear it in [`crate::coop::seat_pass`].
 fn dispatch_after_death_seated(state: &mut CombatState, ctx: &AfterDeathCtx) {
+    // Surrounded turns the player immediately. Enemy powers such as Crab
+    // Rage wait until Gremlin Horn finishes drawing, even across a choice.
+    let effects = if state.combat_log.after_death_resume == Some(ctx.dead) {
+        collect_after_death_from(state, ctx, friendly_power_listeners(state))
+    } else {
+        collect_after_death_from(state, ctx, iter_power_listeners(state))
+    };
+    apply_effects(state, &effects);
+}
+
+pub(crate) fn resume_enemy_after_death(state: &mut CombatState, dead: CreatureUid) {
+    let ctx = AfterDeathCtx { dead, dead_side: Side::Enemy };
+    let effects = collect_after_death_from(state, &ctx, enemy_power_listeners(state));
+    apply_effects(state, &effects);
+}
+
+fn collect_after_death_from(
+    state: &CombatState,
+    ctx: &AfterDeathCtx,
+    listeners: impl Iterator<Item = ListenerRef>,
+) -> SmallVec<[Effect; 4]> {
     let mut effects: SmallVec<[Effect; 4]> = SmallVec::new();
-    for listener in iter_power_listeners(state) {
+    for listener in listeners {
         if let Some(listener_effects) = after_death(state, listener, ctx) {
             effects.extend(listener_effects);
         }
     }
-    apply_effects(state, &effects);
+    effects
 }
 
 /// Cards react after relics. Gremlin Horn can draw Melancholy and reroll
@@ -21054,6 +21075,51 @@ mod tests {
 
         let rocket = state.creatures.iter().find(|c| c.id.get() == 11).unwrap();
         assert_eq!((rocket.current_hp, rocket.block), (60, 99));
+    }
+
+    #[test]
+    fn crab_rage_waits_for_gremlin_horn_draw_but_surrounded_turns_immediately() {
+        crate::relic_effects::ensure_installed();
+        for area in [false, true] {
+            let mut state = kaiser_crab_scenario();
+            let crusher = state.enemy_uids[0];
+            let rocket = state.enemy_uids[1];
+            crate::creature_by_id_mut(&mut state.creatures, rocket.0).unwrap().current_hp = 6;
+            let player = state.player.creature_uid.unwrap();
+            crate::card_effects::apply_power_to_creature(&mut state, player, PowerKind::Stratagem, 1);
+            state
+                .relics
+                .push(crate::Relic::new(NonZeroU32::MIN, crate::RelicKind::GremlinHorn));
+            push_draw_test_card(&mut state);
+            push_draw_test_card(&mut state);
+            state.player.discard.append(&mut state.player.draw);
+
+            let attack = DamageCtx {
+                dealer: CreatureRef::Enemy(crusher),
+                target: CreatureRef::Player,
+                props: ValueProps::MOVE,
+            };
+            let block = |s: &CombatState| crate::creature_by_id(&s.creatures, crusher.0).unwrap().block;
+            assert_eq!(modify_damage(&state, 14, &attack), 21);
+            if area {
+                crate::card_effects::deal_damage_to_all_alive_enemies(
+                    &mut state,
+                    6,
+                    ValueProps::MOVE,
+                    None,
+                );
+            } else {
+                crate::card_effects::deal_damage_player_to_enemy(&mut state, rocket, 6);
+            }
+
+            assert!(state.pending_choice.is_some());
+            assert_eq!(modify_damage(&state, 14, &attack), 14);
+            assert_eq!(block(&state), 0);
+            crate::resolve_choice_atomic_apply(&mut state, &[0]);
+            assert_eq!(state.player.hand.len(), 2);
+            assert_eq!(modify_damage(&state, 14, &attack), 20);
+            assert_eq!(block(&state), 99);
+        }
     }
 
     #[test]

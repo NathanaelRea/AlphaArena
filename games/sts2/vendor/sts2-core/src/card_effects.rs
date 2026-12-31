@@ -221,12 +221,19 @@ pub(crate) fn deal_area_damage(
         // Horn draw. The survivors react only after the draw resolves.
         let deaths = std::mem::take(&mut state.combat_log.aoe_deferred_deaths);
         let mut owed = std::mem::take(&mut state.combat_log.aoe_deferred_horn_draws);
-        for &(_, dead_side, _) in &deaths {
+        for &(dead, dead_side, _) in &deaths {
             // Each death's Horn draw precedes its Melancholy discount. A
             // later draw may replace that discount with a new random cost.
             if dead_side == crate::Side::Enemy && owed > 0 {
                 owed -= 1;
+                let draw_already_pending = state.pending_draw_resume.is_some();
                 let _ = crate::cards::draw_via_state(state, 1);
+                if !draw_already_pending
+                    && state.pending_draw_resume.is_some()
+                    && hooks::power_kind_live(state, PowerKind::CrabRage)
+                {
+                    state.combat_log.after_death_resume = Some(dead);
+                }
             }
             hooks::dispatch_card_after_death(state);
         }
