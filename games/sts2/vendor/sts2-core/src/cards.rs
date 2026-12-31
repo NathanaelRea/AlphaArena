@@ -76,7 +76,7 @@ pub enum VarKey {
     /// Ritual Dagger / Rite of the Quill scaling damage.
     RitualDaggerDamage,
     /// Positive values store the temporary energy cost plus one (1 = free).
-    /// A later discount can push the cost below zero.
+    /// Negative values represent a further discount or free stars alone.
     FreeThisTurn,
     EtherealThisCombat,
     StarCostFreeThisCombat,
@@ -128,6 +128,10 @@ pub enum VarKey {
 /// A discount applied after [`VarKey::FreeThisTurn`] suppresses surcharges
 /// until the temporary cost expires or is replaced.
 pub(crate) const FREE_THIS_TURN_BELOW_ZERO: i32 = -1;
+
+/// A redraw replaced the energy cost. The star discount still expires on
+/// play or at turn end, just like the original FreeThisTurn modifier.
+pub(crate) const FREE_THIS_TURN_STARS_ONLY: i32 = -2;
 
 /// [`VarKey::SneckoRollLive`]: the Snecko roll raised `CostAbsolutelySet`, so
 /// its expiry clears the flag.
@@ -833,6 +837,14 @@ impl Card {
         // caps the roll at the new printed cost, preserving cheaper rolls.
         self.set_combat_var(VarKey::CostAbsolutelySet, 1);
         self.combat_vars.zero(VarKey::CostReductionUntilPlayed);
+        if self.combat_var(VarKey::FreeThisTurn) != 0 {
+            let remaining = if crate::card_base_star_cost(self.card_id) > 0 {
+                FREE_THIS_TURN_STARS_ONLY
+            } else {
+                0
+            };
+            self.set_combat_var(VarKey::FreeThisTurn, remaining);
+        }
     }
 
     /// Touch of Insanity supersedes earlier temporary cost changes. Expire

@@ -9483,7 +9483,7 @@ pub fn card_cost_locally_zeroed(state: &CombatState, card: &crate::cards::Card) 
 #[must_use]
 pub fn local_cost_override(state: &CombatState, card: &crate::cards::Card) -> Option<i32> {
     match card.combat_var(crate::cards::VarKey::FreeThisTurn) {
-        0 => {}
+        0 | crate::cards::FREE_THIS_TURN_STARS_ONLY => {}
         n if n > 0 => return Some(n - 1),
         n => return Some(n),
     }

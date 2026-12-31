@@ -16105,6 +16105,27 @@ mod tests {
     }
 
     #[test]
+    fn confused_redraw_replaces_free_energy_but_keeps_free_stars() {
+        use crate::cards::{CardId, VarKey};
+        let mut state = CombatState::default();
+        state.player.current_hp = 30;
+        let player = state.init_player_creature();
+        give_power(&mut state, player, PowerKind::Confused, 1);
+        let uid = push_draw_test_card(&mut state);
+        state.cards[0].card_id = CardId::ReflectCard;
+        state.cards[0].set_combat_var(VarKey::FreeThisTurn, 1);
+
+        // Draw a card put back on top while free, with a nonzero energy roll.
+        state.run_rng.combat_energy_costs = crate::dotnet_rng::Rng::new(0);
+        let roll = state.run_rng.combat_energy_costs.clone().next_int(0, 3);
+        assert!(roll > 0);
+        assert_eq!(cards::draw_via_state(&mut state, 1), 1);
+        assert_eq!(state.run_rng.combat_energy_costs.counter(), 1);
+        assert_eq!(hooks::effective_card_cost(&state, uid), roll);
+        assert_eq!(effective_star_cost(&state.cards[0]), 0);
+    }
+
+    #[test]
     fn confused_and_slither_replace_prior_rocket_punch_reductions() {
         use crate::cards::{CardId, EnchantmentId, VarKey};
         for slither in [false, true] {
