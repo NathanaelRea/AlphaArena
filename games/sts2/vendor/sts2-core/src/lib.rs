@@ -6087,7 +6087,6 @@ impl CombatState {
                     VarKey::SneckoCostDeltaThisTurn,
                     banked.saturating_add(delta),
                 );
-                card.set_combat_var(VarKey::FreeThisTurn, 0);
                 if card.combat_var(VarKey::SneckoRollLive) == 0 {
                     let owner = if card.combat_var(VarKey::CostAbsolutelySet) != 0 {
                         crate::cards::SNECKO_ROLL_FLAG_PREOWNED
@@ -13122,6 +13121,24 @@ mod tests {
         let mut probe = state.clone();
         probe.snecko_randomize_hand_costs();
         probe.cards[0].cost
+    }
+
+    #[test]
+    fn snecko_oil_replaces_free_energy_but_keeps_free_stars_until_play() {
+        use crate::cards::{CardId, VarKey};
+        let mut state = snecko_hand_state(1);
+        let uid = state.cards[0].uid;
+        state.cards[0].card_id = CardId::Devastate;
+        state.cards[0].set_combat_var(VarKey::FreeThisTurn, 1);
+        state.run_rng.combat_energy_costs = crate::dotnet_rng::Rng::new(0);
+
+        state.snecko_randomize_hand_costs();
+        assert_eq!(state.run_rng.combat_energy_costs.counter(), 1);
+        assert_eq!(hooks::effective_card_cost(&state, uid), 2);
+        assert_eq!(effective_star_cost(&state.cards[0]), 0);
+
+        state.restore_wire_cost_expiring_on_play(uid);
+        assert_eq!(effective_star_cost(&state.cards[0]), 4);
     }
 
     #[test]

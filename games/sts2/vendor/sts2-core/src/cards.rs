@@ -129,7 +129,7 @@ pub enum VarKey {
 /// until the temporary cost expires or is replaced.
 pub(crate) const FREE_THIS_TURN_BELOW_ZERO: i32 = -1;
 
-/// A redraw replaced the energy cost. The star discount still expires on
+/// A random roll replaced the energy cost. The star discount still expires on
 /// play or at turn end, just like the original FreeThisTurn modifier.
 pub(crate) const FREE_THIS_TURN_STARS_ONLY: i32 = -2;
 
@@ -816,8 +816,8 @@ impl Card {
         }
     }
 
-    /// Slither and Confused replace the cost on draw. Only reductions
-    /// earned after this roll can lower the new cost.
+    /// Slither, Confused and Snecko Oil reroll energy costs while leaving
+    /// any temporary star discount in place.
     pub(crate) fn set_random_cost(&mut self, rolled: i8, log: &crate::TurnEvents) {
         self.cost = rolled;
         if self.card_id == CardId::Flatten && log.osty_attacks_this_turn > 0 {
@@ -829,14 +829,6 @@ impl Card {
         if self.card_id == CardId::Melancholy {
             self.combat_vars.zero(VarKey::MelancholyExcess);
         }
-    }
-
-    pub(crate) fn set_drawn_cost(&mut self, rolled: i8, log: &crate::TurnEvents) {
-        self.set_random_cost(rolled, log);
-        // Slither and Confused both set an absolute cost. A cost upgrade
-        // caps the roll at the new printed cost, preserving cheaper rolls.
-        self.set_combat_var(VarKey::CostAbsolutelySet, 1);
-        self.combat_vars.zero(VarKey::CostReductionUntilPlayed);
         if self.combat_var(VarKey::FreeThisTurn) != 0 {
             let remaining = if crate::card_base_star_cost(self.card_id) > 0 {
                 FREE_THIS_TURN_STARS_ONLY
@@ -845,6 +837,14 @@ impl Card {
             };
             self.set_combat_var(VarKey::FreeThisTurn, remaining);
         }
+    }
+
+    pub(crate) fn set_drawn_cost(&mut self, rolled: i8, log: &crate::TurnEvents) {
+        self.set_random_cost(rolled, log);
+        // Slither and Confused both set an absolute cost. A cost upgrade
+        // caps the roll at the new printed cost, preserving cheaper rolls.
+        self.set_combat_var(VarKey::CostAbsolutelySet, 1);
+        self.combat_vars.zero(VarKey::CostReductionUntilPlayed);
     }
 
     /// Touch of Insanity supersedes earlier temporary cost changes. Expire
