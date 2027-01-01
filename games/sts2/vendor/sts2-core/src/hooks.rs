@@ -11008,7 +11008,10 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) -> usi
     let cards_before_relics = state.cards.len();
     let music_box_attack = is_attack && state.relics.owns(crate::RelicKind::MusicBox);
     let is_skill = ctx.card_type == Some(crate::cards::CardType::Skill);
-    if state.relics.owns(crate::RelicKind::IronClub)
+    let count_scarf = !state.combat_log.resolving_auto_play
+        && state.relics.owns(crate::RelicKind::BrilliantScarf);
+    if count_scarf
+        || state.relics.owns(crate::RelicKind::IronClub)
         || music_box_attack
         || (is_skill && state.relics.owns(crate::RelicKind::LetterOpener))
         || (is_attack && state.relics.owns(crate::RelicKind::Kusarigama))
@@ -11023,6 +11026,11 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) -> usi
                 continue;
             }
             match relic.kind {
+                // Mummified Hand sees the fifth-card discount change only
+                // if the Scarf precedes it in equip order.
+                crate::RelicKind::BrilliantScarf if count_scarf => {
+                    relic.counter = relic.counter.saturating_add(1);
+                }
                 crate::RelicKind::IronClub => {
                     relic.counter = relic.counter.saturating_add(1);
                     if relic.counter % IRON_CLUB_CARD_THRESHOLD == 0 {

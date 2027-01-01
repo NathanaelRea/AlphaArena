@@ -649,19 +649,7 @@ pub fn install_pool() {
         RelicId::ChoicesParadox,
         listener_choices_paradox_reset as BeforeCombatStartFn,
     );
-    // Bead `sts2-rs-70anj.1`: real `after_card_played` +
-    // `before_side_turn_start` legs for `BrilliantScarf` (Python
-    // `shop_event.py::BrilliantScarf`). The Python class is a
-    // tracker-only mirror at pin `01c094d` (the "5th card costs 0"
-    // effect is documented but never implemented in Python — see
-    // `feedback_plan_doc_lag_check_code_first`). We mirror the actual
-    // Python behavior: increment `Relic.counter` per player card
-    // played, reset on player side-turn-start. Cost-0 hook deferred
-    // until Python adds it.
-    register_after_card_played(
-        RelicId::BrilliantScarf,
-        listener_brilliant_scarf_card_played as AfterCardPlayedFn,
-    );
+    // The play counter advances in equip order in hooks::dispatch_after_card_played.
     register_before_side_turn_start(
         RelicId::BrilliantScarf,
         listener_brilliant_scarf_turn_reset as BeforeSideTurnStartFn,
@@ -1776,33 +1764,6 @@ fn listener_chemical_x_modify_x_value(state: &CombatState, current_x: i32) -> i3
         return current_x;
     }
     current_x + CHEMICAL_X_INCREASE
-}
-
-/// `BrilliantScarf::after_card_played` — `self._cards_this_turn += 1`
-/// (Python `sts2-rl-agent@01c094d:sts2_env/relics/shop_event.py::
-/// BrilliantScarf`). Tracker-only mirror — Python's documented "5th
-/// card costs 0" effect is not implemented at this pin (see
-/// `feedback_plan_doc_lag_check_code_first`). We track the per-turn
-/// play count on `Relic.counter` so downstream beads can wire the
-/// cost-0 hook once Python adds it. Bead `sts2-rs-70anj.1`.
-#[allow(clippy::trivially_copy_pass_by_ref)]
-fn listener_brilliant_scarf_card_played(
-    state: &mut CombatState,
-    _ctx: &CardEventCtx,
-) -> EffectResult {
-    if state.combat_log.resolving_auto_play {
-        return EffectResult::NotImplemented;
-    }
-    for relic in &mut state.relics {
-        if relic.is_melted {
-            continue;
-        }
-        if relic.kind == RelicKind::BrilliantScarf {
-            relic.counter = relic.counter.saturating_add(1);
-            return EffectResult::Resolved;
-        }
-    }
-    EffectResult::NotImplemented
 }
 
 /// `BrilliantScarf::before_side_turn_start` — `if side == PLAYER:
@@ -9881,20 +9842,12 @@ mod tests {
 
     #[test]
     fn listener_brilliant_scarf_tracks_card_plays_and_resets_on_player_turn() {
-        use sts2_core::cards::CardId;
-        use sts2_core::relic_effects::{
-            dispatch_after_card_played, dispatch_before_side_turn_start, CardEventCtx,
-        };
+        use sts2_core::hooks::{dispatch_after_card_played, CardCtx};
+        use sts2_core::relic_effects::dispatch_before_side_turn_start;
         crate::relics::dispatch::ensure_installed();
         let mut state = CombatState::default();
         equip_relic(&mut state, RelicKind::BrilliantScarf);
-        let ctx = CardEventCtx {
-            card_id: CardId::StrikeIronclad,
-            card_uid: None,
-            target: None,
-            card_tags: sts2_core::cards::CardTags::NONE,
-            energy_spent: 0,
-        };
+        let ctx = CardCtx::default();
         for _ in 0..4 {
             let _ = dispatch_after_card_played(&mut state, &ctx);
         }
@@ -9916,20 +9869,12 @@ mod tests {
 
     #[test]
     fn listener_brilliant_scarf_does_not_reset_on_enemy_turn() {
-        use sts2_core::cards::CardId;
-        use sts2_core::relic_effects::{
-            dispatch_after_card_played, dispatch_before_side_turn_start, CardEventCtx,
-        };
+        use sts2_core::hooks::{dispatch_after_card_played, CardCtx};
+        use sts2_core::relic_effects::dispatch_before_side_turn_start;
         crate::relics::dispatch::ensure_installed();
         let mut state = CombatState::default();
         equip_relic(&mut state, RelicKind::BrilliantScarf);
-        let ctx = CardEventCtx {
-            card_id: CardId::StrikeIronclad,
-            card_uid: None,
-            target: None,
-            card_tags: sts2_core::cards::CardTags::NONE,
-            energy_spent: 0,
-        };
+        let ctx = CardCtx::default();
         let _ = dispatch_after_card_played(&mut state, &ctx);
         let _ = dispatch_before_side_turn_start(&mut state, Side::Enemy);
         let counter = state
@@ -9939,6 +9884,71 @@ mod tests {
             .map(|r| r.counter)
             .unwrap_or_default();
         assert_eq!(counter, 1, "Enemy-turn start must not reset the counter");
+    }
+
+    #[test]
+    fn brilliant_scarf_ignores_auto_plays_and_their_replays() {
+        use sts2_core::cards::CardId;
+
+        crate::relics::dispatch::ensure_installed();
+        crate::cards::dispatch::ensure_installed();
+        let mut state = CombatState::default();
+        equip_relic(&mut state, RelicKind::BrilliantScarf);
+        state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+        state.spawn_enemy(sts2_core::MonsterKind::Nibbit);
+        let mut card = crate::cards::spec_index::card_pod_from_id(CardId::Deflect, false).unwrap();
+        card.base_replay_count = 1;
+        state.add_card_to_draw_pile(card);
+
+        assert!(sts2_core::combat_loop::auto_play_card_from_draw_top(&mut state, false));
+        assert_eq!(state.combat_log.card_plays_finished_this_turn, 2);
+        assert_eq!(state.relics[0].counter, 0);
+        assert!(!state.combat_log.resolving_auto_play);
+    }
+
+    #[test]
+    fn brilliant_scarf_changes_mummified_hand_selection_in_equip_order() {
+        use sts2_core::cards::{CardId, CardType, VarKey};
+        use sts2_core::hooks::{dispatch_after_card_played, CardCtx};
+
+        crate::relics::dispatch::ensure_installed();
+        for scarf_first in [false, true] {
+            let mut state = CombatState::default();
+            let mut order = [RelicKind::MummifiedHand, RelicKind::BrilliantScarf];
+            if scarf_first {
+                order.reverse();
+            }
+            for kind in order {
+                equip_relic(&mut state, kind);
+            }
+            for _ in 0..3 {
+                dispatch_after_card_played(&mut state, &CardCtx::default());
+            }
+
+            // When the Scarf makes everything free, the fallback roll
+            // selects the already-free card. Otherwise only one card costs energy.
+            let mut card = make_card(CardId::StrikeIronclad);
+            card.cost = 1;
+            let paid = state.add_card_to_draw_pile(card);
+            card.set_combat_var(VarKey::FreeThisTurn, 1);
+            let free = state.add_card_to_draw_pile(card);
+            state.player.draw.clear();
+            let mut rng = state.run_rng.combat_card_selection.clone();
+            let index = rng.next_int_exclusive(0, 2) as usize;
+            state.player.hand.push(paid);
+            state.player.hand.insert(index, free);
+            let power = CardCtx {
+                card_type: Some(CardType::Power),
+                ..Default::default()
+            };
+            dispatch_after_card_played(&mut state, &power);
+            dispatch_after_card_played(&mut state, &CardCtx::default());
+            assert_eq!(
+                sts2_core::hooks::effective_card_cost(&state, paid),
+                i32::from(scarf_first)
+            );
+            assert_eq!(state.run_rng.combat_card_selection.counter(), rng.counter());
+        }
     }
 
     #[test]
