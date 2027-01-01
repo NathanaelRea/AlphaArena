@@ -129,6 +129,33 @@ fn seeker_strike_damages_and_opens_draw_select() {
 }
 
 #[test]
+fn seeker_strike_shuffles_by_game_card_id() {
+    install_pool();
+    let (mut state, euid) = fresh_state(CardId::SeekerStrike, 9, 0);
+    add_player_creature(&mut state);
+    let version = sts2_core::GameVersion::V0_111_0;
+    state.game_version = version;
+    state.run_rng = sts2_core::RunRngSet::new_for(version, version.run_seed_hash("X11"));
+    for id in [
+        CardId::SeekerStrike,
+        CardId::Thunderclap,
+        CardId::ThunderCard,
+        CardId::Anger,
+    ] {
+        push_draw_card_id(&mut state, id);
+    }
+
+    let _ = play_seeker_strike(&mut state, Some(euid));
+    let choice = state.pending_choice.as_ref().expect("opens a choice");
+    let offered: Vec<_> = choice.options.iter().map(|o| o.card_id).collect();
+    assert_eq!(
+        offered,
+        [CardId::Anger, CardId::SeekerStrike, CardId::ThunderCard]
+    );
+    assert_eq!(state.run_rng.combat_card_selection.counter(), 3);
+}
+
+#[test]
 fn seeker_strike_stable_shuffle_key_is_entry_upgraded_not_uid() {
     install_pool();
 

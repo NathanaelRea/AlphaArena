@@ -11,18 +11,16 @@ pub(crate) fn play_seeker_strike(
         return EffectResult::Resolved;
     }
     let mut shuffled: SmallVec<[CardUid; 32]> = SmallVec::from_slice(&state.player.draw);
-    let cmp = |a: CardUid, b: CardUid| {
-        let ca = &state.cards[a.0.get() as usize - 1];
-        let cb = &state.cards[b.0.get() as usize - 1];
-        ca.card_id
-            .to_python_name()
-            .cmp(cb.card_id.to_python_name())
-            .then_with(|| ca.upgraded.cmp(&cb.upgraded))
+    let sort_key = |uid: CardUid| {
+        let card = &state.cards[uid.get() as usize - 1];
+        let name = card.card_id.to_python_name();
+        // The game's model IDs omit the Python suffix, so THUNDER precedes THUNDERCLAP.
+        (name.strip_suffix("_CARD").unwrap_or(name), card.upgraded)
     };
     state
         .run_rng
         .combat_card_selection
-        .stable_shuffle_by(shuffled.as_mut_slice(), &cmp);
+        .stable_shuffle_by(&mut shuffled, &|a, b| sort_key(a).cmp(&sort_key(b)));
     // A lethal hit still shuffles the candidates and advances the selection stream.
     if sts2_core::combat_loop::combat_is_ending(state) {
         return EffectResult::Resolved;
