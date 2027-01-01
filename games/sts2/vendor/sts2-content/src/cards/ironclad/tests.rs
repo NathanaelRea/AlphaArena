@@ -1937,17 +1937,30 @@ fn drum_of_battle_draws_two_no_power() {
 
 #[test]
 fn drum_of_battle_gains_energy_on_exhaust() {
-    let gain = |upgraded: bool| -> i32 {
+    use sts2_core::cards::EnchantmentId::{Glam, Spiral};
+
+    let gain = |upgraded: bool, configure: fn(&mut Card)| -> i32 {
         install_pool();
         let (mut state, _enemy) = fresh_state_with_enemy(200);
-        let uid = push_hand_card(&mut state, CardId::DrumOfBattleCard);
-        state.cards[uid.0.get() as usize - 1].upgraded = upgraded;
-        let energy_before = i32::from(state.player.energy);
+        let uid = push_hand_card_typed(&mut state, CardId::DrumOfBattleCard, CardType::Skill);
+        let card = &mut state.cards[uid.0.get() as usize - 1];
+        card.upgraded = upgraded;
+        configure(card);
+        let energy_before = state.player.energy;
         assert!(sts2_core::card_effects::exhaust_card_uid(&mut state, uid));
-        i32::from(state.player.energy) - energy_before
+        assert_eq!(state.combat_log.cards_exhausted_this_turn, 1);
+        state.player.energy - energy_before
     };
-    assert_eq!(gain(false), 2, "exhaust gains 2 energy");
-    assert_eq!(gain(true), 3, "upgraded exhaust gains 3 energy");
+    assert_eq!(gain(false, |_| {}), 2);
+    assert_eq!(gain(true, |_| {}), 3);
+    assert_eq!(gain(true, |c| c.set_enchantment(Glam, 1)), 6);
+    assert_eq!(gain(false, |c| c.set_enchantment(Spiral, 1)), 4);
+    assert_eq!(gain(false, |c| c.base_replay_count = 2), 6);
+    let spent_glam = gain(true, |c| {
+        c.set_enchantment(Glam, 1);
+        crate::enchantments::mark_glam_used(c);
+    });
+    assert_eq!(spent_glam, 3);
 }
 
 /// True Grit exhausts a card from hand. Updated for bead `sts2-rs-uwzmc`:

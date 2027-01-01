@@ -11441,11 +11441,16 @@ pub fn dispatch_after_card_exhausted(
     }
 
     if ctx.card_id == Some(CardId::DrumOfBattleCard) {
-        let upgraded = ctx
+        // The card's own replays repeat its energy payout, but it exhausts only once.
+        let energy = ctx
             .card_uid
             .and_then(|uid| state.cards.get(uid.0.get() as usize - 1))
-            .is_some_and(|c| c.upgraded);
-        let energy = if upgraded { 3 } else { 2 };
+            .map_or(2, |card| {
+                let amount = if card.upgraded { 3 } else { 2 };
+                let replays = card.base_replay_count
+                    + crate::enchantment_hooks::enchant_play_count_bonus(card);
+                amount * (1 + replays)
+            });
         state.gain_energy(energy);
     }
 }
