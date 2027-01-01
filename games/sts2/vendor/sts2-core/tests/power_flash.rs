@@ -2557,6 +2557,38 @@ fn gh650_nostalgia_applied_first_leaves_rebounds_stack_alone() {
 }
 
 #[test]
+fn feral_saves_rebound_only_when_applied_first() {
+    use sts2_core::combat_loop::{auto_play_specific_card, play_card};
+
+    for (first, second, remaining) in [
+        (PowerKind::Feral, PowerKind::Rebound, 1),
+        (PowerKind::Rebound, PowerKind::Feral, 0),
+    ] {
+        for auto in [false, true] {
+            let mut state = play_ready_state(first, 1);
+            push_player_power(&mut state, 2, second, 1);
+            let uid = add_card(&mut state, 1, sts2_core::cards::CardType::Attack);
+            state.cards[0].cost = 0;
+            if auto {
+                state.player.draw.push(uid);
+                assert!(auto_play_specific_card(&mut state, uid, false));
+            } else {
+                state.player.hand.push(uid);
+                let _ = play_card(&mut state, 0, Some(0));
+            }
+            assert_eq!(state.player.hand.as_slice(), &[uid]);
+            assert_eq!(rebound_stacks(&state), remaining, "{first:?} first, auto={auto}");
+
+            // Feral has used its return. Only a saved Rebound can redirect the replay.
+            let _ = play_card(&mut state, 0, Some(0));
+            assert_eq!(state.player.draw.contains(&uid), remaining == 1);
+            assert_eq!(state.player.discard.contains(&uid), remaining == 0);
+            assert_eq!(rebound_stacks(&state), 0);
+        }
+    }
+}
+
+#[test]
 fn gh650_feral_beats_both_and_costs_no_rebound_stack() {
     let mut state = play_ready_state(PowerKind::Rebound, 1);
     push_player_power(&mut state, 2, PowerKind::Nostalgia, 1);

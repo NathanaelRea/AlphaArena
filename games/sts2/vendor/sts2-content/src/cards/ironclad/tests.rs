@@ -936,6 +936,69 @@ fn push_draw_top_card(
     uid
 }
 
+#[test]
+fn howl_from_beyond_triggers_unceasing_top_before_the_hand_is_discarded() {
+    use crate::cards::spec_index::card_pod_from_id;
+    use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+
+    install_pool();
+    sts2_core::relic_effects::ensure_installed();
+    let (mut state, _) = fresh_state_with_enemy(100);
+    state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+    state.relics.push(sts2_core::Relic::new(
+        NonZeroU32::new(1).unwrap(),
+        sts2_core::RelicKind::UnceasingTop,
+    ));
+    let howl = card_pod_from_id(CardId::HowlFromBeyond, false).unwrap();
+    let strike = card_pod_from_id(CardId::StrikeIronclad, false).unwrap();
+    let exhausted = spawn_card_into_pile(&mut state, howl, PileKind::Exhaust);
+    let top = spawn_card_into_pile(&mut state, strike, PileKind::Draw);
+
+    sts2_core::combat_loop::end_player_turn_phase_one(&mut state);
+    assert_eq!(state.player.discard.as_slice(), &[exhausted]);
+    assert_eq!(state.player.hand.as_slice(), &[top]);
+}
+
+#[test]
+fn havoc_keeps_forced_exhaust_until_howl_plays_or_the_turn_ends() {
+    use crate::cards::spec_index::card_pod_from_id;
+    use sts2_core::combat_loop::{end_player_turn_phase_one, end_player_turn_phase_two, play_card};
+
+    install_pool();
+    for prior_plays in [1, 2] {
+        let (mut state, _) = fresh_state_with_enemy(100);
+        state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+        apply_power_to_player(&mut state, PowerKind::Sloth, 3);
+        apply_power_to_player(&mut state, PowerKind::FeelNoPain, 3);
+        state.player.card_plays_started_this_turn = prior_plays;
+        let havoc = card_pod_from_id(CardId::Havoc, true).unwrap();
+        spawn_card_into_pile(&mut state, havoc, PileKind::Hand);
+        let howl = card_pod_from_id(CardId::HowlFromBeyond, false).unwrap();
+        let uid = spawn_card_into_pile(&mut state, howl, PileKind::Draw);
+
+        play_card(&mut state, 0, None);
+        assert_eq!(state.player.exhaust.as_slice(), &[uid]);
+        assert_eq!(state.player.block, 3);
+        end_player_turn_phase_one(&mut state);
+        if prior_plays == 1 {
+            // Howl used the third play. Sloth blocks only its end-turn retry.
+            assert!(state.player.discard.contains(&uid));
+            assert_eq!(state.player.block, 3);
+        } else {
+            // Havoc used the third play. Both attempts exhaust Howl without damage.
+            assert_eq!(state.player.exhaust.as_slice(), &[uid]);
+            assert_eq!(state.player.block, 6);
+            assert_eq!(state.creatures[0].current_hp, 100);
+            end_player_turn_phase_two(&mut state);
+            state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+            state.player.card_plays_started_this_turn = 0;
+            end_player_turn_phase_one(&mut state);
+            assert!(state.player.discard.contains(&uid));
+            assert!(state.creatures[0].current_hp < 100);
+        }
+    }
+}
+
 /// Havoc with a normal Attack (Strike-like) on top: the top card is
 /// played (damage dealt to the auto-resolved enemy target) and then
 /// force-exhausted. Mirrors Python's
@@ -1458,6 +1521,19 @@ fn demonic_shield_zero_block_grants_zero() {
 }
 
 #[test]
+fn lethal_thrash_selects_an_attack_without_exhausting_it() {
+    install_pool();
+    let (mut state, enemy) = fresh_state_with_enemy(8);
+    push_play_card(&mut state, CardId::Thrash, 4, 0);
+    let strike = push_hand_card(&mut state, CardId::StrikeIronclad);
+    let before = state.run_rng.combat_card_selection.counter();
+    let _ = dispatch(&mut state, CardId::Thrash, Some(enemy));
+    assert_eq!(state.run_rng.combat_card_selection.counter(), before + 1);
+    assert_eq!(state.player.hand.as_slice(), &[strike]);
+    assert!(state.player.exhaust.is_empty());
+}
+
+#[test]
 fn thrash_folds_calculated_damage_of_exhausted_mind_blast() {
     install_pool();
     let (mut state, enemy) = fresh_state_with_enemy(200);
@@ -1486,6 +1562,67 @@ fn thrash_folds_calculated_damage_of_exhausted_mind_blast() {
         9,
         "Thrash base folds the draw-pile-scaled MindBlast damage (4 + 5)"
     );
+}
+
+#[test]
+fn thrash_folds_osty_attack_damage_even_without_osty() {
+    use crate::cards::spec_index::card_pod_from_id;
+    use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+
+    install_pool();
+    for (id, base, plus) in [
+        (CardId::Flatten, 12, 16),
+        (CardId::BoneShards, 9, 12),
+        (CardId::Fetch, 3, 6),
+        (CardId::HighFive, 11, 13),
+        (CardId::Poke, 6, 9),
+        (CardId::Protector, 10, 15),
+        (CardId::Rattle, 7, 9),
+        (CardId::RightHandHand, 4, 6),
+        (CardId::SicEm, 5, 6),
+        (CardId::Snap, 7, 10),
+        (CardId::Squeeze, 25, 30),
+    ] {
+        for (upgraded, damage) in [(false, base), (true, plus)] {
+            let (mut state, enemy) = fresh_state_with_enemy(200);
+            push_play_card(&mut state, CardId::Thrash, 4, 0);
+            let attack = card_pod_from_id(id, upgraded).unwrap();
+            let uid = spawn_card_into_pile(&mut state, attack, PileKind::Hand);
+
+            let _ = dispatch(&mut state, CardId::Thrash, Some(enemy));
+            assert_eq!(state.player.exhaust.as_slice(), &[uid]);
+            assert_eq!(state.creatures[0].current_hp, 192);
+            let _ = dispatch(&mut state, CardId::Thrash, Some(enemy));
+            assert_eq!(
+                state.creatures[0].current_hp,
+                192 - 2 * (4 + damage),
+                "{id:?} upgraded={upgraded}"
+            );
+        }
+    }
+}
+
+#[test]
+fn thrash_folds_unleash_damage_at_exhaust_time() {
+    install_pool();
+    for (upgraded, second_hit) in [(false, 16), (true, 19)] {
+        let (mut state, enemy) = fresh_state_with_enemy(200);
+        state.summon_osty(6);
+        push_play_card(&mut state, CardId::Thrash, 4, 0);
+        let unleash = push_hand_card(&mut state, CardId::Unleash);
+        let card = &mut state.cards[unleash.0.get() as usize - 1];
+        card.base_damage = 0;
+        card.upgraded = upgraded;
+
+        let _ = dispatch(&mut state, CardId::Thrash, Some(enemy));
+        assert_eq!(state.player.exhaust.as_slice(), &[unleash]);
+        assert_eq!(state.creatures[0].current_hp, 192);
+
+        // Each hit keeps 4 + (6 or 9) + the original 6 HP even as Osty grows.
+        state.summon_osty(5);
+        let _ = dispatch(&mut state, CardId::Thrash, Some(enemy));
+        assert_eq!(state.creatures[0].current_hp, 192 - 2 * second_hit);
+    }
 }
 
 #[test]
@@ -1800,17 +1937,30 @@ fn drum_of_battle_draws_two_no_power() {
 
 #[test]
 fn drum_of_battle_gains_energy_on_exhaust() {
-    let gain = |upgraded: bool| -> i32 {
+    use sts2_core::cards::EnchantmentId::{Glam, Spiral};
+
+    let gain = |upgraded: bool, configure: fn(&mut Card)| -> i32 {
         install_pool();
         let (mut state, _enemy) = fresh_state_with_enemy(200);
-        let uid = push_hand_card(&mut state, CardId::DrumOfBattleCard);
-        state.cards[uid.0.get() as usize - 1].upgraded = upgraded;
-        let energy_before = i32::from(state.player.energy);
+        let uid = push_hand_card_typed(&mut state, CardId::DrumOfBattleCard, CardType::Skill);
+        let card = &mut state.cards[uid.0.get() as usize - 1];
+        card.upgraded = upgraded;
+        configure(card);
+        let energy_before = state.player.energy;
         assert!(sts2_core::card_effects::exhaust_card_uid(&mut state, uid));
-        i32::from(state.player.energy) - energy_before
+        assert_eq!(state.combat_log.cards_exhausted_this_turn, 1);
+        state.player.energy - energy_before
     };
-    assert_eq!(gain(false), 2, "exhaust gains 2 energy");
-    assert_eq!(gain(true), 3, "upgraded exhaust gains 3 energy");
+    assert_eq!(gain(false, |_| {}), 2);
+    assert_eq!(gain(true, |_| {}), 3);
+    assert_eq!(gain(true, |c| c.set_enchantment(Glam, 1)), 6);
+    assert_eq!(gain(false, |c| c.set_enchantment(Spiral, 1)), 4);
+    assert_eq!(gain(false, |c| c.base_replay_count = 2), 6);
+    let spent_glam = gain(true, |c| {
+        c.set_enchantment(Glam, 1);
+        crate::enchantments::mark_glam_used(c);
+    });
+    assert_eq!(spent_glam, 3);
 }
 
 /// True Grit exhausts a card from hand. Updated for bead `sts2-rs-uwzmc`:
@@ -2333,9 +2483,26 @@ fn armaments_single_upgradable_auto_upgrades_no_choice() {
 // -----------------------------------------------------------------
 
 #[test]
+fn infernal_blade_uses_the_players_attack_pool() {
+    use sts2_core::potions::CharacterId;
+    crate::cards::dispatch::install_default_registry();
+    let (mut state, _) = fresh_state_with_enemy(50);
+    state.player.character = Some(CharacterId::Necrobinder);
+    let _ = push_play_card(&mut state, CardId::InfernalBlade, 0, 0);
+    let _ = dispatch(&mut state, CardId::InfernalBlade, None);
+    let attack = state.cards.last().unwrap();
+    assert_eq!(attack.card_type, CardType::Attack);
+    assert_eq!(
+        crate::cards::spec_index::character_for_card_id(attack.card_id),
+        state.player.character
+    );
+}
+
+#[test]
 fn infernal_blade_spawns_attack_with_cost_zero_this_turn() {
-    install_pool();
+    crate::cards::dispatch::install_default_registry();
     let (mut state, _enemy) = fresh_state_with_enemy(50);
+    state.player.character = Some(sts2_core::CharacterId::Ironclad);
 
     // Pre-state: empty hand. Push Infernal Blade onto Play pile so
     // the dispatch contract (current_card / current_damage helpers)
@@ -2405,8 +2572,9 @@ fn infernal_blade_spawns_attack_with_cost_zero_this_turn() {
 /// card costs its normal value on the following turn.
 #[test]
 fn infernal_blade_cost_rider_clears_at_turn_end() {
-    install_pool();
+    crate::cards::dispatch::install_default_registry();
     let (mut state, _enemy) = fresh_state_with_enemy(50);
+    state.player.character = Some(sts2_core::CharacterId::Ironclad);
 
     let _ib_uid = push_play_card(&mut state, CardId::InfernalBlade, 0, 0);
     let r = dispatch(&mut state, CardId::InfernalBlade, None);
@@ -2444,20 +2612,31 @@ fn infernal_blade_cost_rider_clears_at_turn_end() {
     );
 }
 
-/// `ironclad_attack_specs` returns Attack-typed specs only and the
-/// pool is non-empty.
 #[test]
-fn ironclad_attack_pool_is_attack_only_and_nonempty() {
-    let pool = ironclad_attack_specs();
-    assert!(!pool.is_empty(), "ironclad attack pool must be non-empty");
-    for spec in &pool {
-        assert_eq!(
-            spec.card_type,
-            CardType::Attack,
-            "spec {:?} must be Attack-typed",
-            spec.id,
-        );
+fn battle_trance_waits_for_stratagem_and_remaining_draws_before_no_draw() {
+    use sts2_core::{apply, combat_loop::play_card, Action, CombatPhase, Side, StepResult};
+
+    install_pool();
+    let (mut state, _) = fresh_state_with_enemy(50);
+    state.init_player_creature();
+    state.side = Side::Player;
+    state.phase = CombatPhase::PlayerPlayPhase;
+    state.player.energy = 3;
+    apply_power_to_player(&mut state, PowerKind::Stratagem, 1);
+    push_hand_card_typed(&mut state, CardId::BattleTrance, CardType::Skill);
+    for _ in 0..4 {
+        push_draw_card(&mut state, CardId::Anger, CardType::Attack, TargetType::Enemy);
     }
+    // Draw one card, then reshuffle the other three for Stratagem.
+    state.player.discard.extend(state.player.draw.drain(1..));
+    assert_eq!(play_card(&mut state, 0, None), StepResult::PendingChoice);
+    assert_eq!(state.player.hand.len(), 1);
+    assert_eq!(state.player_power_amount(PowerKind::NoDraw), 0);
+
+    let selection = smallvec::smallvec![0];
+    let _ = apply(&mut state, Action::ResolveChoice { selection });
+    assert_eq!(state.player.hand.len(), 4, "three draws plus the pick");
+    assert_eq!(state.player_power_amount(PowerKind::NoDraw), 1);
 }
 
 /// Bead `sts2-rs-16p0`: a second BattleTrance in the same turn is
@@ -4035,6 +4214,28 @@ fn push_draw_tail(
 }
 
 #[test]
+fn offering_keeps_rupture_strength_deferred_through_hellraiser_strikes() {
+    install_pool();
+    sts2_core::card_effects::install_default_registry();
+    let (mut state, _) = fresh_state_with_enemy(100);
+    state.init_player_creature();
+    state.side = sts2_core::Side::Player;
+    state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+    state.player.energy = 3;
+    apply_power_to_player(&mut state, PowerKind::Rupture, 2);
+    apply_power_to_player(&mut state, PowerKind::Hellraiser, 1);
+    push_hand_skill(&mut state, CardId::Offering);
+    for _ in 0..3 {
+        push_draw_tail(&mut state, CardId::StrikeIronclad, CardType::Attack, 6);
+    }
+
+    let _ = sts2_core::combat_loop::play_card(&mut state, 0, None);
+
+    assert_eq!(state.creatures[0].current_hp, 100 - 3 * 6);
+    assert_eq!(state.player_power_amount(PowerKind::Strength), 2);
+}
+
+#[test]
 fn pillage_keeps_drawing_through_hellraiser_autoplay() {
     install_pool();
     let (mut state, enemy) = fresh_state_with_enemy(400);
@@ -4094,18 +4295,9 @@ fn pillage_hellraiser_no_autoplay_without_alive_enemy() {
     // Must TERMINATE (a hang = the bug).
     let _ = dispatch(&mut state, CardId::Pillage, Some(enemy));
 
-    // With no alive enemy the Strikes were drawn but NOT auto-played, so they
-    // pile up in hand and the draw pile drains, ending the loop.
-    for uid in &s {
-        assert!(
-            state.player.hand.contains(uid),
-            "drawn Strike stays in hand (not auto-played into an empty board)"
-        );
-    }
-    assert!(
-        state.player.draw.is_empty(),
-        "draw pile drained — the loop terminated instead of looping forever"
-    );
+    // Combat is ending, so Pillage stops before drawing the first Strike.
+    assert_eq!(state.player.draw.as_slice(), s.as_slice());
+    assert!(state.player.hand.is_empty());
 }
 
 #[test]

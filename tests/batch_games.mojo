@@ -319,6 +319,31 @@ def test_truncation() raises:
     _ = compare_jobs(all, all, "stopped", 24, True)
 
 
+def test_paired_actors() raises:
+    """Each half must agree with its own serial job, even across uneven quotas."""
+    var cfg = load_config(
+        "configs/deckbuilder.toml",
+        small(["train.actor_device=cpu", "train.batch_games=true"]),
+    )
+    var paired = Worker(cfg, paired=True)
+    var one = Worker(cfg)
+    var path = String(OUT, "/paired.aa")
+    var job = Json.parse('{"version":0,"snapshot":"","stride":4}')
+    one.policy.save(path, job)
+    job.set("weights", Json(path))
+    for target in [32, 160, 301]:
+        var start = 1000 + target * 50
+        job.set("target", Json(target))
+        job.set("start", Json(start))
+        var both = paired.collect_jobs(job, target - 1)
+        assert_equal(len(both), 2)
+        for i in range(2):
+            job.set("target", Json(target - i))
+            job.set("start", Json(start + i))
+            var expected = one.collect(job)
+            same_batch(one.schema, expected, both[i], String("actor ", i))
+
+
 def test_library() raises:
     var library = load_config("configs/deckbuilder.toml", small([]))
     var batch = compare_jobs(library, library, "library", 300, True)
@@ -451,6 +476,7 @@ def main() raises:
     test_calls()
     test_toy()
     test_truncation()
+    test_paired_actors()
     test_library()
     test_pipe_groups()
     test_reset_overlap()

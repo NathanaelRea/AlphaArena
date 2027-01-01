@@ -51,7 +51,7 @@ struct Stream(Movable):
     def receive(
         self, length: Int, allow_eof: Bool = False
     ) raises -> List[UInt8]:
-        var data = List[UInt8](length=length, fill=0)
+        var data = List[UInt8](unsafe_uninit_length=length)
         var offset = 0
         while offset < length:
             var read = external_call["read", Int](
@@ -95,6 +95,20 @@ struct Stream(Movable):
         if size < 4 or size > 268435456:
             raise Error("Invalid simulator message size")
         return (code, self.receive(size - 4))
+
+    def read_reply(self) raises -> List[UInt8]:
+        var header = self.receive(8, True)
+        if len(header) == 0:
+            raise Error("worker exited without a response")
+        var offset = 0
+        var size = Int(word(header, offset))
+        var code = Int(word(header, offset))
+        if size < 4 or size > 268435456:
+            raise Error("Invalid simulator message size")
+        var payload = self.receive(size - 4)
+        if code != 0:
+            raise Error(bytes_text(payload))
+        return payload^
 
     def call(self, op: Int, payload: List[UInt8]) raises -> List[UInt8]:
         self.message(op, payload)
@@ -164,7 +178,11 @@ def connect_socket(
 
 
 def open_pipe(
-    command: Json, socket_path: String = "", config_path: String = ""
+    command: Json,
+    socket_path: String = "",
+    config_path: String = "",
+    *,
+    reply_socket: Bool = False,
 ) raises -> Stream:
     ignore_sigpipe()
     if command.kind() != "array" or len(command) == 0:
@@ -189,7 +207,14 @@ def open_pipe(
     var output = List[Int32](length=2, fill=-1)
     if external_call["pipe2", Int32](input.unsafe_ptr(), CLOSE_ON_EXEC) != 0:
         raise Error("Could not open simulator request pipe")
-    if external_call["pipe2", Int32](output.unsafe_ptr(), CLOSE_ON_EXEC) != 0:
+    # A background reader needs a reply channel it can shut down locally
+    # even when the child or a descendant still has a writer open.
+    var result = external_call["socketpair", Int32](
+        Int32(1), Int32(1) | CLOSE_ON_EXEC, Int32(0), output.unsafe_ptr()
+    ) if reply_socket else external_call["pipe2", Int32](
+        output.unsafe_ptr(), CLOSE_ON_EXEC
+    )
+    if result != 0:
         fd_close(input[0])
         fd_close(input[1])
         raise Error("Could not open simulator response pipe")

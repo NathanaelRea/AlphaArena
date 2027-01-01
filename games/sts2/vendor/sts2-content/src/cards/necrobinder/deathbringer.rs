@@ -5,16 +5,11 @@ pub(crate) fn play_deathbringer(
     _target: Option<CreatureUid>,
 ) -> EffectResult {
     let doom = if current_card_upgraded(state) { 26 } else { 21 };
-    let weak = 1;
-    let uids: Vec<CreatureUid> = state.enemy_uids.iter().copied().collect();
-    for uid in uids {
-        if state
-            .creatures
-            .iter()
-            .any(|c| c.id == uid.0 && c.current_hp > 0)
-        {
-            apply_power_to_enemy(state, uid, PowerKind::Doom, doom);
-            apply_power_to_enemy(state, uid, PowerKind::Weak, weak);
+    // Doom can kill via Sleight of Flesh. Weak sees the new lineup, including
+    // any replacements that spawned during the Doom pass.
+    for (kind, amount) in [(PowerKind::Doom, doom), (PowerKind::Weak, 1)] {
+        for uid in state.enemy_uids.clone() {
+            apply_power_to_enemy(state, uid, kind, amount);
         }
     }
     EffectResult::Resolved
@@ -39,4 +34,28 @@ pub(crate) const fn spec() -> CardSpec {
 #[allow(clippy::unnecessary_wraps, dead_code)]
 pub(crate) fn upgrade() -> Option<CardUpgradeDelta> {
     None
+}
+
+#[test]
+fn deathbringer_applies_weak_to_replacements_after_doom() {
+    crate::cards::dispatch::install_default_registry();
+    let mut state = CombatState::default();
+    let bot = state.spawn_enemy(sts2_core::MonsterKind::Axebot);
+    state.creatures[0].current_hp = 3;
+    apply_power_to_player(&mut state, PowerKind::SleightOfFlesh, 9);
+
+    play_deathbringer(&mut state, None);
+
+    let replacement = state.enemy_uids[0];
+    assert_ne!(replacement, bot);
+    let revived = sts2_core::creature_by_id(&state.creatures, replacement.0).unwrap();
+    assert_eq!(
+        creature_power_amount(&state, replacement, PowerKind::Doom),
+        0
+    );
+    assert_eq!(
+        creature_power_amount(&state, replacement, PowerKind::Weak),
+        1
+    );
+    assert_eq!(revived.current_hp, revived.max_hp - 9);
 }

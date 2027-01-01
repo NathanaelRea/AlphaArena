@@ -88,6 +88,25 @@ fn install_pool_registers_every_status_card() {
     }
 }
 
+#[test]
+fn sweeping_gaze_triggers_bone_flute_without_a_living_target() {
+    let mut state = CombatState::default();
+    state.player.current_hp = 80;
+    state.player.max_hp = 80;
+    state.summon_osty(10).expect("Osty summoned");
+    state.relics.push(sts2_core::Relic::new(
+        std::num::NonZeroU32::MIN,
+        sts2_core::RelicKind::BoneFlute,
+    ));
+    let before = state.run_rng.combat_targets.counter();
+
+    play_sweeping_gaze(&mut state, None);
+
+    assert_eq!(state.player.block, 2);
+    assert_eq!(state.combat_log.osty_attacks_this_turn, 1);
+    assert_eq!(state.run_rng.combat_targets.counter(), before);
+}
+
 /// Rip and Tear hits the same target twice for `base_damage` each
 /// time. With base_damage=7 the 100-HP enemy drops to 86.
 #[test]
@@ -97,6 +116,11 @@ fn play_rip_and_tear_hits_target_twice() {
     use sts2_core::{Creature, IntentHistory, MonsterId, MonsterKind};
     install_pool();
     let mut state = CombatState::default();
+    // A bare fixture's player defaults to 0 HP, which the engine reads as a
+    // lost fight (`combat_is_ending`); a decided fight resolves no auto-plays
+    // and picks no random targets. Keep the player alive.
+    state.player.current_hp = 80;
+    state.player.max_hp = 80;
     let enemy_id = NonZeroU32::new(1).expect("nz");
     state.creatures.push(Creature {
         id: enemy_id,
@@ -261,6 +285,43 @@ fn play_shiv_inky_adds_only_weak_v0111() {
     assert_eq!(weak, Some(1), "Inky still applies 1 Weak");
 }
 
+#[test]
+fn play_shiv_inky_weakens_a_replacement_only_with_fan_of_knives() {
+    use crate::cards::silent::helpers::{apply_power_to_player, power_amount_on_creature};
+    use sts2_core::cards::EnchantmentId;
+    use sts2_core::{GameVersion, MonsterKind, PowerKind};
+
+    crate::cards::dispatch::install_default_registry();
+    for fan in [false, true] {
+        let mut state = CombatState {
+            game_version: GameVersion::V0_111_0,
+            ..CombatState::default()
+        };
+        let bot = state.spawn_enemy(MonsterKind::Axebot);
+        state.creatures[0].current_hp = 2;
+        if fan {
+            apply_power_to_player(&mut state, PowerKind::FanOfKnives, 1);
+        }
+        let shiv = spawn_shiv(&mut state, PileKind::Hand);
+        state.cards[0].set_enchantment(EnchantmentId::Inky, 1);
+        state.player.hand.clear();
+        state.player.play.push(shiv);
+
+        play_shiv(&mut state, (!fan).then_some(bot));
+
+        let replacement = state
+            .creatures
+            .iter()
+            .find(|c| c.id != bot.0)
+            .expect("Stock respawn");
+        assert_eq!(replacement.current_hp, replacement.max_hp);
+        assert_eq!(
+            power_amount_on_creature(&state, CreatureUid(replacement.id), PowerKind::Weak),
+            i32::from(fan)
+        );
+    }
+}
+
 /// GH #335: an untargeted Shiv whose FanOfKnives has lapsed between the moment
 /// the untargeted action was surfaced and the moment the effect runs must NOT
 /// abort the process. `play_shiv` used to `expect("Shiv: Enemy-targeted")`
@@ -352,6 +413,7 @@ fn slimed_costs_1_and_exhausts() {
     assert_eq!(r, EffectResult::Resolved);
     // Play with 3 cards in draw — hand grows by 1.
     let mut state = CombatState::default();
+    state.player.current_hp = 10;
     for n in 1..=3u32 {
         state
             .player

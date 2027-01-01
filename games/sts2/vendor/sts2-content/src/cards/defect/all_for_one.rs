@@ -8,13 +8,16 @@ pub(crate) fn play_all_for_one(
     let t = target.expect("AllForOne: Enemy-targeted");
     let base = current_card_damage(state);
     let _ = deal_damage_player_to_enemy(state, t, base);
+    // Check costs in discard, where Borrowed Time applies but free-next-play charges don't.
     let candidates: smallvec::SmallVec<[sts2_core::CardUid; 8]> =
         sts2_core::card_effects::search_pile(state, PileKind::Discard, |c| {
-            c.cost == 0
+            c.cost >= 0
+                && !c.is_x_cost()
                 && matches!(
                     c.card_type,
                     CardType::Attack | CardType::Skill | CardType::Power
                 )
+                && sts2_core::hooks::effective_card_cost_inst(state, c, c.uid) == 0
         });
     for uid in candidates {
         if let Some(pos) = state.player.discard.iter().position(|u| *u == uid) {

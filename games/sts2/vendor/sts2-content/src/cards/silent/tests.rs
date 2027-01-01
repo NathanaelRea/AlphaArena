@@ -310,6 +310,22 @@ fn dsljq_up_my_sleeve_decrements_own_cost() {
     f(&mut state, None);
     assert_eq!(state.cards[0].cost, 0, "third play floors at 0");
 }
+
+#[test]
+fn up_my_sleeve_discounts_the_underlying_cost_after_enlightenment() {
+    use sts2_core::cards::VarKey;
+
+    let (mut state, _) = fresh_state(CardId::UpMySleeve, 0, 0);
+    let uid = state.cards[0].uid;
+    state.cards[0].set_combat_var(VarKey::WireCostStable, 2);
+    state.cards[0].set_combat_var(VarKey::WireCostExpiringOnPlay, 1);
+    state.cards[0].set_combat_var(VarKey::WireTransientCostThisTurn, 1);
+    play_up_my_sleeve(&mut state, None);
+    state.restore_wire_cost_expiring_on_play(uid);
+    state.restore_wire_transient_costs_for_turn_start();
+    assert_eq!(state.cards[0].cost, 1);
+}
+
 pin_registered!(pin_well_laid_plans, WellLaidPlans);
 pin_registered!(pin_abrasive, Abrasive);
 pin_registered!(pin_accelerant, Accelerant);
@@ -1510,6 +1526,66 @@ fn od6vh_murder_scales_with_cards_drawn_this_combat() {
 }
 
 #[test]
+fn dagger_throw_waits_for_discard_after_stratagem_before_granting_block() {
+    use sts2_core::{
+        combat_loop::play_card, resolve_choice_atomic_apply, ChoiceKind, CombatPhase, Relic,
+        RelicKind, Side, StepResult,
+    };
+
+    install_pool();
+    crate::relics::event_reward::install_pool();
+    let (mut state, _) = fresh_state(CardId::DaggerThrow, 9, 0);
+    state.init_player_creature();
+    state.side = Side::Player;
+    state.phase = CombatPhase::PlayerPlayPhase;
+    state.player.energy = 1;
+    state.relics.push(Relic {
+        id: NonZeroU32::new(1).unwrap(),
+        kind: RelicKind::DaughterOfTheWind,
+        counter: 0,
+        is_wax: false,
+        is_melted: false,
+    });
+    apply_power_to_player(&mut state, PowerKind::Stratagem, 1);
+    let dagger = state.player.play.pop().unwrap();
+    state.player.hand.push(dagger);
+    for slot in 2..=3 {
+        let uid = sts2_core::CardUid::new(slot).unwrap();
+        let slice = Card {
+            uid,
+            card_id: CardId::Slice,
+            ..state.cards[0]
+        };
+        state.cards.push(slice);
+        state.player.discard.push(uid);
+    }
+
+    assert_eq!(play_card(&mut state, 0, Some(0)), StepResult::PendingChoice);
+    assert_eq!(
+        state.pending_choice.as_ref().unwrap().kind,
+        ChoiceKind::AddFromDrawToHand
+    );
+    assert_eq!(
+        resolve_choice_atomic_apply(&mut state, &[0]),
+        StepResult::PendingChoice
+    );
+    let discard = state.pending_choice.as_ref().unwrap();
+    assert_eq!(discard.kind, ChoiceKind::DiscardFromHand);
+    assert_eq!(
+        discard.options.len(),
+        2,
+        "both the pick and the draw are eligible"
+    );
+    assert_eq!(state.player.block, 0);
+    assert!(state.player.play.contains(&dagger));
+
+    let chosen = state.player.hand[1];
+    resolve_choice_atomic_apply(&mut state, &[1]);
+    assert_eq!(state.player.discard.as_slice(), &[chosen, dagger]);
+    assert_eq!(state.player.block, 1);
+}
+
+#[test]
 fn survivor_opens_discard_choice_for_multi_card_hand() {
     install_pool();
     let (mut state, _euid) = fresh_state(CardId::Survivor, 0, 8);
@@ -1727,6 +1803,28 @@ fn play_infinite_blades_stacks_1_infinite_blades() {
 }
 
 #[test]
+fn infinite_blades_and_hello_world_generate_in_application_order() {
+    sts2_core::register_card_factory(crate::cards::spec_index::card_pod_from_id);
+    sts2_core::card_effects::register_character_common_card_sampler(
+        crate::cards::colorless::sample_character_common_cards_for_hook,
+    );
+    for shiv_index in [0, 1] {
+        let (mut state, _) = fresh_state(CardId::InfiniteBladesCard, 0, 0);
+        state.player.character = Some(sts2_core::CharacterId::Silent);
+        let mut powers = [PowerKind::InfiniteBlades, PowerKind::HelloWorld];
+        powers.swap(0, shiv_index);
+        for kind in powers {
+            apply_power_to_player(&mut state, kind, 1);
+        }
+
+        sts2_core::hooks::dispatch_before_hand_draw_powers(&mut state);
+        assert_eq!(state.player.hand.len(), 2);
+        let shiv = state.player.hand[shiv_index];
+        assert_eq!(state.cards[shiv.0.get() as usize - 1].card_id, CardId::Shiv);
+    }
+}
+
+#[test]
 fn play_noxious_fumes_stacks_2_noxious_fumes() {
     install_pool();
     let (mut state, _) = fresh_state(CardId::NoxiousFumesCard, 0, 0);
@@ -1740,6 +1838,27 @@ fn play_outbreak_stacks_11_outbreak() {
     let (mut state, _) = fresh_state(CardId::OutbreakCard, 0, 0);
     let _ = lookup(CardId::OutbreakCard).expect("registered")(&mut state, None);
     assert_player_power(&state, PowerKind::Outbreak, 11);
+}
+
+#[test]
+fn outbreak_finishes_accelerant_ticks_after_steam_eruption_strips_poison() {
+    let (mut state, enemy) = fresh_state(CardId::OutbreakCard, 0, 0);
+    state.game_version = sts2_core::GameVersion::V0_111_0;
+    let mut ai = crate::monsters::act1_underdocks::create_waterfall_giant_ai();
+    ai.set_owner(enemy);
+    let giant = &mut state.creatures[0];
+    giant.species = Some(MonsterKind::WaterfallGiant);
+    giant.monster_id = MonsterId("WaterfallGiant");
+    giant.ai = Some(ai);
+    giant.current_hp = 8;
+    apply_power_to_enemy(&mut state, enemy, PowerKind::SteamEruption, 15);
+    apply_power_to_player(&mut state, PowerKind::Accelerant, 2);
+
+    let _ = play_outbreak(&mut state, None);
+
+    // The first tick deals 9 and triggers the HP reset. Two ticks remain.
+    assert_eq!(state.creatures[0].current_hp, 999_999_999 - 8 - 7);
+    assert_eq!(power_amount_on_creature(&state, enemy, PowerKind::Poison), 0);
 }
 
 #[test]
@@ -1787,8 +1906,8 @@ fn speedster_damages_enemies_on_card_effect_draw_not_hand_draw() {
     });
     state.enemy_uids.push(CreatureUid(e2));
     apply_power_to_player(&mut state, PowerKind::Speedster, 2);
-    // Two drawable cards in the draw pile.
-    for _ in 0..2_u32 {
+    // One draw of each kind.
+    for _ in 0..3_u32 {
         let raw = u32::try_from(state.cards.len() + 1).expect("fits");
         let uid = sts2_core::CardUid::new(raw).expect("non-zero");
         state.cards.push(Card {
@@ -1814,6 +1933,12 @@ fn speedster_damages_enemies_on_card_effect_draw_not_hand_draw() {
         state.creatures[1].current_hp, 98,
         "enemy1 took 2 from Speedster"
     );
+    // An enemy attack can trigger a draw via Centennial Puzzle.
+    state.side = sts2_core::Side::Enemy;
+    let _ = sts2_core::cards::draw_via_state(&mut state, 1);
+    assert_eq!(state.creatures[0].current_hp, 98);
+    assert_eq!(state.creatures[1].current_hp, 98);
+    state.side = sts2_core::Side::Player;
     // Turn-start hand draw of the remaining card → NO Speedster damage.
     let _ = state.draw_into_hand(1);
     assert_eq!(
@@ -1906,6 +2031,26 @@ fn handtrick_state(n_skills: usize) -> CombatState {
 }
 
 #[test]
+fn sly_prepared_waits_for_the_players_discard() {
+    install_pool();
+    let mut state = handtrick_state(3);
+    let prepared = state.player.hand[0];
+    state.cards[1].card_id = CardId::Prepared;
+    state.player.sly_this_turn.push(prepared);
+    sts2_core::card_effects::discard_hand_cards_with_hooks(&mut state, &[prepared]);
+
+    let choice = state.pending_choice.as_ref().expect("Prepared discard");
+    assert_eq!(choice.kind, sts2_core::ChoiceKind::DiscardFromHand);
+    assert_eq!(choice.options.len(), 2);
+    assert!(state.player.play.contains(&prepared));
+    let chosen = state.player.hand[1];
+    sts2_core::resolve_choice_atomic_apply(&mut state, &[1]);
+    assert!(state.player.discard.contains(&chosen));
+    assert!(state.player.discard.contains(&prepared));
+    assert!(state.pending_autoplay_resume.is_none());
+}
+
+#[test]
 fn hand_trick_opens_sly_choice_with_two_skills() {
     install_pool();
     let mut state = handtrick_state(2);
@@ -1918,6 +2063,19 @@ fn hand_trick_opens_sly_choice_with_two_skills() {
     assert_eq!(pc.kind, sts2_core::ChoiceKind::ApplySlyInHand);
     assert_eq!(pc.options.len(), 2, "both hand Skills are eligible");
     assert!(state.player.sly_this_turn.is_empty(), "nothing marked yet");
+}
+
+#[test]
+fn hand_trick_skips_the_copy_already_sly_from_master_planner() {
+    install_pool();
+    let mut state = handtrick_state(2);
+    let marked = state.player.hand[0];
+    let other = state.player.hand[1];
+    state.player.sly_this_combat.push(marked);
+
+    let _ = lookup(CardId::HandTrick).expect("registered")(&mut state, None);
+    assert!(state.pending_choice.is_none());
+    assert_eq!(state.player.sly_this_turn.as_slice(), &[other]);
 }
 
 #[test]
@@ -1979,6 +2137,23 @@ fn play_serpent_form_stacks_4_serpent_form() {
     let (mut state, _) = fresh_state(CardId::SerpentFormCard, 0, 0);
     let _ = lookup(CardId::SerpentFormCard).expect("registered")(&mut state, None);
     assert_player_power(&state, PowerKind::SerpentForm, 4);
+}
+
+#[test]
+fn serpent_form_hits_skittish_block_without_relics() {
+    install_pool();
+    crate::monsters::act1_underdocks::install_skittish_handlers();
+    let (mut state, enemy) = fresh_state(CardId::Slice, 6, 0);
+    state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+    state.cards[0].cost = 0;
+    state.player.hand.append(&mut state.player.play);
+    apply_power_to_player(&mut state, PowerKind::SerpentForm, 6);
+    apply_power_to_enemy(&mut state, enemy, PowerKind::Skittish, 7);
+
+    let _ = sts2_core::combat_loop::play_card(&mut state, 0, Some(0));
+
+    assert_eq!(state.creatures[0].block, 1);
+    assert_eq!(state.creatures[0].current_hp, 94);
 }
 
 #[test]
@@ -2346,6 +2521,11 @@ fn knife_trap_auto_plays_each_exhaust_shiv_as_real_card_play() {
         rng: sts2_core::dotnet_rng::Rng::new(0_i32),
         ..Default::default()
     };
+    // A bare fixture's player defaults to 0 HP, which the engine reads as a
+    // lost fight (`combat_is_ending`); a decided fight resolves no auto-plays
+    // and picks no random targets. Keep the player alive.
+    state.player.current_hp = 80;
+    state.player.max_hp = 80;
     let enemy_id = NonZeroU32::new(1).expect("nz");
     state.creatures.push(Creature {
         id: enemy_id,
@@ -2407,6 +2587,11 @@ fn calculated_gamble_auto_plays_single_turn_sly_discard() {
         rng: sts2_core::dotnet_rng::Rng::new(0_i32),
         ..Default::default()
     };
+    // A bare fixture's player defaults to 0 HP, which the engine reads as a
+    // lost fight (`combat_is_ending`); a decided fight resolves no auto-plays
+    // and picks no random targets. Keep the player alive.
+    state.player.current_hp = 80;
+    state.player.max_hp = 80;
     let enemy_id = NonZeroU32::new(1).expect("nz");
     state.creatures.push(Creature {
         id: enemy_id,
@@ -2486,6 +2671,11 @@ fn reflex_discarded_via_helper_draws_two_not_four() {
         rng: sts2_core::dotnet_rng::Rng::new(0_i32),
         ..Default::default()
     };
+    // A bare fixture's player defaults to 0 HP, which the engine reads as a
+    // lost fight (`combat_is_ending`); a decided fight resolves no auto-plays
+    // and picks no random targets. Keep the player alive.
+    state.player.current_hp = 80;
+    state.player.max_hp = 80;
     // REFLEX (uid 1) in hand — `Sly` keyword (registered above).
     let reflex = sts2_core::CardUid(NonZeroU32::new(1).expect("nz"));
     state.cards.push(Card {
@@ -2864,6 +3054,57 @@ fn nightmare_one_hand_card_auto_picks_and_clones_three_before_hand_draw() {
 }
 
 #[test]
+fn nightmare_and_infinite_blades_generate_in_application_order() {
+    use sts2_core::card_effects::spawn_card_into_hand;
+    use sts2_core::hooks::dispatch_before_hand_draw_powers;
+
+    sts2_core::register_card_factory(crate::cards::spec_index::card_pod_from_id);
+    for nightmare_first in [true, false] {
+        let (mut state, _) = fresh_state(CardId::Nightmare, 0, 0);
+        let card = crate::cards::status::card_from_spec(&super::hand_trick::spec());
+        spawn_card_into_hand(&mut state, card);
+        if nightmare_first {
+            let _ = play_nightmare(&mut state, None);
+            let _ = play_infinite_blades(&mut state, None);
+        } else {
+            let _ = play_infinite_blades(&mut state, None);
+            let _ = play_nightmare(&mut state, None);
+        }
+        state.player.hand.clear();
+        dispatch_before_hand_draw_powers(&mut state);
+        let ids: Vec<_> = state
+            .player
+            .hand
+            .iter()
+            .map(|uid| state.cards[uid.get() as usize - 1].card_id)
+            .collect();
+        let mut expected = vec![CardId::HandTrick; 3];
+        expected.insert(if nightmare_first { 3 } else { 0 }, CardId::Shiv);
+        assert_eq!(ids, expected);
+    }
+}
+
+#[test]
+fn nightmare_copies_keep_bullet_time_after_the_original_is_played() {
+    use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+    use sts2_core::hooks::{dispatch_before_hand_draw_powers, effective_card_cost};
+
+    install_pool();
+    let (mut state, _) = fresh_state(CardId::Nightmare, 0, 0);
+    let snakebite = crate::cards::status::card_from_spec(&super::snakebite::spec());
+    let uid = spawn_card_into_pile(&mut state, snakebite, PileKind::Hand);
+    let _ = play_bullet_time(&mut state, None);
+    let _ = play_nightmare(&mut state, None);
+    state.restore_wire_cost_expiring_on_play(uid);
+    assert_eq!(effective_card_cost(&state, uid), 2);
+    dispatch_before_hand_draw_powers(&mut state);
+    assert_eq!(state.player.hand.len(), 4);
+    for &copy in &state.player.hand[1..] {
+        assert_eq!(effective_card_cost(&state, copy), 0);
+    }
+}
+
+#[test]
 fn nightmare_clones_drop_the_selected_cards_affliction() {
     use sts2_core::card_afflictions::{CardAffliction, CardAfflictionKind};
     use sts2_core::hooks::dispatch_before_hand_draw_powers;
@@ -3001,8 +3242,12 @@ fn nightmare_two_hand_cards_opens_select_and_clones_chosen() {
         "stash equals CHOSEN uid (defend=3), not first"
     );
 
-    // Fire the pre-draw power dispatch → 3 Defend clones into hand.
+    // An upgrade after selection only affects the original Defend.
+    state.cards[2].upgraded = true;
     dispatch_before_hand_draw_powers(&mut state);
+    for &copy in &state.player.hand[2..] {
+        assert!(!state.cards[copy.0.get() as usize - 1].upgraded);
+    }
     // Original Strike + Defend (2) plus 3 Defend clones = 5.
     assert_eq!(
         state.player.hand.len(),
@@ -3087,14 +3332,41 @@ fn nightmare_with_an_unrecoverable_card_still_expires_on_hand_draw() {
     }
 }
 
-/// Bead `sts2-rs-1xmxp`: with > 2 hand cards, HiddenDaggers opens a
-/// `DiscardFromHand` player choice (exactly 2) instead of a random
-/// discard, and spawns 2 Shivs. The Shivs are added immediately but
-/// are NOT offered as discard candidates (snapshot taken first);
-/// resolving the choice discards the 2 chosen sentinels.
+#[test]
+fn hidden_daggers_waits_for_sly_survivors_discard() {
+    install_pool();
+    sts2_core::register_card_factory(crate::cards::spec_index::card_pod_from_id);
+    let mut state = handtrick_state(4);
+    state.cards[0].card_id = CardId::HiddenDaggers;
+    state.cards[1].card_id = CardId::Survivor;
+    let survivor = state.player.hand[0];
+    state.player.sly_this_turn.push(survivor);
+    let kept = state.player.hand[3];
+
+    play_hidden_daggers(&mut state, None);
+    sts2_core::resolve_choice_atomic_apply(&mut state, &[0, 1]);
+    let choice = state.pending_choice.as_ref().expect("Survivor discard");
+    assert_eq!(choice.kind, sts2_core::ChoiceKind::DiscardFromHand);
+    assert_eq!(state.player.hand.len(), 2, "Shivs must wait for Survivor");
+
+    sts2_core::resolve_choice_atomic_apply(&mut state, &[0]);
+    assert!(state.pending_choice.is_none());
+    assert!(state.player.discard.contains(&survivor));
+    let hand: Vec<_> = state
+        .player
+        .hand
+        .iter()
+        .map(|uid| state.cards[uid.0.get() as usize - 1].card_id)
+        .collect();
+    assert_eq!(state.player.hand[0], kept);
+    assert_eq!(hand, [CardId::DefendSilent, CardId::Shiv, CardId::Shiv]);
+}
+
+/// Hidden Daggers adds two Shivs after the chosen discards resolve.
 #[test]
 fn play_hidden_daggers_opens_discard_choice_then_resolves() {
     install_pool();
+    sts2_core::register_card_factory(crate::cards::spec_index::card_pod_from_id);
     let (mut state, _) = fresh_state(CardId::HiddenDaggers, 0, 0);
     // Push 3 sentinel hand cards (uids 2..=4 — fresh_state used uid 1
     // for the play-pile card).
@@ -3120,7 +3392,8 @@ fn play_hidden_daggers_opens_discard_choice_then_resolves() {
     assert_eq!(r, EffectResult::Resolved);
 
     // A discard choice over exactly the 3 sentinels (not the Shivs) is
-    // open; nothing discarded yet; the 2 Shivs are already in hand.
+    // open; nothing discarded yet; the 2 Shivs only arrive once the
+    // discard has been chosen.
     let pc = state
         .pending_choice
         .as_ref()
@@ -3137,8 +3410,8 @@ fn play_hidden_daggers_opens_discard_choice_then_resolves() {
     assert!(state.player.discard.is_empty(), "no discard until resolved");
     assert_eq!(
         state.player.hand.len(),
-        5,
-        "3 sentinels + 2 freshly-spawned Shivs",
+        3,
+        "only the 3 sentinels: the Shivs are added after the discard",
     );
 
     // Resolve: discard the first two sentinels (selection [0, 1]).

@@ -16,7 +16,7 @@ use sts2_core::powers::PowerKind;
 use sts2_core::{CombatState, CreatureKind, CreatureUid, MonsterKind};
 
 use super::apply_power_to_player_via_legacy_surface;
-use super::dsl::{always_true, br, cb, mv, mv_eff, proto_ai, proto_ais, ProtoAis};
+use super::dsl::{always_true, br, cb, mv, mv_eff, proto_ai, proto_ais, stun_mv, ProtoAis};
 
 
 fn tunneler_burrow_effect(state: &mut CombatState, owner: CreatureUid) {
@@ -354,7 +354,7 @@ fn thieving_hopper_thievery_effect(state: &mut CombatState, owner: CreatureUid) 
         (c.card_id, c.upgraded)
     };
     let _ = sts2_core::card_effects::remove_card_from_any_pile(state, stolen);
-    state.record_swipe_steal(owner, stolen_card_id, stolen_upgraded);
+    state.record_swipe_steal_of(owner, stolen_card_id, stolen_upgraded, Some(stolen));
 
     apply_power_to_creature(state, owner, PowerKind::Swipe, 1);
 }
@@ -683,10 +683,9 @@ pub fn create_tunneler_ai() -> MonsterAi {
             "BELOW_MOVE_1",
         ),
     );
-    s.insert(
-        "DIZZY_MOVE",
-        mv("DIZZY_MOVE", smallvec![Intent::Stun], "BITE_MOVE"),
-    );
+    // The stun is always served for a full turn: when the shell breaks
+    // during the Tunneler's own attack (Thorns), it is stunned next turn.
+    s.insert("DIZZY_MOVE", stun_mv("DIZZY_MOVE", "BITE_MOVE"));
     MonsterAi::new(s, "BITE_MOVE")
 }
 
@@ -1287,12 +1286,15 @@ pub fn create_slumbering_beetle_ai() -> MonsterAi {
     );
     s.insert(
         "WAKE_UP_MOVE",
-        mv_eff(
-            "WAKE_UP_MOVE",
-            smallvec![Intent::Stun],
-            "ROLL_OUT_MOVE",
-            slumbering_beetle_wake_effect,
-        ),
+        // Must be performed once: a wake at the end of its own turn (Demise
+        // damage after the Slumber tick) still costs it the next turn.
+        MonsterState::Move(MoveState {
+            id: "WAKE_UP_MOVE",
+            effect: slumbering_beetle_wake_effect,
+            intents: smallvec![Intent::Stun],
+            follow_up: Some("ROLL_OUT_MOVE"),
+            must_perform_once: true,
+        }),
     );
     s.insert(
         "ROLL_OUT_MOVE",
@@ -3000,6 +3002,30 @@ mod tests {
     }
 
     #[test]
+    fn reattach_clears_monarchs_gaze_including_the_lethal_hit() {
+        use sts2_core::card_effects::deal_damage_player_to_enemy;
+
+        let mut state = CombatState::default();
+        state.player.current_hp = 70;
+        state.player.max_hp = 70;
+        let player = state.init_player_creature();
+        let front = state.spawn_enemy(MonsterKind::DecimillipedeSegmentFront);
+        let _ = state.spawn_enemy(MonsterKind::DecimillipedeSegmentBack);
+        apply_power_to_creature(&mut state, player, PowerKind::MonarchsGaze, 1);
+
+        deal_damage_player_to_enemy(&mut state, front, 6);
+        assert_eq!(creature_power_amount(&state, front, PowerKind::Strength), -1);
+
+        deal_damage_player_to_enemy(&mut state, front, 100);
+        assert_eq!(creature_power_amount(&state, front, PowerKind::Reattach), 25);
+        assert_eq!(creature_power_amount(&state, front, PowerKind::Strength), 0);
+        assert_eq!(
+            creature_power_amount(&state, front, PowerKind::MonarchsGazeStrengthDown),
+            0
+        );
+    }
+
+    #[test]
     fn reattach_segment_revives_at_own_slot_across_enemy_turns() {
         use sts2_core::damage::apply_damage;
         use sts2_core::hooks::{CreatureRef, ValueProps};
@@ -3724,6 +3750,65 @@ mod tests {
             2,
             "PONDER still applies Strength +2 alongside the heal"
         );
+    }
+
+    #[test]
+    fn knowledge_demon_ponder_waits_for_stratagem_after_damage() {
+        use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+        use sts2_core::cards::CardId;
+        use sts2_core::{apply, Action, ChoiceKind, CombatPhase, Relic, RelicKind, Side, StepResult};
+
+        crate::relics::dispatch::ensure_installed();
+        let mut state = CombatState::default();
+        state.player.current_hp = 80;
+        state.player.max_hp = 80;
+        let player = state.init_player_creature();
+        state.relics.push(Relic {
+            id: std::num::NonZeroU32::MIN,
+            kind: RelicKind::CentennialPuzzle,
+            counter: 0,
+            is_wax: false,
+            is_melted: false,
+        });
+        apply_power_to_creature(&mut state, player, PowerKind::Stratagem, 1);
+        let card = crate::cards::spec_index::card_pod_from_id(CardId::Slice, false).unwrap();
+        for _ in 0..9 {
+            let _ = spawn_card_into_pile(&mut state, card, PileKind::Discard);
+        }
+        let kd = spawn_monster(&mut state, MK::KnowledgeDemon);
+        let mut ai = create_knowledge_demon_ai();
+        ai.force_current_state("PONDER");
+        state.set_creature_ai(kd, ai);
+        let boss = sts2_core::creature_by_id_mut(&mut state.creatures, kd.0).unwrap();
+        boss.current_hp = 50;
+        boss.intent = Some(Intent::Attack { damage: 11 });
+        state.round = 4;
+        state.side = Side::Enemy;
+        state.phase = CombatPhase::EnemyTurnExec;
+
+        let boss_hp = |s: &CombatState| {
+            sts2_core::creature_by_id(&s.creatures, kd.0)
+                .unwrap()
+                .current_hp
+        };
+        let result = sts2_core::combat_loop::enemy_turn_exec(&mut state);
+        assert_eq!(result, StepResult::PendingChoice);
+        let choice = state.pending_choice.as_ref().unwrap();
+        assert_eq!(choice.kind, ChoiceKind::AddFromDrawToHand);
+        assert_eq!(state.player.current_hp, 69);
+        assert_eq!(boss_hp(&state), 50);
+        assert_eq!(creature_power_amount(&state, kd, PowerKind::Strength), 0);
+
+        let _ = apply(
+            &mut state,
+            Action::ResolveChoice {
+                selection: smallvec![0],
+            },
+        );
+        assert_eq!(state.player.current_hp, 69, "the attack only hits once");
+        assert_eq!(boss_hp(&state), 80);
+        assert_eq!(creature_power_amount(&state, kd, PowerKind::Strength), 2);
+        assert_eq!(state.phase, CombatPhase::PlayerPlayPhase);
     }
 
     #[test]

@@ -11,6 +11,18 @@ pub(crate) fn on_after_card_played_razor_tooth(
     let Some(uid) = ctx.card_uid else {
         return EffectResult::NotImplemented;
     };
+    // With Music Box the attack upgrade and copy must run together in
+    // equip order, after any draws caused by player powers.
+    if state.relics.owns(crate::RelicKind::MusicBox)
+        && crate::card_by_uid(&state.cards, uid)
+            .is_some_and(|c| c.card_type == crate::cards::CardType::Attack)
+    {
+        return EffectResult::NotImplemented;
+    }
+    upgrade_played_card(state, uid)
+}
+
+pub(crate) fn upgrade_played_card(state: &mut CombatState, uid: crate::CardUid) -> EffectResult {
     let version = state.game_version;
     let Some(card) = crate::card_by_uid_mut(&mut state.cards, uid) else {
         return EffectResult::NotImplemented;

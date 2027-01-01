@@ -118,6 +118,243 @@ mod tests {
     }
 
     #[test]
+    fn dark_embrace_autoplay_respects_setup_strike_expiry_order() {
+        use sts2_core::hooks::{
+            dispatch_after_card_exhausted, dispatch_after_turn_end, CardCtx, TurnSideCtx,
+        };
+        use sts2_core::PowerKind::{DarkEmbrace, SetupStrike, Strength};
+        use sts2_core::Side;
+
+        let cases: &[(&[(PowerKind, i32)], i32, i32)] = &[
+            (&[(DarkEmbrace, 1), (SetupStrike, 3), (Strength, 3)], 90, 0),
+            (&[(SetupStrike, 3), (Strength, 3), (DarkEmbrace, 1)], 93, 3),
+            (&[(DarkEmbrace, 1)], 93, 3),
+        ];
+        for &(powers, expected_hp, expected_strength) in cases {
+            let (mut state, _) = state_with_enemy_and_player_mirror(100);
+            state.game_version = sts2_core::GameVersion::V0_111_0;
+            let player = state.player.creature_uid.unwrap();
+            apply_power_to_creature(&mut state, player, PowerKind::Hellraiser, 1);
+            for &(kind, amount) in powers {
+                apply_power_to_creature(&mut state, player, kind, amount);
+            }
+            let strike = push_strike_in_draw(&mut state);
+            state.cards[0].card_id = CardId::SetupStrikeCard;
+            state.cards[0].base_damage = 7;
+            dispatch_after_card_exhausted(&mut state, &CardCtx::default(), true);
+            dispatch_after_turn_end(&mut state, &TurnSideCtx { side: Side::Player });
+
+            assert!(state.player.discard.contains(&strike));
+            assert_eq!(state.creatures[0].current_hp, expected_hp);
+            assert_eq!(state.player_power_amount(Strength), expected_strength);
+            assert_eq!(state.player_power_amount(SetupStrike), expected_strength);
+        }
+    }
+
+    #[test]
+    fn nostalgia_redirects_the_first_hellraiser_strike_on_the_enemy_turn() {
+        let (mut state, _) = state_with_enemy_and_player_mirror(100);
+        let player = state.player.creature_uid.unwrap();
+        apply_power_to_creature(&mut state, player, PowerKind::Hellraiser, 1);
+        apply_power_to_creature(&mut state, player, PowerKind::Nostalgia, 1);
+        let strike = push_strike_in_draw(&mut state);
+        state.player.cards_played_this_turn[CardType::Attack.index()] = 1;
+        state.phase = CombatPhase::EnemyTurnStart;
+        let _ = sts2_core::combat_loop::enemy_turn_start(&mut state);
+
+        // Centennial Puzzle draws one card at a time during the enemy attack.
+        state.draw_into_hand_card_effect(1);
+        assert_eq!(state.player.draw.first(), Some(&strike));
+        state.draw_into_hand_card_effect(1);
+        assert!(state.player.discard.contains(&strike));
+        assert_eq!(state.creatures[0].current_hp, 88);
+        assert_eq!(state.run_rng.combat_targets.counter(), 2);
+    }
+
+    #[test]
+    fn gremlin_horn_strike_hits_before_crab_rage_grants_block() {
+        use sts2_core::{Relic, RelicKind};
+
+        sts2_core::relic_effects::ensure_installed();
+        for area in [false, true] {
+            let (mut state, rocket) = state_with_enemy_and_player_mirror(6);
+            state.creatures[0].species = Some(MonsterKind::Rocket);
+            state.apply_creature_spawn_buffs(rocket);
+            let crusher = state.spawn_enemy(MonsterKind::Crusher);
+            let player = state.player.creature_uid.unwrap();
+            apply_power_to_creature(&mut state, player, PowerKind::Hellraiser, 1);
+            state
+                .relics
+                .push(Relic::new(NonZeroU32::MIN, RelicKind::GremlinHorn));
+            let strike = push_strike_in_draw(&mut state);
+
+            if area {
+                sts2_core::card_effects::deal_damage_to_all_alive_enemies(
+                    &mut state,
+                    6,
+                    sts2_core::hooks::ValueProps::MOVE,
+                    None,
+                );
+            } else {
+                let _ = deal_damage_player_to_enemy(&mut state, rocket, 6);
+            }
+
+            let survivor = state.creatures.iter().find(|c| c.id == crusher.0).unwrap();
+            assert_eq!(survivor.max_hp - survivor.current_hp, if area { 12 } else { 6 });
+            assert_eq!(survivor.block, 99);
+            assert_eq!(state.player.discard.as_slice(), [strike]);
+            assert_eq!(state.player.energy, 4);
+            assert_eq!(state.run_rng.combat_targets.counter(), 1);
+        }
+    }
+
+    #[test]
+    fn gremlin_horn_strike_hits_before_the_lost_returns_strength() {
+        use sts2_core::{Relic, RelicKind};
+
+        crate::cards::dispatch::install_default_registry();
+        sts2_core::relic_effects::ensure_installed();
+        for area in [false, true] {
+            let (mut state, lost) = state_with_enemy_and_player_mirror(4);
+            state.creatures[0].species = Some(MonsterKind::TheLost);
+            state.apply_creature_spawn_buffs(lost);
+            let survivor = state.spawn_enemy(MonsterKind::TheForgotten);
+            let player = state.player.creature_uid.unwrap();
+            apply_power_to_creature(&mut state, player, PowerKind::Hellraiser, 1);
+            state
+                .relics
+                .push(Relic::new(NonZeroU32::MIN, RelicKind::GremlinHorn));
+            let strike = push_strike_in_draw(&mut state);
+            let ai = crate::monsters::act3_glory::create_the_lost_ai();
+            (ai.current_move().effect)(&mut state, lost);
+            assert_eq!(state.player_power_amount(PowerKind::Strength), -2);
+
+            if area {
+                sts2_core::card_effects::deal_damage_to_all_alive_enemies(
+                    &mut state,
+                    6,
+                    sts2_core::hooks::ValueProps::MOVE,
+                    None,
+                );
+            } else {
+                let _ = deal_damage_player_to_enemy(&mut state, lost, 6);
+            }
+
+            let target = state.creatures.iter().find(|c| c.id == survivor.0).unwrap();
+            assert_eq!(target.max_hp - target.current_hp, if area { 8 } else { 4 });
+            assert_eq!(state.player_power_amount(PowerKind::Strength), 0);
+            assert_eq!(state.player.discard.as_slice(), [strike]);
+            assert_eq!(state.run_rng.combat_targets.counter(), 1);
+        }
+    }
+
+    fn hellraiser_with_gremlin_horn_against_waterfall_giant() -> CombatState {
+        use sts2_core::{Relic, RelicKind};
+
+        sts2_core::relic_effects::ensure_installed();
+        let (mut state, giant) = state_with_enemy_and_player_mirror(6);
+        let mut ai = crate::monsters::act1_underdocks::create_waterfall_giant_ai();
+        ai.set_owner(giant);
+        state.creatures[0].ai = Some(ai);
+        state.creatures[0].species = Some(MonsterKind::WaterfallGiant);
+        let player = state.player.creature_uid.unwrap();
+        apply_power_to_creature(&mut state, player, PowerKind::Hellraiser, 1);
+        apply_power_to_creature(&mut state, giant, PowerKind::SteamEruption, 24);
+        state
+            .relics
+            .push(Relic::new(NonZeroU32::MIN, RelicKind::GremlinHorn));
+        state
+    }
+
+    #[test]
+    fn gremlin_horn_strike_fizzles_before_stock_spawns_the_next_axebot() {
+        use sts2_core::{Relic, RelicKind};
+
+        crate::cards::dispatch::install_default_registry();
+        sts2_core::relic_effects::ensure_installed();
+        let (mut state, bot) = state_with_enemy_and_player_mirror(6);
+        state.game_version = sts2_core::GameVersion::V0_111_0;
+        state.creatures[0].species = Some(MonsterKind::Axebot);
+        let player = state.player.creature_uid.unwrap();
+        apply_power_to_creature(&mut state, player, PowerKind::Hellraiser, 1);
+        apply_power_to_creature(&mut state, bot, PowerKind::Stock, 1);
+        state
+            .relics
+            .push(Relic::new(NonZeroU32::MIN, RelicKind::GremlinHorn));
+        let horn = push_strike_in_draw(&mut state);
+
+        let _ = deal_damage_player_to_enemy(&mut state, bot, 6);
+        let next = state
+            .creatures
+            .iter()
+            .find(|c| c.species == Some(MonsterKind::Axebot) && c.id != bot.0)
+            .expect("Stock spawned a replacement");
+        assert_eq!(next.current_hp, next.max_hp);
+        assert_eq!(state.player.discard.as_slice(), [horn]);
+        assert_eq!(state.run_rng.combat_targets.counter(), 0);
+    }
+
+    #[test]
+    fn gremlin_horn_strike_fizzles_before_waterfall_giant_revives() {
+        let mut state = hellraiser_with_gremlin_horn_against_waterfall_giant();
+        let subsequent = push_strike_in_draw(&mut state);
+        let horn = push_strike_in_draw(&mut state);
+        let lethal = push_strike_in_draw(&mut state);
+
+        // The Horn draw happens during the kill. The normal draw then resumes.
+        state.draw_into_hand(2);
+        assert_eq!(state.creatures[0].current_hp, 999_999_999 - 6);
+        assert_eq!(state.player.energy, 4);
+        assert_eq!(state.player.discard.as_slice(), [horn, lethal, subsequent]);
+        assert_eq!(
+            state.player.cards_played_this_turn[CardType::Attack.index()],
+            2
+        );
+        assert_eq!(state.run_rng.combat_targets.counter(), 2);
+    }
+
+    #[test]
+    fn gremlin_horn_stratagem_pick_and_draw_precede_waterfall_giant_revive() {
+        let mut state = hellraiser_with_gremlin_horn_against_waterfall_giant();
+        let giant = state.enemy_uids[0];
+        let player = state.player.creature_uid.unwrap();
+        apply_power_to_creature(&mut state, player, PowerKind::Stratagem, 1);
+        push_strike_in_draw(&mut state);
+        push_strike_in_draw(&mut state);
+        state.player.discard.append(&mut state.player.draw);
+
+        let _ = deal_damage_player_to_enemy(&mut state, giant, 6);
+        assert!(state.pending_choice.is_some());
+        assert_eq!(state.player.energy, 4);
+        assert_eq!(state.creatures[0].current_hp, 0);
+        // A victory check during the pick must leave the revival pending.
+        sts2_core::combat_loop::check_combat_end(&mut state);
+        assert!(!state.is_over);
+        assert_eq!(state.creatures[0].current_hp, 0);
+
+        sts2_core::resolve_choice_atomic_apply(&mut state, &[0]);
+        assert_eq!(state.player.hand.len(), 1);
+        assert_eq!(state.player.discard.len(), 1);
+        assert_eq!(state.run_rng.combat_targets.counter(), 0);
+        assert_eq!(state.creatures[0].current_hp, 999_999_999);
+    }
+
+    #[test]
+    fn gremlin_horn_draw_precedes_waterfall_giant_revive_on_area_kill() {
+        let mut state = hellraiser_with_gremlin_horn_against_waterfall_giant();
+        let horn = push_strike_in_draw(&mut state);
+        sts2_core::card_effects::deal_damage_to_all_alive_enemies(
+            &mut state,
+            6,
+            sts2_core::hooks::ValueProps::MOVE,
+            None,
+        );
+        assert_eq!(state.creatures[0].current_hp, 999_999_999);
+        assert_eq!(state.player.discard.as_slice(), [horn]);
+        assert_eq!(state.run_rng.combat_targets.counter(), 0);
+    }
+
+    #[test]
     fn bsj93_hellraiser_via_mirror_path_autoplays_strike_on_draw() {
         let (mut state, enemy_uid) = state_with_enemy_and_player_mirror(100);
 

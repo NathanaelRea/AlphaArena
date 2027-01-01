@@ -154,6 +154,23 @@ fn energy_potion_adds_two_energy() {
 }
 
 #[test]
+fn star_potion_triggers_black_hole_once_for_three_stars() {
+    ensure_installed();
+    let mut state = fresh_state_with_player(80, 80);
+    let player = state.player.creature_uid.unwrap();
+    push_enemy(&mut state, 2, 40);
+    push_enemy(&mut state, 3, 50);
+    apply_power_to_creature(&mut state, player, PowerKind::BlackHole, 3);
+
+    dispatch(&mut state, PotionKind::StarPotion, None);
+
+    assert_eq!(state.player.stars, 3);
+    assert_eq!(state.player.stars_gained_this_turn, 3);
+    assert_eq!(state.creatures[1].current_hp, 37);
+    assert_eq!(state.creatures[2].current_hp, 47);
+}
+
+#[test]
 fn block_potion_gives_twelve_block() {
     ensure_installed();
     let mut state = fresh_state_with_player(50, 80);
@@ -764,6 +781,32 @@ fn attack_potion_opens_choose_one_of_three_free() {
     );
 }
 
+#[test]
+fn attack_potion_banshees_cry_discounts_the_temporary_zero_cost() {
+    use sts2_core::cards::CardId;
+    use sts2_core::hooks::effective_card_cost;
+
+    ensure_installed();
+    for prior_plays in [1, 2, 0] {
+        let mut state = fresh_state_for_character(CharacterId::Necrobinder);
+        let player = state.player.creature_uid.unwrap();
+        apply_power_to_creature(&mut state, player, PowerKind::BorrowedTime, 1);
+        state.combat_log.ethereal_cards_played_this_combat = prior_plays;
+        open_generated_free_choice(&mut state, &[CardId::BansheesCry]);
+        resolve_choice_pick(&mut state, 0);
+        let uid = state.player.hand[0];
+        assert_eq!(effective_card_cost(&state, uid), i32::from(prior_plays == 0));
+
+        state.combat_log.ethereal_cards_played_this_combat += 1;
+        state.discount_banshees_cry_on_ethereal_played();
+        assert_eq!(effective_card_cost(&state, uid), 0);
+        state.restore_wire_cost_expiring_on_play(uid);
+        // Only the combat discount and Borrowed Time remain after play.
+        let discounted = 9 - 2 * (prior_plays as i32 + 1);
+        assert_eq!(effective_card_cost(&state, uid), discounted + 1);
+    }
+}
+
 /// A drink that both opens a card screen and ends the combat must report the
 /// ENDING, not the screen.
 ///
@@ -1118,6 +1161,41 @@ const REPTILE_TRINKET_TEST_STRENGTH: i32 = 3;
 
 // ── sts2-rs-19hm7 — formerly-deferred d-rare-combat bodies ───────
 
+#[test]
+fn clarity_grants_its_power_after_stratagem_and_the_potion_draw() {
+    use crate::cards::spec_index::card_pod_from_id;
+    use sts2_core::cards::CardId;
+    use sts2_core::{Action, ChoiceKind, StepResult};
+
+    ensure_installed();
+    let mut state = fresh_state_for_character(CharacterId::Ironclad);
+    push_enemy(&mut state, 2, 40);
+    state.phase = CombatPhase::PlayerPlayPhase;
+    let player = state.player.creature_uid.unwrap();
+    apply_power_to_creature(&mut state, player, PowerKind::Stratagem, 1);
+    state.player.potions.push(PotionKind::Clarity);
+    for id in [CardId::DefendIronclad, CardId::StrikeIronclad] {
+        state.add_card_to_draw_pile(card_pod_from_id(id, false).unwrap());
+    }
+    state.player.discard.append(&mut state.player.draw);
+
+    let drink = Action::DrinkPotion {
+        potion_slot: 0,
+        target: None,
+    };
+    assert_eq!(
+        sts2_core::apply(&mut state, drink),
+        StepResult::PendingChoice
+    );
+    let choice = state.pending_choice.as_ref().unwrap();
+    assert_eq!(choice.kind, ChoiceKind::AddFromDrawToHand);
+    assert_eq!(state.player_power_amount(PowerKind::Clarity), 0);
+
+    resolve_choice_pick(&mut state, 0);
+    assert_eq!(state.player.hand.len(), 2, "Stratagem pick plus draw");
+    assert_eq!(state.player_power_amount(PowerKind::Clarity), 3);
+}
+
 /// DistilledChaos auto-plays the top 3 cards of the draw pile.
 #[test]
 fn distilled_chaos_auto_plays_top_three_from_draw() {
@@ -1136,6 +1214,108 @@ fn distilled_chaos_auto_plays_top_three_from_draw() {
         2,
         "3 of the 5 draw-pile cards must be auto-played"
     );
+}
+
+#[test]
+fn distilled_chaos_ends_turn_after_void_form_and_begone_resolve_in_either_order() {
+    use crate::cards::spec_index::card_pod_from_id;
+    use sts2_core::cards::CardId::{Begone, DefendRegent, VoidForm};
+    use sts2_core::potions::CharacterId;
+    use sts2_core::{Action, StepResult};
+
+    ensure_installed();
+    crate::cards::dispatch::ensure_installed();
+    for batch in [
+        [VoidForm, DefendRegent, Begone],
+        [Begone, DefendRegent, VoidForm],
+    ] {
+        let mut state = fresh_state_for_character(CharacterId::Regent);
+        push_enemy(&mut state, 2, 40);
+        state.phase = CombatPhase::PlayerPlayPhase;
+        state.round = 1;
+        state.player.potions.push(PotionKind::DistilledChaos);
+        for _ in 0..2 {
+            let defend = card_pod_from_id(DefendRegent, false).unwrap();
+            sts2_core::card_effects::spawn_card_into_hand(&mut state, defend);
+        }
+        for id in batch {
+            let card = card_pod_from_id(id, false).unwrap();
+            sts2_core::card_effects::spawn_card_into_draw_pile_bottom(&mut state, card);
+        }
+
+        let drink = Action::DrinkPotion {
+            potion_slot: 0,
+            target: None,
+        };
+        assert_eq!(
+            sts2_core::apply(&mut state, drink),
+            StepResult::PendingChoice
+        );
+        assert_eq!(state.round, 1);
+        resolve_choice_pick(&mut state, 0);
+        assert_eq!(state.round, 2);
+        assert_eq!(state.player_power_amount(PowerKind::VoidForm), 2);
+        assert!(!state.player.request_end_turn_after_play);
+    }
+}
+
+#[test]
+fn distilled_chaos_waits_for_stratagem_then_the_collected_cards_choice() {
+    use crate::cards::spec_index::card_pod_from_id;
+    use sts2_core::cards::CardId;
+    use sts2_core::{Action, ChoiceKind, StepResult};
+
+    crate::cards::dispatch::ensure_installed();
+    let mut state = reptile_trinket_drink_fixture();
+    let player = state.player.creature_uid.unwrap();
+    apply_power_to_creature(&mut state, player, PowerKind::Stratagem, 1);
+    state.player.potions.push(PotionKind::DistilledChaos);
+
+    let defend = card_pod_from_id(CardId::DefendIronclad, false).unwrap();
+    for _ in 0..4 {
+        state.add_card_to_draw_pile(defend);
+    }
+    state.player.hand.push(state.player.draw.pop().unwrap());
+    state.player.discard.append(&mut state.player.draw);
+    let armaments =
+        state.add_card_to_draw_pile(card_pod_from_id(CardId::Armaments, false).unwrap());
+
+    let drink = Action::DrinkPotion {
+        potion_slot: 0,
+        target: None,
+    };
+    assert_eq!(
+        sts2_core::apply(&mut state, drink),
+        StepResult::PendingChoice
+    );
+    let choice = state.pending_choice.as_ref().unwrap();
+    assert_eq!(choice.kind, ChoiceKind::AddFromDrawToHand);
+    let selected = choice.options[1].card_uid.unwrap();
+    assert_eq!(state.player.play.as_slice(), &[armaments]);
+    assert_eq!(state.player.draw.len(), 3);
+    assert_eq!(state.player.block, 0);
+    assert_eq!(player_strength_and_trinket(&state), (0, false));
+
+    let pick = Action::ResolveChoice {
+        selection: smallvec::smallvec![1],
+    };
+    assert_eq!(
+        sts2_core::apply(&mut state, pick),
+        StepResult::PendingChoice
+    );
+    assert_eq!(state.player.hand.last(), Some(&selected));
+    assert_eq!(
+        state.pending_choice.as_ref().unwrap().kind,
+        ChoiceKind::UpgradeInHand
+    );
+    assert_eq!(state.player.block, 5);
+    assert_eq!(player_strength_and_trinket(&state), (0, false));
+
+    resolve_choice_pick(&mut state, 0);
+    assert_eq!(state.player.block, 15);
+    assert!(state.player.play.is_empty());
+    assert_eq!(state.player.discard.len(), 3);
+    assert_eq!(player_strength_and_trinket(&state), (3, true));
 }
 
 /// DistilledChaos stops early when the draw + discard piles run dry.
@@ -1178,6 +1358,30 @@ fn droplet_of_precognition_moves_chosen_draw_card_to_hand() {
         draw_before - 1,
         "removed from draw"
     );
+}
+
+#[test]
+fn droplet_of_precognition_discards_at_hand_limit_with_or_without_choice() {
+    ensure_installed();
+    for count in [1, 2] {
+        let mut state = fresh_state_with_player(80, 80);
+        for raw in 1..=10 {
+            let uid = push_test_card(&mut state, raw, 0, false);
+            state.player.hand.push(uid);
+        }
+        for raw in 11..11 + count {
+            let uid = push_test_card(&mut state, raw, 0, false);
+            state.player.draw.push(uid);
+        }
+        let chosen = state.player.draw[0];
+        dispatch(&mut state, PotionKind::DropletOfPrecognition, None);
+        if count > 1 {
+            resolve_choice_pick(&mut state, 0);
+        }
+        assert_eq!(state.player.hand.len(), 10);
+        assert_eq!(state.player.discard.as_slice(), &[chosen]);
+        assert!(!state.player.draw.contains(&chosen));
+    }
 }
 
 #[test]
@@ -1450,6 +1654,30 @@ fn snecko_oil_preserves_x_cost_sentinel() {
         .find(|c| c.uid == uid)
         .expect("x-cost card still present");
     assert_eq!(after.cost, -1, "X-cost sentinel must be preserved");
+}
+
+#[test]
+fn snecko_oil_temporarily_overrides_existing_rocket_punch_discount() {
+    use sts2_core::cards::{Card, CardId, VarKey};
+    ensure_installed();
+    let mut state = fresh_state_with_player(50, 50);
+    let mut card = Card::pod_defaults();
+    card.uid = sts2_core::CardUid::new(1).unwrap();
+    card.card_id = CardId::RocketPunch;
+    card.cost = 2;
+    let key = VarKey::CostReductionUntilPlayed;
+    card.set_combat_var(key, 1);
+    state.cards.push(card);
+    state.player.hand.push(card.uid);
+
+    let _ = dispatch(&mut state, PotionKind::SneckoOil, None);
+    assert_eq!(state.cards[0].combat_var(key), 0);
+    // Another status after the roll reduces the rolled cost and stacks
+    // with the original discount once the roll expires.
+    state.cards[0].set_combat_var(key, 1);
+    state.restore_snecko_costs_for_turn_start();
+    assert_eq!(state.cards[0].cost, 2);
+    assert_eq!(state.cards[0].combat_var(key), 2);
 }
 
 #[test]
@@ -1802,6 +2030,64 @@ fn touch_of_insanity_opens_make_free_choice_then_resolves() {
     );
 }
 
+#[test]
+fn touch_of_insanity_skips_flatten_after_osty_attacks() {
+    ensure_installed();
+    let mut state = fresh_state_with_player(80, 80);
+    let flatten = push_test_card(&mut state, 1, 2, false);
+    state.cards[0].card_id = sts2_core::cards::CardId::Flatten;
+    let paid = push_test_card(&mut state, 2, 1, false);
+    state.player.hand.extend([flatten, paid]);
+    state.combat_log.osty_attacks_this_turn = 1;
+
+    dispatch(&mut state, PotionKind::TouchOfInsanity, None);
+    assert!(state.pending_choice.is_none());
+    assert_eq!(state.cards[0].cost, 2);
+    assert_eq!(state.cards[1].cost, 0);
+}
+
+#[test]
+fn touch_of_insanity_offers_zero_cost_attacks_under_tangled() {
+    ensure_installed();
+    let mut state = fresh_state_with_player(80, 80);
+    let player = state.player.creature_uid.unwrap();
+    apply_power_to_creature(&mut state, player, PowerKind::Tangled, 1);
+    let attack = push_test_card(&mut state, 1, 0, false);
+    state.cards[0].card_type = sts2_core::cards::CardType::Attack;
+    let paid = push_test_card(&mut state, 2, 1, false);
+    state.player.hand.extend([attack, paid]);
+    dispatch(&mut state, PotionKind::TouchOfInsanity, None);
+    let choice = state.pending_choice.expect("both cards cost energy");
+    assert_eq!(choice.options.len(), 2);
+    assert_eq!(choice.options[0].card_uid, Some(attack));
+}
+
+#[test]
+fn touch_of_insanity_overrides_snecko_oil_after_turn_start() {
+    use sts2_core::cards::VarKey;
+    ensure_installed();
+    for (seed, roll, choose) in [(4, 1, false), (0, 2, true), (6, 3, true)] {
+        let mut state = fresh_state_with_player(80, 80);
+        let uid = push_test_card(&mut state, 1, 2, false);
+        state.player.hand.push(uid);
+        state.run_rng.combat_energy_costs = sts2_core::dotnet_rng::Rng::new(seed);
+        dispatch(&mut state, PotionKind::SneckoOil, None);
+        assert_eq!(state.cards[0].cost, roll);
+        if choose {
+            let other = push_test_card(&mut state, 2, 1, false);
+            state.player.hand.push(other);
+        }
+        dispatch(&mut state, PotionKind::TouchOfInsanity, None);
+        if choose {
+            let selection = smallvec::smallvec![0];
+            sts2_core::apply(&mut state, sts2_core::Action::ResolveChoice { selection });
+        }
+        state.restore_snecko_costs_for_turn_start();
+        assert_eq!(state.cards[0].cost, 0, "Oil rolled {roll}");
+        assert_eq!(state.cards[0].combat_var(VarKey::CostAbsolutelySet), 1);
+    }
+}
+
 /// Bead `sts2-rs-1xmxp`: a single cost-bearing card → FirstOrDefault
 /// auto-free, no prompt.
 #[test]
@@ -2089,6 +2375,42 @@ fn shackling_potion_applies_seven_to_all_alive_enemies() {
     );
 }
 
+#[test]
+fn shackling_potion_when_sleight_of_flesh_breaks_plow() {
+    ensure_installed();
+    for (stacking, restored) in [(false, 7), (true, 0)] {
+        let mut state = fresh_state_with_player(80, 80);
+        let player = state.player.creature_uid.unwrap();
+        let enemy = push_enemy(&mut state, 2, 153);
+        let mut ai = crate::monsters::act1_overgrowth::create_ceremonial_beast_ai();
+        ai.set_owner(enemy);
+        state.creatures[1].species = Some(sts2_core::MonsterKind::CeremonialBeast);
+        state.creatures[1].ai = Some(ai);
+        apply_power_to_creature(&mut state, enemy, PowerKind::Plow, 150);
+        apply_power_to_creature(&mut state, enemy, PowerKind::Strength, 4);
+        if stacking {
+            dispatch(&mut state, PotionKind::ShacklingPotion, None);
+        }
+        apply_power_to_creature(&mut state, player, PowerKind::SleightOfFlesh, 9);
+
+        dispatch(&mut state, PotionKind::ShacklingPotion, None);
+
+        assert_eq!(state.creatures[1].current_hp, 144);
+        assert_eq!(power_amount_on(&state, enemy, PowerKind::Plow), 0);
+        assert_eq!(power_amount_on(&state, enemy, PowerKind::Strength), 0);
+        assert_eq!(power_amount_on(&state, enemy, PowerKind::ShacklingPotion), restored);
+
+        hooks::dispatch_after_turn_end(
+            &mut state,
+            &hooks::TurnSideCtx {
+                side: sts2_core::Side::Enemy,
+            },
+        );
+        assert_eq!(power_amount_on(&state, enemy, PowerKind::ShacklingPotion), 0);
+        assert_eq!(power_amount_on(&state, enemy, PowerKind::Strength), restored);
+    }
+}
+
 /// CosmicConcoction: generates up to 3 distinct Colorless modifier
 /// cards into hand and flips each to upgraded.
 #[test]
@@ -2110,6 +2432,11 @@ fn cosmic_concoction_spawns_three_upgraded_colorless_into_hand() {
     for uid in state.player.hand.iter().skip(hand_before) {
         let idx = uid.0.get() as usize - 1;
         let card = &state.cards[idx];
+        assert_eq!(
+            card.combat_var(sts2_core::cards::VarKey::GeneratedInCombat),
+            1,
+            "Thieving Hopper must skip Cosmic Concoction cards"
+        );
         assert!(
             card.upgraded,
             "CosmicConcoction-generated card {:?} ({:?}) must be upgraded",
@@ -2184,6 +2511,23 @@ fn orobic_acid_spawns_one_of_each_card_type() {
         state.player.generated_cards_this_combat >= u32::try_from(generated_count).unwrap(),
         "generated_cards_this_combat counter must advance"
     );
+}
+
+#[test]
+fn potion_generated_shivs_and_souls_trigger_arsenal_per_card() {
+    ensure_installed();
+    for (character, potion, count) in [
+        (CharacterId::Silent, PotionKind::CunningPotion, 3),
+        (CharacterId::Necrobinder, PotionKind::PotOfGhouls, 2),
+    ] {
+        let mut state = fresh_state_for_character(character);
+        let player = state.player.creature_uid.unwrap();
+        apply_power_to_creature(&mut state, player, PowerKind::Arsenal, 1);
+
+        assert_eq!(dispatch(&mut state, potion, None), EffectResult::Resolved);
+        assert_eq!(state.player.generated_cards_this_combat, count);
+        assert_eq!(state.player_power_amount(PowerKind::Strength), count as i32);
+    }
 }
 
 /// CunningPotion: adds exactly 3 upgraded Shivs to the Silent's

@@ -17,7 +17,13 @@ from alphaarena.model import (
     parity_frames,
     PARITY_SCHEMA,
 )
-from alphaarena.model.gpu import PHASES
+from alphaarena.model.gpu import (
+    PHASES,
+    DeviceContext,
+    linear,
+    weight_grad,
+    segment_floats,
+)
 from alphaarena.model.tape import Vec, zeros
 from alphaarena.teacher.distill import Distiller
 from alphaarena.train.learner import update_timed
@@ -33,6 +39,19 @@ comptime PILOT_SCHEMA = '{"game":"pilot","name_lists":{},"entity_types":[{"name"
 """The STS2 pilot's shape: one record type with public fields and two hidden floats."""
 
 comptime TRAIN = '"gamma":0.9,"gae_lambda":0.95,"max_staleness":9,"clip":0.2,"lr":0.001,"max_grad_norm":0.5,"minibatch":5,"epochs":2,"value_coef":0.5,"entropy_coef":0.01,"ema_decay":0.9,"learner_threads":2,"value_norm":true'
+
+
+def private_categories(labels: Int = 3) -> String:
+    # Two categorical fields on the first type and a third on a type
+    # that is absent from some frames. Keep numeric columns after them.
+    return String(SCHEMA).replace(
+        '"secret","kind":"float"', String('"secret","kind":"cat","size":', labels)
+    ).replace(
+        '"flag","kind":"bool"', '"flag","kind":"cat","names":"unit"'
+    ).replace(
+        '"charge","kind":"float","norm":{"kind":"log1p","scale":2}',
+        '"charge","kind":"cat","size":4',
+    )
 
 
 def value_frames(counts: List[Int]) -> List[Frame]:
@@ -179,6 +198,126 @@ def test_parity(
             check("  flag off, gradients:", base.gradient_error, 0.00002)
 
 
+def test_splits(mut net: Net, frames: List[FramePointer]) raises:
+    """Compare the planner with a frame-by-frame walk, including short tails."""
+    ref engine = net.gpu.value()
+    var saved = engine.capacity
+    for budget in [1, 600000, 2700000, 5000000, 7000000, 26000000]:
+        engine.capacity = budget
+        for mode in range(3):
+            var policy = mode == 2
+            var record = mode == 0
+            var start = 0
+            while start < len(frames):
+                var rows = 0
+                var tokens = 0
+                var actions = 0
+                var probs = 0
+                var seen = List[Int]()
+                var end = start
+                while end < len(frames):
+                    ref frame = frames[end][]
+                    var n = net.token_group_count(frame, seen)
+                    tokens += len(frame.entities[0].ids) + 1
+                    actions += len(frame.action_type)
+                    rows += n
+                    probs += engine.score_floats(n)
+                    var count = end - start + 1
+                    if end > start and (
+                        (not policy and not net.gpu_value.value().fits(
+                            budget, count, tokens
+                        )) or not engine.fits(
+                            count, tokens, actions, probs,
+                            actions * net.slots + tokens * (len(engine.plan.links) // 2),
+                            rows, policy, record,
+                        )
+                    ):
+                        break
+                    end += 1
+                if net.batch_end(frames, start, policy, record) != end:
+                    raise Error("device batch boundary changed")
+                start = end
+    engine.capacity = saved
+
+
+def test_inference(embeddings: Bool) raises:
+    """Actor inference may use larger batches and still needs the critic."""
+    var config = Json.parse(
+        '{"model":{"d_model":64,"n_heads":4,"n_layers":6,"head_hidden":64,"gpu_embeddings":true,"gpu_value":true}}'
+    )
+    var options = config["model"]
+    options.set("gpu_embeddings", Json(embeddings))
+    if embeddings:
+        options.set("token_group", Json("record.a"))
+    config.set("model", options)
+    var net = Net(Json.parse(PILOT_SCHEMA), config, "gpu")
+    expect_head(net, True)
+    if (net.gpu.value().embedding.stride > 0) != embeddings:
+        raise Error("unexpected embedding path")
+    net.gpu.value().capacity = 7000000
+    # Two workers stage the GPU inputs at 64 frames and above. Neither
+    # embedding path needs per-frame tapes with a device critic.
+    var frames = pilot_frames(65)
+    if embeddings:
+        for i in range(len(frames)):
+            ref records = frames[i].entities[0]
+            for j in range(len(records.ids)):
+                records.fields[j * 8 + 2] = Float32(j // 2)
+    var pointers = List[FramePointer]()
+    for i in range(len(frames)):
+        pointers.append(frame_pointer(frames[i]))
+    test_splits(net, pointers)
+    var end = net.batch_end(pointers, 0, record=False)
+    if end < 64 or end <= net.batch_end(pointers, 0):
+        raise Error("actor inference reserved a full backward tape")
+    var inputs = List[FramePointer](pointers[:end])
+    var actual = net.forward_batch(inputs, False, 2)
+    if len(actual.frames):
+        raise Error("device inference retained per-frame tapes")
+    if net.batch_end(pointers, 0, policy_only=True) < end:
+        raise Error("policy inference used more memory than the actor")
+    var policy = net.forward_batch(inputs, False, 2, policy_only=True)
+    if policy.logits != actual.logits or len(policy.values) or len(policy.frames):
+        raise Error("policy-only inference changed the actor logits or retained a tape")
+    var start = 0
+    while start < end:
+        var stop = min(end, net.batch_end(pointers, start))
+        var part = List[FramePointer](pointers[start:stop])
+        var expected = net.forward_batch(part, True, 1)
+        for i in range(start, stop):
+            if (
+                actual.logits[i] != expected.logits[i - start]
+                or actual.values[i] != expected.values[i - start]
+            ):
+                raise Error("actor inference changed logits or values")
+        start = stop
+
+
+def test_private_inputs() raises:
+    var config = Json.parse(
+        '{"model":{"d_model":32,"n_heads":2,"n_layers":1,"head_hidden":32,"gpu_embeddings":true,"gpu_value":true}}'
+    )
+    var net = Net(Json.parse(private_categories()), config, "gpu")
+    expect_head(net, True)
+    var frames = value_frames([1, 1])
+    frames[0].entities[0].fields[3] = -5
+    frames[1].entities[0].fields[3] = 7
+    var ptrs = List[FramePointer]()
+    for i in range(2):
+        ptrs.append(frame_pointer(frames[i]))
+    var result = net.forward_batch(ptrs, False, 1)
+    var policy = net.forward_batch(ptrs, False, 1, policy_only=True)
+    if result.logits[0] != result.logits[1] or policy.logits != result.logits:
+        raise Error("private category changed the policy")
+    if result.values[0] == result.values[1]:
+        raise Error("private category did not reach the critic")
+    # Two named labels and four labels on the second type also count
+    # against the limit, even if that type is absent from a batch.
+    for size in [58, 59]:
+        var boundary = Net(Json.parse(private_categories(size)), config, "gpu")
+        expect_head(boundary, size == 58)
+
+
 def make_batch(mut net: Net, counts: List[Int], seed: Int) raises -> Batch:
     """One trajectory over `value_frames(counts)`, with the behavior policy of `net`.
     """
@@ -219,6 +358,7 @@ def train(mut net: Net, batch: Batch, version: Int, tc: Json) raises -> Json:
     update_timed(net, copy, reward, version, tc, rng, stats, distiller, timing)
     stats.set("gpu_optimizer", timing["gpu_optimizer"])
     stats.set("gpu_loss", timing["gpu_loss"])
+    stats.set("device_batches", timing["device_batches"])
     return stats^
 
 
@@ -240,10 +380,12 @@ def gap(a: Net, b: Net) raises -> Float64:
     return worst
 
 
-def test_training(embeddings: Bool = False) raises:
+def test_training(
+    embeddings: Bool = False, split: Bool = False, categories: Bool = False
+) raises:
     """PPO updates through the learner (value normalization on): the device value head with
     the optimizer on the host and on the device, against the CPU."""
-    var schema = Json.parse(SCHEMA)
+    var schema = Json.parse(private_categories() if categories else String(SCHEMA))
     var shape = '"d_model":32,"n_heads":4,"n_layers":2,"head_hidden":48'
     shape += (
         ',"cat_dim":16,"gpu_embeddings":true' if embeddings else ',"cat_dim":4'
@@ -262,6 +404,10 @@ def test_training(embeddings: Bool = False) raises:
         raise Error("unexpected embedding path during PPO")
     var counts: List[Int] = [2, 33, 1, 13, 5, 2, 20, 5, 12, 40, 3, 9, 16]
     var batch = make_batch(cpu, counts, 3)
+    if split:
+        # Exercise reuse of the host staging buffers while the preceding
+        # device batch is still backpropagating within a PPO minibatch.
+        device.gpu.value().capacity = 180000
     if embeddings:
         # Force ratios below, above and inside the clipping interval in
         # every epoch, with a short final minibatch.
@@ -274,6 +420,8 @@ def test_training(embeddings: Bool = False) raises:
         var moved = train(device, batch, version, device_tc)
         if moved["gpu_loss"].b() != embeddings or got["gpu_loss"].b():
             raise Error("unexpected PPO loss placement")
+        if split and moved["device_batches"].i() <= moved["minibatches"].i():
+            raise Error("resident PPO test did not split a minibatch")
         for key in ["approx_kl", "loss_pi", "loss_v", "entropy", "clip_frac"]:
             check(
                 String("  ", key, " against host loss:"),
@@ -287,6 +435,7 @@ def test_training(embeddings: Bool = False) raises:
         if (
             got["minibatches"].i() != want["minibatches"].i()
             or got["skipped"].i() != 0
+            or moved["skipped"].i() != 0
         ):
             raise Error("the device value head changed the minibatch count")
         check(
@@ -409,6 +558,58 @@ def test_speed() raises:
         print("  speedup", off / on)
 
 
+def test_fp32_tiles() raises:
+    """Small integer inputs keep the projection and gradient sums exact.
+    Cross both tile thresholds with a final partial batch and gradient segment.
+    """
+    var ctx = DeviceContext(0)
+    comptime ROWS = 256
+    comptime COLS = 16
+    for batch in [65, 2049, 8193]:
+        var x = ctx.enqueue_create_buffer[DType.float32](batch * COLS)
+        var w = ctx.enqueue_create_buffer[DType.float32](ROWS * COLS)
+        var y = ctx.enqueue_create_buffer[DType.float32](batch * ROWS)
+        var dw = ctx.enqueue_create_buffer[DType.float32](ROWS * COLS)
+        var part = ctx.enqueue_create_buffer[DType.float32](
+            segment_floats(batch, ROWS * COLS)
+        )
+        var hx = ctx.enqueue_create_host_buffer[DType.float32](len(x))
+        var hw = ctx.enqueue_create_host_buffer[DType.float32](len(w))
+        var hy = ctx.enqueue_create_host_buffer[DType.float32](len(y))
+        var hdw = ctx.enqueue_create_host_buffer[DType.float32](len(dw))
+        for i in range(len(x)):
+            hx.unsafe_ptr()[unsafe_offset=i] = Float32(i % 7 - 3)
+        for i in range(len(w)):
+            hw.unsafe_ptr()[unsafe_offset=i] = Float32(i % 11 - 5)
+        ctx.enqueue_copy(x, hx)
+        ctx.enqueue_copy(w, hw)
+        dw.enqueue_fill(1.0)
+        linear(ctx, y, x, w, w, w, ROWS, COLS, batch, 0)
+        weight_grad(ctx, dw, part, y, x, ROWS, COLS, batch)
+        ctx.enqueue_copy(hy, y)
+        ctx.enqueue_copy(hdw, dw)
+        ctx.synchronize()
+        for r in range(ROWS):
+            for n in [0, batch // 2, batch - 1]:
+                var v = hw.unsafe_ptr()[unsafe_offset=r]
+                for c in range(COLS):
+                    v += (
+                        hx.unsafe_ptr()[unsafe_offset=n * COLS + c]
+                        * hw.unsafe_ptr()[unsafe_offset=c * ROWS + r]
+                    )
+                if v != hy.unsafe_ptr()[unsafe_offset=n * ROWS + r]:
+                    raise Error("incorrect FP32 projection")
+            for c in range(COLS):
+                var g: Float32 = 1
+                for n in range(batch):
+                    g += (
+                        hy.unsafe_ptr()[unsafe_offset=n * ROWS + r]
+                        * hx.unsafe_ptr()[unsafe_offset=n * COLS + c]
+                    )
+                if g != hdw.unsafe_ptr()[unsafe_offset=r * COLS + c]:
+                    raise Error("incorrect FP32 weight gradient")
+
+
 def main() raises:
     comptime if has_accelerator():
         var counts: List[Int] = [2, 33, 1, 13, 7, 2, 21, 5, 14, 40, 3, 4, 8]
@@ -419,14 +620,37 @@ def main() raises:
         ]:
             test_parity("numeric", SCHEMA, shape, value_frames(counts), True)
         var small = '{"d_model":24,"n_heads":2,"n_layers":1,"head_hidden":20,"cat_dim":4}'
+        test_private_inputs()
+        test_parity(
+            "categorical", private_categories(), small, value_frames(counts), True
+        )
+        test_parity(
+            "generic category width", private_categories(),
+            '{"d_model":20,"n_heads":2,"n_layers":1,"head_hidden":12,"cat_dim":3,"gpu_embeddings":true}',
+            value_frames([1, 3, 0, 4, 17, 9]), True,
+        )
         # No privileged field at all: the head still runs on the device.
         test_parity("public", PUBLIC_SCHEMA, small, public_frames(counts), True)
         # A privileged reference field: the head stays on the CPU.
         test_parity(
             "fallback", PARITY_SCHEMA, small, parity_frames(counts), False
         )
+        test_fp32_tiles()
+        test_inference(False)
+        test_inference(True)
+        # A multiple of 32 without a specialized normalization kernel.
+        test_parity(
+            "wide",
+            SCHEMA,
+            '{"d_model":384,"n_heads":6,"n_layers":1,"ff_mult":1,"head_hidden":32}',
+            value_frames([2, 5, 1]),
+            True,
+            8000000,
+        )
         test_training()
         test_training(True)
+        test_training(True, True)
+        test_training(True, True, True)
         if len(argv()) > 1 and argv()[1] == "--speed":
             test_speed()
         print("Device value head checks passed")

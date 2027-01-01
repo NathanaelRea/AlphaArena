@@ -298,6 +298,13 @@ pub fn lightning_orb_bonus(state: &CombatState) -> i32 {
     ))
 }
 
+/// Focus clamps the orb value to zero before Infused Core adds its bonus.
+#[inline]
+#[must_use]
+pub fn lightning_value(state: &CombatState, base: i32, focus: i32) -> i32 {
+    focus_scaled(base, focus).saturating_add(lightning_orb_bonus(state))
+}
+
 // ---------------------------------------------------------------------------
 // Evoke / passive resolution
 // ---------------------------------------------------------------------------
@@ -464,7 +471,7 @@ fn resolve_evoke(state: &mut CombatState, orb: Orb) -> SmallVec<[CreatureUid; 4]
     let mut targets: SmallVec<[CreatureUid; 4]> = SmallVec::new();
     match orb {
         Orb::Lightning => {
-            let dmg = focus_scaled(8 + lightning_orb_bonus(state), focus);
+            let dmg = lightning_value(state, 8, focus);
             if let Some(target) = random_alive_enemy(state) {
                 let _ = crate::damage::apply_damage(
                     state,
@@ -519,7 +526,7 @@ fn resolve_evoke(state: &mut CombatState, orb: Orb) -> SmallVec<[CreatureUid; 4]
 /// `passive_tick`'s turn-end semantics). This function ports the
 /// `OrbQueue::trigger_first_passive` surface that `GoldPlatedCables`
 /// drives from `after_side_turn_start` (Plasma branch) and
-/// `before_turn_end` (non-Plasma branch) — both arms route through
+/// the legacy `before_turn_end` (non-Plasma branch) — both arms route through
 /// the same single-orb passive, and Plasma must fire `+1 energy`
 /// in the turn-start arm.
 ///
@@ -545,7 +552,7 @@ pub fn trigger_orb_passive_at(state: &mut CombatState, idx: usize) {
     let _trace = crate::damage_trace::push_source(orb_trace_label(orb, "passive"));
     match orb {
         Orb::Lightning => {
-            let dmg = focus_scaled(3 + lightning_orb_bonus(state), focus);
+            let dmg = lightning_value(state, 3, focus);
             if let Some(target) = random_alive_enemy(state) {
                 let _ = crate::damage::apply_damage(
                     state,
@@ -593,7 +600,7 @@ pub fn trigger_first_orb_passive_n(state: &mut CombatState, times: u32) {
     for _ in 0..times {
         match orb {
             Orb::Lightning => {
-                let dmg = focus_scaled(3 + lightning_orb_bonus(state), focus);
+                let dmg = lightning_value(state, 3, focus);
                 if let Some(target) = random_alive_enemy(state) {
                     // UNPOWERED, no card source — see `trigger_first_orb_passive`
                     // (bead `sts2-rs-u2y5w`): orb zaps are not powered
@@ -647,6 +654,18 @@ pub fn trigger_first_orb_passive_n(state: &mut CombatState, times: u32) {
 /// fire; Dark accumulates damage; Plasma is inert; Focus enters
 /// additively for the damage / block / stored amounts.
 pub fn passive_tick(state: &mut CombatState) {
+    // In v0.111 both front-orb triggers follow end-turn relics such as
+    // Screaming Flagon. Take the snapshot after the extra trigger so it
+    // includes the updated Dark charge or Glass damage.
+    if state.game_version >= crate::GameVersion::V0_111_0
+        && state.relics.owns(crate::RelicKind::GoldPlatedCables)
+    {
+        if let Some(idx) = state.player.orbs.slots.iter().position(|o| !o.is_empty()) {
+            if !matches!(state.player.orbs.slots[idx], Orb::Plasma) {
+                trigger_orb_passive_at(state, idx);
+            }
+        }
+    }
     let focus = focus_bonus(state);
     // Take a snapshot of orb kinds so we can mutate `state.player.orbs`
     // (Dark stored amount) without borrow-checker pain mid-iter.
@@ -662,7 +681,7 @@ pub fn passive_tick(state: &mut CombatState) {
         let _trace = crate::damage_trace::push_source(orb_trace_label(orb, "passive"));
         match orb {
             Orb::Lightning => {
-                let dmg = focus_scaled(3 + lightning_orb_bonus(state), focus);
+                let dmg = lightning_value(state, 3, focus);
                 if let Some(target) = random_alive_enemy(state) {
                     let _ = crate::damage::apply_damage(
                         state,
@@ -701,6 +720,11 @@ pub fn passive_tick(state: &mut CombatState) {
 // ---------------------------------------------------------------------------
 
 fn random_alive_enemy(state: &mut CombatState) -> Option<CreatureUid> {
+    // Minions can still have HP until combat cleanup. Lightning stops
+    // rolling targets as soon as the last primary enemy dies.
+    if crate::combat_loop::combat_is_ending(state) {
+        return None;
+    }
     let alive: Vec<CreatureUid> = state
         .enemy_uids
         .iter()

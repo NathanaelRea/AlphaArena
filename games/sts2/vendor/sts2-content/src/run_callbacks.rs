@@ -596,11 +596,14 @@ fn build_combat_for_room(
     // Thread the entering room's type onto the combat so round-1 draw
     // modifiers (BoomingConch's elite +2) and the boss-gated hooks
     // (SwordOfStone elite-victory counter, StoneCracker boss gate) see the
-    // right value — set inside `enter_combat_from_roster` BEFORE the opening
+    // right value — set inside `enter_combat_with_slots` BEFORE the opening
     // draw.
-    let mut combat = crate::run_bridge::enter_combat_from_roster(rs, &roster, room_type);
-    combat.assign_encounter_slots(enc.member_slots());
-    Some(combat)
+    Some(crate::run_bridge::enter_combat_with_slots(
+        rs,
+        &roster,
+        room_type,
+        enc.member_slots(),
+    ))
 }
 
 pub fn dump_roster_for_encounter(
@@ -627,10 +630,11 @@ pub fn dump_roster_for_encounter(
         .collect();
     // Roster-HP oracle dump: room type is irrelevant to the HP roll it
     // gates, so pass `Unknown` (no draw-modifier influence).
-    let state = crate::run_bridge::enter_combat_from_roster(
+    let state = crate::run_bridge::enter_combat_with_slots(
         rs,
         &roster,
         sts2_core::runstate::RoomType::Unknown,
+        enc.member_slots(),
     );
     let out = state
         .enemy_uids
@@ -783,9 +787,25 @@ pub fn new_run_manager_for_character_with_ascension(
     character: CharacterId,
     ascension_level: u8,
 ) -> RunManager {
+    new_run_manager_for_character_with_ascension_for(
+        sts2_core::GameVersion::V0_107_1,
+        u64::from(seed as u32),
+        character,
+        ascension_level,
+    )
+}
+
+/// Build the run from its final, already hashed master seed.
+#[must_use]
+pub fn new_run_manager_for_character_with_ascension_for(
+    version: sts2_core::GameVersion,
+    master: u64,
+    character: CharacterId,
+    ascension_level: u8,
+) -> RunManager {
     crate::cards::dispatch::ensure_installed();
 
-    let mut rm = RunManager::with_ascension(seed, character, ascension_level)
+    let mut rm = RunManager::with_ascension_for(version, master, character, ascension_level)
         .with_content_callbacks(ironclad_content_callbacks());
     populate_starter_deck(&mut rm.run_state, character);
     rm
@@ -894,7 +914,9 @@ pub fn sls2_roll_card_reward(rs: &mut RunState, context: &'static str) -> sts2_c
     let opts = CardRewardGenerationOptions { context, ..CardRewardGenerationOptions::default() };
     let character = rs.character_id;
     let cards = crate::cards::spec_index::roll_card_reward_cards(rs, opts, character);
-    sts2_core::runstate::Reward::Card(sts2_core::runstate::CardReward::from_cards(&cards))
+    let mut reward = sts2_core::runstate::CardReward::from_cards(&cards);
+    reward.reroll = sts2_core::runstate::CardRewardReroll::Context(context);
+    sts2_core::runstate::Reward::Card(reward)
 }
 
 /// Offer up to 3 boss-relic choices from `run_state.boss_relic_pool`
@@ -1331,6 +1353,78 @@ mod tests {
             !inv.removal_used && inv.removal_cost > 0,
             "removal slot live"
         );
+    }
+
+    #[test]
+    fn prayer_wheel_order_accounts_for_auto_collected_gold() {
+        use sts2_core::runstate::{CardRewardReroll, Reward};
+        use RelicId::{AmethystAubergine, PrayerWheel};
+
+        crate::relics::dispatch::ensure_installed();
+        let fight = |relics: &[RelicId], gold, potion_odds| {
+            let callbacks = ContentCallbacks {
+                apply_combat_gold_and_potion: Some(apply_combat_gold_and_potion),
+                generate_card_reward_options: Some(generate_card_reward_options),
+                sls2_roll_card_reward: Some(sls2_roll_card_reward),
+                ..ContentCallbacks::default()
+            };
+            let mut rm = RunManager::new(42, CharacterId::Regent)
+                .with_game_version(sts2_core::GameVersion::V0_111_0)
+                .with_content_callbacks(callbacks);
+            let rs = &mut rm.run_state;
+            rs.sls2_real_mode = true;
+            rs.sls2_stage_rewards = true;
+            rs.relics.extend_from_slice(relics);
+            rs.last_combat_gold_proportion = gold;
+            rs.potion_reward_odds.current_value = potion_odds;
+            rm.debug_enter_combat(sts2_core::CombatState::default(), RoomType::Monster);
+            rm.resolve_combat_fast(0.0, true);
+            let [Reward::Card(second)] = rm.run_state.pending_rewards.as_slice() else {
+                panic!("expected one queued card reward");
+            };
+            (rm.card_reward_options().to_vec(), second.clone(), rm.run_state.rng.rewards)
+        };
+
+        let relics = [PrayerWheel, AmethystAubergine];
+        let (room, bonus, rng) = fight(&[PrayerWheel], 0.0, 0.0);
+        let (first, second, after) = fight(&relics, 0.0, 0.0);
+        assert_eq!(first, bonus.options);
+        assert_eq!(second.options, room);
+        assert_eq!(second.reroll, CardRewardReroll::Combat);
+        assert_eq!(after, rng);
+
+        // An extra room drop makes four entries and preserves roll order.
+        for (gold, odds) in [(1.0, 0.0), (0.0, 1.0)] {
+            assert_eq!(fight(&relics, gold, odds), fight(&[PrayerWheel], gold, odds));
+        }
+    }
+
+    #[test]
+    fn lasting_candy_only_extends_the_room_reward_with_the_hunt() {
+        use sts2_core::runstate::{CardRewardReroll, Reward};
+
+        crate::relics::dispatch::ensure_installed();
+        let callbacks = ContentCallbacks {
+            generate_card_reward_options: Some(generate_card_reward_options),
+            sls2_roll_card_reward: Some(sls2_roll_card_reward),
+            ..ContentCallbacks::default()
+        };
+        let mut rm = RunManager::new(0, CharacterId::Silent)
+            .with_game_version(sts2_core::GameVersion::V0_111_0)
+            .with_content_callbacks(callbacks);
+        rm.run_state.relics.push(RelicId::LastingCandy);
+        rm.run_state.relic_counters.insert(RelicId::LastingCandy, 1);
+        rm.run_state.sls2_extra_card_rewards = 1;
+        rm.debug_enter_combat(sts2_core::CombatState::default(), RoomType::Monster);
+        rm.resolve_combat_fast(0.0, true);
+
+        assert_eq!(rm.card_reward_options().len(), 4);
+        let [Reward::Card(extra)] = rm.run_state.pending_rewards.as_slice() else {
+            panic!("expected one bonus card reward");
+        };
+        assert_eq!(extra.options.len(), 3);
+        assert_eq!(extra.reroll, CardRewardReroll::Context("regular"));
+        assert_eq!(rm.run_state.relic_counters[&RelicId::LastingCandy], 2);
     }
 
     #[test]
@@ -1873,6 +1967,29 @@ mod tests {
         );
     }
 
+    #[test]
+    fn direct_run_seed_matches_reseeding_including_map_and_boss() {
+        use sts2_core::GameVersion::{V0_107_1, V0_111_0};
+        for version in [V0_107_1, V0_111_0] {
+            for master in [0, u64::from(u32::MAX), 0x1234_5678_9abc_def0] {
+                let old = new_run_manager_for_character_with_ascension(
+                    master as i32,
+                    CharacterId::Silent,
+                    10,
+                )
+                .with_game_version(version)
+                .with_run_seed(master);
+                let new = new_run_manager_for_character_with_ascension_for(
+                    version,
+                    master,
+                    CharacterId::Silent,
+                    10,
+                );
+                assert_eq!(old.run_state, new.run_state);
+            }
+        }
+    }
+
     /// Ascension routing preserves character: A1+ runs for Silent get
     /// the Silent `max_hp` baseline (70), not Ironclad's 80.
     #[test]
@@ -1939,6 +2056,32 @@ mod tests {
                 "asc {asc}: curse appended after the starter"
             );
         }
+    }
+
+    #[test]
+    fn astrolabe_upgrades_only_eligible_replacements() {
+        use sts2_core::cards::CardType;
+        use sts2_core::run_manager::{ActionResult, RunAction};
+
+        crate::relics::dispatch::ensure_installed();
+        let mut rm = new_ironclad_run_manager_with_deck(
+            0,
+            vec![CardId::StrikeIronclad, CardId::Injury, CardId::DefendIronclad],
+        );
+        rm.run_state.interactive_card_transform = true;
+        rm.run_state.obtain_relic(RelicId::Astrolabe);
+        // Each replacement is appended, leaving the next original at index zero.
+        for _ in 0..3 {
+            assert_eq!(
+                rm.take_action(RunAction::TransformDeckCard { idx: 0 }),
+                ActionResult::Advanced
+            );
+        }
+        let deck = &rm.run_state.master_deck;
+        assert_eq!(deck[1].card_type, CardType::Curse);
+        assert_ne!(deck[1].card_id, CardId::Injury);
+        assert!(!deck[1].upgraded);
+        assert!(deck[0].upgraded && deck[2].upgraded);
     }
 
     #[test]
@@ -2147,6 +2290,38 @@ mod tests {
         );
         // Cursor advanced (pull-then-increment).
         assert_eq!(rs.monster_combats_this_act, 1);
+    }
+
+    #[test]
+    fn build_combat_for_room_places_bots_before_fabricator_on_automatic_first_turn() {
+        use crate::cards::spec_index::card_pod_from_id;
+        use sts2_core::cards::CardId;
+
+        crate::cards::dispatch::ensure_installed();
+        let mut rs = RunState::new();
+        rs.character_id = CharacterId::Regent;
+        rs.act_index = 3;
+        rs.generated_rooms
+            .resize_with(3, GeneratedActRooms::default);
+        rs.generated_rooms[2]
+            .normal_encounters
+            .push("FABRICATOR_NORMAL");
+        rs.relics.push(sts2_core::RelicId::WhisperingEarring);
+        rs.master_deck
+            .push(card_pod_from_id(CardId::VoidForm, false).unwrap());
+
+        let combat = build_combat_for_room(&mut rs, 3, RoomType::Monster).unwrap();
+        assert_eq!(combat.turn_number(), 2);
+        let slots: Vec<_> = combat
+            .enemy_uids
+            .iter()
+            .map(|&uid| combat.enemy_slot(uid))
+            .collect();
+        // The opening move summons either one or two bots.
+        assert!(matches!(
+            slots.as_slice(),
+            [Some(0), Some(2)] | [Some(0), Some(1), Some(2)]
+        ));
     }
 
     #[test]

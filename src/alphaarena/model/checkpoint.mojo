@@ -58,9 +58,23 @@ struct Stream(Movable):
         self.write(value.unsafe_ptr(), len(value) * 4)
 
     def get_vec(self, n: Int) raises -> Vec:
-        var result = zeros(n)
+        var result = List[Float32](unsafe_uninit_length=n)
         self.read(result.unsafe_ptr(), n * 4)
         return result^
+
+    def read_vec_into(self, mut dst: Vec, n: Int) raises:
+        if len(dst) != n:
+            dst = List[Float32](unsafe_uninit_length=n)
+        self.read(dst.unsafe_ptr(), n * 4)
+
+    def skip_vec(self, n: Int) raises:
+        if (
+            external_call["fseek", Int32](
+                self.handle, Int(n * 4), Int32(1)
+            )
+            != 0
+        ):
+            raise Error("Truncated checkpoint")
 
     def finish_read(self) raises:
         if external_call["fgetc", Int32](self.handle) != -1:

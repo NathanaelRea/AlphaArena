@@ -54,15 +54,21 @@ pub(crate) fn play_jackpot(state: &mut CombatState, target: Option<CreatureUid>)
         return EffectResult::Resolved;
     }
     let upgraded = current_upgraded(state);
+    let combat_ending = sts2_core::combat_loop::combat_is_ending(state);
     for _ in 0..3 {
         let spec = pool[state
             .run_rng
             .combat_card_generation
             .next_int_exclusive(0, pool.len() as i32) as usize];
+        // Lethal Jackpot still rolls all three cards. None enter the hand
+        // for a remaining Stampede stack to select.
+        if combat_ending {
+            continue;
+        }
         let mut card = card_from_spec(&spec);
         if upgraded {
             card.upgraded = true;
-            crate::cards::spec_index::apply_spec_upgrade(&mut card);
+            crate::cards::spec_index::apply_spec_upgrade_for(&mut card, state.game_version);
         }
         let _ = spawn_card_into_hand(state, card);
     }

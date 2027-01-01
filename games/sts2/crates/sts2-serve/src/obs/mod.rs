@@ -1,9 +1,9 @@
-//! 观测帧编码：与 C# 引擎 `engine/Sts2Headless/Engine/Observation.cs` 逐字节相同（格式版本 10，布局见 观测格式.md）。
+//! Player-visible policy frame, format 11.
 //!
 //! - `vocab`：词表（`engine/catalog/vocab.txt`，编译时嵌入）与 Rust 枚举 → 游戏“类别.条目”键的映射；
 //! - `tables`：从游戏导出的静态表（`tables.json`，由 C# 的 `obs-tables` 命令生成）：卡牌各升级形态的 DynamicVars 与关键字、
 //!   怪物每个招式的意图列表、能力的增减益、药水的使用时机；
-//! - `combat`：战斗中的编码（生物、能力、招式预告、充能球、各牌堆、候选与预览）。
+//! - `combat`：战斗中的编码（生物、能力、当前意图、充能球、各牌堆、候选与预览）。
 //!
 //! 帧由 [`Frame`] 按 C# 的 `Emit` 顺序逐条追加，最后 [`Frame::serialize`] 成二进制。
 
@@ -27,9 +27,9 @@ pub fn combats_won() -> i32 {
     COMBATS_WON.load(Ordering::Relaxed)
 }
 
-pub const FORMAT_VERSION: i32 = 10;
+pub const FORMAT_VERSION: i32 = 11;
 pub const TOK_INTS: usize = 5;
-pub const TOK_FEATS: usize = 20;
+pub const TOK_FEATS: usize = 26;
 pub const TOK_PRIV: usize = 2;
 pub const CAND_INTS: usize = 5;
 pub const CAND_FEATS: usize = 8;
@@ -84,7 +84,7 @@ impl<K: PartialEq + Copy, V> FromIterator<(K, V)> for SmallMap<K, V> {
 }
 
 /// 实体记录类型（同 C# `TokenKind`）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[allow(dead_code)]
 pub enum Tok {
     Global = 1,
@@ -96,7 +96,7 @@ pub enum Tok {
     Orb = 7,
     MapNode = 8,
     Option = 9,
-    Move = 10,
+    // 10 was the enemy move forecast.
     SphereCell = 11,
     SelectPrompt = 12,
     SelectedCard = 13,
@@ -212,6 +212,13 @@ impl Frame {
 
     /// 追加一条记录，返回它的下标（C# `Emit`）。
     pub fn emit(&mut self, kind: Tok, id: i32, zone: Zone, owner: i32, aux: i32) -> i32 {
+        // Shared by actual cards, upgrade previews, rewards, and hover tips.
+        if matches!(kind, Tok::Card | Tok::SelectedCard | Tok::Potion) {
+            let start = if kind == Tok::Potion { 3 } else { 20 };
+            if let Some(values) = tables::get().tooltips.get(vocab::key(id)) {
+                self.f[start..start + values.len()].copy_from_slice(values);
+            }
+        }
         let idx = self.num_tokens() as i32;
         self.ti.extend_from_slice(&[kind as i32, id, zone as i32, owner, aux]);
         self.tf.extend_from_slice(&self.f);
@@ -262,7 +269,7 @@ impl Frame {
 
 /// 一批观测的拼接形式（Python 端 `sts2rl.features.Ragged` 的布局）：各段首尾相接，`tok_off`、`cand_off` 为 N+1 个分界。
 /// 编码器直接往同一组缓冲区里追加（[`Batch::push`]），不按帧复制；只读状态，不消耗随机数。
-/// 以后经 PyO3 把各段原样转成 numpy 数组：header [N,18]、tok_ints [ΣT,5]、tok_feats [ΣT,20]、tok_priv [ΣT,2]、
+/// 以后经 PyO3 把各段原样转成 numpy 数组：header [N,18]、tok_ints [ΣT,5]、tok_feats [ΣT,26]、tok_priv [ΣT,2]、
 /// cand_ints [ΣM,5]、cand_feats [ΣM,8]。
 pub struct Batch {
     /// 共用的缓冲区（ti、tf、tp、ci、cf）与正在写的帧

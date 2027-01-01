@@ -42,12 +42,8 @@
 
 use sts2_core::card_effects::{apply_power_to_creature, EffectResult};
 use sts2_core::cards::{Card, CardType};
-use sts2_core::hooks::{CreatureRef, DamageCtx, DamageMul};
 use sts2_core::powers::PowerKind;
-use sts2_core::relic_effects::{
-    register_after_card_played, register_modify_damage_multiplicative, AfterCardPlayedFn,
-    CardEventCtx, ModifyDamageMultiplicativeFn,
-};
+use sts2_core::relic_effects::{register_after_card_played, AfterCardPlayedFn, CardEventCtx};
 use sts2_core::relics::RelicId;
 use sts2_core::run_effects::{
     register_after_obtained, register_before_combat_reward_offered,
@@ -246,15 +242,6 @@ pub fn install_pool() {
         RelicId::ToxicEgg,
         listener_toxic_egg_merchant as ModifyMerchantCardCreationResultsRunFn,
     );
-    // PaperKrane — additional multiplier on Weak-attack damage when
-    // the player is targeted. Python pin
-    // `sts2-rl-agent@01c094d:sts2_env/relics/rare.py::PaperKrane`
-    // (`EXTRA_WEAK = 0.15`). Combat-side `on_trigger_paper_krane`
-    // stays a `resolved_marker`.
-    register_modify_damage_multiplicative(
-        RelicId::PaperKrane,
-        listener_paper_krane as ModifyDamageMultiplicativeFn,
-    );
 }
 
 // ---------------------------------------------------------------------------
@@ -272,8 +259,23 @@ fn upgrade_card_of_type(card: &mut Card, ct: CardType, rs: &RunState) -> bool {
     card.card_type == ct && card.is_upgradable() && card.upgrade_for(rs.game_version)
 }
 
+/// The eggs upgrade the cards of their type in an offer the player picks
+/// from outside a card reward (Sea Glass), as the game shows them.
+pub(crate) fn upgrade_offer_for_eggs(rs: &RunState, cards: &mut [Card]) {
+    for (egg, ct) in [
+        (RelicId::MoltenEgg, CardType::Attack),
+        (RelicId::ToxicEgg, CardType::Skill),
+        (RelicId::FrozenEgg, CardType::Power),
+    ] {
+        if run_owns_rare(rs, egg) {
+            upgrade_cards_of_type(cards, ct, rs);
+        }
+    }
+}
+
 fn run_owns_rare(rs: &RunState, id: RelicId) -> bool {
-    rs.relics.contains(&id)
+    // Toy Box's wax eggs stay in the inventory after melting.
+    rs.owns_active_relic(id)
 }
 
 /// `FrozenEgg.modify_card_reward_options_late` — upgrade every Power
@@ -650,67 +652,6 @@ pub const TOUGH_BANDAGES_BLOCK: i32 = 3;
 pub const TUNGSTEN_ROD_REDUCTION: i32 = 1;
 
 // ---------------------------------------------------------------------------
-// Typed-channel listener bodies
-// ---------------------------------------------------------------------------
-
-fn listener_paper_krane(state: &CombatState, ctx: &DamageCtx) -> DamageMul {
-    // Ownership gate — registry walks every registered listener without
-    // pre-filtering by owned relics, so each body must check.
-    if !state.relics.owns(RelicKind::PaperKrane) {
-        return DamageMul::ONE;
-    }
-    // Target must be the player.
-    if !matches!(ctx.target, CreatureRef::Player) {
-        return DamageMul::ONE;
-    }
-    // Self-damage path: Python's `dealer is None` collapses to
-    // `dealer == target == Player` in the Rust ctx. If the dealer is
-    // also Player, this is a self-hit (e.g. retaliation card) and
-    // should not engage PaperKrane.
-    if matches!(ctx.dealer, CreatureRef::Player) {
-        return DamageMul::ONE;
-    }
-    if !ctx.props.is_powered() {
-        return DamageMul::ONE;
-    }
-    // Walk dealer's powers for Weak + Debilitate.
-    let dealer_powers: &[sts2_core::PowerUid] = match ctx.dealer {
-        CreatureRef::Enemy(uid) => {
-            let Some(c) = state.creatures.iter().find(|c| c.id == uid.0) else {
-                return DamageMul::ONE;
-            };
-            &c.powers
-        }
-        CreatureRef::Ally(idx) => &state.allies[idx as usize].powers,
-        CreatureRef::Player => unreachable!("filtered above"),
-        // The null-target sentinel is never a dealer; it holds no powers.
-        CreatureRef::Nobody => return DamageMul::ONE,
-    };
-    let mut has_weak = false;
-    let mut has_debilitate = false;
-    for puid in dealer_powers {
-        if let Some(p) = state.powers.get_by_id(puid.0) {
-            if p.kind == PowerKind::Weak && p.amount > 0 {
-                has_weak = true;
-            }
-            if p.kind == PowerKind::Debilitate {
-                has_debilitate = true;
-            }
-        }
-    }
-    if !has_weak {
-        return DamageMul::ONE;
-    }
-    // (W - E) / W where W is either 3/4 (no Debilitate) or 1/2 (with
-    // Debilitate). 4/5 and 7/10 respectively (see doc above).
-    if has_debilitate {
-        DamageMul::new(7, 10)
-    } else {
-        DamageMul::new(4, 5)
-    }
-}
-
-// ---------------------------------------------------------------------------
 // RelicSpec factories — L–Z wave (bead `sts2-rs-6ynt.5.8`)
 //
 // Ports the alphabetical L–Z half of the rare pool filtered to
@@ -828,6 +769,7 @@ rare_factory!(pub white_star, WhiteStar, "WHITE_STAR", RelicEffect::Noop);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sts2_core::hooks::{CreatureRef, DamageCtx, DamageMul};
 
     #[test]
     fn girya_lift_rest_option_appears_counts_and_caps() {
@@ -1295,7 +1237,7 @@ mod tests {
     // Single-channel `after_card_played` listener: when the just-played
     // card spent at least `IVORY_TILE_THRESHOLD = 3` energy, gain
     // `IVORY_TILE_ENERGY = 1` via the existing `CombatState::gain_energy`
-    // surface. Mirrors Python's `card.energy_spent` field read.
+    // surface.
 
     #[cfg(test)]
     fn ivory_tile_push_card_energy(
@@ -1363,7 +1305,7 @@ mod tests {
             card_uid: Some(card_uid),
             target: None,
             card_tags: card.tags,
-            energy_spent: 0,
+            energy_spent: card.energy_spent,
         }
     }
 
@@ -1743,7 +1685,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------
-    // PaperKrane listener tests
+    // PaperKrane damage tests
     // -----------------------------------------------------------------
 
     #[cfg(test)]
@@ -1819,11 +1761,8 @@ mod tests {
         power_mul.compose(relic_mul)
     }
 
-    /// **PaperKrane #1** — happy path: enemy with Weak attacking the
-    /// player, owner has PaperKrane → power-side Weak 3/4 composed
-    /// with PaperKrane's 4/5 = 12/20.
     #[test]
-    fn listener_paper_krane_weak_dealer_returns_four_fifths() {
+    fn paper_krane_strengthens_weak_even_after_melting() {
         use sts2_core::hooks::ValueProps;
         crate::relics::dispatch::ensure_installed();
         let mut state = CombatState::default();
@@ -1834,10 +1773,14 @@ mod tests {
             props: ValueProps::MOVE,
         };
         assert_eq!(dispatch_combined_mul(&state, &ctx), DamageMul::new(12, 20));
+        state.relics[0].is_wax = true;
+        state.relics.set_melted(0, true);
+        assert!(!state.relics.owns(RelicKind::PaperKrane));
+        assert_eq!(sts2_core::hooks::modify_damage(&state, 9, &ctx), 5);
     }
 
     #[test]
-    fn listener_paper_krane_debilitate_dealer_returns_seven_tenths() {
+    fn paper_krane_with_debilitate_leaves_35_percent_damage() {
         use sts2_core::hooks::ValueProps;
         crate::relics::dispatch::ensure_installed();
         let mut state = CombatState::default();
@@ -1847,13 +1790,12 @@ mod tests {
             target: CreatureRef::Player,
             props: ValueProps::MOVE,
         };
-        // 1/2 (Debilitate-deepened Weak) × 7/10 (PaperKrane) = 7/20.
         assert_eq!(dispatch_combined_mul(&state, &ctx), DamageMul::new(7, 20));
     }
 
     /// **PaperKrane #3** — dealer without Weak: identity composed mul.
     #[test]
-    fn listener_paper_krane_no_weak_no_op() {
+    fn paper_krane_no_weak_no_op() {
         use sts2_core::hooks::ValueProps;
         crate::relics::dispatch::ensure_installed();
         let mut state = CombatState::default();
@@ -1868,7 +1810,7 @@ mod tests {
 
     /// **PaperKrane #4** — not owned: only power-side Weak fires (3/4).
     #[test]
-    fn listener_paper_krane_no_relic_no_op() {
+    fn paper_krane_no_relic_no_op() {
         use sts2_core::hooks::ValueProps;
         crate::relics::dispatch::ensure_installed();
         let mut state = CombatState::default();
@@ -1883,7 +1825,7 @@ mod tests {
 
     /// **PaperKrane #5** — unpowered hit (no MOVE): identity.
     #[test]
-    fn listener_paper_krane_unpowered_no_op() {
+    fn paper_krane_unpowered_no_op() {
         use sts2_core::hooks::ValueProps;
         crate::relics::dispatch::ensure_installed();
         let mut state = CombatState::default();
@@ -2047,6 +1989,22 @@ mod tests {
     }
 
     #[test]
+    fn melted_frozen_egg_stops_upgrading_power_rewards_and_deck_additions() {
+        use sts2_core::run_effects::dispatch_modify_card_reward_options_late;
+        crate::relics::dispatch::ensure_installed();
+        let mut rs = RunState::new();
+        rs.relics.push(RelicId::FrozenEgg);
+        rs.wax_relics.insert(RelicId::FrozenEgg);
+        assert_eq!(rs.melt_next_wax_relic(), Some(RelicId::FrozenEgg));
+
+        let mut options = vec![egg_test_card(51_000, CardType::Power)];
+        let _ = dispatch_modify_card_reward_options_late(&mut rs, &mut options);
+        assert!(!options[0].upgraded);
+        rs.modify_card_being_added_to_deck(&mut options[0]);
+        assert!(!options[0].upgraded);
+    }
+
+    #[test]
     fn frozen_egg_card_reward_inert_without_ownership() {
         use sts2_core::run_effects::dispatch_modify_card_reward_options_late;
         crate::relics::dispatch::ensure_installed();
@@ -2181,11 +2139,9 @@ mod tests {
         enemy_uid
     }
 
-    /// **PaperKrane boundary `amount > 0`** — a Weak power with `amount
-    /// == 0` must NOT engage PaperKrane (no Weak in effect). A `>=`
-    /// mutation would treat a 0-stack Weak as live and apply the 4/5.
+    /// A zero-stack Weak must not engage Paper Krane.
     #[test]
-    fn listener_paper_krane_weak_amount_zero_is_no_op() {
+    fn paper_krane_weak_amount_zero_is_no_op() {
         use sts2_core::hooks::ValueProps;
         crate::relics::dispatch::ensure_installed();
         let mut state = CombatState::default();
@@ -2195,9 +2151,11 @@ mod tests {
             target: CreatureRef::Player,
             props: ValueProps::MOVE,
         };
+        let with_krane = dispatch_combined_mul(&state, &ctx);
+        state.relics.clear();
         assert_eq!(
-            sts2_core::relic_effects::dispatch_modify_damage_multiplicative(&state, &ctx),
-            DamageMul::ONE,
+            with_krane,
+            dispatch_combined_mul(&state, &ctx),
             "Weak(0) does not engage PaperKrane"
         );
     }
@@ -2207,7 +2165,7 @@ mod tests {
     /// the guard requires `kind == Weak AND amount > 0`. A `||` mutation
     /// would fire on any positive-amount power.
     #[test]
-    fn listener_paper_krane_non_weak_positive_power_is_no_op() {
+    fn paper_krane_non_weak_positive_power_is_no_op() {
         use smallvec::SmallVec;
         use std::num::NonZeroU32;
         use sts2_core::hooks::ValueProps;
@@ -2253,7 +2211,7 @@ mod tests {
             props: ValueProps::MOVE,
         };
         assert_eq!(
-            sts2_core::relic_effects::dispatch_modify_damage_multiplicative(&state, &ctx),
+            dispatch_combined_mul(&state, &ctx),
             DamageMul::ONE,
             "non-Weak positive power must not engage PaperKrane"
         );

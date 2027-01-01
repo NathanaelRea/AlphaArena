@@ -17,6 +17,7 @@
 //! Subsequent P3-3..P3-8 beads extend this module with the end-turn
 //! pipeline, enemy turn execution, and `check_combat_end`.
 
+use crate::card_effects::fire_late_effects;
 use crate::cards::{self, PileKind, TargetType, VarKey};
 use crate::hooks::{
     self, CardCtx, CombatLifecycleCtx, CreatureRef, DamageCtx, HandDrawCtx, HpLostCtx,
@@ -70,6 +71,13 @@ fn void_form_uids(state: &CombatState) -> smallvec::SmallVec<[crate::PowerUid; 2
     player_power_uids_of_kind(state, crate::powers::PowerKind::VoidForm)
 }
 
+/// Sloth counts each play, including replays, before its effect can start
+/// another card. Resuming a suspended play does not start a new one.
+fn count_card_play_start(state: &mut CombatState) {
+    state.player.card_plays_started_this_turn =
+        state.player.card_plays_started_this_turn.saturating_add(1);
+}
+
 /// Charge one first-in-series card play against every live player EchoForm
 /// instance, so the tally rides `Power::counter` and therefore survives a
 /// wire round trip.
@@ -119,7 +127,7 @@ pub fn echo_form_first_in_series_this_turn(state: &CombatState) -> u32 {
 }
 
 /// Charge one card-play series against every live player VoidForm instance.
-/// See [`void_form_uids`]; called once per hand play, past the replay loops.
+/// Called once per hand play, after the final replay resolves its choices.
 fn bump_void_form_play_tally(state: &mut CombatState) {
     for uid in void_form_uids(state) {
         if let Some(p) = state.powers.get_mut_by_id(uid.0) {
@@ -801,6 +809,16 @@ pub(crate) fn finish_player_turn_setup(state: &mut CombatState) -> StepResult {
     // `apply_black_hole_on_stars_event`. No grant is duplicated here.
 
 
+    // The turn-start hand draw can itself end the combat (Hellraiser
+    // auto-plays every drawn Strike). The game ends the combat right there:
+    // turn-start powers such as Inferno's self-damage no longer fire.
+    if state.is_over || !state.enemy_uids.is_empty() {
+        match check_combat_end(state) {
+            StepResult::Advanced => {}
+            end => return end,
+        }
+    }
+
     let pre_autoplay_power_uids: smallvec::SmallVec<[crate::PowerUid; 8]> =
         state.player_power_uids();
 
@@ -809,7 +827,9 @@ pub(crate) fn finish_player_turn_setup(state: &mut CombatState) -> StepResult {
     // fires here (combat.py round-1 Imbued auto-play site). The
     // dispatcher early-outs when the draw pile carries no
     // enchantments; the per-card stub is a no-op at this surface bead.
-    crate::enchantment_hooks::dispatch_after_player_turn_start(state);
+    // (The Imbued auto-play itself runs after the turn-start relics — see
+    // `run_turn_start_relic_tail` — the game heals Blood Vial's 2 HP before
+    // an Imbued Offering takes its 6.)
 
     run_after_player_turn_start_cluster(state, pre_autoplay_power_uids, 0, None, false, None)
 }
@@ -818,13 +838,32 @@ fn auto_play_collect_suspending(
     state: &mut CombatState,
     mut ap: crate::PendingAutoplay,
 ) -> Option<crate::PendingAutoplay> {
+    if collect_auto_play_cards(state, &mut ap).is_some() {
+        return Some(ap);
+    }
+    play_collected_cards(state, ap);
+    state
+        .pending_autoplay_resume
+        .as_ref()
+        .map(|_| crate::PendingAutoplay::default())
+}
+
+/// Return the interrupted shuffle if Stratagem needs a player decision.
+fn collect_auto_play_cards<'a>(
+    state: &'a mut CombatState,
+    ap: &mut crate::PendingAutoplay,
+) -> Option<&'a mut crate::PendingShuffle> {
     while ap.remaining > 0 {
         if state.player.draw.is_empty() {
             let shuffled = state.reshuffle_into_draw_with_after_shuffle();
             if shuffled && state.pending_choice.is_some() {
-                // Stratagem opened its grid-select — suspend BEFORE taking the
-                // top card (it is collected on resume).
-                return Some(ap);
+                // The player may take the new top card before collection continues.
+                if auto_play_choice_should_surface(state)
+                    && state.sls2_pending_relic_after_shuffle.is_some()
+                {
+                    return state.sls2_pending_relic_after_shuffle.as_mut();
+                }
+                resolve_inline_auto_play_choices(state);
             }
         }
         if state.player.draw.is_empty() {
@@ -834,7 +873,7 @@ fn auto_play_collect_suspending(
         // chance event over the unknown middle (not its lowest-uid card),
         // and the popped card's pin is cleared.
         let top_uid = cards::pop_top_card(&mut state.player, &mut state.run_rng.shuffle);
-        // Mayhem collects its whole batch before playing the first card.
+        // Collect the whole batch before playing the first card.
         // Unstarted siblings are not attacks in progress for Pen Nib.
         state.cards[top_uid.0.get() as usize - 1]
             .set_combat_var(crate::cards::VarKey::PendingBatchAutoPlay, 1);
@@ -842,15 +881,17 @@ fn auto_play_collect_suspending(
         ap.collected.push(top_uid);
         ap.remaining -= 1;
     }
+    None
+}
+
+fn play_collected_cards(state: &mut CombatState, ap: crate::PendingAutoplay) {
     for (n, uid) in ap.collected.iter().copied().enumerate() {
         resolve_auto_played_card(state, uid, ap.force_exhaust);
         if let Some(resume) = state.pending_autoplay_resume.as_mut() {
             let rest: smallvec::SmallVec<[crate::CardUid; 8]> =
                 ap.collected[n + 1..].iter().copied().collect();
-            // Same frame choice as the Cascade driver: when the card WE resolved
-            // auto-played a nested card that surfaced FIRST, our siblings belong
-            // to OUR parent-chain frame (they replay after our tail), not to the
-            // inner card's top-level slot.
+            // A nested play can pause first. Attach the remaining siblings
+            // to the frame of the card that started that nested play.
             if let Some(parent) = resume.parent_chain.last_mut() {
                 parent.remaining = rest;
                 parent.force_exhaust = ap.force_exhaust;
@@ -858,10 +899,9 @@ fn auto_play_collect_suspending(
                 resume.remaining = rest;
                 resume.force_exhaust = ap.force_exhaust;
             }
-            return Some(crate::PendingAutoplay::default());
+            return;
         }
     }
-    None
 }
 
 fn relic_side_dispatch(
@@ -880,9 +920,10 @@ fn relic_side_dispatch(
 }
 
 fn fire_after_side_turn_start(state: &mut CombatState) {
-    hooks::dispatch_after_side_turn_start(state, &hooks::TurnSideCtx::default());
-    relic_side_dispatch(state, PlannedChannel::AfterSideTurnStart, |state| {
-        let _ = crate::relic_effects::dispatch_after_side_turn_start(state, Side::Player);
+    hooks::dispatch_player_side_turn_start(state, |state| {
+        relic_side_dispatch(state, PlannedChannel::AfterSideTurnStart, |state| {
+            let _ = crate::relic_effects::dispatch_after_side_turn_start(state, Side::Player);
+        });
     });
 }
 
@@ -939,9 +980,9 @@ fn run_after_player_turn_start_cluster(
             i += 1;
             continue;
         };
+        let mut hand_choice = None;
         match kind {
-            crate::PowerKind::Mayhem => {
-            }
+            crate::PowerKind::Mayhem => {}
             crate::PowerKind::Hibernate => {
                 hooks::apply_effect(
                     state,
@@ -995,22 +1036,7 @@ fn run_after_player_turn_start_cluster(
                             })
                             .collect();
                         let sel = u8::try_from(take).unwrap_or(u8::MAX);
-                        state.request_card_choice(
-                            crate::ChoiceKind::TransformFromHand,
-                            options,
-                            sel,
-                            sel,
-                            false,
-                        );
-                        state.pending_cluster_resume = Some(crate::PendingClusterResume {
-                            snapshot,
-                            idx: i,
-                            autoplay: crate::PendingAutoplay::default(),
-                            side_turn_start_fired,
-                            mayhem_phase: false,
-                            relic_start: None,
-                        });
-                        return StepResult::PendingChoice;
+                        hand_choice = Some((crate::ChoiceKind::TransformFromHand, options, sel));
                     }
                 }
             }
@@ -1046,29 +1072,7 @@ fn run_after_player_turn_start_cluster(
                             })
                             .collect();
                         let sel = u8::try_from(take).unwrap_or(u8::MAX);
-                        state.request_card_choice(
-                            crate::ChoiceKind::ExhaustFromHand,
-                            options,
-                            sel,
-                            sel,
-                            false,
-                        );
-                        // Suspend the cluster: Tyranny (snapshot[i]) has done its
-                        // work, so stash a no-op autoplay at `idx = i` — the resume
-                        // runs `auto_play_collect_suspending(default)` (a clean
-                        // no-op: remaining 0, nothing collected) and advances to
-                        // `i + 1`. `after_side_turn_start` has NOT fired yet (it is
-                        // step 9, after this loop), so `side_turn_start_fired`
-                        // stays false and it fires at its normal spot on resume.
-                        state.pending_cluster_resume = Some(crate::PendingClusterResume {
-                            snapshot,
-                            idx: i,
-                            autoplay: crate::PendingAutoplay::default(),
-                            side_turn_start_fired,
-                            mayhem_phase: false,
-                            relic_start: None,
-                        });
-                        return StepResult::PendingChoice;
+                        hand_choice = Some((crate::ChoiceKind::ExhaustFromHand, options, sel));
                     }
                 }
             }
@@ -1100,27 +1104,7 @@ fn run_after_player_turn_start_cluster(
                                 })
                                 .collect();
                             let n = u8::try_from(discard_count).unwrap_or(u8::MAX);
-                            state.request_card_choice(
-                                crate::ChoiceKind::DiscardFromHand,
-                                options,
-                                n,
-                                n,
-                                false,
-                            );
-                            // Same stash as Tyranny: this power (snapshot[i]) has
-                            // done its work, so `idx = i` resumes with a no-op
-                            // autoplay and advances to `i + 1`.
-                            // `after_side_turn_start` is step 9, after this loop,
-                            // so it has not fired and resumes at its normal spot.
-                            state.pending_cluster_resume = Some(crate::PendingClusterResume {
-                                snapshot,
-                                idx: i,
-                                autoplay: crate::PendingAutoplay::default(),
-                                side_turn_start_fired,
-                                mayhem_phase: false,
-                                relic_start: None,
-                            });
-                            return StepResult::PendingChoice;
+                            hand_choice = Some((crate::ChoiceKind::DiscardFromHand, options, n));
                         }
                     }
                 }
@@ -1133,6 +1117,23 @@ fn run_after_player_turn_start_cluster(
                 }
             }
             _ => {}
+        }
+        if let Some((choice, options, count)) = hand_choice {
+            state.request_card_choice(choice, options, count, count, false);
+            // Lethal damage from an earlier power suppresses the prompt, but
+            // later automatic powers still fire before combat resolves.
+            if state.pending_choice.is_some() {
+                // Resume after this power via a no-op autoplay at its index.
+                state.pending_cluster_resume = Some(crate::PendingClusterResume {
+                    snapshot,
+                    idx: i,
+                    autoplay: crate::PendingAutoplay::default(),
+                    side_turn_start_fired,
+                    mayhem_phase: false,
+                    relic_start: None,
+                });
+                return StepResult::PendingChoice;
+            }
         }
         i += 1;
     }
@@ -1165,7 +1166,9 @@ pub(crate) fn run_turn_start_relic_tail(
         }
     }
 
-    if !state.is_over {
+    // A fight the earlier turn-start relics already decided (Festive Popper
+    // killing the last enemy) ends there: Blood Vial does not heal.
+    if !combat_is_ending(state) {
         crate::relic_effects::dispatch_after_player_turn_start_late(state);
     }
 
@@ -1186,10 +1189,28 @@ pub(crate) fn run_turn_start_relic_tail(
     if state.coop.seat_run.is_some() {
         return StepResult::Advanced;
     }
-    if !side_turn_start_fired && !combat_is_ending(state) {
+    // A turn-start relic can kill the last enemy. Resolve combat before
+    // Mayhem can reshuffle the discard pile for an automatic play.
+    if combat_is_ending(state) {
+        return check_combat_end(state);
+    }
+    if !side_turn_start_fired {
         crate::coop::run_seat_stage(state, crate::coop::SeatRun::Setup);
         if !state.is_over {
             fire_after_side_turn_start(state);
+        }
+        if !state.is_over {
+            crate::enchantment_hooks::dispatch_after_player_turn_start(state);
+            // An Imbued card can ask the player to choose. Finish that play
+            // before entering AutoPrePlay (including Whispering Earring).
+            if state.pending_choice.is_some() {
+                state.pending_cluster_resume = Some(crate::PendingClusterResume {
+                    snapshot,
+                    side_turn_start_fired: true,
+                    ..Default::default()
+                });
+                return StepResult::PendingChoice;
+            }
         }
     }
 
@@ -1232,10 +1253,12 @@ fn run_auto_pre_play(
             if state.is_over {
                 break;
             }
-            if let Some(pos) = state.player.exhaust.iter().position(|&u| u == uid) {
-                state.player.exhaust.remove(pos);
-                state.player.play.push(uid);
-                resolve_auto_played_card(state, uid, /*force_exhaust=*/ false);
+            if auto_play_specific_card_from_exhaust_at_target(state, uid, None, false) {
+                // A lethal Bombardment ends combat before Mayhem can shuffle.
+                match check_combat_end(state) {
+                    StepResult::Advanced => {}
+                    end => return end,
+                }
             }
         }
     }
@@ -1249,7 +1272,9 @@ fn run_auto_pre_play(
         });
         if let Some(mayhem_uid) = mayhem_uid {
             let amount = state.powers.get_by_id(mayhem_uid.0).map_or(0, |p| p.amount);
-            if amount > 0 {
+            // Turn-start relics can kill the last enemy before is_over is set.
+            // Collecting Mayhem's cards would already consume shuffle RNG.
+            if amount > 0 && !combat_is_ending(state) {
                 let ap = crate::PendingAutoplay {
                     remaining: amount,
                     collected: smallvec::SmallVec::new(),
@@ -1278,7 +1303,7 @@ fn run_auto_pre_play(
 /// `PlayerPlayPhase`, the `before_play_phase_start` relic dispatch, and a final
 /// combat-end re-check. Bead `sts2-rs-181`.
 fn finish_turn_start_tail(state: &mut CombatState) -> StepResult {
-    let earring_ended_turn = whispering_earring_auto_play(state);
+    whispering_earring_auto_play(state);
 
     // Co-op: a teammate's `RunAutoPrePlayPhase` ends here; ours is followed by
     // every teammate's before the play phase opens.
@@ -1312,8 +1337,8 @@ fn finish_turn_start_tail(state: &mut CombatState) -> StepResult {
         }
     }
 
-    if earring_ended_turn && state.player.request_end_turn_after_play {
-        state.player.request_end_turn_after_play = false;
+    // Mayhem and Whispering Earring can both play Void Form before manual play.
+    if std::mem::take(&mut state.player.request_end_turn_after_play) {
         if state.phase == CombatPhase::PlayerPlayPhase && !state.is_over {
             return end_turn_dispatch(state);
         }
@@ -1324,9 +1349,9 @@ fn finish_turn_start_tail(state: &mut CombatState) -> StepResult {
 
 pub const WHISPERING_EARRING_MAX_CARDS: u8 = 13;
 
-fn whispering_earring_auto_play(state: &mut CombatState) -> bool {
+fn whispering_earring_auto_play(state: &mut CombatState) {
     if state.is_over || state.turn_number() > 1 {
-        return false;
+        return;
     }
     let copies = state
         .relics
@@ -1334,9 +1359,8 @@ fn whispering_earring_auto_play(state: &mut CombatState) -> bool {
         .filter(|r| !r.is_melted && r.kind == crate::RelicKind::WhisperingEarring)
         .count();
     if copies == 0 {
-        return false;
+        return;
     }
-    let end_requested_before = state.player.request_end_turn_after_play;
     let start_turn = state.turn_number();
     let prev_vakuu = std::mem::replace(&mut state.vakuu_selector, true);
     for _ in 0..copies {
@@ -1360,18 +1384,18 @@ fn whispering_earring_auto_play(state: &mut CombatState) -> bool {
             let idx = uid.0.get() as usize - 1;
             let cost = crate::hooks::effective_card_cost(state, uid);
             let _ = spend_card_energy(state, idx, cost);
-            let star_cost = crate::effective_star_cost_in_combat(state, &state.cards[idx]);
-            if star_cost > 0 {
-                let _ = state.spend_stars(star_cost);
-            }
+            // The Earring pays stars and triggers Child of the Stars, but its
+            // auto-plays don't trigger Black Hole for the payment.
+            spend_card_stars(state, idx);
             if combat_is_ending(state) {
                 continue;
             }
             if cards::move_card(&mut state.player, uid, PileKind::Hand, PileKind::Play).is_err() {
                 break;
             }
+            let plays_started = state.player.card_plays_started_this_turn;
             resolve_auto_played_card_with(
-                state, uid, target, /*force_exhaust=*/ false, /*skip_x_capture=*/ true,
+                state, uid, target, /*force_exhaust=*/ false, /*skip_x_capture=*/ true, None,
             );
             // Anything a hook opened after the card's `OnPlay` (an
             // `AfterCardPlayed` select, a reshuffle's Stratagem grid) is a
@@ -1379,18 +1403,25 @@ fn whispering_earring_auto_play(state: &mut CombatState) -> bool {
             if state.pending_choice.is_some() {
                 resolve_inline_auto_play_choices(state);
             }
-            if state.pending_choice.is_none() && !state.is_over {
+            // An attack without a living target leaves the hand without
+            // starting a play, so it cannot trigger Unceasing Top.
+            if state.player.card_plays_started_this_turn != plays_started
+                && state.pending_choice.is_none()
+                && !state.is_over
+            {
                 check_for_empty_hand(state);
             }
         }
     }
     state.vakuu_selector = prev_vakuu;
-    !end_requested_before && state.player.request_end_turn_after_play
 }
 
 fn whispering_earring_first_playable(state: &CombatState) -> Option<crate::CardUid> {
     let mut acts: smallvec::SmallVec<[crate::Action; 16]> = smallvec::SmallVec::new();
-    crate::push_card_play_actions(state, &mut acts);
+    // With every enemy down but the fight not over (a corpse about to
+    // revive), the Earring still pays for affordable enemy-target cards
+    // and sends them to their result pile without playing them.
+    crate::push_card_play_actions_with(state, &mut acts, true);
     let first = acts
         .iter()
         .filter_map(|a| match a {
@@ -1438,6 +1469,10 @@ pub(crate) fn resume_player_turn_start_cluster(
             r.side_turn_start_fired,
             Some(r.autoplay),
         )
+    } else if r.side_turn_start_fired {
+        // The Imbued plays have finished. Keep the original power snapshot
+        // and skip the turn-start powers and relics that already ran.
+        run_auto_pre_play(state, r.snapshot)
     } else {
         run_after_player_turn_start_cluster(
             state,
@@ -1477,6 +1512,8 @@ pub(crate) fn run_stampede_auto_post_play(state: &mut CombatState) -> bool {
         });
     match stampede {
         Some(count) if count > 0 && !state.is_over => {
+            // Each attack checks for an empty hand when it plays. A later
+            // attack blocked by Sloth can empty the hand without playing.
             crate::hooks::apply_effects(
                 state,
                 &[crate::hooks::Effect::AutoPlayRandomAttacksFromHand { count }],
@@ -1562,10 +1599,15 @@ fn end_player_turn_phase_one_after_auto_post_play_stampede(state: &mut CombatSta
             if state.is_over {
                 break;
             }
-            if let Some(pos) = state.player.exhaust.iter().position(|&u| u == uid) {
-                state.player.exhaust.remove(pos);
-                state.player.play.push(uid);
-                resolve_auto_played_card(state, uid, /*force_exhaust=*/ false);
+            let plays_started = state.player.card_plays_started_this_turn;
+            auto_play_specific_card_from_exhaust_at_target(state, uid, None, false);
+            // Howl can play with an already empty hand after Stampede.
+            // A blocked Howl moves piles without triggering Unceasing Top.
+            if state.player.card_plays_started_this_turn != plays_started
+                && state.pending_choice.is_none()
+                && !combat_is_ending(state)
+            {
+                check_for_empty_hand(state);
             }
         }
         // A lethal Howl ends combat during AutoPostPlay, before BeforeTurnEnd.
@@ -1650,6 +1692,18 @@ fn finish_end_player_turn_phase_one(state: &mut CombatState) -> StepResult {
         }
     }
 
+    // Each Regret counts the hand after turn-end powers and relics. A later
+    // Gremlin Horn draw from a Lightning kill cannot change that count, and
+    // a Regret drawn by the kill has no count of its own this turn.
+    let hand_size = i32::try_from(state.player.hand.len()).unwrap_or(i32::MAX);
+    for uid in &state.player.hand {
+        if let Some(card) = state.cards.get_mut(uid.0.get() as usize - 1) {
+            if card.card_id == cards::CardId::Regret {
+                card.set_combat_var(VarKey::RegretHandSize, hand_size);
+            }
+        }
+    }
+
     crate::orbs::passive_tick(state);
 
     match check_combat_end(state) {
@@ -1698,6 +1752,11 @@ pub(crate) fn resume_end_turn_after_auto_post_play(
     state: &mut CombatState,
     stampede_remaining: u32,
 ) -> StepResult {
+    // Stampede deferred its empty-hand check while the attack awaited a
+    // choice. Unceasing Top can draw the next attack before the batch resumes.
+    if !state.is_over {
+        check_for_empty_hand(state);
+    }
     if stampede_remaining > 0 {
         crate::hooks::auto_play_random_attacks_from_hand(state, stampede_remaining);
         // Same post-batch combat-end check the inline path runs.
@@ -1870,7 +1929,6 @@ pub fn end_player_turn_phase_two(state: &mut CombatState) -> StepResult {
 
     debug_assert_eq!(state.phase, CombatPhase::PlayerEndTurnPhaseOne);
 
-    let cards_in_hand_at_turn_end: i32 = i32::try_from(state.player.hand.len()).unwrap_or(i32::MAX);
     let player_has_hex = state.powers.present_kinds().contains(crate::PowerKind::Hex)
         && state.player.powers.iter().any(|puid| {
             state
@@ -1937,7 +1995,8 @@ pub fn end_player_turn_phase_two(state: &mut CombatState) -> StepResult {
                 .is_some_and(|card| has_turn_end_in_hand_effect(card.card_id))
         })
         .collect();
-    for uid in turn_end_cards {
+    let mut turn_end_cards = turn_end_cards.into_iter();
+    while let Some(uid) = turn_end_cards.next() {
         // Defensive: card may have been removed from hand by a
         // listener that fired during a previous iteration's effect
         // (e.g., BECKON's after_damage_received -> some hypothetical
@@ -1957,21 +2016,23 @@ pub fn end_player_turn_phase_two(state: &mut CombatState) -> StepResult {
         // The pre-loop filter already restricted to UIDs that resolve in
         // `state.cards`; the index lookup is safe.
         let card_id = state.cards[uid.0.get() as usize - 1].card_id;
-        let lost = execute_turn_end_in_hand_effect(state, uid, card_id, cards_in_hand_at_turn_end);
+        let lost = execute_turn_end_in_hand_effect(state, uid, card_id);
 
         flush_rupture_deferred_strength(state);
 
-        // Combat-end short-circuit. BECKON / BAD_LUCK / REGRET each
-        // call `_check_combat_end()` immediately after their HP loss
-        // in Python (`combat.py:2378 / 2400 / 2434`). When the player
-        // is dead we must surface that to the caller before further
-        // pipeline stages (retain compute, flush, after_turn_end) run.
         if state.is_over {
-            return if state.player_won {
-                StepResult::CombatWon
-            } else {
-                StepResult::CombatLost
-            };
+            if state.player_won {
+                return StepResult::CombatWon;
+            }
+            // Debt still charges the run after lethal hand damage. Only
+            // settle pending copies from this turn's original hand snapshot.
+            for pending in turn_end_cards {
+                let id = state.cards[pending.0.get() as usize - 1].card_id;
+                if id == cards::CardId::Debt && state.player.hand.contains(&pending) {
+                    execute_turn_end_in_hand_effect(state, pending, id);
+                }
+            }
+            return StepResult::CombatLost;
         }
         let _ = lost;
 
@@ -2172,6 +2233,10 @@ fn end_player_turn_phase_two_flush_tail(state: &mut CombatState) -> StepResult {
     state.player.pending_retain_count = 0;
     state.player.sly_this_turn.clear();
 
+    // Bookmark sees the retained hand with this turn's discounts still
+    // active, before cleanup and before turn-end powers can draw cards.
+    crate::relic_effects::bookmark::discount_retained_card(state);
+
     // Step 6: end_of_turn_cleanup. Python iterates every pile (hand /
     // draw / discard / exhaust / play) and calls `card.end_of_turn_cleanup`
     // on each card — typically resetting `current_cost` to `cost`,
@@ -2181,10 +2246,20 @@ fn end_player_turn_phase_two_flush_tail(state: &mut CombatState) -> StepResult {
     // spawn) has the flag reset here. Remaining per-turn vars (Rage
     // extra damage etc.) follow when their cards land.
     clear_per_turn_card_vars(state);
+    // Costs changed "this turn" end with the player's turn: a retained
+    // Stomp, or a retained card cheapened by Enlightenment or rolled by
+    // Snecko Oil, already shows its base cost during the enemy turn.
+    state.restore_stomp_costs_for_turn_start();
+    state.restore_pinpoint_costs_for_turn_start();
+    state.restore_snecko_costs_for_turn_start();
+    state.restore_wire_transient_costs_for_turn_start();
 
     if state.is_over || !state.enemy_uids.is_empty() {
+        // Joss Paper counts the Ethereal batch only if we reach AfterTurnEnd.
+        // Keep it out of the victory hook if an exhaust effect ended combat.
+        let ethereal_count = std::mem::take(&mut state.combat_log.joss_paper_ethereal_count);
         match check_combat_end(state) {
-            StepResult::Advanced => {}
+            StepResult::Advanced => state.combat_log.joss_paper_ethereal_count = ethereal_count,
             end => return end,
         }
     }
@@ -2197,7 +2272,9 @@ fn end_player_turn_phase_two_flush_tail(state: &mut CombatState) -> StepResult {
     if state.coop.seat_run.is_some() {
         return StepResult::Advanced;
     }
-    let shadow_first = consuming_shadow_precedes_temp_focus(state);
+    // In v0.111 the ordered power walk handles Consuming Shadow itself.
+    let shadow_first = state.game_version < crate::GameVersion::V0_111_0
+        && consuming_shadow_precedes_temp_focus(state);
     if shadow_first {
         consuming_shadow_evoke(state);
         state.combat_log.block_before_late_turn_end = state.player.block;
@@ -2205,7 +2282,10 @@ fn end_player_turn_phase_two_flush_tail(state: &mut CombatState) -> StepResult {
     hooks::dispatch_after_turn_end(state, &TurnSideCtx { side: Side::Player });
     after_turn_end_seated_inner(state, !shadow_first);
     crate::coop::each_teammate(state, after_turn_end_seated);
+    finish_player_turn_end(state)
+}
 
+fn finish_player_turn_end(state: &mut CombatState) -> StepResult {
     if state.is_over || !state.enemy_uids.is_empty() {
         match check_combat_end(state) {
             StepResult::Advanced => {}
@@ -2213,6 +2293,29 @@ fn end_player_turn_phase_two_flush_tail(state: &mut CombatState) -> StepResult {
         }
     }
 
+    // Joss Paper can reshuffle after the hand flush and open a Stratagem
+    // choice. Finish that draw before either side starts its next turn.
+    if state.pending_choice.is_some() {
+        state.pending_end_turn_resume = Some(crate::EndTurnResume::AfterPlayerTurnEnd);
+        return StepResult::PendingChoice;
+    }
+
+    advance_after_player_turn_end(state);
+    StepResult::Advanced
+}
+
+pub(crate) fn resume_after_player_turn_end(state: &mut CombatState) -> StepResult {
+    if let Some(from) = state.combat_log.after_turn_end_resume.take() {
+        crate::relic_effects::after_turn_end_in_obtain_order(state, from);
+    }
+    // Recheck combat end in case a deferred relic dealt lethal damage.
+    match finish_player_turn_end(state) {
+        StepResult::Advanced => end_turn_dispatch_from(state, 2),
+        other => other,
+    }
+}
+
+fn advance_after_player_turn_end(state: &mut CombatState) {
     // Bead `sts2-rs-vfzgs`: extra-turn short-circuit. If any listener
     // (currently `PaelsEye`) returns true, fire `after_taking_extra_turn`
     // (which lets the relic latch its `used_this_combat` flag) and
@@ -2245,7 +2348,7 @@ fn end_player_turn_phase_two_flush_tail(state: &mut CombatState) -> StepResult {
             .extra_turns_taken_this_combat
             .saturating_add(1);
         state.phase = CombatPhase::PlayerTurnStart;
-        return StepResult::Advanced;
+        return;
     }
 
     // Step 9: advance phase to EnemyTurnStart. P3-4 (sts2-rs-x6i)
@@ -2254,12 +2357,10 @@ fn end_player_turn_phase_two_flush_tail(state: &mut CombatState) -> StepResult {
     // dispatches `Action::EndTurn` through phase_one -> phase_two ->
     // enemy turn.
     state.phase = CombatPhase::EnemyTurnStart;
-
-    StepResult::Advanced
 }
 
 /// The seated player's share of the side's `AfterTurnEnd` that is not on the
-/// power bus: their relics, Smoggy's Smog clear and ConsumingShadow's evokes.
+/// power bus: relics, Smoggy's Smog clear and pre-v0.111 Consuming Shadow.
 /// Run for us, then for each teammate seated.
 fn after_turn_end_seated(state: &mut CombatState) {
     after_turn_end_seated_inner(state, true);
@@ -2281,7 +2382,7 @@ fn consuming_shadow_precedes_temp_focus(state: &CombatState) -> bool {
 fn after_turn_end_seated_inner(state: &mut CombatState, with_consuming_shadow: bool) {
     crate::monster_power_effects::smoggy_after_side_turn_end(state);
 
-    if with_consuming_shadow {
+    if with_consuming_shadow && state.game_version < crate::GameVersion::V0_111_0 {
         let before = state.player.block;
         consuming_shadow_evoke(state);
         state.combat_log.block_before_late_turn_end += state.player.block - before;
@@ -2295,7 +2396,7 @@ fn after_turn_end_seated_inner(state: &mut CombatState, with_consuming_shadow: b
     });
 }
 
-fn consuming_shadow_evoke(state: &mut CombatState) {
+pub(crate) fn consuming_shadow_evoke(state: &mut CombatState) {
     if !state.is_over {
         let stacks = state.player_power_amount(crate::PowerKind::ConsumingShadow);
         if stacks > 0 && state.player.orbs.slots.iter().any(|o| !o.is_empty()) {
@@ -2368,7 +2469,6 @@ fn execute_turn_end_in_hand_effect(
     state: &mut CombatState,
     card_uid: crate::CardUid,
     card_id: cards::CardId,
-    cards_in_hand_at_turn_end: i32,
 ) -> i32 {
     use crate::card_effects::apply_power_to_creature;
     match card_id {
@@ -2461,21 +2561,22 @@ fn execute_turn_end_in_hand_effect(
             }
             0
         }
-        // Apply unblockable HP loss equal to the snapshot of cards in
-        // hand at turn-end (Python `combat.py:2425-2434`). The snapshot
-        // is taken BEFORE any other end-of-turn discard touches the
-        // hand, so each REGRET in the same hand sees the same count.
         cards::CardId::Regret => {
+            let hand_size = state.cards[card_uid.0.get() as usize - 1]
+                .combat_var(VarKey::RegretHandSize);
+            if hand_size == 0 {
+                return 0;
+            }
             let _ = apply_damage_to_player(
                 state,
                 CreatureRef::Player,
-                cards_in_hand_at_turn_end,
+                hand_size,
                 ValueProps::UNBLOCKABLE
                     .union(ValueProps::UNPOWERED)
                     .union(ValueProps::MOVE),
                 Some(card_id),
             );
-            cards_in_hand_at_turn_end
+            hand_size
         }
         // Apply FRAIL 1 to owner (Python `combat.py:2437-2442`). Same
         // skip_next_tick divergence as DOUBT.
@@ -2526,6 +2627,14 @@ pub fn enemy_turn_start(state: &mut CombatState) -> StepResult {
 
     // Step 2: set side to Enemy.
     state.side = Side::Enemy;
+    // Iteration can trigger on the first Status drawn on either side's turn.
+    state.combat_log.status_cards_drawn_this_turn = 0;
+    // Enemy-turn auto-plays have their own first attack/skill for effects
+    // such as Nostalgia and Lethality. Reset before any draw can trigger one.
+    state.player.cards_played_this_turn = [0; 5];
+    for ally in &mut state.allies {
+        ally.cards_played_this_turn = [0; 5];
+    }
 
     // Step 3: fire before_side_turn_start(ENEMY). Side is explicit here
     // because `TurnSideCtx::default()` is `Side::Player`; we must pass
@@ -2577,13 +2686,30 @@ pub fn enemy_turn_start(state: &mut CombatState) -> StepResult {
         let _ = crate::relic_effects::dispatch_after_side_turn_start(state, Side::Enemy);
     });
 
-    // Step 6: combat-end check after listener walk.
-    if state.is_over {
-        return if state.player_won {
-            StepResult::CombatWon
-        } else {
-            StepResult::CombatLost
-        };
+    // A poison kill can trigger Gremlin Horn and pause its draw for Stratagem.
+    // Finish the draw before enemies revive or perform their intents.
+    if state.pending_choice.is_some() {
+        state.pending_end_turn_resume = Some(crate::EndTurnResume::AfterEnemyTurnStart);
+        return StepResult::PendingChoice;
+    }
+    finish_enemy_turn_start(state)
+}
+
+pub(crate) fn resume_after_enemy_turn_start(state: &mut CombatState) -> StepResult {
+    match finish_enemy_turn_start(state) {
+        StepResult::Advanced => end_turn_dispatch_from(state, 3),
+        other => other,
+    }
+}
+
+fn finish_enemy_turn_start(state: &mut CombatState) -> StepResult {
+    // Step 6: Poison can kill the last primary without setting is_over.
+    // Resolve victory before surviving minions can perform their intents.
+    if state.is_over || !state.enemy_uids.is_empty() {
+        match check_combat_end(state) {
+            StepResult::Advanced => {}
+            end => return end,
+        }
     }
 
     // Step 7: advance phase to EnemyTurnExec. P3-5 (sts2-rs-hrz)
@@ -2707,15 +2833,15 @@ pub fn enemy_turn_exec(state: &mut CombatState) -> StepResult {
 
     // Step 3+: the perform walk (with per-monster `on_move_performed`) and the phase
     // advance live in [`run_enemy_perform_walk`] so a mid-turn blocking player
-    // choice (KnowledgeDemon CURSE_OF_KNOWLEDGE) can suspend and resume the
-    // walk at the monster it stopped on.
-    run_enemy_perform_walk(state, acting_enemies, 0)
+    // choice can suspend the walk between hits or monsters.
+    run_enemy_perform_walk(state, acting_enemies, 0, None)
 }
 
 fn run_enemy_perform_walk(
     state: &mut CombatState,
     acting_enemies: smallvec::SmallVec<[(CreatureUid, Option<Intent>); 8]>,
     start_index: usize,
+    mut resume: Option<crate::PendingMultiAttack>,
 ) -> StepResult {
     // Step 3: per alive enemy, perform their current intent; check
     // combat-end after each perform. The `perform_intent` helper
@@ -2732,22 +2858,35 @@ fn run_enemy_perform_walk(
     // multi-state monsters collapse to their turn-0 intent forever.
     let mut slot = start_index;
     while slot < acting_enemies.len() {
-        let (enemy_uid, snapshot_intent) = acting_enemies[slot];
+        let mut multi_attack = resume.take();
+        let (enemy_uid, _) = acting_enemies[slot];
         slot += 1;
-        let live = crate::creature_by_id(&state.creatures, enemy_uid.0);
-        let intent = live.map_or(snapshot_intent, |c| c.intent);
-        let performed_state = live
-            .and_then(|c| c.ai.as_ref())
-            .map(crate::monster_ai::MonsterAi::current_state_id);
-        if let Some(idx) = crate::creature_pos(&state.creatures, enemy_uid.0) {
-            let c = &state.creatures[idx];
-            if c.current_hp > 0 || is_acting_reattach_corpse(state, c) {
-                if let Some(ai) = state.creatures[idx].ai.as_mut() {
-                    ai.begin_move();
-                }
+        // An earlier move can kill a later attacker via Necro Mastery.
+        // Recheck eligibility before executing any part of its move.
+        let Some(idx) = crate::creature_pos(&state.creatures, enemy_uid.0) else {
+            continue;
+        };
+        let c = &state.creatures[idx];
+        if c.current_hp <= 0 && !is_acting_reattach_corpse(state, c) {
+            continue;
+        }
+        let intent = c.intent;
+        let performed_state = c.ai.as_ref().map(crate::monster_ai::MonsterAi::current_state_id);
+        if multi_attack.is_none() {
+            if let Some(ai) = state.creatures[idx].ai.as_mut() {
+                ai.begin_move();
             }
         }
-        let result = perform_intent(state, enemy_uid, intent);
+        let result = perform_intent_with_resume(state, enemy_uid, intent, &mut multi_attack);
+        if multi_attack.is_some() {
+            // The move is still in progress. Record it only after its last hit.
+            state.pending_enemy_exec_resume = Some(crate::PendingEnemyExecResume {
+                acting: acting_enemies,
+                next_index: slot - 1,
+                multi_attack,
+            });
+            return StepResult::PendingChoice;
+        }
         if let (Some(performed), Some(idx)) = (
             performed_state,
             crate::creature_pos(&state.creatures, enemy_uid.0),
@@ -2796,17 +2935,22 @@ fn run_enemy_perform_walk(
         // for the per-`(dead, witness)` iteration semantics.
         dispatch_after_death_listeners(state);
 
-        if state
-            .pending_choice
-            .as_ref()
-            .is_some_and(|pc| pc.kind == crate::ChoiceKind::MonsterCurseSelect)
-        {
-            // Cloned rather than moved: the walk is inside a loop, so the
-            // snapshot must stay live for the (possible) next iteration and
-            // for the resumed walk. Only paid on suspend.
+        // Thorns can kill the last primary without setting is_over.
+        // Resolve victory before any remaining minion takes its turn.
+        if slot < acting_enemies.len() && combat_is_ending(state) {
+            match check_combat_end(state) {
+                StepResult::Advanced => {}
+                end => return end,
+            }
+        }
+
+        // A reaction to the move (e.g. a Stratagem pick on damage) can
+        // block the turn just like a choice requested by the monster.
+        if state.pending_choice.is_some() {
             state.pending_enemy_exec_resume = Some(crate::PendingEnemyExecResume {
-                acting: acting_enemies.clone(),
+                acting: acting_enemies,
                 next_index: slot,
+                multi_attack: None,
             });
             return StepResult::PendingChoice;
         }
@@ -2820,9 +2964,7 @@ fn run_enemy_perform_walk(
     StepResult::Advanced
 }
 
-/// Resume the enemy turn suspended by a monster move's blocking player choice
-/// (KnowledgeDemon CURSE_OF_KNOWLEDGE). Called from
-/// `apply(Action::ResolveChoice)` once the curse pick has been applied.
+/// Resume the enemy turn once the blocking choice and its draw have resolved.
 ///
 /// Finishes the parked perform walk (the monsters that had not yet acted, then
 /// the `on_move_performed` walk + the `EnemyTurnExec -> EnemyTurnEnd` advance),
@@ -2837,7 +2979,7 @@ pub(crate) fn resume_enemy_turn_exec(state: &mut CombatState) -> StepResult {
     let Some(parked) = state.pending_enemy_exec_resume.take() else {
         return StepResult::Advanced;
     };
-    let walk = run_enemy_perform_walk(state, parked.acting, parked.next_index);
+    let walk = run_enemy_perform_walk(state, parked.acting, parked.next_index, parked.multi_attack);
     if !matches!(walk, StepResult::Advanced) {
         // Either combat ended mid-walk, or a LATER monster raised its own
         // blocking choice (a second KnowledgeDemon in one roster) and re-parked.
@@ -2943,11 +3085,22 @@ pub(crate) fn dispatch_after_death_listeners(state: &mut CombatState) {
     }
 }
 
+#[cfg(test)]
 fn perform_intent(
     state: &mut CombatState,
     enemy_uid: CreatureUid,
     intent: Option<Intent>,
 ) -> StepResult {
+    perform_intent_with_resume(state, enemy_uid, intent, &mut None)
+}
+
+fn perform_intent_with_resume(
+    state: &mut CombatState,
+    enemy_uid: CreatureUid,
+    intent: Option<Intent>,
+    multi_attack: &mut Option<crate::PendingMultiAttack>,
+) -> StepResult {
+    let resume = multi_attack.take();
     let dealer = CreatureRef::Enemy(enemy_uid);
     // Forensics frame (`damage_trace`): names the acting monster and its
     // telegraphed intent, so a trace row separates "the enemy hit me" from
@@ -2965,7 +3118,7 @@ fn perform_intent(
     } else {
         None
     };
-    if crate::event_log::armed(state) {
+    if resume.is_none() && crate::event_log::armed(state) {
         let who = crate::event_log::LogCreature::of_uid(state, enemy_uid);
         let move_id = state
             .creatures
@@ -3011,9 +3164,10 @@ fn perform_intent(
         (None, None)
     };
 
-    let effect_before_damage =
-        matches!(intent, Some(Intent::Attack { .. })) && attack_move_id == Some("THIEVERY_MOVE");
-    if effect_before_damage {
+    // Living Fog's new Gas Bomb is already present when Bloat damage is reflected.
+    let effect_before_damage = matches!(intent, Some(Intent::Attack { .. }))
+        && matches!(attack_move_id, Some("THIEVERY_MOVE" | "BLOAT"));
+    if effect_before_damage && resume.is_none() {
         if let Some(effect) = attack_effect_fn {
             effect(state, enemy_uid);
         }
@@ -3025,43 +3179,63 @@ fn perform_intent(
     };
 
     match intent {
-        Some(Intent::Attack { damage }) => {
+        Some(
+            Intent::Attack { damage }
+            | Intent::DeathBlow { damage }
+            | Intent::MultiAttack { damage, .. },
+        ) => {
+            let hits = match intent {
+                Some(Intent::MultiAttack { hits, .. }) => hits,
+                _ => 1,
+            };
             let suck = attacker_suck_amount(state, enemy_uid);
-            let hp_before = (suck > 0).then(|| suck_witness(state));
-            let result = apply_damage_to_player(state, dealer, damage, props, None);
-            if let Some(end) = result {
-                return end;
+            let mut sucked_hits = resume.map_or(0, |r| r.sucked_hits);
+            let hits = resume.map_or(hits, |r| r.remaining_hits);
+            for remaining_hits in (0..hits).rev() {
+                let hp_before = (suck > 0).then(|| suck_witness(state));
+                if let Some(end) = apply_damage_to_player(state, dealer, damage, props, None) {
+                    return end;
+                }
+                hit_allies(state, dealer, damage, props);
+                if hp_before.is_some_and(|before| suck_hit_landed(state, before)) {
+                    sucked_hits += 1;
+                }
+                // Retaliation can kill the dealer. Drop further hits but still
+                // resolve the move effect (e.g. Gremlin Merc's Weak).
+                if (remaining_hits > 0 || state.pending_choice.is_some())
+                    && !crate::creature_by_id(&state.creatures, enemy_uid.0)
+                        .is_some_and(|c| c.current_hp > 0)
+                {
+                    break;
+                }
+                // A damage-triggered draw can pause for Stratagem even on the
+                // final hit. Resume with zero hits to run only the move's effects.
+                if state.pending_choice.is_some() {
+                    *multi_attack = Some(crate::PendingMultiAttack {
+                        remaining_hits,
+                        sucked_hits,
+                    });
+                    return StepResult::PendingChoice;
+                }
             }
-            hit_allies(state, dealer, damage, props);
             consume_attacker_vigor(state, enemy_uid);
-            let sucked_hits =
-                i32::from(hp_before.is_some_and(|before| suck_hit_landed(state, before)));
             apply_suck_strength(state, enemy_uid, suck, sucked_hits);
             if let Some(effect) = attack_effect_fn {
                 effect(state, enemy_uid);
             }
-        }
-        Some(Intent::DeathBlow { damage }) => {
-            let suck = attacker_suck_amount(state, enemy_uid);
-            let hp_before = (suck > 0).then(|| suck_witness(state));
-            let result = apply_damage_to_player(state, dealer, damage, props, None);
-            if let Some(end) = result {
-                return end;
-            }
-            hit_allies(state, dealer, damage, props);
-            consume_attacker_vigor(state, enemy_uid);
-            let sucked_hits =
-                i32::from(hp_before.is_some_and(|before| suck_hit_landed(state, before)));
-            apply_suck_strength(state, enemy_uid, suck, sucked_hits);
-            if let Some(effect) = attack_effect_fn {
-                effect(state, enemy_uid);
-            }
-            if let Some(c) = state
-                .creatures
-                .iter_mut()
-                .find(|c| c.id == enemy_uid.0 && c.current_hp > 0)
-            {
-                c.current_hp = 0;
+            if matches!(intent, Some(Intent::DeathBlow { .. })) {
+                // Self-destruct fires its own death hooks even if retaliation
+                // already killed the attacker during the hit.
+                if let Some(c) = crate::creature_by_id_mut(&mut state.creatures, enemy_uid.0) {
+                    c.current_hp = 0;
+                    let ctx = hooks::AfterDeathCtx {
+                        dead: enemy_uid,
+                        dead_side: crate::Side::Enemy,
+                    };
+                    hooks::dispatch_after_death(state, &ctx);
+                    let _ = crate::relic_effects::dispatch_after_death(state, &ctx);
+                    hooks::dispatch_card_after_death(state);
+                }
             }
         }
         Some(Intent::Escape) => {
@@ -3083,56 +3257,6 @@ fn perform_intent(
                     state.sls2_escaped_species.push(k);
                 }
                 state.escaped_creatures += 1;
-            }
-        }
-        Some(Intent::MultiAttack { damage, hits }) => {
-            // Mirrors Python's `multi_attack_intent` at
-            // `sts2_env/monsters/intents.py`: one `deal_damage` call per
-            // hit, each running the full `modify_damage` / block /
-            // `modify_hp_lost` / `after_damage` cycle. The `hits` count
-            // is a `u8` (intent.rs); we cast to a loop counter directly.
-            //
-            // Bead sts2-rs-v7isp: between hits, re-check that the dealer
-            // is still alive. Reflective Thorns / FlameBarrier on the
-            // player can kill the dealer mid-chain (2nd hit reflects
-            // lethal damage back); without this guard the remaining
-            // hits would land from a 0-HP dealer and the post-loop
-            // `effect_fn` would fire on a dead enemy. Python guards
-            // each hit on `dealer.is_alive` for the same reason.
-            let suck = attacker_suck_amount(state, enemy_uid);
-            let mut sucked_hits = 0_i32;
-            for _ in 0..hits {
-                let dealer_alive = state
-                    .creatures
-                    .iter()
-                    .any(|c| c.id == enemy_uid.0 && c.current_hp > 0);
-                if !dealer_alive {
-                    break;
-                }
-                let hp_before = (suck > 0).then(|| suck_witness(state));
-                let result = apply_damage_to_player(state, dealer, damage, props, None);
-                if let Some(end) = result {
-                    return end;
-                }
-                hit_allies(state, dealer, damage, props);
-                if hp_before.is_some_and(|before| suck_hit_landed(state, before)) {
-                    sucked_hits += 1;
-                }
-            }
-            consume_attacker_vigor(state, enemy_uid);
-            apply_suck_strength(state, enemy_uid, suck, sucked_hits);
-            // Re-resolve `effect_fn` against the live state: the pre-loop
-            // snapshot is stale if the dealer died mid-chain. Only fire
-            // when the dealer is still alive at chain end (Python
-            // semantics: post-attack effects don't run from a corpse).
-            let dealer_alive_at_end = state
-                .creatures
-                .iter()
-                .any(|c| c.id == enemy_uid.0 && c.current_hp > 0);
-            if dealer_alive_at_end {
-                if let Some(effect) = attack_effect_fn {
-                    effect(state, enemy_uid);
-                }
             }
         }
         // ── Non-attack intents. ─────────────────────────────────────────
@@ -3348,6 +3472,9 @@ pub(crate) fn try_fairy_in_a_bottle_prevent_death(state: &mut CombatState) -> bo
     let revive = (max_hp.saturating_mul(30) / 100).max(1).min(max_hp);
     state.creatures[idx].current_hp = revive;
     state.player.current_hp = revive;
+    if crate::relic_effects::helpers::player_owns_relic(state, crate::RelicKind::RedSkull) {
+        crate::relic_effects::helpers::red_skull_check_hp(state);
+    }
     let _ = crate::relic_effects::dispatch_after_potion_used(
         state,
         crate::potions::PotionKind::FairyInABottle,
@@ -3653,6 +3780,8 @@ pub fn apply_damage_to_player(
         );
     }
     if actual_hp_lost > 0 {
+        state.combat_log.hp_lost_this_combat = state.combat_log.hp_lost_this_combat
+            .saturating_add(actual_hp_lost as u32);
         state.combat_log.hp_lost_this_turn = state.combat_log.hp_lost_this_turn.saturating_add(1);
         state.combat_log.unblocked_damage_received_this_combat = state
             .combat_log
@@ -3668,9 +3797,16 @@ pub fn apply_damage_to_player(
     state.sync_creature_block_from_player();
     state.sync_creature_current_hp_from_player();
 
+    // Resolve Osty's share before the player's overflow. Necro Mastery
+    // can end combat before Centennial Puzzle would reshuffle the discard.
     if let Some(osty_uid) = osty_reflect_uid {
         if state.player.current_hp > 0 {
             hooks::dispatch_after_current_hp_changed(state, osty_uid, -osty_absorbed_hp_loss);
+        }
+    }
+    if actual_hp_lost > 0 {
+        if let Some(player) = state.player.creature_uid {
+            hooks::dispatch_after_current_hp_changed(state, player, -actual_hp_lost);
         }
     }
 
@@ -3678,12 +3814,26 @@ pub fn apply_damage_to_player(
         state.reduce_melancholy_cost_on_death();
     }
 
-    // Step 6: after-damage event hooks. FlameBarrier / Poison after-
-    // damage arms route here; bead 3to wires the deferred-effect queue.
-    // Bead `sts2-rs-6ynt.6.3` threads `modified_hp_loss` so Inferno's
-    // post-walk reaction can gate on `damage > 0` (player-side
-    // received-damage path).
+    // Step 6: resolve the dealer's powers before the target's reactions,
+    // as in the enemy-target path. Thorns can kill the dealer before
+    // Paper Cuts triggers, but Flame Barrier hits after it has resolved.
+    let was_fully_blocked = !unblockable
+        && (absorbed > 0 || state.player.block > 0)
+        && modified_hp_loss == 0
+        && osty_absorbed_hp_loss == 0;
+    hooks::dispatch_after_damage_given(
+        state,
+        &ctx,
+        modified_hp_loss,
+        final_damage,
+        was_fully_blocked,
+    );
     hooks::dispatch_after_damage_received(state, &ctx, modified_hp_loss);
+    // Emotion Chip counts any hit that wasn't fully blocked, even if Weak
+    // rounded the damage to zero or Osty, Buffer or Tungsten Rod prevented HP loss.
+    if modified_hp_loss == 0 && !was_fully_blocked {
+        crate::relic_effects::emotion_chip::arm(state);
+    }
     if state.player.current_hp > 0 && state.player_power_amount(crate::PowerKind::Reflect) > 0 {
         let reflect_amt = crate::powers::regent::reflect_damage_to_dealer(
             absorbed,
@@ -3702,17 +3852,6 @@ pub fn apply_damage_to_player(
             );
         }
     }
-    let was_fully_blocked = !unblockable
-        && (absorbed > 0 || state.player.block > 0)
-        && modified_hp_loss == 0
-        && osty_absorbed_hp_loss == 0;
-    hooks::dispatch_after_damage_given(
-        state,
-        &ctx,
-        modified_hp_loss,
-        final_damage,
-        was_fully_blocked,
-    );
 
     // Bead `sts2-rs-6jk` (j87-a): parallel relic_effects channel. The
     // `DamageGivenCtx` payload requires non-optional `CreatureUid` for both
@@ -3957,17 +4096,13 @@ pub fn combat_is_ending(state: &CombatState) -> bool {
     }
     let mut any_primary_present = false;
     let mut alive_primary = 0usize;
-    let mut adaptable_corpse = false;
-    // Presence-summary gates hoisted out of the loop (bit-identical: with no
-    // live Minion / Adaptable power the per-creature scans always miss).
-    let minion_possible = state
-        .powers
-        .present_kinds()
-        .contains(crate::PowerKind::Minion);
-    let adaptable_possible = state
-        .powers
-        .present_kinds()
-        .contains(crate::PowerKind::Adaptable);
+    let mut pending_revive = false;
+    // Skip per-creature scans when no relevant powers are present.
+    let present = state.powers.present_kinds();
+    let minion_possible = present.contains(crate::PowerKind::Minion);
+    let revive_possible = present.contains(crate::PowerKind::Adaptable)
+        || present.contains(crate::PowerKind::SteamEruption)
+        || present.contains(crate::PowerKind::Stock);
     for uid in &state.enemy_uids {
         let Some(c) = crate::creature_by_id(&state.creatures, uid.0) else {
             continue;
@@ -3985,18 +4120,19 @@ pub fn combat_is_ending(state: &CombatState) -> bool {
         any_primary_present = true;
         if c.current_hp > 0 {
             alive_primary += 1;
-        } else if adaptable_possible
+        } else if revive_possible
             && c.powers.iter().any(|puid| {
-                state
-                    .powers
-                    .get_by_id(puid.0)
-                    .is_some_and(|p| p.kind == crate::PowerKind::Adaptable)
+                state.powers.get_by_id(puid.0).is_some_and(|p| {
+                    p.kind == crate::PowerKind::Adaptable
+                        || (matches!(p.kind, crate::PowerKind::SteamEruption | crate::PowerKind::Stock)
+                            && p.amount > 0)
+                })
             })
         {
-            adaptable_corpse = true;
+            pending_revive = true;
         }
     }
-    any_primary_present && alive_primary == 0 && !adaptable_corpse
+    any_primary_present && alive_primary == 0 && !pending_revive
 }
 
 #[must_use]
@@ -4044,6 +4180,12 @@ pub fn check_combat_end(state: &mut CombatState) -> StepResult {
             let _ = crate::relic_effects::dispatch_after_combat_end(state);
             return StepResult::CombatLost;
         }
+    }
+
+    // A potion can check for victory while Gremlin Horn is still drawing.
+    // Leave the pending death power for the draw to resolve.
+    if state.combat_log.after_death_resume.is_some() {
+        return StepResult::Advanced;
     }
 
     let minion_possible = state
@@ -4141,6 +4283,7 @@ pub fn check_combat_end(state: &mut CombatState) -> StepResult {
         // walk the same powers-then-relics listener set; victory-only
         // listeners (e.g., BurningBlood's HEAL=6) fire here, then the
         // generic combat-end listeners fire below.
+        melt_toy_box_relic_due_this_combat(state);
         hooks::dispatch_after_combat_victory(state, &CombatLifecycleCtx::default());
         hooks::dispatch_after_combat_end(state, &CombatLifecycleCtx::default());
         // Bead `sts2-rs-j87`: parallel relic-effects bus drain. Order
@@ -4259,7 +4402,7 @@ pub fn consume_free_card_power(
         CardType::Attack => PowerKind::FreeAttack,
         CardType::Skill => PowerKind::FreeSkill,
         CardType::Power => PowerKind::FreePower,
-        CardType::Curse | CardType::Status => return None,
+        CardType::Curse | CardType::Status | CardType::Quest => return None,
     };
     // J07: this runs on every card play and almost never finds a Free*
     // power. `present_kinds` is a superset of every live kind, so with no
@@ -4339,16 +4482,10 @@ pub fn flush_rupture_deferred_strength(state: &mut CombatState) {
     }
 }
 
-/// Fire `after_card_exhausted` on both event buses — relic-effects first,
-/// then hooks — for a play-time / Corruption / pulled-from-Play exhaust.
-/// Mirrors Python's `fire_after_card_exhausted` at `combat.py:904`.
-///
-/// Not the end-of-turn ethereal sweep, so `caused_by_ethereal = false`
-/// (DarkEmbrace draws immediately; bead `sts2-rs-umouk`). The sweep site in
-/// [`end_player_turn_phase_two`] stays hand-written: it fires the buses in
-/// the opposite order and brackets the relic drain with
-/// `combat_log.exhaust_sweep_ethereal`.
-fn fire_after_card_exhausted(
+/// Resolve play-time exhausts in the same order as other exhausts. Powers
+/// run first so Feel No Pain can trigger Juggernaut before Forgotten Soul
+/// rolls its target. Ethereal exhausts defer draws and use a separate path.
+pub fn fire_after_card_exhausted(
     state: &mut CombatState,
     card_id: cards::CardId,
     card_uid: crate::CardUid,
@@ -4356,6 +4493,13 @@ fn fire_after_card_exhausted(
     card_tags: cards::CardTags,
     card_type: cards::CardType,
 ) {
+    let hook_exhaust_ctx = CardCtx {
+        card_id: Some(card_id),
+        card_uid: Some(card_uid),
+        card_tags,
+        card_type: Some(card_type),
+    };
+    hooks::dispatch_after_card_exhausted(state, &hook_exhaust_ctx, false);
     let exhaust_ctx = crate::relic_effects::CardEventCtx {
         card_id,
         card_uid: Some(card_uid),
@@ -4364,13 +4508,6 @@ fn fire_after_card_exhausted(
         energy_spent: 0,
     };
     let _ = crate::relic_effects::dispatch_after_card_exhausted(state, &exhaust_ctx);
-    let hook_exhaust_ctx = CardCtx {
-        card_id: Some(card_id),
-        card_uid: Some(card_uid),
-        card_tags,
-        card_type: Some(card_type),
-    };
-    hooks::dispatch_after_card_exhausted(state, &hook_exhaust_ctx, false);
 }
 
 pub(crate) fn history_course_replays(
@@ -4402,6 +4539,7 @@ fn stamp_last_attack_skill_played(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CardPlayFinish {
     card: crate::cards::Card,
+    stars_spent: i32,
     card_idx: usize,
     card_uid: crate::CardUid,
     target_uid: Option<CreatureUid>,
@@ -4418,8 +4556,66 @@ pub struct CardPlayFinish {
     first_in_series_before: u32,
     rebound_amount_at_play_start: i32,
     nostalgia_prior_attacks_skills: u32,
+    /// The Rebound stack this play uses was already spent (the play paused
+    /// for a choice; see `spend_rebound_before_choice`).
+    rebound_spent_before_choice: bool,
+    feral_returns_to_hand: bool,
     resume_stage: u8,
     replays_done: i32,
+}
+
+/// The game settles where a played card will go, and spends the Rebound stack
+/// that sends it to the top of the draw pile, before the card's effect runs:
+/// the stack is already gone while the card waits for a choice (Headbutt,
+/// Burning Pact, Armaments) and while it plays other cards (Beat Down).
+fn commit_draw_top_redirect(
+    state: &mut CombatState,
+    card: &crate::cards::Card,
+    feral_returns_to_hand: bool,
+    corruption_active_pre_dispatch: bool,
+    nostalgia_prior_attacks_skills: u32,
+    rebound_amount_at_play_start: i32,
+) -> Option<DrawTopRedirect> {
+    let is_dupe = card.combat_var(VarKey::IsDupe) != 0;
+    let leaves_play_elsewhere = crate::card_effects::card_exhausts_inst(card)
+        || (card.card_type == cards::CardType::Skill && corruption_active_pre_dispatch)
+        || card.card_type == cards::CardType::Power
+        || is_dupe
+        || matches!(card.card_id, cards::CardId::ShiningStrike | cards::CardId::ParticleWall);
+    if leaves_play_elsewhere {
+        return None;
+    }
+    let is_attack_or_skill = matches!(
+        card.card_type,
+        cards::CardType::Attack | cards::CardType::Skill
+    );
+    let redirect = resolve_draw_top_redirect(
+        state,
+        is_attack_or_skill,
+        i64::from(nostalgia_prior_attacks_skills) + 1,
+        rebound_amount_at_play_start,
+        feral_returns_to_hand,
+    );
+    if redirect == Some(DrawTopRedirect::Rebound) {
+        consume_rebound_stack(state);
+    }
+    redirect
+}
+
+/// A replay that pauses for a choice spends the stack the same way, if the
+/// first run of the effect has not already done so.
+fn spend_rebound_before_choice(state: &mut CombatState, mut fin: CardPlayFinish) -> CardPlayFinish {
+    if !fin.rebound_spent_before_choice {
+        fin.rebound_spent_before_choice = commit_draw_top_redirect(
+            state,
+            &fin.card,
+            fin.feral_returns_to_hand,
+            fin.corruption_active_pre_dispatch,
+            fin.nostalgia_prior_attacks_skills,
+            fin.rebound_amount_at_play_start,
+        ) == Some(DrawTopRedirect::Rebound);
+    }
+    fin
 }
 
 pub fn play_card(state: &mut CombatState, hand_index: u8, target: Option<u8>) -> StepResult {
@@ -4583,30 +4779,19 @@ pub fn play_card(state: &mut CombatState, hand_index: u8, target: Option<u8>) ->
         );
     }
 
-    let star_cost = crate::effective_star_cost_in_combat(state, &card);
-    if star_cost > 0 {
-        state.spend_stars(star_cost);
-        if state.is_over {
-            return if state.player_won {
-                StepResult::CombatWon
-            } else {
-                StepResult::CombatLost
-            };
-        }
+    let stars_spent = spend_card_stars(state, card_idx);
+    if stars_spent > 0 && state.is_over {
+        return if state.player_won {
+            StepResult::CombatWon
+        } else {
+            StepResult::CombatLost
+        };
     }
 
     cards::move_card(&mut state.player, card_uid, PileKind::Hand, PileKind::Play)
         .expect("hand_index validated above");
 
-    if matches!(
-        card.affliction,
-        Some(crate::card_afflictions::CardAffliction {
-            kind: crate::card_afflictions::CardAfflictionKind::Bound,
-            ..
-        })
-    ) {
-        state.combat_log.chains_bound_card_played_this_turn = true;
-    }
+    record_bound_play(state, card_idx);
 
     let weighted_drain: i8 = if let Some(crate::card_afflictions::CardAffliction {
         kind: crate::card_afflictions::CardAfflictionKind::Weighted,
@@ -4697,8 +4882,7 @@ pub fn play_card(state: &mut CombatState, hand_index: u8, target: Option<u8>) ->
     state.combat_log.osty_attacks_at_card_play_start = state.combat_log.osty_attacks_this_turn;
     state.player.attack_command_suppressed_this_play = false;
 
-    state.player.card_plays_started_this_turn =
-        state.player.card_plays_started_this_turn.saturating_add(1);
+    count_card_play_start(state);
 
     // ── Card effect dispatch ─────────────────────────────────────────────
     // Bead sts2-rs-ov4 (P6-1): replaced the per-CardId `match` arm with a
@@ -4711,11 +4895,24 @@ pub fn play_card(state: &mut CombatState, hand_index: u8, target: Option<u8>) ->
     // engine treats identically to `Resolved` for state-machine purposes —
     // the energy/hand/discard plumbing still runs, matching Python's
     // behaviour for cards whose factories yield empty `EffectsList`s.
+    // The Rebound stack that will send this card to the top of the draw pile
+    // is spent before the effect runs: cards the effect plays (Beat Down)
+    // find it gone, and a Rebound among them leaves its own stack behind.
+    let feral_returns_to_hand = reserve_feral_return(state, &card, resolved_cost, false);
+    let rebound_spent_before_effect = commit_draw_top_redirect(
+        state,
+        &card,
+        feral_returns_to_hand,
+        corruption_active_pre_dispatch,
+        nostalgia_prior_attacks_skills,
+        rebound_amount_at_play_start,
+    ) == Some(DrawTopRedirect::Rebound);
     let _result = crate::card_effects::dispatch_for_card(state, card_uid, card.card_id, target_uid);
 
 
     let fin = CardPlayFinish {
         card,
+        stars_spent,
         card_idx,
         card_uid,
         target_uid,
@@ -4728,6 +4925,8 @@ pub fn play_card(state: &mut CombatState, hand_index: u8, target: Option<u8>) ->
         first_in_series_before,
         rebound_amount_at_play_start,
         nostalgia_prior_attacks_skills,
+        rebound_spent_before_choice: rebound_spent_before_effect,
+        feral_returns_to_hand,
         resume_stage: 0,
         replays_done: 0,
     };
@@ -4736,6 +4935,7 @@ pub fn play_card(state: &mut CombatState, hand_index: u8, target: Option<u8>) ->
         if state.is_over {
             resolve_inline_auto_play_choices(state);
         } else {
+            let fin = spend_rebound_before_choice(state, fin);
             state.pending_play = Some(crate::PendingPlay { finish: fin });
             return StepResult::PendingChoice;
         }
@@ -4744,14 +4944,67 @@ pub fn play_card(state: &mut CombatState, hand_index: u8, target: Option<u8>) ->
     finish_card_play(state, fin)
 }
 
+/// Toy Box melts its next wax relic when the third combat since the last melt
+/// is won, and its turn comes before the wax relics' (they were obtained
+/// after it): a relic melting in this combat does not get its own
+/// end-of-combat effect (Meat on the Bone does not heal). The run bridge
+/// advances the Toy Box count and records the melt after the combat; this
+/// marks the same relic early so the victory hooks skip it.
+fn melt_toy_box_relic_due_this_combat(state: &mut CombatState) {
+    const TOY_BOX_COMBATS: i32 = 3;
+    let due = state.relics.iter().any(|r| {
+        !r.is_melted
+            && r.kind == crate::RelicKind::ToyBox
+            && (r.counter.saturating_add(1)) % TOY_BOX_COMBATS == 0
+    });
+    if !due {
+        return;
+    }
+    if let Some(index) = state.relics.iter().position(|r| r.is_wax && !r.is_melted) {
+        state.relics.set_melted(index, true);
+    }
+}
+
+/// Whether a card counts as Ethereal for the "Ethereal cards played" tally
+/// (Pull From Below, Banshee's Cry): its own keyword, a this-combat grant
+/// (Ghost Seed), or Hex on the player when the play finishes.
 pub fn card_is_ethereal_at_play(state: &CombatState, card: &crate::cards::Card) -> bool {
     crate::card_effects::card_ethereal_inst(card)
         || card.combat_var(crate::cards::VarKey::EtherealThisCombat) != 0
         || state.player_power_amount(crate::PowerKind::Hex) > 0
 }
 
-fn rebound_redirects_to_draw_top(stacks_at_play_start: i32) -> bool {
-    stacks_at_play_start > 0
+// Cards created by the effect itself or by Calamity see this play.
+// Later copies from relics such as Music Box only see subsequent plays.
+fn record_ethereal_play(state: &mut CombatState, cards_before_relics: usize) {
+    state.combat_log.ethereal_cards_played_this_combat = state
+        .combat_log
+        .ethereal_cards_played_this_combat
+        .saturating_add(1);
+    state.discount_existing_banshees_cries(cards_before_relics);
+}
+
+/// Reserve the return before the card can play another attack. Uproar
+/// gets first claim even though the attack it plays finishes first.
+fn reserve_feral_return(
+    state: &mut CombatState,
+    card: &cards::Card,
+    cost: i32,
+    auto_played: bool,
+) -> bool {
+    if card.card_type != cards::CardType::Attack || cost != 0 {
+        return false;
+    }
+    let skips_dupe = (!auto_played || state.game_version >= crate::GameVersion::V0_111_0)
+        && card.combat_var(VarKey::IsDupe) != 0;
+    let stacks = state.player_power_amount(crate::PowerKind::Feral);
+    let count = &mut state.combat_log.zero_cost_attacks_played_this_turn;
+    let returns = !skips_dupe && (*count as i32) < stacks;
+    // Feral includes attacks played before the power was acquired.
+    if returns || stacks == 0 {
+        *count = count.saturating_add(1);
+    }
+    returns
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -4765,29 +5018,33 @@ fn resolve_draw_top_redirect(
     is_attack_or_skill: bool,
     started_attacks_skills: i64,
     rebound_stacks: i32,
+    feral_applies: bool,
 ) -> Option<DrawTopRedirect> {
     // Read the stack off the mirror+legacy union, as every call site did.
     let nostalgia = state.player_power_amount(crate::PowerKind::Nostalgia);
     let nostalgia_applies =
         is_attack_or_skill && nostalgia > 0 && started_attacks_skills <= i64::from(nostalgia);
-    let rebound_applies = rebound_redirects_to_draw_top(rebound_stacks);
-    match (nostalgia_applies, rebound_applies) {
-        (false, false) => return None,
-        (true, false) => return Some(DrawTopRedirect::Nostalgia),
-        (false, true) => return Some(DrawTopRedirect::Rebound),
-        (true, true) => {}
+    if rebound_stacks <= 0 {
+        return nostalgia_applies.then_some(DrawTopRedirect::Nostalgia);
     }
-    // Both would redirect: whichever the player picked up first runs first.
+    if !nostalgia_applies && !feral_applies {
+        return Some(DrawTopRedirect::Rebound);
+    }
+    // Rebound only redirects a card still headed for discard. Feral always
+    // returns the attack to hand, but can't undo an earlier Rebound spend.
     for uid in state.player_power_uids() {
         match state.powers.get_by_id(uid.0).map(|p| p.kind) {
-            Some(crate::PowerKind::Nostalgia) => return Some(DrawTopRedirect::Nostalgia),
+            Some(crate::PowerKind::Feral) if feral_applies => return None,
+            Some(crate::PowerKind::Nostalgia) if nostalgia_applies => {
+                return Some(DrawTopRedirect::Nostalgia);
+            }
             Some(crate::PowerKind::Rebound) => return Some(DrawTopRedirect::Rebound),
             _ => {}
         }
     }
     // Neither instance is reachable through the uid walk (a test fixture that
     // pushed an amount without a power row). Keep the pre-GH-#650 answer.
-    Some(DrawTopRedirect::Nostalgia)
+    nostalgia_applies.then_some(DrawTopRedirect::Nostalgia)
 }
 
 fn fire_draw_top_redirect(state: &mut CombatState, which: DrawTopRedirect) {
@@ -4816,6 +5073,19 @@ fn consume_rebound_stack(state: &mut CombatState) {
             delta: -1,
         }],
     );
+}
+
+fn spend_card_stars(state: &mut CombatState, card_idx: usize) -> i32 {
+    if state.cards[card_idx].card_id == cards::CardId::Stardust {
+        // Pay X before The Sealed Throne grants stars. Store X + 1 so even
+        // a zero payment stays fixed through the card body and replays.
+        let spent = state.spend_stars_for_card(i32::from(state.player.stars));
+        state.cards[card_idx].set_combat_var(VarKey::AutoPlayStarX, spent + 1);
+        spent
+    } else {
+        let cost = crate::effective_star_cost_in_combat(state, &state.cards[card_idx]);
+        state.spend_stars_for_card(cost)
+    }
 }
 
 pub(crate) fn spend_card_energy(
@@ -4865,23 +5135,43 @@ pub(crate) fn check_for_empty_hand(state: &mut CombatState) {
     }
 }
 
-/// sls2：重放（OneTwoPunch / Duplicator / Glam / Echo Form）时的遗物侧 before_card_played。
-fn fire_relic_before_card_played_for_replay(
+// Danse Macabre sees the current cost on each play. The previous play
+// can change it (e.g. Borrowed Time), but X retains the original spend.
+fn replay_power_cost(state: &CombatState, uid: crate::CardUid, original: i32) -> i32 {
+    let card = &state.cards[uid.0.get() as usize - 1];
+    if card.is_x_cost() {
+        original
+    } else {
+        hooks::effective_card_cost_inst(state, card, uid)
+    }
+}
+
+/// Pre-play hooks shared by replays from hand and auto-play.
+fn before_card_replay(
     state: &mut CombatState,
-    card: &crate::cards::Card,
-    card_uid: crate::CardUid,
-    target_uid: Option<CreatureUid>,
+    played_ctx: crate::relic_effects::CardEventCtx,
+    card_type: cards::CardType,
     resolved_cost: i32,
 ) {
+    // Feral counts each earlier free attack play, including replays. Once
+    // active, it spends a return only on the original card's redirect.
+    if card_type == cards::CardType::Attack
+        && resolved_cost == 0
+        && state.player_power_amount(crate::PowerKind::Feral) == 0
+    {
+        let count = &mut state.combat_log.zero_cost_attacks_played_this_turn;
+        *count = count.saturating_add(1);
+    }
     if relic_channel_live(state, PlannedChannel::BeforeCardPlayed) {
         let ctx = crate::relic_effects::CardEventCtx {
-            card_id: card.card_id,
-            card_uid: Some(card_uid),
-            target: target_uid,
-            card_tags: card.tags,
             energy_spent: resolved_cost.max(0),
+            ..played_ctx
         };
         let _ = crate::relic_effects::dispatch_before_card_played(state, &ctx);
+    }
+    // A nested play can turn the player away from the replay's target.
+    if let Some(target) = played_ctx.target {
+        hooks::update_surrounded_facing(state, target);
     }
 }
 
@@ -4889,6 +5179,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
     let fin_copy = fin.clone();
     let CardPlayFinish {
         card,
+        stars_spent,
         card_idx,
         card_uid,
         target_uid,
@@ -4901,6 +5192,8 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
         first_in_series_before,
         rebound_amount_at_play_start,
         nostalgia_prior_attacks_skills,
+        rebound_spent_before_choice,
+        feral_returns_to_hand,
         resume_stage,
         replays_done,
     } = fin;
@@ -4910,7 +5203,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
         card_uid: Some(card_uid),
         target: target_uid,
         card_tags: card.tags,
-        energy_spent: 0,
+        energy_spent: resolved_cost,
     };
     let hook_played_ctx = hooks::CardCtx {
         card_id: Some(card.card_id),
@@ -4918,10 +5211,63 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
         card_tags: card.tags,
         card_type: Some(card.card_type),
     };
-    // sls2：从重放的选牌续行时，第一次出牌的收尾已经做过，跳过
+    let echo_this_card =
+        i64::from(first_in_series_before) < i64::from(echo_form_amount_at_play_start);
+    let after_play = |state: &mut CombatState, last_play: bool| {
+        // Replays share one Void Form charge. Spend it before Mummified Hand
+        // checks costs on the final play, keeping earlier replay choices free.
+        if last_play {
+            bump_void_form_play_tally(state);
+        }
+        if relic_channel_live(state, PlannedChannel::AfterCardPlayed) {
+            let _ = crate::relic_effects::dispatch_after_card_played(state, &played_ctx);
+        }
+        // One star payment per card. Black Hole lands after the final attack
+        // (including Skittish block), before Curl Up reacts to that play.
+        if last_play {
+            state.apply_black_hole_on_stars_event(stars_spent);
+        }
+        let cards_before_relics = hooks::dispatch_after_card_played(state, &hook_played_ctx);
+        // Goopy grows after each resolved play, including replays, before
+        // the next play calculates its block.
+        crate::enchantment_hooks::dispatch_after_card_played(state, card_uid);
+        cards_before_relics
+    };
+    // Swift can pause its draw for Stratagem. Finish the draw before
+    // after-play listeners run, without firing the enchantment twice.
+    const AFTER_ENCHANTMENT: u8 = 3;
+    // An after-play draw (e.g. Iron Club) can pause for Stratagem. The pick
+    // and the draw take hand slots before late effects such as Make It So.
+    // Resume after the play tallies, without repeating the relic hooks.
+    const BEFORE_LATE_EFFECTS: u8 = 4;
+    const BEFORE_ECHO_LATE_EFFECTS: u8 = 5;
+    let pause_for_draw = |state: &mut CombatState, stage, done| {
+        if state.pending_draw_resume.is_none() || state.pending_choice.is_none() || state.is_over {
+            return false;
+        }
+        let finish = CardPlayFinish {
+            resume_stage: stage,
+            replays_done: done,
+            ..fin_copy
+        };
+        state.pending_play = Some(crate::PendingPlay { finish });
+        true
+    };
     if resume_stage == 0 {
+        crate::enchantment_hooks::dispatch_on_card_played(state, card_uid);
+        if state.pending_choice.is_some() {
+            if state.is_over {
+                resolve_inline_auto_play_choices(state);
+            } else {
+                let finish = CardPlayFinish { resume_stage: AFTER_ENCHANTMENT, ..fin_copy };
+                state.pending_play = Some(crate::PendingPlay { finish });
+                return StepResult::PendingChoice;
+            }
+        }
+    }
 
-    crate::enchantment_hooks::dispatch_on_card_played(state, card_uid);
+    // Replays have already finished the initial play.
+    if resume_stage == 0 || resume_stage == AFTER_ENCHANTMENT {
 
     if weighted_drain != 0 {
         state.player.energy = state.player.energy.saturating_sub(i32::from(weighted_drain)).max(0);
@@ -4945,46 +5291,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
 
     stamp_last_attack_skill_played(state, &card, card_uid);
 
-    let kept_free_riders = {
-        let c = &state.cards[card_idx];
-        (
-            c.combat_var(VarKey::FreeThisTurn),
-            c.combat_var(VarKey::FreeUntilPlayed),
-            c.combat_var(VarKey::CostReductionUntilPlayed),
-        )
-    };
-    state.restore_wire_cost_expiring_on_play(card_uid);
-    {
-        let c = &mut state.cards[card_idx];
-        if kept_free_riders.0 != 0 {
-            c.set_combat_var(VarKey::FreeThisTurn, kept_free_riders.0);
-        }
-        if kept_free_riders.1 != 0 {
-            c.set_combat_var(VarKey::FreeUntilPlayed, kept_free_riders.1);
-        }
-        if kept_free_riders.2 != 0 {
-            c.set_combat_var(VarKey::CostReductionUntilPlayed, kept_free_riders.2);
-        }
-    }
-
-    // Bead `sts2-rs-j87`: fire `after_card_played` on the
-    // relic-effects bus. This is a fresh runtime site — the legacy
-    // hooks-family equivalent of after-card-played is not wired in
-    // `play_card` today (the channel was defined by bead `sts2-rs-2ax`
-    // but never wired). DaughterOfTheWind / LostWisp / FakeStrikeDummy
-    // listeners (filed under bead `sts2-rs-01o`) will register
-    // on this channel.
-    if relic_channel_live(state, PlannedChannel::AfterCardPlayed) {
-        let _ = crate::relic_effects::dispatch_after_card_played(state, &played_ctx);
-    }
-
-    // Bead `sts2-rs-zlx.3`: also fire the hooks-family
-    // `after_card_played` bus so player-side power listeners
-    // (RagePower / AfterimagePower / PhantomBladesPower) get their
-    // bodies applied after the read-only walk. The `relic_effects`
-    // bus above handles relic listeners; the two buses are siblings,
-    // not alternatives.
-    hooks::dispatch_after_card_played(state, &hook_played_ctx);
+    let cards_before_relics = after_play(state, extra_plays <= 0 && !echo_this_card);
 
     // Bead `sts2-rs-22ttw`: apply RupturePower's deferred Strength now that
     // the card has fully resolved. See [`flush_rupture_deferred_strength`].
@@ -5004,27 +5311,24 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
             state.player.cards_played_this_turn[idx].saturating_add(1);
     }
 
-    if crate::card_effects::card_ethereal_inst(&card) {
-        state.combat_log.ethereal_cards_played_this_combat = state
-            .combat_log
-            .ethereal_cards_played_this_combat
-            .saturating_add(1);
+    if card_is_ethereal_at_play(state, &card) {
+        record_ethereal_play(state, cards_before_relics);
     }
 
     if card.card_type == crate::cards::CardType::Skill {
         state.discount_pinpoint_on_skill_played();
     }
 
-    // Bead `sts2-rs-6ynt.11`: enchantment `after_card_played` channel.
-    // Python's `enchantments.after_card_played(card)` runs after the
-    // card body fully resolves so first-play markers (Swift / Sown /
-    // Vigorous / Glam) can flip and Goopy can tick its exhaust
-    // counter. Fires after the power-bus + relic-bus
-    // `after_card_played` walks so enchantment side-effects observe
-    // any state changes those listeners produced.
-    crate::enchantment_hooks::dispatch_after_card_played(state, card_uid);
-
-    crate::card_effects::fire_late_effects(state, &hook_played_ctx);
+    if pause_for_draw(state, BEFORE_LATE_EFFECTS, 0) {
+        return StepResult::PendingChoice;
+    }
+    }
+    if matches!(
+        resume_stage,
+        0 | AFTER_ENCHANTMENT | BEFORE_LATE_EFFECTS | BEFORE_ECHO_LATE_EFFECTS
+    ) {
+        fire_late_effects(state, &hook_played_ctx, played_ctx.energy_spent);
+    }
 
     // ── OneTwoPunch replay loop (bead `sts2-rs-76t5`) ────────────────────
     // Replay the card `extra_plays` additional times (mirrors the
@@ -5038,10 +5342,12 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
     //
     // Combat-end short-circuit: if a replay killed the last enemy,
     // stop replaying to avoid `apply_damage` on an empty board.
-    } // sls2：resume_stage == 0
-
-    let first_replay = if resume_stage == 1 { replays_done } else { 0 };
-    let replay_count = if resume_stage == 2 { 0 } else { extra_plays.max(0) };
+    let first_replay = replays_done;
+    let replay_count = if matches!(resume_stage, 2 | BEFORE_ECHO_LATE_EFFECTS) {
+        0
+    } else {
+        extra_plays.max(0)
+    };
     for replay_i in first_replay..replay_count {
         // sls2：从这次重放的选牌续行：它的 OnPlay 已做完，直接接 AfterCardPlayed 起的收尾
         let resumed_here = resume_stage == 1 && replay_i == first_replay;
@@ -5049,8 +5355,12 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
         if multi_play_stops_v0111(state) {
             break;
         }
-        fire_relic_before_card_played_for_replay(state, &card, card_uid, target_uid, resolved_cost);
-        crate::hooks::dispatch_before_card_played_powers(state, resolved_cost, card_is_ethereal);
+        before_card_replay(state, played_ctx, card.card_type, resolved_cost);
+        crate::hooks::dispatch_before_card_played_powers(
+            state,
+            replay_power_cost(state, card_uid, resolved_cost),
+            card_is_ethereal,
+        );
         crate::hooks::juggling_before_card_played_v0111(state, card_uid, card.card_type);
         let _ = consume_free_card_power(state, card.card_type);
         // Stomp's shave is a `BeforeCardPlayed` hook — pre-body, once per
@@ -5058,6 +5368,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
         if card.card_type == crate::cards::CardType::Attack {
             state.discount_stomp_on_attack_played();
         }
+        count_card_play_start(state);
         let _ = crate::card_effects::dispatch_for_card(state, card_uid, card.card_id, target_uid);
         if weighted_drain != 0 {
             state.player.energy = state.player.energy.saturating_sub(i32::from(weighted_drain)).max(0);
@@ -5067,17 +5378,17 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
                 resolve_inline_auto_play_choices(state);
             } else {
                 // sls2：把这次重放的选牌交给玩家，选完从这里续行（见 `resume_stage`）
-                state.pending_play = Some(crate::PendingPlay {
-                    finish: CardPlayFinish { resume_stage: 1, replays_done: replay_i, ..fin_copy },
-                });
+                let paused = CardPlayFinish { resume_stage: 1, replays_done: replay_i, ..fin_copy };
+                let paused = spend_rebound_before_choice(state, paused);
+                state.pending_play = Some(crate::PendingPlay { finish: paused });
                 return StepResult::PendingChoice;
             }
         }
         } // sls2：!resumed_here
-        if relic_channel_live(state, PlannedChannel::AfterCardPlayed) {
-            let _ = crate::relic_effects::dispatch_after_card_played(state, &played_ctx);
-        }
-        hooks::dispatch_after_card_played(state, &hook_played_ctx);
+        // The card's enchantment acts on every play of the card, replays included
+        // (an Adroit card played twice gains its Block twice).
+        crate::enchantment_hooks::dispatch_on_card_played(state, card_uid);
+        let cards_before_relics = after_play(state, replay_i + 1 == replay_count && !echo_this_card);
         state.combat_log.player_card_plays_this_combat = state
             .combat_log
             .player_card_plays_this_combat
@@ -5094,36 +5405,34 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
             state.player.cards_played_this_turn[idx] =
                 state.player.cards_played_this_turn[idx].saturating_add(1);
         }
-        if crate::card_effects::card_ethereal_inst(&card) {
-            state.combat_log.ethereal_cards_played_this_combat = state
-                .combat_log
-                .ethereal_cards_played_this_combat
-                .saturating_add(1);
+        if card_is_ethereal_at_play(state, &card) {
+            record_ethereal_play(state, cards_before_relics);
         }
         if card.card_type == crate::cards::CardType::Skill {
             state.discount_pinpoint_on_skill_played();
         }
         // Per-replay `AfterCardPlayedLate` (see the initial-play site).
-        crate::card_effects::fire_late_effects(state, &hook_played_ctx);
+        if pause_for_draw(state, BEFORE_LATE_EFFECTS, replay_i + 1) {
+            return StepResult::PendingChoice;
+        }
+        fire_late_effects(state, &hook_played_ctx, played_ctx.energy_spent);
         if state.is_over {
             break;
         }
     }
 
-    let echo_this_card =
-        i64::from(first_in_series_before) < i64::from(echo_form_amount_at_play_start);
     // sls2：resume_stage == 2 表示 Echo 重放的 OnPlay 已做完、选牌已交给玩家，续行只做收尾
-    if echo_this_card {
+    if echo_this_card && resume_stage != BEFORE_ECHO_LATE_EFFECTS {
         let echo_resumed = resume_stage == 2;
         if !echo_resumed {
             crate::event_log::flash_player_power(state, crate::PowerKind::EchoForm);
         }
         if echo_resumed || !multi_play_stops_v0111(state) {
             if !echo_resumed {
-            fire_relic_before_card_played_for_replay(state, &card, card_uid, target_uid, resolved_cost);
+            before_card_replay(state, played_ctx, card.card_type, resolved_cost);
             crate::hooks::dispatch_before_card_played_powers(
                 state,
-                resolved_cost,
+                replay_power_cost(state, card_uid, resolved_cost),
                 card_is_ethereal,
             );
             crate::hooks::juggling_before_card_played_v0111(state, card_uid, card.card_type);
@@ -5134,6 +5443,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
             if card.card_type == crate::cards::CardType::Attack {
                 state.discount_stomp_on_attack_played();
             }
+            count_card_play_start(state);
             // Re-run the card effect.
             let _ =
                 crate::card_effects::dispatch_for_card(state, card_uid, card.card_id, target_uid);
@@ -5149,20 +5459,17 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
                     resolve_inline_auto_play_choices(state);
                 } else {
                     // sls2：Echo 重放的选牌同样交给玩家
-                    state.pending_play = Some(crate::PendingPlay {
-                        finish: CardPlayFinish { resume_stage: 2, replays_done: 0, ..fin_copy },
-                    });
+                    let paused = CardPlayFinish { resume_stage: 2, replays_done: 0, ..fin_copy };
+                    let paused = spend_rebound_before_choice(state, paused);
+                    state.pending_play = Some(crate::PendingPlay { finish: paused });
                     return StepResult::PendingChoice;
                 }
             }
             } // sls2：!echo_resumed
-            // Re-fire both after_card_played buses so Rage / Afterimage /
-            // PhantomBlades / Storm / SerpentForm (hooks) and event-reward
-            // relics (relic_effects) tick once per replay.
-            if relic_channel_live(state, PlannedChannel::AfterCardPlayed) {
-                let _ = crate::relic_effects::dispatch_after_card_played(state, &played_ctx);
-            }
-            hooks::dispatch_after_card_played(state, &hook_played_ctx);
+            // The card's enchantment acts on every play of the card, replays included
+            // (an Adroit card played twice gains its Block twice).
+            crate::enchantment_hooks::dispatch_on_card_played(state, card_uid);
+            let cards_before_relics = after_play(state, true);
             flush_rupture_deferred_strength(state);
             // Bead `sts2-rs-r6l9`: count each Echo replay in the
             // per-turn play buckets (matches Python's per-iteration
@@ -5186,32 +5493,35 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
             stamp_last_attack_skill_played(state, &card, card_uid);
             // Combat-long ETHEREAL tally also counts each Echo replay (mirrors
             // the per-turn tally above).
-            if crate::card_effects::card_ethereal_inst(&card) {
-                state.combat_log.ethereal_cards_played_this_combat = state
-                    .combat_log
-                    .ethereal_cards_played_this_combat
-                    .saturating_add(1);
+            if card_is_ethereal_at_play(state, &card) {
+                record_ethereal_play(state, cards_before_relics);
+            }
+            if card.card_type == crate::cards::CardType::Skill {
+                state.discount_pinpoint_on_skill_played();
             }
             // Per-replay `AfterCardPlayedLate` (see the initial-play site).
-            crate::card_effects::fire_late_effects(state, &hook_played_ctx);
+            if pause_for_draw(state, BEFORE_ECHO_LATE_EFFECTS, 0) {
+                return StepResult::PendingChoice;
+            }
+            fire_late_effects(state, &hook_played_ctx, played_ctx.energy_spent);
             // (EchoForm now grants a single extra play, so there is no replay
             // loop to break out of on a combat-ending replay — the cleanup
             // below already no-ops on an empty board.)
         }
     }
 
-    bump_void_form_play_tally(state);
+    // Enlightenment caps the cost for the whole play, including replays.
+    // Danse Macabre checks the current cost before each one.
+    state.restore_temporary_cost_cap(card_uid);
+
+    if card.card_id == cards::CardId::Stardust {
+        state.cards[card_idx].set_combat_var(VarKey::AutoPlayStarX, 0);
+    }
 
     let corruption_exhausts_skill =
         card.card_type == cards::CardType::Skill && corruption_active_pre_dispatch;
     let played_card_is_dupe = card.combat_var(VarKey::IsDupe) != 0;
-    let is_zero_cost_attack = card.card_type == cards::CardType::Attack && resolved_cost == 0;
-    let feral_returns_to_hand = is_zero_cost_attack
-        && !played_card_is_dupe
-        && state.pending_choice.is_none()
-        && (state.combat_log.zero_cost_attacks_played_this_turn as i32)
-            < state.player_power_amount(crate::PowerKind::Feral);
-    if feral_returns_to_hand {
+    if feral_returns_to_hand && state.pending_choice.is_none() {
         crate::event_log::flash_player_power(state, crate::PowerKind::Feral);
         if let Some(pos) = state.player.play.iter().position(|&u| u == card_uid) {
             state.player.play.remove(pos);
@@ -5261,14 +5571,21 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
             // (overflow -> Discard at HAND_LIMIT), the accepted position from
             // bead `sts2-rs-653b`.
             state.move_card_to_hand(card_uid);
-        } else if let Some(which) = resolve_draw_top_redirect(
-            state,
-            is_attack_or_skill,
-            // sls2：用出牌开始时的快照（含本牌一次），不用结算时的计数（见 `nostalgia_prior_attacks_skills`）
-            i64::from(nostalgia_prior_attacks_skills) + 1,
-            rebound_amount_at_play_start,
-        ) {
-            fire_draw_top_redirect(state, which);
+        } else if let Some(which) = if rebound_spent_before_choice {
+            Some(DrawTopRedirect::Rebound)
+        } else {
+            resolve_draw_top_redirect(
+                state,
+                is_attack_or_skill,
+                // sls2：用出牌开始时的快照（含本牌一次），不用结算时的计数（见 `nostalgia_prior_attacks_skills`）
+                i64::from(nostalgia_prior_attacks_skills) + 1,
+                rebound_amount_at_play_start,
+                false,
+            )
+        } {
+            if !rebound_spent_before_choice {
+                fire_draw_top_redirect(state, which);
+            }
             if let Some(pos) = state.player.play.iter().position(|&u| u == card_uid) {
                 state.player.play.remove(pos);
                 state.player.draw.insert(0, card_uid);
@@ -5282,20 +5599,14 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
                 PileKind::Discard,
             );
         }
-        state.cards[card_idx].set_combat_var(crate::cards::VarKey::FreeThisTurn, 0);
-        state.cards[card_idx].set_combat_var(crate::cards::VarKey::FreeUntilPlayed, 0);
-        state.cards[card_idx]
-            .combat_vars
-            .zero(crate::cards::VarKey::CostReductionUntilPlayed);
-        state.cards[card_idx].expire_snecko_roll();
     }
 
-    // sls2：AfterCardPlayedCleanup 对所有去向都做（Feral 送回手牌、消耗、能力牌也一样），原来只在进弃牌堆的分支里做；
-    // 出牌开始时不再提前清这几项后，Feral 送回手牌的免费攻击牌仍是 0 费（exam.json 对拍 #405）。
+    // On-play discounts expire in every destination, including a Feral return.
     if state.pending_choice.is_none() {
         let c = &mut state.cards[card_idx];
         c.set_combat_var(VarKey::FreeThisTurn, 0);
         c.set_combat_var(VarKey::FreeUntilPlayed, 0);
+        c.expire_snecko_roll(&state.combat_log);
         c.combat_vars.zero(VarKey::CostReductionUntilPlayed);
     }
 
@@ -5310,16 +5621,6 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
     if card.card_type == cards::CardType::Skill {
         state.player.skills_played_this_turn =
             state.player.skills_played_this_turn.saturating_add(1);
-    }
-    // Feral starts with the turn's earlier attacks. Once active, count
-    // the returns so a later stack can still redirect an attack.
-    if feral_returns_to_hand
-        || (is_zero_cost_attack && state.player_power_amount(crate::PowerKind::Feral) == 0)
-    {
-        state.combat_log.zero_cost_attacks_played_this_turn = state
-            .combat_log
-            .zero_cost_attacks_played_this_turn
-            .saturating_add(1);
     }
 
     // Bead `sts2-rs-3k85q`: removed a duplicate `move_card(Play→Discard)`
@@ -5381,8 +5682,8 @@ pub fn flush_played_cards_after_choice(state: &mut CombatState) {
             c.set_combat_var(crate::cards::VarKey::FreeThisTurn, 0);
             // sls2：与即时路径的 late clear 一致（这几项不再在出牌开始时清，见 finish_card_play）
             c.set_combat_var(crate::cards::VarKey::FreeUntilPlayed, 0);
+            c.expire_snecko_roll(&state.combat_log);
             c.combat_vars.zero(crate::cards::VarKey::CostReductionUntilPlayed);
-            c.expire_snecko_roll();
         }
         let corruption_exhausts_skill = card.card_type == cards::CardType::Skill
             && state.player_power_amount(crate::PowerKind::Corruption) > 0;
@@ -5398,6 +5699,19 @@ pub fn flush_played_cards_after_choice(state: &mut CombatState) {
             fire_after_card_exhausted(state, card.card_id, uid, None, card.tags, card.card_type);
             continue;
         }
+        // An after-play draw can pause for a choice. As in finish_card_play,
+        // the card's own return takes priority over Rebound and Nostalgia.
+        match card.card_id {
+            cards::CardId::ShiningStrike => {
+                state.insert_card_into_draw_pile(uid, false);
+                continue;
+            }
+            cards::CardId::ParticleWall => {
+                state.move_card_to_hand(uid);
+                continue;
+            }
+            _ => {}
+        }
         let is_attack_or_skill = matches!(
             card.card_type,
             cards::CardType::Attack | cards::CardType::Skill
@@ -5410,6 +5724,7 @@ pub fn flush_played_cards_after_choice(state: &mut CombatState) {
             is_attack_or_skill,
             i64::from(attacks_skills_this_turn),
             state.player_power_amount(crate::PowerKind::Rebound),
+            false,
         ) {
             fire_draw_top_redirect(state, which);
             if let Some(pos) = state.player.play.iter().position(|&u| u == uid) {
@@ -5461,33 +5776,14 @@ pub fn flush_played_cards_after_choice(state: &mut CombatState) {
 /// `tests/parity/known_divergences.md` for follow-up if the gap proves
 /// observable.
 pub fn auto_play_card_from_draw_top(state: &mut CombatState, force_exhaust: bool) -> bool {
-    if state.player.draw.is_empty() && !state.player.discard.is_empty() {
-        crate::cards::discard_pile_into_draw_pile(
-            &mut state.player,
-            &state.cards,
-            &mut state.run_rng.shuffle,
-        );
-        let ctx = crate::relic_effects::ShuffleCtx {
-            from_reshuffle: true,
-        };
-        state.fire_after_shuffle_ordered(&ctx);
-        if state.pending_choice.is_some() {
-            resolve_inline_auto_play_choices(state);
-        }
-        state.flush_pending_relic_after_shuffle();
-    }
-    if state.player.draw.is_empty() {
-        return false;
-    }
-    // Pop the top of draw and push it onto the Play pile, preserving any
-    // currently-resolving card underneath (e.g. Havoc itself). GH #785:
-    // `pop_top_card` makes the top a chance event over the unknown middle
-    // under BeliefDraw (a pinned top — Headbutt, Imbued — stays
-    // deterministic) and clears the popped card's pin.
-    let top_uid = cards::pop_top_card(&mut state.player, &mut state.run_rng.shuffle);
-    state.player.play.push(top_uid);
-    resolve_auto_played_card(state, top_uid, force_exhaust);
-    true
+    auto_play_draw_batch(
+        state,
+        crate::PendingAutoplay {
+            remaining: 1,
+            force_exhaust,
+            ..Default::default()
+        },
+    )
 }
 
 fn auto_play_i_am_invincible_from_draw_top(state: &mut CombatState) -> Option<crate::CardUid> {
@@ -5591,13 +5887,7 @@ pub fn auto_play_specific_card(
     uid: crate::CardUid,
     force_exhaust: bool,
 ) -> bool {
-    let Some(pos) = state.player.draw.iter().position(|&u| u == uid) else {
-        return false;
-    };
-    state.player.draw.remove(pos);
-    state.player.play.push(uid);
-    resolve_auto_played_card(state, uid, force_exhaust);
-    true
+    auto_play_from_pile(state, uid, PileKind::Draw, None, force_exhaust)
 }
 
 pub fn auto_play_specific_card_from_discard(
@@ -5625,9 +5915,7 @@ pub fn auto_play_specific_card_from_discard_at_target(
     let Some(from) = from else {
         return false;
     };
-    let _ = crate::cards::move_card(&mut state.player, uid, from, crate::cards::PileKind::Play);
-    resolve_auto_played_card_at_target(state, uid, target, force_exhaust);
-    true
+    auto_play_from_pile(state, uid, from, target, force_exhaust)
 }
 
 pub fn auto_play_specific_card_from_exhaust_at_target(
@@ -5636,78 +5924,59 @@ pub fn auto_play_specific_card_from_exhaust_at_target(
     target: Option<CreatureUid>,
     force_exhaust: bool,
 ) -> bool {
-    if !state.player.exhaust.contains(&uid) {
+    auto_play_from_pile(state, uid, PileKind::Exhaust, target, force_exhaust)
+}
+
+// Direct auto-plays (Uproar, Bombardment, etc.) capture the energy value
+// in the source pile. Havoc and batch plays move cards to Play first.
+fn auto_play_from_pile(
+    state: &mut CombatState,
+    uid: crate::CardUid,
+    from: PileKind,
+    target: Option<CreatureUid>,
+    force_exhaust: bool,
+) -> bool {
+    let cost = hooks::effective_card_cost(state, uid);
+    if cards::move_card(&mut state.player, uid, from, PileKind::Play).is_err() {
         return false;
     }
-    let _ = crate::cards::move_card(
-        &mut state.player,
-        uid,
-        crate::cards::PileKind::Exhaust,
-        crate::cards::PileKind::Play,
-    );
-    resolve_auto_played_card_at_target(state, uid, target, force_exhaust);
+    resolve_auto_played_card_with(state, uid, target, force_exhaust, false, Some(cost));
     true
 }
 
 pub fn auto_play_n_from_draw_top(state: &mut CombatState, count: i32, force_exhaust: bool) {
-    // Phase 1: collect up to `count` top cards into Play.
-    let mut collected: smallvec::SmallVec<[crate::CardUid; 8]> = smallvec::SmallVec::new();
-    for _ in 0..count {
-        if state.player.draw.is_empty() && !state.player.discard.is_empty() {
-            crate::cards::discard_pile_into_draw_pile(
-                &mut state.player,
-                &state.cards,
-                &mut state.run_rng.shuffle,
-            );
-            let ctx = crate::relic_effects::ShuffleCtx {
-                from_reshuffle: true,
-            };
-            state.fire_after_shuffle_ordered(&ctx);
-            if state.pending_choice.is_some() {
-                resolve_inline_auto_play_choices(state);
-            }
-            state.flush_pending_relic_after_shuffle();
-        }
-        if state.player.draw.is_empty() {
-            break;
-        }
-        // GH #785: the physical top via `pop_top_card` — see
-        // `auto_play_card_from_draw_top`.
-        let top_uid = cards::pop_top_card(&mut state.player, &mut state.run_rng.shuffle);
-        state.player.play.push(top_uid);
-        // Mark this card as a batch-pending play: it now sits on the Play pile
-        // (phase 1) but its own play has NOT started, so the Nostalgia
-        // result-pile redirect must not count it as a started Attack/Skill play
-        // when an EARLIER batch card is routed. Cleared when its play starts in
-        // `resolve_auto_played_card_at_target`. Bead `sts2-rs-1sew4`.
-        {
-            let idx = top_uid.0.get() as usize - 1;
-            if let Some(c) = state.cards.get_mut(idx) {
-                c.set_combat_var(crate::cards::VarKey::PendingBatchAutoPlay, 1);
-            }
-        }
-        collected.push(top_uid);
+    auto_play_draw_batch(
+        state,
+        crate::PendingAutoplay {
+            remaining: count,
+            force_exhaust,
+            ..Default::default()
+        },
+    );
+}
+
+pub(crate) fn auto_play_draw_batch(
+    state: &mut CombatState,
+    mut ap: crate::PendingAutoplay,
+) -> bool {
+    if let Some(shuffle) = collect_auto_play_cards(state, &mut ap) {
+        // Already collected cards stay in Play until the entire batch is ready.
+        shuffle.autoplay = Some(ap);
+        return false;
     }
-    let mut it = collected.into_iter();
-    for uid in it.by_ref() {
-        resolve_auto_played_card(state, uid, force_exhaust);
-        if let Some(resume) = state.pending_autoplay_resume.as_mut() {
-            // The card WE just resolved (`uid`) is the one that suspended. If it
-            // surfaced directly its finish is the resume's top-level `finish`;
-            // but if it auto-played a nested card that surfaced FIRST, `uid`'s
-            // finish is the LAST parent-chain frame instead (seed 2752 HAVOC).
-            // Either way, OUR not-yet-played siblings belong with `uid`'s frame
-            // — they must replay only after `uid`'s tail runs — so attach them
-            // to the parent frame when present, else the top-level slot.
-            if let Some(parent) = resume.parent_chain.last_mut() {
-                parent.remaining = it.collect();
-                parent.force_exhaust = force_exhaust;
-            } else {
-                resume.remaining = it.collect();
-                resume.force_exhaust = force_exhaust;
-            }
-            return;
-        }
+    let played = !ap.collected.is_empty();
+    play_collected_cards(state, ap);
+    played
+}
+
+// A Bound card uses the turn's allowance as soon as its play starts,
+// including when another effect plays it automatically.
+fn record_bound_play(state: &mut CombatState, card_idx: usize) {
+    if state.cards[card_idx]
+        .affliction
+        .is_some_and(|a| a.kind == crate::card_afflictions::CardAfflictionKind::Bound)
+    {
+        state.combat_log.chains_bound_card_played_this_turn = true;
     }
 }
 
@@ -5860,6 +6129,7 @@ fn auto_play_tally_finished(
     state: &mut CombatState,
     card_type: crate::cards::CardType,
     card_idx: usize,
+    cards_before_relics: usize,
 ) {
     let idx = card_type.index();
     state.player.cards_played_this_turn[idx] =
@@ -5867,15 +6137,9 @@ fn auto_play_tally_finished(
     if state
         .cards
         .get(card_idx)
-        .is_some_and(crate::card_effects::card_ethereal_inst)
+        .is_some_and(|c| card_is_ethereal_at_play(state, c))
     {
-        state.combat_log.ethereal_cards_played_this_combat = state
-            .combat_log
-            .ethereal_cards_played_this_combat
-            .saturating_add(1);
-    }
-    if card_type == crate::cards::CardType::Attack {
-        state.discount_stomp_on_attack_played();
+        record_ethereal_play(state, cards_before_relics);
     }
     if card_type == crate::cards::CardType::Skill {
         state.discount_pinpoint_on_skill_played();
@@ -5887,27 +6151,7 @@ pub(crate) fn resolve_auto_played_card(
     top_uid: crate::CardUid,
     force_exhaust: bool,
 ) {
-    resolve_auto_played_card_at_target(
-        state,
-        top_uid,
-        /*target_override=*/ None,
-        force_exhaust,
-    );
-}
-
-pub(crate) fn resolve_auto_played_card_at_target(
-    state: &mut CombatState,
-    top_uid: crate::CardUid,
-    target_override: Option<CreatureUid>,
-    force_exhaust: bool,
-) {
-    resolve_auto_played_card_with(
-        state,
-        top_uid,
-        target_override,
-        force_exhaust,
-        /*skip_x_capture=*/ false,
-    );
+    resolve_auto_played_card_with(state, top_uid, None, force_exhaust, false, None);
 }
 
 pub(crate) fn resolve_auto_played_card_with(
@@ -5916,6 +6160,7 @@ pub(crate) fn resolve_auto_played_card_with(
     target_override: Option<CreatureUid>,
     force_exhaust: bool,
     skip_x_capture: bool,
+    source_cost: Option<i32>,
 ) {
     crate::hooks::grant_latched_skittish(state);
     crate::cards::emit_pile_trace(
@@ -5940,7 +6185,7 @@ pub(crate) fn resolve_auto_played_card_with(
             < i64::from(state.player_power_amount(crate::PowerKind::EchoForm).max(0)),
     );
     let rebound_at_auto_play_start = state.player_power_amount(crate::PowerKind::Rebound).max(0);
-    let nostalgia_redirect_at_auto_play_start = {
+    let nostalgia_prior_attacks_skills = {
         let tallied = state.player.cards_played_this_turn[cards::CardType::Attack.index()]
             .saturating_add(state.player.cards_played_this_turn[cards::CardType::Skill.index()]);
         let enclosing = state
@@ -5955,7 +6200,7 @@ pub(crate) fn resolve_auto_played_card_with(
                 })
             })
             .count();
-        i64::from(tallied) + (enclosing as i64) < i64::from(state.player_power_amount(crate::PowerKind::Nostalgia).max(0))
+        tallied.saturating_add(enclosing as u32)
     };
     // The on-play handlers read the card being played via `play.last()`
     // (`card_effects::current_card_{block,damage,upgraded,energy_spent}` and
@@ -5986,36 +6231,50 @@ pub(crate) fn resolve_auto_played_card_with(
     state.combat_log.osty_attacks_at_card_play_start = state.combat_log.osty_attacks_this_turn;
     state.player.attack_command_suppressed_this_play = false;
 
-    if crate::card_effects::card_unplayable_inst(&state.cards[top_idx]) {
-        if state.player.play.contains(&top_uid) {
-            let self_exhausts = crate::card_effects::card_exhausts_inst(&state.cards[top_idx]);
-            let dest = if force_exhaust || self_exhausts {
-                PileKind::Exhaust
-            } else {
-                PileKind::Discard
-            };
-            let _ = cards::move_card(&mut state.player, top_uid, PileKind::Play, dest);
-            if matches!(dest, PileKind::Exhaust) {
-                fire_after_card_exhausted(
-                    state,
-                    top_card_id,
-                    top_uid,
-                    None,
-                    top_card_tags,
-                    top_card_type,
-                );
-            }
-        }
-        return;
-    }
-
+    // Normality's three-cards-per-turn limit also stops auto-played cards
+    // (Cascade, Havoc, ...): once three cards have been played this turn with
+    // Normality in hand, the card goes to its result pile without resolving.
+    // The per-turn tally only counts finished plays, so add the plays still
+    // resolving underneath this one (the Cascade/Havoc that triggered it).
+    let plays_in_progress = state
+        .player
+        .play
+        .iter()
+        .filter(|&&u| u != top_uid)
+        .filter(|&&u| {
+            state.cards.get(u.0.get() as usize - 1).is_some_and(|c| {
+                c.combat_var(crate::cards::VarKey::PendingBatchAutoPlay) == 0
+            })
+        })
+        .count();
+    let normality_blocks = state.count_player_cards_played_this_turn(None) as usize
+        + plays_in_progress
+        >= 3
+        && state.player.hand.iter().any(|u| {
+            state
+                .cards
+                .get(u.0.get() as usize - 1)
+                .is_some_and(|c| c.card_id == cards::CardId::Normality)
+        });
     let missing_enemy = matches!(top_target_type, TargetType::Enemy)
         && target_override.is_none()
         && !state.enemy_uids.iter().any(|uid| {
             crate::creature_by_id(&state.creatures, uid.0).is_some_and(|c| c.current_hp > 0)
         });
-    if missing_enemy || (crate::card_effects::card_is_any_ally(top_card_id) && !state.has_any_ally_card_target()) {
+    let force_exhaust = force_exhaust || top_card.combat_var(VarKey::ForceExhaustThisTurn) != 0;
+    if combat_is_ending(state)
+        || normality_blocks
+        || crate::card_effects::card_unplayable_inst(top_card)
+        || missing_enemy
+        || (crate::card_effects::card_is_any_ally(top_card_id) && !state.has_any_ally_card_target())
+        || player_should_play_blocked(state, top_card)
+    {
         if state.player.play.contains(&top_uid) {
+            // A blocked play goes to its result pile without consuming Havoc's
+            // forced exhaust. Howl from Beyond can try again at turn end.
+            if force_exhaust {
+                state.cards[top_idx].set_combat_var(VarKey::ForceExhaustThisTurn, 1);
+            }
             let self_exhausts = crate::card_effects::card_exhausts_inst(&state.cards[top_idx]);
             let dest = if force_exhaust || self_exhausts {
                 PileKind::Exhaust
@@ -6037,28 +6296,10 @@ pub(crate) fn resolve_auto_played_card_with(
         return;
     }
 
-    if player_should_play_blocked(state, &state.cards[top_idx]) {
-        if state.player.play.contains(&top_uid) {
-            let self_exhausts = crate::card_effects::card_exhausts_inst(&state.cards[top_idx]);
-            let dest = if force_exhaust || self_exhausts {
-                PileKind::Exhaust
-            } else {
-                PileKind::Discard
-            };
-            let _ = cards::move_card(&mut state.player, top_uid, PileKind::Play, dest);
-            if matches!(dest, PileKind::Exhaust) {
-                fire_after_card_exhausted(
-                    state,
-                    top_card_id,
-                    top_uid,
-                    None,
-                    top_card_tags,
-                    top_card_type,
-                );
-            }
-        }
-        return;
+    if force_exhaust {
+        state.cards[top_idx].combat_vars.zero(VarKey::ForceExhaustThisTurn);
     }
+    record_bound_play(state, top_idx);
 
     // An unplayable card discarded by Mayhem does not consume Echo Form.
     state.player.cards_first_in_series_this_turn = state
@@ -6066,8 +6307,7 @@ pub(crate) fn resolve_auto_played_card_with(
         .cards_first_in_series_this_turn
         .saturating_add(1);
     bump_echo_form_series_tally(state);
-    state.player.card_plays_started_this_turn =
-        state.player.card_plays_started_this_turn.saturating_add(1);
+    count_card_play_start(state);
 
     if state.cards[top_idx].is_x_cost() {
         // `skipXCapture`: the caller's `SpendResources` already captured X.
@@ -6075,7 +6315,8 @@ pub(crate) fn resolve_auto_played_card_with(
             state.cards[top_idx].energy_spent = i32::from(state.player.energy.max(0));
         }
     } else {
-        state.cards[top_idx].energy_spent = crate::hooks::effective_card_cost(state, top_uid);
+        state.cards[top_idx].energy_spent =
+            source_cost.unwrap_or_else(|| hooks::effective_card_cost(state, top_uid));
     }
 
     {
@@ -6120,6 +6361,8 @@ pub(crate) fn resolve_auto_played_card_with(
         0
     };
 
+    // Danse Macabre reads the current cost in Play. Helmet and Feral
+    // use the energy value captured before consuming free-play charges.
     let auto_resolved_cost = if state.cards[top_idx].is_x_cost() {
         state.cards[top_idx].energy_spent
     } else {
@@ -6131,11 +6374,12 @@ pub(crate) fn resolve_auto_played_card_with(
         [(std::num::NonZeroU32, crate::PowerKind, i32, bool); 8],
     > = state
         .powers
-        .iter()
+        .iter_mut()
         .filter(|p| {
             matches!(
                 p.kind,
                 crate::PowerKind::Afterimage
+                    | crate::PowerKind::Rupture
                     | crate::PowerKind::SerpentForm
                     | crate::PowerKind::Oblivion
                     | crate::PowerKind::Strangle
@@ -6144,15 +6388,27 @@ pub(crate) fn resolve_auto_played_card_with(
                     | crate::PowerKind::Monologue
             )
         })
-        .map(|p| (p.id, p.kind, p.counter, p.skip_next_tick))
+        .map(|p| {
+            // Each play flushes only its own Rupture Strength. Keep the
+            // enclosing card's pending gain until its nested plays finish.
+            let counter = if p.kind == crate::PowerKind::Rupture {
+                std::mem::take(&mut p.counter)
+            } else {
+                p.counter
+            };
+            (p.id, p.kind, counter, p.skip_next_tick)
+        })
         .collect();
 
+    // Relics and late effects see the same energy value for a play. For an
+    // X-cost card Whispering Earring has already paid, so the card effect
+    // keeps the captured X while listeners see the remaining energy.
+    let auto_energy_value = if state.cards[top_idx].is_x_cost() {
+        i32::from(state.player.energy)
+    } else {
+        state.cards[top_idx].energy_spent.max(0)
+    };
     if relic_channel_live(state, PlannedChannel::BeforeCardPlayed) {
-        let auto_energy_value = if state.cards[top_idx].is_x_cost() {
-            i32::from(state.player.energy)
-        } else {
-            crate::hooks::effective_card_cost(state, top_uid).max(0)
-        };
         let before_played_ctx = crate::relic_effects::CardEventCtx {
             card_id: state.cards[top_idx].card_id,
             card_uid: Some(top_uid),
@@ -6169,6 +6425,11 @@ pub(crate) fn resolve_auto_played_card_with(
         auto_card_is_ethereal,
     );
     crate::hooks::juggling_before_card_played_v0111(state, top_uid, top_card_type);
+    // Stomp's shave lands before the card body, as for a hand play: it is
+    // already visible while the auto-played attack waits on a selection.
+    if top_card_type == cards::CardType::Attack {
+        state.discount_stomp_on_attack_played();
+    }
 
     let skip_dispatch = matches!(top_target_type, TargetType::Enemy) && target_uid.is_none();
 
@@ -6207,6 +6468,22 @@ pub(crate) fn resolve_auto_played_card_with(
         let captured = i32::from(state.player.stars).max(0);
         state.cards[top_idx].set_combat_var(crate::cards::VarKey::AutoPlayStarX, captured + 1);
     }
+    // As for a hand play, spend Rebound before the effect can play another card.
+    // Keep the redirect through choices and replays so disposal never spends it again.
+    let card = state.cards[top_idx];
+    let feral_returns_to_hand = reserve_feral_return(state, &card, card.energy_spent, true);
+    let draw_top_redirect = if force_exhaust {
+        None
+    } else {
+        commit_draw_top_redirect(
+            state,
+            &card,
+            feral_returns_to_hand,
+            corruption_active_pre_dispatch,
+            nostalgia_prior_attacks_skills,
+            rebound_at_auto_play_start,
+        )
+    };
     if !skip_dispatch {
         let _ = crate::card_effects::dispatch_for_auto_played_card(
             state,
@@ -6223,68 +6500,57 @@ pub(crate) fn resolve_auto_played_card_with(
             .max(0);
     }
 
-    if auto_play_choice_should_surface(state) {
-        let fin = AutoPlayFinish {
-            top_uid,
-            target_uid,
-            force_exhaust,
-            skip_dispatch,
-            corruption_active_pre_dispatch,
-            auto_resolved_cost,
-            auto_card_is_ethereal,
-            extra_plays: auto_extra_plays,
-            saved_play_snapshots,
-            rebound_at_auto_play_start,
-            nostalgia_redirect_at_auto_play_start,
-        };
-        // Nested auto-play (seed 2752 DISTILLED_CHAOS → HAVOC → BURNING_PACT):
-        // an INNER auto-play this card dispatched into already surfaced and
-        // parked its own finish on `pending_autoplay_resume`. We are the OUTER
-        // card unwinding up to the SAME gate while that inner select is still
-        // pending. Do NOT clobber the inner finish (that dropped the inner card
-        // entirely — it never left the Play pile); PUSH our tail onto the parent
-        // chain (inner→outer order) so the resume consumer finishes the inner
-        // card first, then us. Bead `sts2-rs` (#181), follow-up to
-        // `sts2-rs-cata-suspend`.
-        if let Some(resume) = state.pending_autoplay_resume.as_mut() {
-            let continuation = resume.continuation.take();
-            resume.parent_chain.push(AutoPlayParentFrame {
-                finish: fin,
-                remaining: smallvec::SmallVec::new(),
-                force_exhaust,
-                continuation,
-            });
-            return;
-        }
-        state.pending_autoplay_resume = Some(crate::PendingAutoplayResume {
-            finish: fin,
-            remaining: smallvec::SmallVec::new(),
-            force_exhaust,
-            // The auto-play loop that drove this card (Catastrophe / BeatDown)
-            // fills `continuation` AFTER its `auto_play_specific_card*` call
-            // observes this suspend; the pre-collected draw-top variants
-            // (Cascade / Havoc / Mayhem) leave it `None`.
-            continuation: None,
-            parent_chain: smallvec::SmallVec::new(),
-        });
-        return;
-    }
-    resolve_inline_auto_play_choices(state);
-
     let fin = AutoPlayFinish {
         top_uid,
         target_uid,
         force_exhaust,
         skip_dispatch,
+        enchantment_resolved: false,
         corruption_active_pre_dispatch,
         auto_resolved_cost,
+        auto_energy_value,
         auto_card_is_ethereal,
         extra_plays: auto_extra_plays,
         saved_play_snapshots,
-        rebound_at_auto_play_start,
-        nostalgia_redirect_at_auto_play_start,
+        draw_top_redirect,
+        feral_returns_to_hand,
     };
     finish_auto_played_card(state, fin);
+}
+
+fn suspend_auto_play(state: &mut CombatState, fin: AutoPlayFinish) {
+    let force_exhaust = fin.force_exhaust;
+    // Nested auto-play (seed 2752 DISTILLED_CHAOS → HAVOC → BURNING_PACT):
+    // an INNER auto-play this card dispatched into already surfaced and
+    // parked its own finish on `pending_autoplay_resume`. We are the OUTER
+    // card unwinding up to the SAME gate while that inner select is still
+    // pending. Do NOT clobber the inner finish (that dropped the inner card
+    // entirely — it never left the Play pile); PUSH our tail onto the parent
+    // chain (inner→outer order) so the resume consumer finishes the inner
+    // card first, then us. Bead `sts2-rs` (#181), follow-up to
+    // `sts2-rs-cata-suspend`.
+    if let Some(resume) = state.pending_autoplay_resume.as_mut() {
+        let continuation = resume.continuation.take();
+        resume.parent_chain.push(AutoPlayParentFrame {
+            finish: fin,
+            remaining: smallvec::SmallVec::new(),
+            force_exhaust,
+            continuation,
+        });
+        return;
+    }
+    state.pending_autoplay_resume = Some(crate::PendingAutoplayResume {
+        resume_draw_first: state.pending_draw_resume.is_some(),
+        finish: fin,
+        remaining: smallvec::SmallVec::new(),
+        force_exhaust,
+        // The auto-play loop that drove this card (Catastrophe / BeatDown)
+        // fills `continuation` AFTER its `auto_play_specific_card*` call
+        // observes this suspend; the pre-collected draw-top variants
+        // (Cascade / Havoc / Mayhem) leave it `None`.
+        continuation: None,
+        parent_chain: smallvec::SmallVec::new(),
+    });
 }
 
 /// Captured locals needed to run the post-dispatch *tail* of a single
@@ -6302,18 +6568,18 @@ pub struct AutoPlayFinish {
     pub(crate) target_uid: Option<CreatureUid>,
     pub(crate) force_exhaust: bool,
     pub(crate) skip_dispatch: bool,
+    /// A choice during the enchantment resumes after it, unlike a card-body choice.
+    enchantment_resolved: bool,
     pub(crate) corruption_active_pre_dispatch: bool,
     pub(crate) auto_resolved_cost: i32,
+    auto_energy_value: i32,
     pub(crate) auto_card_is_ethereal: bool,
     pub(crate) extra_plays: i32,
     pub(crate) saved_play_snapshots:
         smallvec::SmallVec<[(std::num::NonZeroU32, crate::PowerKind, i32, bool); 8]>,
-    /// Rebound stacks captured at auto-play start, before the card's `OnPlay`
-    /// (GH #637) — the auto-play twin of `CardPlayFinish::
-    /// rebound_amount_at_play_start`. See `rebound_redirects_to_draw_top`.
-    pub(crate) rebound_at_auto_play_start: i32,
-    /// sls2：自动打出开始时 Nostalgia 是否会把它送回抽牌堆顶（见 `resolve_auto_played_card_with`）。
-    pub(crate) nostalgia_redirect_at_auto_play_start: bool,
+    /// A Rebound redirect has already spent its stack before dispatch.
+    draw_top_redirect: Option<DrawTopRedirect>,
+    feral_returns_to_hand: bool,
 }
 
 impl std::fmt::Debug for AutoPlayFinish {
@@ -6333,13 +6599,15 @@ impl Clone for AutoPlayFinish {
             target_uid: self.target_uid,
             force_exhaust: self.force_exhaust,
             skip_dispatch: self.skip_dispatch,
+            enchantment_resolved: self.enchantment_resolved,
             corruption_active_pre_dispatch: self.corruption_active_pre_dispatch,
             auto_resolved_cost: self.auto_resolved_cost,
+            auto_energy_value: self.auto_energy_value,
             auto_card_is_ethereal: self.auto_card_is_ethereal,
             extra_plays: self.extra_plays,
             saved_play_snapshots: self.saved_play_snapshots.clone(),
-            rebound_at_auto_play_start: self.rebound_at_auto_play_start,
-            nostalgia_redirect_at_auto_play_start: self.nostalgia_redirect_at_auto_play_start,
+            draw_top_redirect: self.draw_top_redirect,
+            feral_returns_to_hand: self.feral_returns_to_hand,
         }
     }
 }
@@ -6350,13 +6618,15 @@ impl PartialEq for AutoPlayFinish {
             && self.target_uid == other.target_uid
             && self.force_exhaust == other.force_exhaust
             && self.skip_dispatch == other.skip_dispatch
+            && self.enchantment_resolved == other.enchantment_resolved
             && self.corruption_active_pre_dispatch == other.corruption_active_pre_dispatch
             && self.auto_resolved_cost == other.auto_resolved_cost
+            && self.auto_energy_value == other.auto_energy_value
             && self.auto_card_is_ethereal == other.auto_card_is_ethereal
             && self.extra_plays == other.extra_plays
             && self.saved_play_snapshots == other.saved_play_snapshots
-            && self.rebound_at_auto_play_start == other.rebound_at_auto_play_start
-            && self.nostalgia_redirect_at_auto_play_start == other.nostalgia_redirect_at_auto_play_start
+            && self.draw_top_redirect == other.draw_top_redirect
+            && self.feral_returns_to_hand == other.feral_returns_to_hand
     }
 }
 
@@ -6394,6 +6664,25 @@ fn auto_play_choice_should_surface(state: &CombatState) -> bool {
     true
 }
 
+/// The card effect and its enchantment can each pause the same play.
+/// In particular, Swift must finish drawing through a Stratagem choice
+/// before after-play hooks, disposal or the next autoplay.
+fn auto_play_effects_pending(state: &mut CombatState, fin: &mut AutoPlayFinish) -> bool {
+    if auto_play_choice_should_surface(state) {
+        return true;
+    }
+    resolve_inline_auto_play_choices(state);
+    if !fin.skip_dispatch && !fin.enchantment_resolved {
+        fin.enchantment_resolved = true;
+        crate::enchantment_hooks::dispatch_on_card_played(state, fin.top_uid);
+        if auto_play_choice_should_surface(state) {
+            return true;
+        }
+        resolve_inline_auto_play_choices(state);
+    }
+    false
+}
+
 /// Post-dispatch tail of a single auto-played card: the combat-wide play
 /// counter, `AfterCardPlayed` buses, per-turn tallies, the OneTwoPunch /
 /// HiddenGem replay loop, and the Play→Discard/Exhaust disposal. Extracted
@@ -6403,7 +6692,11 @@ fn auto_play_choice_should_surface(state: &CombatState) -> bool {
 /// select is answered). Statement order is unchanged from the former inline
 /// body, so driving a surfaced choice first-legal reproduces the prior
 /// behavior byte-for-byte.
-pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFinish) {
+pub(crate) fn finish_auto_played_card(state: &mut CombatState, mut fin: AutoPlayFinish) {
+    if auto_play_effects_pending(state, &mut fin) {
+        suspend_auto_play(state, fin);
+        return;
+    }
     let AutoPlayFinish {
         top_uid,
         target_uid,
@@ -6411,11 +6704,12 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
         skip_dispatch,
         corruption_active_pre_dispatch,
         auto_resolved_cost,
+        auto_energy_value,
         auto_card_is_ethereal,
         extra_plays,
-        saved_play_snapshots,
-        rebound_at_auto_play_start,
-        nostalgia_redirect_at_auto_play_start,
+        draw_top_redirect,
+        feral_returns_to_hand,
+        ..
     } = fin;
     let top_idx = top_uid.0.get() as usize - 1;
     let top_card = &state.cards[top_idx];
@@ -6423,9 +6717,6 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
     let top_card_type = top_card.card_type;
     let top_card_tags = top_card.tags;
 
-    if !skip_dispatch {
-        crate::enchantment_hooks::dispatch_on_card_played(state, top_uid);
-    }
     state.combat_log.player_card_plays_this_combat = state
         .combat_log
         .player_card_plays_this_combat
@@ -6445,8 +6736,6 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
         );
     }
 
-    state.restore_wire_cost_expiring_on_play(top_uid);
-
     if history_course_replays(state.game_version, top_card_type)
         && state
             .cards
@@ -6465,29 +6754,35 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
         card_uid: Some(top_uid),
         target: target_uid,
         card_tags: top_card_tags,
-        energy_spent: 0,
+        energy_spent: auto_energy_value,
     };
-    if relic_channel_live(state, PlannedChannel::AfterCardPlayed) {
-        // sls2：自动打出的 AfterCardPlayed 带 `IsAutoPlay`（Brilliant Scarf 等不计数），借 resolving_auto_play 标出
-        let prev = std::mem::replace(&mut state.combat_log.resolving_auto_play, true);
-        let _ = crate::relic_effects::dispatch_after_card_played(state, &played_ctx);
-        state.combat_log.resolving_auto_play = prev;
-    }
     let hook_played_ctx = CardCtx {
         card_id: Some(top_card_id),
         card_uid: Some(top_uid),
         card_tags: top_card_tags,
         card_type: Some(top_card_type),
     };
+    // Both after-play buses need the auto-play flag, including on replays.
+    let after_play = |state: &mut CombatState| {
+        let prev = std::mem::replace(&mut state.combat_log.resolving_auto_play, true);
+        if relic_channel_live(state, PlannedChannel::AfterCardPlayed) {
+            let _ = crate::relic_effects::dispatch_after_card_played(state, &played_ctx);
+        }
+        let cards_before_relics = hooks::dispatch_after_card_played(state, &hook_played_ctx);
+        state.combat_log.resolving_auto_play = prev;
+        cards_before_relics
+    };
+    // As on a hand play, Music Box copies the attack before Vigorous is spent.
+    let cards_before_relics = after_play(state);
     if !skip_dispatch {
         crate::enchantment_hooks::dispatch_after_card_played(state, top_uid);
     }
-    hooks::dispatch_after_card_played(state, &hook_played_ctx);
+    state.clear_free_play_modifiers(top_uid);
 
     flush_rupture_deferred_strength(state);
 
-    auto_play_tally_finished(state, top_card_type, top_idx);
-    crate::card_effects::fire_late_effects(state, &hook_played_ctx);
+    auto_play_tally_finished(state, top_card_type, top_idx, cards_before_relics);
+    fire_late_effects(state, &hook_played_ctx, played_ctx.energy_spent);
 
     if !skip_dispatch {
         for replay in 0..extra_plays {
@@ -6497,12 +6792,20 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
             if multi_play_stops_v0111(state) {
                 break;
             }
+            before_card_replay(state, played_ctx, top_card_type, state.cards[top_idx].energy_spent);
             crate::hooks::dispatch_before_card_played_powers(
                 state,
-                auto_resolved_cost,
+                replay_power_cost(state, top_uid, auto_resolved_cost),
                 auto_card_is_ethereal,
             );
             crate::hooks::juggling_before_card_played_v0111(state, top_uid, top_card_type);
+            // Each replay is a play of its own to a Free* power, as it is
+            // for a card played from the hand.
+            let _ = consume_free_card_power(state, top_card_type);
+            if top_card_type == cards::CardType::Attack {
+                state.discount_stomp_on_attack_played();
+            }
+            count_card_play_start(state);
             let _ = crate::card_effects::dispatch_for_auto_played_card(
                 state,
                 top_uid,
@@ -6512,30 +6815,12 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
             // An Echo Form replay can ask for a different card. Suspend
             // before the replay's after-play hooks and retain the rest of
             // the batch until the player answers this choice as well.
-            if auto_play_choice_should_surface(state) && state.pending_autoplay_resume.is_none() {
-                state.pending_autoplay_resume = Some(crate::PendingAutoplayResume {
-                    finish: AutoPlayFinish {
-                        top_uid,
-                        target_uid,
-                        force_exhaust,
-                        skip_dispatch,
-                        corruption_active_pre_dispatch,
-                        auto_resolved_cost,
-                        auto_card_is_ethereal,
-                        extra_plays: extra_plays - replay - 1,
-                        saved_play_snapshots,
-                        rebound_at_auto_play_start,
-                        nostalgia_redirect_at_auto_play_start,
-                    },
-                    remaining: smallvec::SmallVec::new(),
-                    force_exhaust,
-                    continuation: None,
-                    parent_chain: smallvec::SmallVec::new(),
-                });
+            fin.enchantment_resolved = false;
+            if auto_play_effects_pending(state, &mut fin) {
+                fin.extra_plays = extra_plays - replay - 1;
+                suspend_auto_play(state, fin);
                 return;
             }
-            resolve_inline_auto_play_choices(state);
-            crate::enchantment_hooks::dispatch_on_card_played(state, top_uid);
             state.combat_log.player_card_plays_this_combat = state
                 .combat_log
                 .player_card_plays_this_combat
@@ -6544,18 +6829,18 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
                 .combat_log
                 .card_plays_finished_this_turn
                 .saturating_add(1);
-            if relic_channel_live(state, PlannedChannel::AfterCardPlayed) {
-                // sls2：同上，自动打出
-                let prev = std::mem::replace(&mut state.combat_log.resolving_auto_play, true);
-                let _ = crate::relic_effects::dispatch_after_card_played(state, &played_ctx);
-                state.combat_log.resolving_auto_play = prev;
-            }
+            let cards_before_relics = after_play(state);
             crate::enchantment_hooks::dispatch_after_card_played(state, top_uid);
-            hooks::dispatch_after_card_played(state, &hook_played_ctx);
             flush_rupture_deferred_strength(state);
-            auto_play_tally_finished(state, top_card_type, top_idx);
-            crate::card_effects::fire_late_effects(state, &hook_played_ctx);
+            auto_play_tally_finished(state, top_card_type, top_idx, cards_before_relics);
+            fire_late_effects(state, &hook_played_ctx, played_ctx.energy_spent);
         }
+    }
+
+    state.restore_temporary_cost_cap(top_uid);
+
+    if top_card_id == cards::CardId::Stardust {
+        state.cards[top_idx].set_combat_var(VarKey::AutoPlayStarX, 0);
     }
 
     // (Per-turn play tally + Stomp/Pinpoint shave + ethereal count moved to
@@ -6564,23 +6849,9 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
     // `sts2-rs-distilled-chaos-replay-scale` above. Formerly a single
     // post-loop bump here, which under-counted a replayed scaling Attack.)
 
-    let auto_is_zero_cost_attack =
-        top_card_type == cards::CardType::Attack && auto_resolved_cost == 0;
     if state.player.play.contains(&top_uid) {
         let corruption_exhausts_skill =
             top_card_type == cards::CardType::Skill && corruption_active_pre_dispatch;
-        let feral_skips_dupe = state.game_version >= crate::GameVersion::V0_111_0
-            && state.cards[top_idx].combat_var(VarKey::IsDupe) != 0;
-        let feral_returns_to_hand = auto_is_zero_cost_attack
-            && !feral_skips_dupe
-            && (state.combat_log.zero_cost_attacks_played_this_turn as i32)
-                < state.player_power_amount(crate::PowerKind::Feral);
-        if feral_returns_to_hand
-            || (auto_is_zero_cost_attack && state.player_power_amount(crate::PowerKind::Feral) == 0)
-        {
-            state.combat_log.zero_cost_attacks_played_this_turn = state
-                .combat_log.zero_cost_attacks_played_this_turn.saturating_add(1);
-        }
         if feral_returns_to_hand {
             crate::event_log::flash_player_power(state, crate::PowerKind::Feral);
             if let Some(pos) = state.player.play.iter().position(|&u| u == top_uid) {
@@ -6612,7 +6883,11 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
                 top_card_tags,
                 top_card_type,
             );
-        } else if top_card_id == cards::CardId::ShiningStrike {
+        } else if top_card_id == cards::CardId::ParticleWall {
+            state.move_card_to_hand(top_uid);
+        } else if top_card_id == cards::CardId::ShiningStrike && !combat_is_ending(state) {
+            // A lethal strike stays out of the draw pile when Catastrophe
+            // shuffles for its remaining picks.
             if let Some(pos) = state.player.play.iter().position(|&u| u == top_uid) {
                 state.player.play.remove(pos);
                 state.player.draw.insert(0, top_uid);
@@ -6621,39 +6896,10 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
                 cards::pin_top(&mut state.player, top_uid);
             }
         } else {
-            let is_attack_or_skill = matches!(
-                top_card_type,
-                cards::CardType::Attack | cards::CardType::Skill
-            );
-            let tallied_this_turn = state.player.cards_played_this_turn
-                [cards::CardType::Attack.index()]
-            .saturating_add(state.player.cards_played_this_turn[cards::CardType::Skill.index()]);
-            let enclosing_attacks_skills = state
-                .player
-                .play
-                .iter()
-                .filter(|&&u| u != top_uid)
-                .filter(|&&u| {
-                    let idx = u.0.get() as usize - 1;
-                    state.cards.get(idx).is_some_and(|c| {
-                        matches!(
-                            c.card_type,
-                            cards::CardType::Attack | cards::CardType::Skill
-                        ) && c.combat_var(crate::cards::VarKey::PendingBatchAutoPlay) == 0
-                    })
-                })
-                .count();
-            let started_this_turn =
-                i64::from(tallied_this_turn).saturating_add(enclosing_attacks_skills as i64);
-            let _ = started_this_turn;
-            if let Some(which) = resolve_draw_top_redirect(
-                state,
-                is_attack_or_skill,
-                // sls2：用自动打出开始时的判断（`nostalgia_redirect_at_auto_play_start`）
-                if nostalgia_redirect_at_auto_play_start { 1 } else { i64::MAX / 2 },
-                rebound_at_auto_play_start,
-            ) {
-                fire_draw_top_redirect(state, which);
+            if let Some(which) = draw_top_redirect {
+                if which == DrawTopRedirect::Nostalgia {
+                    fire_draw_top_redirect(state, which);
+                }
                 if let Some(pos) = state.player.play.iter().position(|&u| u == top_uid) {
                     state.player.play.remove(pos);
                     state.player.draw.insert(0, top_uid);
@@ -6671,7 +6917,7 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
         }
     }
 
-    for (id, kind, counter, skip) in saved_play_snapshots {
+    for (id, kind, counter, skip) in fin.saved_play_snapshots {
         if let Some(p) = state.powers.get_mut_by_id(id) {
             match kind {
                 crate::PowerKind::Monologue => p.skip_next_tick = skip,
@@ -6697,6 +6943,9 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, fin: AutoPlayFini
 /// is per-card-instance and the arena already gates by live combat;
 /// staying arena-scoped avoids 5 pile-iterator allocations per turn-end.
 fn clear_per_turn_card_vars(state: &mut CombatState) {
+    // Expire Flatten's discount together with its cost-roll baseline.
+    // A retained copy can be visible during the enemy turn.
+    state.combat_log.osty_attacks_this_turn = 0;
     for card in &mut state.cards {
         // Single-scan form of `if combat_var(k) != 0 { set_combat_var(k, 0) }`
         // (perf 2026-07-04): both `combat_var` and `set_combat_var` operate on
@@ -6705,6 +6954,15 @@ fn clear_per_turn_card_vars(state: &mut CombatState) {
         // walking the slots once instead of twice. A card whose
         // "may be nonzero" bit is clear holds 0 in every FreeThisTurn slot,
         // so the write would be a no-op and the card is skipped (J02).
+        if card.card_id == cards::CardId::Flatten {
+            card.combat_vars.zero(VarKey::OstyAttacksAtCostRoll);
+        }
+        if card.card_id == cards::CardId::Regret {
+            card.combat_vars.zero(VarKey::RegretHandSize);
+        }
+        if card.combat_vars.maybe_nonzero(VarKey::ForceExhaustThisTurn) {
+            card.combat_vars.zero(VarKey::ForceExhaustThisTurn);
+        }
         if card.combat_vars.maybe_nonzero(VarKey::FreeThisTurn) {
             card.combat_vars.zero(VarKey::FreeThisTurn);
         }
@@ -6786,6 +7044,27 @@ mod tests {
     }
 
     // ── FairyInABottle automatic trigger (A8 audit §7a companion) ───────
+
+    #[test]
+    fn the_gambit_only_triggers_if_the_hit_leaves_the_player_alive() {
+        for (hp, remaining) in [(5, 1), (6, 0)] {
+            let mut state = state_with_cultists(1);
+            state.player.current_hp = hp;
+            let player = state.init_player_creature();
+            state.player.potions.push(crate::potions::PotionKind::FairyInABottle);
+            crate::card_effects::apply_power_to_creature(
+                &mut state,
+                player,
+                crate::PowerKind::TheGambit,
+                1,
+            );
+            let dealer = CreatureRef::Enemy(state.enemy_uids[0]);
+            let _ = apply_damage_to_player(&mut state, dealer, 5, ValueProps::MOVE, None);
+            assert_eq!(state.player.current_hp, 24);
+            assert!(state.player.potions.is_empty());
+            assert_eq!(state.player_power_amount(crate::PowerKind::TheGambit), remaining);
+        }
+    }
 
     #[test]
     fn fairy_auto_revive_fires_despite_manual_drink_gate() {
@@ -6876,6 +7155,77 @@ mod tests {
                 c.intent.is_some(),
                 "enemy intent should be Some after start_combat"
             );
+        }
+    }
+
+    #[test]
+    fn ivory_tile_uses_play_energy_even_when_whispering_earring_already_paid_x() {
+        use crate::{card_effects, Relic, RelicKind};
+
+        crate::relic_effects::ensure_installed();
+        for (earring, cost, expected_energy) in [(false, -1, 1), (true, -1, 0), (true, 3, 1)] {
+            let mut state = state_with_cultists(1);
+            state.player.energy = 3;
+            state.relics.push(Relic::new(
+                NonZeroU32::new(1).unwrap(),
+                RelicKind::IvoryTile,
+            ));
+            let mut card = n4wd_x_cost_skill(1);
+            card.cost = cost;
+            let uid = card_effects::spawn_card_into_hand(&mut state, card);
+            if earring {
+                state.phase = CombatPhase::PlayerTurnStart;
+                state.relics.push(Relic::new(
+                    NonZeroU32::new(2).unwrap(),
+                    RelicKind::WhisperingEarring,
+                ));
+                whispering_earring_auto_play(&mut state);
+            } else {
+                state.phase = CombatPhase::PlayerPlayPhase;
+                let _ = play_card(&mut state, 0, None);
+            }
+
+            assert_eq!(state.cards[uid.0.get() as usize - 1].energy_spent, 3);
+            assert_eq!(state.player.energy, expected_energy, "earring={earring}, cost={cost}");
+        }
+    }
+
+    #[test]
+    fn whispering_earring_triggers_unceasing_top_only_if_the_last_attack_plays() {
+        use crate::{card_effects, Card, Relic, RelicKind};
+
+        crate::relic_effects::ensure_installed();
+        for hp in [0, 6] {
+            let mut state = state_with_cultists(0);
+            state.spawn_enemy(MonsterKind::TestSubject);
+            state.creatures[0].current_hp = hp;
+            state.phase = CombatPhase::PlayerTurnStart;
+            state.player.energy = 1;
+            for (id, kind) in [
+                (1, RelicKind::WhisperingEarring),
+                (2, RelicKind::UnceasingTop),
+            ] {
+                state
+                    .relics
+                    .push(Relic::new(NonZeroU32::new(id).unwrap(), kind));
+            }
+            let strike = Card {
+                card_id: cards::CardId::StrikeIronclad,
+                card_type: cards::CardType::Attack,
+                target_type: TargetType::Enemy,
+                cost: 1,
+                base_damage: 6,
+                ..Card::pod_defaults()
+            };
+            let first = card_effects::spawn_card_into_hand(&mut state, strike.clone());
+            let next = card_effects::spawn_card_into_draw_pile_bottom(&mut state, strike);
+
+            whispering_earring_auto_play(&mut state);
+
+            assert_eq!(state.player.energy, 0);
+            assert_eq!(state.player.discard.as_slice(), &[first]);
+            assert_eq!(state.player.hand.contains(&next), hp > 0);
+            assert_eq!(state.player.draw.contains(&next), hp == 0);
         }
     }
 
@@ -7361,6 +7711,7 @@ mod tests {
 
         resolve_auto_played_card(&mut state, uid, false);
 
+        assert_eq!(state.player.card_plays_started_this_turn, 3);
         assert_eq!(
             state.player.block, 3,
             "Afterimage must tick once per replay (1 initial + 2 replays)"
@@ -7480,6 +7831,7 @@ mod tests {
         let enemy_idx: u8 = 0;
         let _ = play_card(&mut state, hand_idx, Some(enemy_idx));
 
+        assert_eq!(state.player.card_plays_started_this_turn, 2);
         let dealt = hp_before - state.creatures[enemy_idx_in_creatures].current_hp;
         assert_eq!(
             dealt, 12,
@@ -8153,6 +8505,42 @@ mod tests {
 
     #[test]
     #[serial_test::serial(global_registry)]
+    fn turn_start_mayhem_reshuffles_only_if_enemy_survives_hourglass() {
+        crate::card_effects::ensure_installed();
+        crate::relic_effects::install_default_registry();
+        for (hp, shuffle_calls) in [(3, 0), (4, 3)] {
+            let mut state = state_with_cultists(1);
+            state.phase = CombatPhase::PlayerTurnStart;
+            state.round = 2;
+            state.creatures[0].current_hp = hp;
+            let player = state.init_player_creature();
+            crate::card_effects::apply_power_to_creature(&mut state, player, PowerKind::Mayhem, 1);
+            state.relics.push(crate::Relic {
+                id: NonZeroU32::new(1).unwrap(),
+                kind: crate::RelicKind::MercuryHourglass,
+                counter: 0,
+                is_wax: false,
+                is_melted: false,
+            });
+
+            // The normal draw empties the pile. Only Mayhem needs to reshuffle.
+            for _ in 0..9 {
+                push_strike_to_hand(&mut state);
+            }
+            state.player.draw.extend(state.player.hand.drain(..5));
+            state.player.discard.extend(state.player.hand.drain(..));
+            let before = state.run_rng.shuffle.counter();
+            assert_eq!(start_player_turn(&mut state), StepResult::CombatWon);
+            assert_eq!(
+                state.run_rng.shuffle.counter() - before,
+                shuffle_calls,
+                "hp={hp}"
+            );
+        }
+    }
+
+    #[test]
+    #[serial_test::serial(global_registry)]
     fn turn_start_mayhem_autoplay_consumes_prep_time_vigor() {
         crate::card_effects::ensure_installed();
 
@@ -8378,6 +8766,46 @@ mod tests {
         assert_eq!(state.player.exhaust[0], exhaust_target);
         assert!(state.pending_choice.is_none());
         assert!(state.pending_cluster_resume.is_none());
+    }
+
+    #[test]
+    fn turn_start_lethal_damage_skips_card_choices_but_keeps_automatic_effects() {
+        use crate::card_effects::apply_power_to_creature;
+        use crate::PowerKind;
+
+        for power in [
+            PowerKind::ToolsOfTheTrade,
+            PowerKind::Tyranny,
+            PowerKind::Entropy,
+        ] {
+            let mut state = state_with_cultists(1);
+            state.phase = CombatPhase::PlayerTurnStart;
+            state.round = 2;
+            state.creatures[0].current_hp = 5;
+            for i in 1..=3 {
+                let strike = nh5_strike_ironclad(i);
+                state.player.draw.push(strike.uid);
+                state.cards.push(strike);
+            }
+            let player = state.init_player_creature();
+            apply_power_to_creature(&mut state, player, PowerKind::RollingBoulder, 5);
+            apply_power_to_creature(&mut state, player, power, 1);
+            apply_power_to_creature(&mut state, player, PowerKind::Inferno, 6);
+            let inferno = *state
+                .player_power_uids()
+                .last()
+                .expect("Inferno applied last");
+            state.powers.get_mut_by_id(inferno.0).unwrap().counter = 1;
+
+            assert_eq!(
+                start_player_turn(&mut state),
+                StepResult::CombatWon,
+                "{power:?}"
+            );
+            assert!(state.pending_choice.is_none());
+            assert!(state.pending_cluster_resume.is_none());
+            assert_eq!(state.player.current_hp, 79, "Inferno still costs 1 HP");
+        }
     }
 
     #[test]
@@ -8613,6 +9041,38 @@ mod tests {
             turret.block, 25,
             "Rampart grants its 25 block AFTER the popper damage lands",
         );
+    }
+
+    #[test]
+    #[serial_test::serial(global_registry)]
+    fn turn_start_relic_orb_overflow_precedes_rampart_block() {
+        crate::relic_effects::install_default_registry();
+        let mut state = state_with_cultists(2);
+        state.phase = CombatPhase::PlayerTurnStart;
+        state.round = 1;
+        state.player.character = Some(crate::potions::CharacterId::Defect);
+        state.init_player_creature();
+        state.creatures[0].species = Some(MonsterKind::LivingShield);
+        state.creatures[1].species = Some(MonsterKind::TurretOperator);
+        let shield = state.enemy_uids[0];
+        crate::card_effects::apply_power_to_enemy(&mut state, shield, crate::PowerKind::Rampart, 25);
+
+        // The fourth orb evokes Lightning against the turret.
+        state.run_rng.combat_targets = crate::dotnet_rng::Rng::new(0);
+        crate::orbs::channel_orb(&mut state, crate::orbs::Orb::lightning());
+        state.relics.push(crate::Relic {
+            id: NonZeroU32::new(100).unwrap(),
+            kind: crate::RelicKind::InfusedCore,
+            counter: 0,
+            is_wax: false,
+            is_melted: false,
+        });
+
+        start_player_turn(&mut state);
+
+        let turret = &state.creatures[1];
+        assert_eq!(turret.current_hp, 41);
+        assert_eq!(turret.block, 25);
     }
 
     /// Round 1: block on entry stays untouched (Python's `if
@@ -9213,6 +9673,66 @@ mod tests {
 
     fn cuid(n: u32) -> CardUid {
         CardUid::new(n).expect("non-zero")
+    }
+
+    #[test]
+    fn auto_play_waits_for_swift_draw_before_finishing() {
+        use crate::card_effects::apply_power_to_creature;
+        use crate::cards::{CardId, EnchantmentId};
+        use crate::PowerKind;
+
+        let mut state = state_with_draw_cards(&[CardId::DefendIronclad; 4], false);
+        state.player.current_hp = 80;
+        state.player.max_hp = 80;
+        state.phase = CombatPhase::PlayerPlayPhase;
+        let player = state.init_player_creature();
+        state.spawn_enemy(crate::MonsterKind::Nibbit);
+        apply_power_to_creature(&mut state, player, PowerKind::Stratagem, 1);
+        state.cards[0].set_enchantment(EnchantmentId::Swift, 1);
+        state.player.draw.truncate(1);
+        state.player.discard.extend([cuid(2), cuid(3), cuid(4)]);
+
+        assert!(auto_play_specific_card(&mut state, cuid(1), false));
+        assert!(state.pending_choice.is_some());
+        assert!(state.player.discard.is_empty());
+        assert_eq!(state.combat_log.card_plays_finished_this_turn, 0);
+
+        crate::resolve_choice_atomic_apply(&mut state, &[0]);
+        assert_eq!(state.player.hand.len(), 2);
+        assert_eq!(state.combat_log.card_plays_finished_this_turn, 1);
+        assert_eq!(state.player.discard.as_slice(), &[cuid(1)]);
+        assert!(state.pending_autoplay_resume.is_none());
+    }
+
+    #[test]
+    fn swift_waits_for_stratagem_before_withering_presence() {
+        use crate::card_effects::apply_power_to_creature;
+        use crate::cards::{CardId, EnchantmentId};
+        use crate::PowerKind;
+
+        let mut state = state_with_draw_cards(&[CardId::DefendRegent; 4], false);
+        state.player.current_hp = 80;
+        state.player.max_hp = 80;
+        state.player.energy = 1;
+        state.phase = CombatPhase::PlayerPlayPhase;
+        let player = state.init_player_creature();
+        let enemy = state.spawn_enemy(crate::MonsterKind::Nibbit);
+        apply_power_to_creature(&mut state, player, PowerKind::Stratagem, 1);
+        apply_power_to_creature(&mut state, enemy, PowerKind::WitheringPresence, 1);
+        state.cards[0].set_enchantment(EnchantmentId::Swift, 1);
+        state.player.draw.clear();
+        state.player.hand.push(cuid(1));
+        state.player.discard.extend([cuid(2), cuid(3), cuid(4)]);
+
+        assert_eq!(play_card(&mut state, 0, None), StepResult::PendingChoice);
+        assert!(state.player.hand.is_empty());
+        assert_eq!(state.combat_log.card_plays_finished_this_turn, 0);
+        crate::resolve_choice_atomic_apply(&mut state, &[0]);
+        assert_eq!(state.combat_log.card_plays_finished_this_turn, 1);
+        assert_eq!(state.player.hand.len(), 3);
+        let last = state.player.hand[2];
+        assert_eq!(state.cards[last.get() as usize - 1].card_id, CardId::Wither);
+        assert_eq!(state.player.discard.as_slice(), &[cuid(1)]);
     }
 
     /// Havoc (`auto_play_card_from_draw_top`) onto an unknown mixed middle:
@@ -10022,6 +10542,37 @@ mod tests {
     }
 
     #[test]
+    fn consuming_shadow_and_lethal_doom_resolve_in_power_order() {
+        use crate::PowerKind::{ConsumingShadow, Doom};
+
+        // The Dark orb grows to 12 before the turn-end powers resolve.
+        for (powers, enemy_hp, expected) in [
+            ([ConsumingShadow, Doom], 12, StepResult::CombatWon),
+            ([Doom, ConsumingShadow], 12, StepResult::CombatLost),
+            ([ConsumingShadow, Doom], 13, StepResult::CombatLost),
+        ] {
+            let mut state = state_for_end_turn_phase_one(0);
+            state.game_version = crate::GameVersion::V0_111_0;
+            state.creatures[0].current_hp = enemy_hp;
+            state.player.current_hp = 3;
+            let player = state.init_player_creature();
+            state.player.orbs = crate::orbs::OrbSlots::with_capacity(1);
+            state.player.orbs.channel(crate::orbs::Orb::dark());
+            for kind in powers {
+                let amount = if kind == Doom { 3 } else { 1 };
+                crate::card_effects::apply_power_to_creature(&mut state, player, kind, amount);
+            }
+
+            assert_eq!(
+                end_turn_dispatch(&mut state),
+                expected,
+                "{powers:?}, {enemy_hp} HP"
+            );
+            assert_eq!(state.player.current_hp, if state.player_won { 3 } else { 0 });
+        }
+    }
+
+    #[test]
     fn consuming_shadow_power_evokes_last_orb_at_turn_end() {
         use std::num::NonZeroU32;
         let mut state = state_for_end_turn_phase_two(2);
@@ -10215,6 +10766,26 @@ mod tests {
             1,
             "Buffer stack preserved when block fully absorbs the hit",
         );
+    }
+
+    #[test]
+    fn retained_flatten_loses_osty_discount_before_enemy_turn() {
+        let mut state = state_for_end_turn_phase_two(1);
+        let uid = state.player.hand[0];
+        state.cards.push(crate::cards::Card {
+            uid,
+            card_id: cards::CardId::Flatten,
+            cost: 2,
+            keyword_override: Some(cards::KeywordOverride::RETAIN),
+            ..crate::cards::Card::pod_defaults()
+        });
+        state.combat_log.osty_attacks_this_turn = 1;
+        assert_eq!(hooks::effective_card_cost(&state, uid), 0);
+
+        assert_eq!(end_player_turn_phase_two(&mut state), StepResult::Advanced);
+        assert_eq!(state.phase, CombatPhase::EnemyTurnStart);
+        assert_eq!(state.player.hand.as_slice(), &[uid]);
+        assert_eq!(hooks::effective_card_cost(&state, uid), 2);
     }
 
     #[test]
@@ -10615,6 +11186,8 @@ mod tests {
         };
         state.phase = CombatPhase::EnemyTurnStart;
         state.side = Side::Player;
+        state.player.current_hp = 50;
+        state.player.max_hp = 50;
         for i in 1..=n {
             let id = NonZeroU32::new(i).expect("non-zero");
             state.creatures.push(Creature {
@@ -10710,6 +11283,24 @@ mod tests {
 
         assert_eq!(result, StepResult::Advanced);
         assert_eq!(state.phase, CombatPhase::EnemyTurnExec);
+    }
+
+    #[test]
+    #[serial_test::serial(global_registry)]
+    fn enemy_turn_start_lethal_poison_ends_combat_before_minion_attack() {
+        let mut state = state_for_enemy_turn_start(2);
+        state.phase = CombatPhase::PlayerPlayPhase;
+        state.player.current_hp = 4;
+        let minion = state.enemy_uids[0];
+        let primary = state.enemy_uids[1];
+        state.creatures[0].intent = Some(Intent::Attack { damage: 4 });
+        state.creatures[1].current_hp = 5;
+        crate::card_effects::apply_power_to_creature(&mut state, minion, PowerKind::Minion, 1);
+        crate::card_effects::apply_power_to_creature(&mut state, primary, PowerKind::Poison, 5);
+
+        assert_eq!(end_turn_dispatch(&mut state), StepResult::CombatWon);
+        assert_eq!(state.player.current_hp, 4);
+        assert_eq!(state.creatures[0].current_hp, 0);
     }
 
     /// If `is_over=true` and `player_won=true` on entry,
@@ -11265,6 +11856,49 @@ mod tests {
         assert_eq!(state.player.block, 0);
     }
 
+    #[test]
+    #[serial_test::serial(global_registry)]
+    fn enemy_turn_exec_lethal_thorns_stops_later_minions() {
+        use crate::card_effects::apply_power_to_creature;
+
+        let mut state =
+            state_for_enemy_turn_exec(3, MonsterKind::ShrinkerBeetle, Intent::Attack { damage: 6 });
+        let first = state.enemy_uids[0];
+        let last = state.enemy_uids[2];
+        state.creatures[1].current_hp = 3;
+        let player = state.init_player_creature();
+        apply_power_to_creature(&mut state, first, PowerKind::Minion, 1);
+        apply_power_to_creature(&mut state, last, PowerKind::Minion, 1);
+        apply_power_to_creature(&mut state, player, PowerKind::Thorns, 3);
+
+        assert_eq!(enemy_turn_exec(&mut state), StepResult::CombatWon);
+        assert_eq!(state.player.current_hp, 38);
+        assert_eq!(state.creatures[2].current_hp, 0);
+    }
+
+    #[test]
+    fn paper_cuts_resolves_after_thorns_but_before_flame_barrier() {
+        use crate::card_effects::apply_power_to_creature;
+
+        for (scroll_hp, expected_max_hp) in [(3, 50), (7, 48)] {
+            let attack = Intent::Attack { damage: 7 };
+            let mut state = state_for_enemy_turn_exec(1, MonsterKind::ScrollOfBiting, attack);
+            let scroll = state.enemy_uids[0];
+            state.creatures[0].current_hp = scroll_hp;
+            state.player.block = 1;
+            let player = state.init_player_creature();
+            apply_power_to_creature(&mut state, scroll, PowerKind::PaperCuts, 2);
+            apply_power_to_creature(&mut state, player, PowerKind::Thorns, 3);
+            apply_power_to_creature(&mut state, player, PowerKind::FlameBarrier, 4);
+
+            perform_intent(&mut state, scroll, Some(attack));
+
+            assert_eq!(state.creatures[0].current_hp, 0);
+            assert_eq!(state.player.current_hp, 44);
+            assert_eq!(state.player.max_hp, expected_max_hp, "scroll HP {scroll_hp}");
+        }
+    }
+
     /// `Intent::MultiAttack { damage: 3, hits: 3 }` runs three discrete
     /// `apply_damage` invocations → 9 total HP loss (no block, no
     /// powers). Mirrors Python's `multi_attack_intent` semantics
@@ -11291,15 +11925,57 @@ mod tests {
             Intent::DeathBlow { damage: 8 },
         );
         assert_eq!(state.creatures[0].current_hp, 50, "bomb starts at 50 HP");
+        let uid = CardUid::new(1).unwrap();
+        state.cards.push(cards::Card {
+            uid,
+            card_id: cards::CardId::Melancholy,
+            cost: 3,
+            ..cards::Card::pod_defaults()
+        });
+        state.player.discard.push(uid);
 
         let result = enemy_turn_exec(&mut state);
 
         assert_eq!(result, StepResult::Advanced);
         assert_eq!(state.player.current_hp, 42, "player takes the 8 damage");
+        assert_eq!(state.cards[0].cost, 2, "one death discounts Melancholy once");
         assert_eq!(
             state.creatures[0].current_hp, 0,
             "DeathBlow kills the dealer after the hit lands"
         );
+    }
+
+    #[test]
+    #[serial_test::serial(global_registry)]
+    fn enemy_death_blow_triggers_death_hooks_again_after_lethal_thorns() {
+        crate::relic_effects::ensure_installed();
+        let mut state =
+            state_for_enemy_turn_exec(2, MonsterKind::GasBomb, Intent::DeathBlow { damage: 8 });
+        state.creatures[0].current_hp = 1;
+        state.creatures[1].intent = None;
+        let player = state.init_player_creature();
+        crate::card_effects::apply_power_to_creature(&mut state, player, PowerKind::Thorns, 3);
+        state.relics.push(crate::Relic {
+            id: NonZeroU32::new(1).unwrap(),
+            kind: crate::RelicKind::GremlinHorn,
+            counter: 0,
+            is_wax: false,
+            is_melted: false,
+        });
+        for i in 1..=2 {
+            let uid = CardUid::new(i).unwrap();
+            state.cards.push(cards::Card {
+                uid,
+                card_id: cards::CardId::Melancholy,
+                cost: 3,
+                ..cards::Card::pod_defaults()
+            });
+            state.player.draw.push(uid);
+        }
+
+        assert_eq!(enemy_turn_exec(&mut state), StepResult::Advanced);
+        assert_eq!(state.player.hand.len(), 2, "Gremlin Horn draws twice");
+        assert_eq!(state.cards[0].cost, 1, "Melancholy is discounted twice");
     }
 
     #[test]
@@ -11588,6 +12264,32 @@ mod tests {
             state.creatures[0].current_hp, 34,
             "reflect fired: osty_loss 8 * NecroMastery 2 = 16"
         );
+    }
+
+    #[test]
+    fn enemy_turn_skips_an_attacker_killed_by_necro_mastery() {
+        let mut state = state_for_enemy_turn_exec(
+            2,
+            MonsterKind::ShrinkerBeetle,
+            Intent::Attack { damage: 15 },
+        );
+        state.creatures[1].current_hp = 4;
+        state.creatures[1].intent = Some(Intent::Attack { damage: 7 });
+        let pid = NonZeroU32::new(9001).expect("nz");
+        state.powers.push(Power {
+            id: pid,
+            kind: PowerKind::NecroMastery,
+            amount: 1,
+            counter: 0,
+            applier: None,
+            skip_next_tick: false,
+        });
+        state.player.powers.push(PowerUid(pid));
+        state.summon_osty(9).expect("osty");
+
+        assert_eq!(enemy_turn_exec(&mut state), StepResult::Advanced);
+        assert_eq!(state.creatures[1].current_hp, 0);
+        assert_eq!(state.player.current_hp, 44, "only the first attack lands");
     }
 
     /// DieForYou with a dead Osty does not redirect — the player takes the hit
@@ -13253,6 +13955,10 @@ mod tests {
             j87_h_before_combat_start as BeforeCombatStartFn,
         );
         let mut state = state_with_cultists(1);
+        state.relics.push(crate::Relic::new(
+            NonZeroU32::new(1).unwrap(),
+            crate::RelicKind::BurningBlood,
+        ));
         let _ = start_combat(&mut state);
         assert!(
             J87_BEFORE_COMBAT_START.load(Ordering::SeqCst) >= 1,
@@ -14278,6 +14984,7 @@ mod tests {
         let hand_idx = (state.player.hand.len() - 1) as u8;
         let before = J87_AFTER_CARD_PLAYED.load(Ordering::SeqCst);
         let _ = play_card(&mut state, hand_idx, None);
+        assert_eq!(state.player.card_plays_started_this_turn, 2);
         let after_first = J87_AFTER_CARD_PLAYED.load(Ordering::SeqCst);
         assert_eq!(
             after_first - before,
@@ -15182,6 +15889,24 @@ mod tests {
     }
 
     #[test]
+    fn turn_end_debt_still_charges_after_lethal_hand_damage() {
+        let mut state = state_with_curse_in_hand(CardId::Wither);
+        state.player.current_hp = 1;
+        state.gold = 27;
+        for id in 2..=3 {
+            let uid = CardUid::new(id).expect("non-zero");
+            state.cards.push(mk_curse(uid, CardId::Debt));
+            state.player.hand.push(uid);
+        }
+
+        assert_eq!(
+            end_player_turn_phase_two(&mut state),
+            StepResult::CombatLost
+        );
+        assert_eq!(state.gold, 7);
+    }
+
+    #[test]
     fn turn_end_debt_loses_live_combat_gold() {
         // `state_with_curse_in_hand` defaults gold = 0; set > 10 to
         // observe the full loss.
@@ -15262,17 +15987,43 @@ mod tests {
         assert_eq!(frail.amount, 1);
     }
 
+    #[test]
+    #[serial_test::serial(global_registry)]
+    fn turn_end_regret_counts_only_the_hand_before_lightning_kills() {
+        crate::relic_effects::install_default_registry();
+        let mut state = state_with_cultists(2);
+        state.phase = CombatPhase::PlayerPlayPhase;
+        state.round = 1;
+        for enemy in &mut state.creatures {
+            enemy.current_hp = 3;
+        }
+        state.init_player_creature();
+        state.player.orbs = crate::orbs::OrbSlots::with_default_capacity();
+        state.player.orbs.channel(crate::orbs::Orb::Lightning);
+        state.relics.push(crate::Relic::new(
+            NonZeroU32::new(1).unwrap(),
+            crate::RelicKind::GremlinHorn,
+        ));
+        let held = CardUid::new(1).unwrap();
+        let drawn = CardUid::new(2).unwrap();
+        state.cards.push(mk_curse(held, CardId::Regret));
+        state.cards.push(mk_curse(drawn, CardId::Regret));
+        state.player.hand.push(held);
+        state.player.draw.push(drawn);
+
+        assert_eq!(end_player_turn_phase_one(&mut state), StepResult::Advanced);
+        assert_eq!(state.player.hand.as_slice(), &[held, drawn]);
+        assert_eq!(end_player_turn_phase_two(&mut state), StepResult::Advanced);
+        // The held copy counts itself. The copy drawn by Gremlin Horn costs no HP.
+        assert_eq!(state.player.current_hp, 80 - 1);
+    }
+
     /// REGRET: HP loss equals the snapshot of hand size at turn-end.
     /// With a 3-card hand of REGRET / REGRET / REGRET the snapshot is
     /// 3, and each card deals 3 UNBLOCKABLE HP loss — total 9.
     #[test]
     fn turn_end_regret_uses_hand_snapshot() {
-        let mut state = CombatState {
-            rng: crate::dotnet_rng::Rng::new(0_i32),
-            ..Default::default()
-        };
-        state.phase = CombatPhase::PlayerEndTurnPhaseOne;
-        state.round = 1;
+        let mut state = state_for_end_turn_phase_one(0);
         state.player.current_hp = 50;
         state.player.max_hp = 50;
         state.player.block = 99; // proves UNBLOCKABLE bypass.
@@ -15283,6 +16034,7 @@ mod tests {
             state.player.hand.push(uid);
         }
 
+        assert_eq!(end_player_turn_phase_one(&mut state), StepResult::Advanced);
         end_player_turn_phase_two(&mut state);
 
         // Each REGRET applies 3 HP loss (snapshot = 3). Total: 9. Block
@@ -15298,12 +16050,7 @@ mod tests {
     /// were re-evaluated.
     #[test]
     fn turn_end_regret_snapshot_is_pre_loop() {
-        let mut state = CombatState {
-            rng: crate::dotnet_rng::Rng::new(0_i32),
-            ..Default::default()
-        };
-        state.phase = CombatPhase::PlayerEndTurnPhaseOne;
-        state.round = 1;
+        let mut state = state_for_end_turn_phase_one(0);
         state.player.current_hp = 50;
         state.player.max_hp = 50;
         let _ = state.init_player_creature();
@@ -15311,9 +16058,10 @@ mod tests {
         let uid_burn = CardUid::new(2).expect("non-zero");
         state.cards.push(mk_curse(uid_regret, CardId::Regret));
         state.cards.push(mk_curse(uid_burn, CardId::Burn));
-        state.player.hand.push(uid_regret);
         state.player.hand.push(uid_burn);
+        state.player.hand.push(uid_regret);
 
+        assert_eq!(end_player_turn_phase_one(&mut state), StepResult::Advanced);
         end_player_turn_phase_two(&mut state);
 
         // REGRET reads snapshot=2 → 2 unblockable HP loss; BURN → 2

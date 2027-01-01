@@ -23,7 +23,11 @@ pub(crate) fn play_sculpting_strike(
             state
                 .cards
                 .get(idx)
-                .is_some_and(|c| !card_effects::card_ethereal_inst(c))
+                // A card made Ethereal for this combat (Ghost Seed) is not offered either.
+                .is_some_and(|c| {
+                    !card_effects::card_ethereal_inst(c)
+                        && c.combat_var(sts2_core::cards::VarKey::EtherealThisCombat) == 0
+                })
         })
         .collect();
     match candidates.as_slice() {

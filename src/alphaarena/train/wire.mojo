@@ -3,12 +3,14 @@ from std.memory import bitcast
 from std.math import isfinite
 from alphaarena.data import Json
 from alphaarena.frames import (
+    FrameLayout,
     put_word,
     put_long,
     word,
     long_word,
+    frame_encoded_bytes,
     encode_frame,
-    decode_frame,
+    decode_frame_layout,
     validate_frame,
 )
 from .rollout import Batch, Step, Trajectory
@@ -35,7 +37,12 @@ def get_json(buf: List[UInt8], mut offset: Int) raises -> Json:
 
 
 def encode_batch(schema: Json, batch: Batch) -> List[UInt8]:
-    var buf = List[UInt8]()
+    var est = 1024
+    for t in batch.trajectories:
+        est += 64 + len(t.scalars) * 4
+        for s in t.steps:
+            est += 24 + frame_encoded_bytes(s.frame)
+    var buf = List[UInt8](capacity=est)
     put_word(buf, 0x32424141)  # AAB2
     var header = Json.obj()
     header.set("env_steps", Json(batch.env_steps))
@@ -104,15 +111,19 @@ def decode_batch(
     for i in range(len(h["messages"])):
         batch.messages.append(h["messages"][i].s())
     var scalars = len(schema.path("outcome.scalars"))
+    var min_players = schema.path("players.min").i(1)
+    var max_players = schema.path("players.max").i(1)
+    var layout = FrameLayout(schema)
     var trajectories = Int(word(buf, pos))
+    batch.trajectories = List[Trajectory](capacity=trajectories)
     for _ in range(trajectories):
         var seed = Int(long_word(buf, pos))
         var seat = Int(word(buf, pos))
         var players = Int(word(buf, pos))
         if (
             seat >= players
-            or players > schema.path("players.max").i(1)
-            or players < schema.path("players.min").i(1)
+            or players > max_players
+            or players < min_players
         ):
             raise Error("invalid actor seat")
         var opponents = Int(word(buf, pos))
@@ -127,12 +138,13 @@ def decode_batch(
                 raise Error("non-finite actor scalar")
             t.scalars.append(x)
         var steps = Int(word(buf, pos))
+        t.steps = List[Step](capacity=steps)
         for _ in range(steps):
             var action = Int(word(buf, pos))
             var version = Int(word(buf, pos))
             var logp = bitcast[DType.float64](long_word(buf, pos))
             var value = bitcast[DType.float64](long_word(buf, pos))
-            var frame = decode_frame(schema, buf, pos)
+            var frame = decode_frame_layout(layout, buf, pos)
             if remote:
                 validate_frame(schema, frame, False, players)
             if (

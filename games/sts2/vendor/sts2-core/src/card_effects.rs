@@ -149,6 +149,18 @@ pub fn deal_damage_to_all_alive_enemies_counting_kills(
     props: ValueProps,
     card: Option<CardId>,
 ) -> (i32, usize) {
+    deal_area_damage(state, CreatureRef::Player, base, props, card)
+}
+
+// Resolve the whole hit before death reactions such as Crab Rage can shield
+// another target, whether the attack comes from the player or Osty.
+pub(crate) fn deal_area_damage(
+    state: &mut CombatState,
+    dealer: CreatureRef,
+    base: i32,
+    props: ValueProps,
+    card: Option<CardId>,
+) -> (i32, usize) {
     // Snapshot the iteration set up-front. Subsequent listener fan-out
     // (e.g. on_damage_received → Thorns reflection → Combust) can mutate
     // `state.enemy_uids` between iterations; the Python pin reads
@@ -169,7 +181,7 @@ pub fn deal_damage_to_all_alive_enemies_counting_kills(
     for uid in targets {
         let dmg = damage::compute_modified_damage_flashing(
             state,
-            CreatureRef::Player,
+            dealer,
             uid,
             base,
             props,
@@ -179,6 +191,8 @@ pub fn deal_damage_to_all_alive_enemies_counting_kills(
     }
     let mut total = 0_i32;
     let mut kills = 0_usize;
+    let outer_aoe = state.combat_log.aoe_hit_in_progress;
+    state.combat_log.aoe_hit_in_progress = true;
     for (target_uid, final_damage) in precomputed {
         // Per-iteration alive recheck: a previous iteration may have
         // killed a chained-listener target (or this very target through
@@ -193,13 +207,47 @@ pub fn deal_damage_to_all_alive_enemies_counting_kills(
         }
         let outcome = damage::apply_damage_with_final(
             state,
-            CreatureRef::Player,
+            dealer,
             target_uid,
             final_damage,
             props,
         );
         total = total.saturating_add(outcome.hp_loss);
         kills += usize::from(outcome.was_target_killed);
+    }
+    state.combat_log.aoe_hit_in_progress = outer_aoe;
+    if !outer_aoe {
+        // Isolate this hit's deaths from any nested attack played by the
+        // Horn draw. The survivors react only after the draw resolves.
+        let deaths = std::mem::take(&mut state.combat_log.aoe_deferred_deaths);
+        let mut owed = std::mem::take(&mut state.combat_log.aoe_deferred_horn_draws);
+        for &(dead, dead_side, _) in &deaths {
+            // Each death's Horn draw precedes its Melancholy discount. A
+            // later draw may replace that discount with a new random cost.
+            if dead_side == crate::Side::Enemy && owed > 0 {
+                owed -= 1;
+                let draw_already_pending = state.pending_draw_resume.is_some();
+                let _ = crate::cards::draw_via_state(state, 1);
+                if !draw_already_pending
+                    && state.pending_draw_resume.is_some()
+                    && hooks::power_kind_live(state, PowerKind::CrabRage)
+                {
+                    state.combat_log.after_death_resume = Some(dead);
+                }
+            }
+            hooks::dispatch_card_after_death(state);
+        }
+        for (dead, dead_side, defer_possess) in deaths {
+            crate::hooks::dispatch_after_death(
+                state,
+                &crate::hooks::AfterDeathCtx { dead, dead_side },
+            );
+            if defer_possess {
+                if let Some(kind) = crate::enemy_death_effects::fire_for_owner(state, dead) {
+                    crate::enemy_death_effects::finish_kill(state, dead, kind);
+                }
+            }
+        }
     }
     (total, kills)
 }
@@ -219,11 +267,7 @@ pub fn deal_damage_from_osty_to_enemy(
     target_uid: CreatureUid,
     base: i32,
 ) -> i32 {
-    let Some(dealer) = osty_dealer_ref(state) else {
-        return 0;
-    };
-    let card = originating_card_id(state);
-    damage::apply_damage(state, dealer, target_uid, base, ValueProps::MOVE, card)
+    resolve_osty_attack(state, &[target_uid], base, 1)
 }
 
 pub fn deal_damage_from_osty_to_all_alive_enemies(state: &mut CombatState, base: i32) -> i32 {
@@ -231,34 +275,48 @@ pub fn deal_damage_from_osty_to_all_alive_enemies(state: &mut CombatState, base:
         return 0;
     };
     let card = originating_card_id(state);
-    let targets: smallvec::SmallVec<[CreatureUid; 8]> = state
-        .enemy_uids
-        .iter()
-        .copied()
-        .filter(|uid| {
-            state
+    let (total, _) = deal_area_damage(state, dealer, base, ValueProps::MOVE, card);
+    finish_osty_attack(state);
+    total
+}
+
+fn finish_osty_attack(state: &mut CombatState) {
+    state.combat_log.osty_attacks_this_turn =
+        state.combat_log.osty_attacks_this_turn.saturating_add(1);
+    crate::relic_effects::bone_flute::after_osty_attack(state);
+}
+
+/// Rattle and Bone Flute count attacks, while damage effects count individual hits.
+pub fn resolve_osty_attack(
+    state: &mut CombatState,
+    targets: &[CreatureUid],
+    base: i32,
+    hits: i32,
+) -> i32 {
+    let card = originating_card_id(state);
+    let mut total = 0_i32;
+    let mut attacked = false;
+    for _ in 0..hits {
+        let Some(dealer) = osty_dealer_ref(state) else {
+            break;
+        };
+        // Osty still attacks when an all-enemy card has no living targets.
+        attacked = true;
+        for &target in targets {
+            if !state
                 .creatures
                 .iter()
-                .any(|c| c.id == uid.0 && c.current_hp > 0)
-        })
-        .collect();
-    let mut total = 0_i32;
-    for target_uid in targets {
-        let alive = state
-            .creatures
-            .iter()
-            .any(|c| c.id == target_uid.0 && c.current_hp > 0);
-        if !alive {
-            continue;
+                .any(|c| c.id == target.0 && c.current_hp > 0)
+            {
+                continue;
+            }
+            total = total.saturating_add(damage::apply_damage(
+                state, dealer, target, base, ValueProps::MOVE, card,
+            ));
         }
-        total = total.saturating_add(damage::apply_damage(
-            state,
-            dealer,
-            target_uid,
-            base,
-            ValueProps::MOVE,
-            card,
-        ));
+    }
+    if attacked {
+        finish_osty_attack(state);
     }
     total
 }
@@ -358,6 +416,23 @@ pub fn gain_block_player_with_props(state: &mut CombatState, base: i32, props: V
     } else {
         None
     };
+    gain_block_player_with_source(state, base, props, card_source)
+}
+
+/// Unpowered Block a card's own effect grants (Entrench's doubling): Dexterity
+/// and Frail leave it alone, but it is still Block gained from a card, so
+/// Vambrace doubles it and is used up by it.
+pub fn gain_block_player_unpowered_from_card(state: &mut CombatState, base: i32) -> i32 {
+    let card_source = resolving_card_uid(state);
+    gain_block_player_with_source(state, base, ValueProps::UNPOWERED, card_source)
+}
+
+fn gain_block_player_with_source(
+    state: &mut CombatState,
+    base: i32,
+    props: ValueProps,
+    card_source: Option<CardUid>,
+) -> i32 {
     let ctx = BlockCtx {
         target: CreatureRef::Player,
         props,
@@ -718,7 +793,7 @@ fn apply_power_to_creature_inner(
             amount,
             PowerAmountObserverPhase::After,
         );
-        fire_after_power_applied(state, target_uid, kind, amount);
+        fire_after_power_applied(state, target_uid, kind, amount, None);
         if let Some(pid) = remove_pid {
             state.powers.retain(|p| p.id != pid);
             state.player.powers.retain(|u| u.0 != pid);
@@ -754,7 +829,7 @@ fn apply_power_to_creature_inner(
         amount,
         PowerAmountObserverPhase::After,
     );
-    fire_after_power_applied(state, target_uid, kind, amount);
+    fire_after_power_applied(state, target_uid, kind, amount, Some(new_id));
     let _ = crate::monster_power_effects::dispatch_after_applied_for_power(
         state, target_uid, kind, None,
     );
@@ -826,6 +901,53 @@ pub fn apply_signed_attr_power(
     state.creatures[creature_idx].powers.push(PowerUid(new_id));
 }
 
+/// A card's Strength (Dexterity, Focus) loss on an enemy after Artifact and relics.
+/// Artifact consumes one stack and returns zero before Unsettling Lamp can trigger.
+/// [`apply_signed_attr_power`] and the content-side signed appliers skip the
+/// relic chain; callers scale the loss here first.
+pub fn signed_debuff_amount_after_relics(
+    state: &mut CombatState,
+    target_uid: CreatureUid,
+    kind: PowerKind,
+    amount: i32,
+) -> i32 {
+    if amount >= 0 {
+        return amount;
+    }
+    if try_consume_artifact_for_signed_debuff(state, target_uid, amount) {
+        return 0;
+    }
+    fire_power_amount_observer_channels(
+        state,
+        None,
+        target_uid,
+        kind,
+        amount,
+        PowerAmountObserverPhase::Before,
+    );
+    pipe_power_amount_through_modify_chain(state, None, target_uid, kind, amount)
+}
+
+/// Gold gained during a fight (Hand of Greed). The run's gold lives on the
+/// combat state until the fight ends, so the run-level gold listeners do not
+/// see it. Ectoplasm blocks the gain before Bowler Hat adds 25% (rounded
+/// down) and Dragon Fruit raises Max HP by 1.
+pub fn gain_gold_in_combat(state: &mut CombatState, amount: i32) {
+    if amount <= 0 || state.relics.owns(crate::RelicKind::Ectoplasm) {
+        return;
+    }
+    let mut total = amount;
+    if state.relics.owns(crate::RelicKind::BowlerHat) {
+        total = total.saturating_add(amount.saturating_mul(25) / 100);
+    }
+    state.gold = state.gold.saturating_add(total);
+    if state.relics.owns(crate::RelicKind::DragonFruit) {
+        if let Some(player_uid) = state.player.creature_uid {
+            let _ = state.creature_gain_max_hp(player_uid, 1);
+        }
+    }
+}
+
 fn creature_ref_for(state: &CombatState, target_uid: CreatureUid) -> hooks::CreatureRef {
     if state.player.creature_uid.map(|u| u.0) == Some(target_uid.0) {
         hooks::CreatureRef::Player
@@ -873,6 +995,9 @@ fn pipe_power_amount_through_modify_chain(
 }
 
 fn resolving_card(state: &CombatState) -> Option<CardUid> {
+    if state.combat_log.non_card_power_application {
+        return None;
+    }
     resolving_card_uid(state)
 }
 
@@ -936,6 +1061,7 @@ fn fire_after_power_applied(
     target_uid: CreatureUid,
     kind: PowerKind,
     delta: i32,
+    new_id: Option<NonZeroU32>,
 ) {
     let target_ref = if state.player.creature_uid.map(|u| u.0) == Some(target_uid.0) {
         hooks::CreatureRef::Player
@@ -948,7 +1074,24 @@ fn fire_after_power_applied(
         delta,
         applier: Some(hooks::CreatureRef::Player),
     };
+    let live_illusion = crate::afflictions::is_temporary_power_debuff(kind)
+        && crate::creature_pos(&state.creatures, target_uid.0).is_some_and(|idx| {
+            state.creatures[idx].current_hp > 0
+                && existing_power_uid_unioned(state, idx, target_uid, PowerKind::Illusion).is_some()
+        });
     hooks::dispatch_after_power_applied(state, &ctx);
+
+    // Sleight of Flesh can kill an illusion before the card's live-target
+    // Strength adjustment. The loss still lands, but only an already active
+    // temporary power restores Strength on the turn the illusion revives.
+    if live_illusion
+        && crate::creature_by_id(&state.creatures, target_uid.0).is_some_and(|c| c.current_hp <= 0)
+    {
+        if let Some(pid) = new_id {
+            state.drop_power(pid);
+        }
+        apply_signed_power_to_creature_allow_dead(state, target_uid, PowerKind::Strength, -delta);
+    }
 }
 
 fn fire_after_power_applied_with(
@@ -1153,21 +1296,18 @@ fn all_other_segments_dead(state: &CombatState, owner: CreatureUid) -> bool {
     })
 }
 
-/// Enemy-targeted alias for [`apply_power_to_creature`]. Existing
-/// Phase-6 card handlers route through this surface; new code should
-/// prefer the creature-keyed primitive directly. The enemy alive-check
-/// and amount-guard are folded into [`apply_power_to_creature`].
-///
-/// Phase-6 scope: `Vulnerable` / `Weak` / `Poison` are the load-bearing
-/// debuffs exercised by ported cards; the helper is generic over
-/// `PowerKind` so downstream beads can route through the same path
-/// without growing a dedicated apply-per-power surface.
+/// Apply a power to an enemy as a separate card effect. Reactions during
+/// an attack (e.g. Envenom on each hit) use [`apply_power_to_creature`]
+/// directly so the attack can finish before Skittish grants block.
 pub fn apply_power_to_enemy(
     state: &mut CombatState,
     target_uid: CreatureUid,
     kind: PowerKind,
     amount: i32,
 ) {
+    // The preceding attack has finished. Its block can absorb damage
+    // triggered by the debuff, such as Sleight of Flesh on Blight Strike.
+    hooks::grant_latched_skittish(state);
     let target_has_artifact = |state: &CombatState| {
         state.creatures.iter().any(|c| {
             c.id == target_uid.0
@@ -1300,6 +1440,11 @@ pub fn request_discard_from_hand(state: &mut CombatState, count: usize) {
         let _ = discard_hand_cards_with_hooks(state, &hand);
         return;
     }
+    let n = u8::try_from(count).unwrap_or(u8::MAX);
+    request_hand_selection(state, crate::ChoiceKind::DiscardFromHand, n);
+}
+
+pub(crate) fn request_hand_selection(state: &mut CombatState, kind: crate::ChoiceKind, n: u8) {
     let options: Vec<crate::ChoiceOption> = state
         .player
         .hand
@@ -1315,8 +1460,7 @@ pub fn request_discard_from_hand(state: &mut CombatState, count: usize) {
             }
         })
         .collect();
-    let n = u8::try_from(count).unwrap_or(u8::MAX);
-    state.request_card_choice(crate::ChoiceKind::DiscardFromHand, options, n, n, false);
+    state.request_card_choice(kind, options, n, n, false);
 }
 
 pub fn discard_hand_cards_with_hooks(state: &mut CombatState, uids: &[CardUid]) -> i32 {
@@ -1328,10 +1472,95 @@ pub fn discard_and_draw_with_hooks(
     uids: &[CardUid],
     draw_count: i32,
 ) -> i32 {
+    discard_and_draw_inner(state, uids, draw_count, |state, uid| {
+        crate::cards::discard(&mut state.player, uid).is_ok()
+    })
+}
+
+/// Only Scrape's own draws count, even when Hellraiser plays a Strike
+/// that draws another card or Stratagem moves a card to hand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScrapeDraw {
+    drawn: [Option<CardUid>; 5],
+    upgraded: bool,
+}
+
+pub fn draw_for_scrape(state: &mut CombatState, upgraded: bool) {
+    ScrapeDraw {
+        drawn: [None; 5],
+        upgraded,
+    }
+    .resolve(state);
+}
+
+impl ScrapeDraw {
+    pub(crate) fn resolve(mut self, state: &mut CombatState) {
+        let count = if self.upgraded { 5 } else { 4 };
+        for slot in &mut self.drawn[..count] {
+            if slot.is_some() {
+                continue;
+            }
+            let moved = crate::cards::draw_via_state(state, 1);
+            *slot = state.last_drawn_card;
+            if let Some(draw) = state.pending_draw_resume.as_mut() {
+                // A reshuffle interrupted this slot before it was drawn.
+                // Retry it here after the pick so we capture its UID. If the
+                // card already arrived, let its nested draw finish first.
+                if moved == 0 {
+                    draw.remaining = 0;
+                }
+                draw.scrape = Some(self);
+                return;
+            }
+            if moved == 0 {
+                break;
+            }
+        }
+        let drawn = self.drawn;
+        let v0111 = state.game_version >= crate::GameVersion::V0_111_0;
+        let to_discard: smallvec::SmallVec<[crate::CardUid; 8]> = drawn
+            .into_iter()
+            .flatten()
+            .filter(|&uid| {
+                let idx = uid.0.get() as usize - 1;
+                let Some(card) = state.cards.get(idx) else {
+                    return false;
+                };
+                if v0111 {
+                    card.is_x_cost()
+                        || card.cost < 0
+                        || crate::hooks::effective_card_cost_inst(state, card, uid) != 0
+                } else {
+                    card.cost != 0
+                }
+            })
+            .collect();
+        discard_drawn_cards_with_hooks(state, &to_discard);
+    }
+}
+
+/// Scrape discards in draw order, including cards already played on draw.
+/// Each draw counts, even if a reshuffle let it draw the same card again.
+pub fn discard_drawn_cards_with_hooks(state: &mut CombatState, uids: &[CardUid]) {
+    discard_and_draw_inner(state, uids, 0, |state, uid| {
+        let source = move_card_to_pile(state, uid, PileKind::Discard, false);
+        if source == Some(PileKind::Draw) {
+            crate::cards::unpin(&mut state.player, uid);
+        }
+        source.is_some()
+    });
+}
+
+fn discard_and_draw_inner(
+    state: &mut CombatState,
+    uids: &[CardUid],
+    draw_count: i32,
+    move_to_discard: impl Fn(&mut CombatState, CardUid) -> bool,
+) -> i32 {
     let mut sly: smallvec::SmallVec<[CardUid; 8]> = smallvec::SmallVec::new();
     let mut discarded: i32 = 0;
     for &uid in uids {
-        if !state.player.hand.contains(&uid) {
+        if !move_to_discard(state, uid) {
             continue;
         }
         let idx = uid.0.get() as usize - 1;
@@ -1342,7 +1571,6 @@ pub fn discard_and_draw_with_hooks(
         if card_is_sly(state, uid) {
             sly.push(uid);
         }
-        let _ = crate::cards::discard(&mut state.player, uid);
         discarded += 1;
         let hook_ctx = crate::hooks::CardCtx {
             card_id,
@@ -1355,12 +1583,7 @@ pub fn discard_and_draw_with_hooks(
     if draw_count > 0 {
         let _ = crate::cards::draw_via_state(state, draw_count);
     }
-    let prev_inline = state.autoplay_inline_resolve;
-    state.autoplay_inline_resolve = true;
-    for uid in sly {
-        let _ = crate::combat_loop::auto_play_specific_card_from_discard(state, uid, false);
-    }
-    state.autoplay_inline_resolve = prev_inline;
+    crate::auto_play_sly_discards(state, &sly);
     discarded
 }
 
@@ -1496,6 +1719,11 @@ pub fn spawn_card_into_pile_with_origin(
     let mut card = card;
     card.uid = uid;
     card.set_combat_var(crate::cards::VarKey::GeneratedInCombat, 1);
+    // A copy of a card Dampen downgraded is a new card: Dampen's removal
+    // does not upgrade it.
+    card
+        .combat_vars
+        .zero(crate::cards::VarKey::DampenDowngradedMarker);
     // v0.111.0 values for a card minted on a v0.107.1-only path (GH #793).
     card.normalize_for_version(state.game_version);
     state.cards.push(card);
@@ -1509,6 +1737,12 @@ pub fn spawn_card_into_pile_with_origin(
         PileKind::Discard => state.player.discard.push(uid),
         PileKind::Exhaust => state.player.exhaust.push(uid),
         PileKind::Hand => state.player.hand.push(uid),
+    }
+    // A card the player creates counts as generated this combat whichever
+    // pile it lands in (read by Supermassive).
+    if added_by_player {
+        state.player.generated_cards_this_combat =
+            state.player.generated_cards_this_combat.saturating_add(1);
     }
     fire_card_generation_listeners(state, uid, pile, added_by_player);
     uid
@@ -1524,6 +1758,11 @@ pub fn spawn_card_into_draw_pile_random(
     let mut card = card;
     card.uid = uid;
     card.set_combat_var(crate::cards::VarKey::GeneratedInCombat, 1);
+    // A copy of a card Dampen downgraded is a new card: Dampen's removal
+    // does not upgrade it.
+    card
+        .combat_vars
+        .zero(crate::cards::VarKey::DampenDowngradedMarker);
     // v0.111.0 values for a card minted on a v0.107.1-only path (GH #793).
     card.normalize_for_version(state.game_version);
     state.cards.push(card);
@@ -1537,6 +1776,12 @@ pub fn spawn_card_into_draw_pile_random(
         let len = state.player.draw.len();
         let idx = state.run_rng.shuffle.next_int(0, len as i32) as usize;
         state.player.draw.insert(idx, uid);
+    }
+    // A card the player creates counts as generated this combat whichever
+    // pile it lands in (read by Supermassive).
+    if added_by_player {
+        state.player.generated_cards_this_combat =
+            state.player.generated_cards_this_combat.saturating_add(1);
     }
     fire_card_generation_listeners(state, uid, PileKind::Draw, added_by_player);
     uid
@@ -1576,6 +1821,7 @@ pub(crate) fn fire_card_generated_for_combat_powers(
     uid: CardUid,
     added_by_player: bool,
 ) {
+    fire_withering_presence_on_card_generation(state, uid);
     fire_smokestack_on_status_generation(state, uid, added_by_player);
     fire_arsenal_strength_on_card_generation(state, uid, added_by_player);
     fire_pillar_of_creation_block_on_card_generation(state, uid, added_by_player);
@@ -1623,6 +1869,34 @@ pub(crate) fn fire_pillar_of_creation_block_on_card_generation(
     }
     crate::event_log::flash_player_power(state, crate::PowerKind::PillarOfCreation);
     let _ = gain_block_player_unpowered(state, block);
+}
+
+fn fire_withering_presence_on_card_generation(state: &mut CombatState, uid: CardUid) {
+    let Some(card) = state.cards.get_mut(uid.0.get() as usize - 1) else {
+        return;
+    };
+    if card.card_id != CardId::Wither {
+        return;
+    }
+    // Nightmare copies retain the level saved at selection and gain the
+    // current intensity when generated, just like a fresh Wither.
+    let intensity = state
+        .creatures
+        .iter()
+        .find(|c| {
+            c.powers.iter().any(|uid| {
+                state
+                    .powers
+                    .get_by_id(uid.0)
+                    .is_some_and(|p| p.kind == PowerKind::WitheringPresence)
+            })
+        })
+        .and_then(|c| c.ai.as_ref())
+        .map_or(0, crate::monster_ai::MonsterAi::counter);
+    if intensity > 0 {
+        let level = card.combat_var(VarKey::WitherFakeUpgradeLevel);
+        card.set_combat_var(VarKey::WitherFakeUpgradeLevel, level + intensity);
+    }
 }
 
 pub(crate) fn fire_smokestack_on_status_generation(
@@ -1778,8 +2052,7 @@ fn wither_card_pod() -> crate::cards::Card {
 
 /// Spawn one [`CardId::Wither`] into `pile`, firing the
 /// `after_card_entered_combat` buses (same path as the content-side
-/// `cards::status::spawn_wither`). The returned [`CardUid`] lets the caller
-/// `FakeUpgrade` the fresh instance (Aeonglass `WitherUpgradeCount` sync).
+/// `cards::status::spawn_wither`). Withering Presence applies on generation.
 /// Bead `sts2-rs-v0107-content-port-wb8lk.2`.
 pub fn spawn_wither_into_pile(state: &mut CombatState, pile: PileKind) -> CardUid {
     spawn_card_into_pile_with_origin(state, wither_card_pod(), pile, false)
@@ -1818,7 +2091,11 @@ pub fn stamp_entered_combat_cost_backfill(state: &mut CombatState, uid: CardUid)
     let Some(card) = state.cards.get(idx) else {
         return;
     };
-    let (var, plays) = match card.card_id {
+    let (var, reduction) = match card.card_id {
+        crate::cards::CardId::BansheesCry => (
+            crate::cards::VarKey::BansheesCryCostReduction,
+            state.combat_log.ethereal_cards_played_this_combat.saturating_mul(2),
+        ),
         crate::cards::CardId::Stomp => (
             crate::cards::VarKey::StompCostReductionThisTurn,
             state.player.cards_played_this_turn[crate::cards::CardType::Attack.index()],
@@ -1830,10 +2107,17 @@ pub fn stamp_entered_combat_cost_backfill(state: &mut CombatState, uid: CardUid)
         _ => return,
     };
     let card = &mut state.cards[idx];
-    let shave = i32::try_from(plays)
+    // A copy of a card that already received a discount (Juggling's
+    // clone of a discounted Stomp) carries that discount: only top it up.
+    let shave = i32::try_from(reduction)
         .unwrap_or(i32::MAX)
+        .saturating_sub(card.combat_var(var).max(0))
+        .max(0)
         .min(i32::from(card.cost.max(0)));
     if shave > 0 {
+        if card.card_id == crate::cards::CardId::BansheesCry {
+            card.discount_free_this_turn();
+        }
         card.cost -= shave as i8;
         let banked = card.combat_var(var);
         card.set_combat_var(var, banked.saturating_add(shave));
@@ -1849,6 +2133,11 @@ pub fn spawn_card_into_draw_pile_random_position(
     let mut card = card;
     card.uid = uid;
     card.set_combat_var(crate::cards::VarKey::GeneratedInCombat, 1);
+    // A copy of a card Dampen downgraded is a new card: Dampen's removal
+    // does not upgrade it.
+    card
+        .combat_vars
+        .zero(crate::cards::VarKey::DampenDowngradedMarker);
     if crate::combat_loop::combat_is_ending(state) {
         state.cards.push(card);
         return uid;
@@ -1865,6 +2154,10 @@ pub fn spawn_card_into_draw_pile_random_position(
         let idx = state.run_rng.shuffle.next_int(0, len as i32) as usize;
         state.player.draw.insert(idx, uid);
     }
+    // This path generates cards for the player, including relic effects
+    // such as Tea of Discourtesy that run with an empty Play pile.
+    state.player.generated_cards_this_combat =
+        state.player.generated_cards_this_combat.saturating_add(1);
     fire_after_card_entered_combat(state, uid, PileKind::Draw, true);
     fire_card_generated_for_combat_powers(state, uid, true);
     uid
@@ -1879,6 +2172,11 @@ pub fn spawn_card_into_draw_pile_bottom(
     let mut card = card;
     card.uid = uid;
     card.set_combat_var(crate::cards::VarKey::GeneratedInCombat, 1);
+    // A copy of a card Dampen downgraded is a new card: Dampen's removal
+    // does not upgrade it.
+    card
+        .combat_vars
+        .zero(crate::cards::VarKey::DampenDowngradedMarker);
     // v0.111.0 values for a card minted on a v0.107.1-only path (GH #793).
     card.normalize_for_version(state.game_version);
     state.cards.push(card);
@@ -1913,6 +2211,16 @@ pub fn spawn_card_into_hand(state: &mut CombatState, card: crate::cards::Card) -
     spawn_card_into_hand_with_origin(state, card, added_by_player)
 }
 
+/// Dual Wield is still in play while its hand selection resolves.
+pub fn copy_for_dual_wield(state: &mut CombatState, uid: CardUid) {
+    if let Some(template) = state.cards.get(uid.0.get() as usize - 1).copied() {
+        let copies = if resolving_card_upgraded(state) { 2 } else { 1 };
+        for _ in 0..copies {
+            let _ = spawn_card_into_hand(state, template);
+        }
+    }
+}
+
 pub fn spawn_card_into_hand_with_origin(
     state: &mut CombatState,
     card: crate::cards::Card,
@@ -1923,6 +2231,16 @@ pub fn spawn_card_into_hand_with_origin(
     let mut card = card;
     card.uid = uid;
     card.set_combat_var(crate::cards::VarKey::GeneratedInCombat, 1);
+    // Bolas and Thrumming Hatchet only return if this copy was played.
+    card.combat_vars.zero(crate::cards::VarKey::ReturnIfPlayedRound);
+    // Music Box can copy Stardust while it is resolving. Only replays of
+    // the original play share its captured star count.
+    card.combat_vars.zero(crate::cards::VarKey::AutoPlayStarX);
+    // A copy of a card Dampen downgraded is a new card: Dampen's removal
+    // does not upgrade it.
+    card
+        .combat_vars
+        .zero(crate::cards::VarKey::DampenDowngradedMarker);
     // v0.111.0 values for a card minted on a v0.107.1-only path (GH #793).
     card.normalize_for_version(state.game_version);
     state.cards.push(card);
@@ -1944,9 +2262,8 @@ pub fn spawn_card_into_hand_with_origin(
         state, uid,
     );
     // Card-level `AfterCardEnteredCombat` back-fill (bead `sts2-rs-1hlal`): a
-    // generated Stomp/Pinpoint materialized straight into hand (Discovery's
-    // choose-a-card resolver, potion/effect generations) back-fills this
-    // turn's play discounts. No-op for every other card. Mirrors the bundle
+    // generated card materialized straight into hand receives any discounts
+    // earned before it entered combat. Mirrors the bundle
     // in `fire_after_card_entered_combat`, which the inline dispatch above
     // otherwise duplicates minus this call.
     stamp_entered_combat_cost_backfill(state, uid);
@@ -2262,6 +2579,11 @@ pub fn transform_card_in_place(
     let new_uid = CardUid::new(raw).expect("non-zero uid");
     new_card.uid = new_uid;
     new_card.set_combat_var(crate::cards::VarKey::GeneratedInCombat, 1);
+    // A copy of a card Dampen downgraded is a new card: Dampen's removal
+    // does not upgrade it.
+    new_card
+        .combat_vars
+        .zero(crate::cards::VarKey::DampenDowngradedMarker);
     // v0.111.0 values for a card minted on a v0.107.1-only path (GH #793).
     new_card.normalize_for_version(state.game_version);
     state.cards.push(new_card);
@@ -2914,6 +3236,30 @@ pub fn registry_keyword_override(card_id: CardId) -> KeywordOverride {
     kw
 }
 
+/// Layer persistent enchantment keywords onto the card’s current upgrade level.
+pub fn apply_enchant_keywords(card: &mut Card) {
+    use crate::cards::{EnchantmentId as E, KeywordOverride as K};
+    if card.enchantments.is_empty() {
+        return;
+    }
+    let mut kw = card
+        .keyword_override
+        .unwrap_or_else(|| registry_keyword_override(card.card_id));
+    if card.has_enchantment(E::Steady) {
+        kw = kw.with(K::RETAIN);
+    }
+    if card.has_enchantment(E::RoyallyApproved) {
+        kw = kw.with(K::INNATE).with(K::RETAIN);
+    }
+    if card.has_enchantment(E::Goopy) {
+        kw = kw.with(K::EXHAUST);
+    }
+    if card.has_enchantment(E::SoulsPower) {
+        kw = K(kw.0 & !K::EXHAUST.0);
+    }
+    card.keyword_override = Some(kw);
+}
+
 pub fn apply_ethereal_keyword(card: &mut Card) {
     let base = card
         .keyword_override
@@ -2999,8 +3345,14 @@ pub fn card_is_any_ally(id: crate::cards::CardId) -> bool {
 ///   late-effect sweep; mirrors the `played_card` argument in
 ///   Python's `register_late_effect` signature. Carries `card_id`,
 ///   `card_uid`, `card_type`, `card_tags`.
-pub type LateEffectFn =
-    fn(state: &mut CombatState, watched_uid: CardUid, played_ctx: &hooks::CardCtx);
+/// * `energy_spent` — the play's energy value, as seen by after-play relics.
+///   This can differ from the X captured on the card for its own effect.
+pub type LateEffectFn = fn(
+    state: &mut CombatState,
+    watched_uid: CardUid,
+    played_ctx: &hooks::CardCtx,
+    energy_spent: i32,
+);
 
 static LATE_REGISTRY: OnceLock<RwLock<BTreeMap<CardId, LateEffectFn>>> = OnceLock::new();
 
@@ -3076,12 +3428,12 @@ pub fn late_effects_empty() -> bool {
 /// late-effect that moves the watched card across piles does NOT
 /// cause the same uid to fire twice (the snapshot was taken pre-move,
 /// and we already deduplicate on uid).
-pub fn fire_late_effects(state: &mut CombatState, played_ctx: &hooks::CardCtx) {
+pub fn fire_late_effects(state: &mut CombatState, played_ctx: &hooks::CardCtx, energy_spent: i32) {
     if late_effects_empty() {
         return;
     }
     if let Some(table) = LATE_TABLE.get() {
-        fire_late_effects_frozen(state, played_ctx, table);
+        fire_late_effects_frozen(state, played_ctx, energy_spent, table);
         return;
     }
 
@@ -3144,7 +3496,7 @@ pub fn fire_late_effects(state: &mut CombatState, played_ctx: &hooks::CardCtx) {
         }
     }
     for (watched_uid, handler) in to_fire {
-        handler(state, watched_uid, played_ctx);
+        handler(state, watched_uid, played_ctx, energy_spent);
     }
 }
 
@@ -3159,6 +3511,7 @@ pub fn fire_late_effects(state: &mut CombatState, played_ctx: &hooks::CardCtx) {
 fn fire_late_effects_frozen(
     state: &mut CombatState,
     played_ctx: &hooks::CardCtx,
+    energy_spent: i32,
     table: &[Option<LateEffectFn>],
 ) {
     if !state
@@ -3190,7 +3543,7 @@ fn fire_late_effects_frozen(
         }
     }
     for (watched_uid, handler) in to_fire {
-        handler(state, watched_uid, played_ctx);
+        handler(state, watched_uid, played_ctx, energy_spent);
     }
 }
 
@@ -3434,17 +3787,8 @@ pub fn generate_free_attack_in_hand(state: &mut CombatState) {
     let Some(&new_uid) = sampled.first() else {
         return;
     };
-    // The sampler already pushed the card into `state.cards`. Flag it
-    // as free-this-turn and route through `spawn_card_into_hand` —
-    // which expects an owned `Card` POD, not a uid handle. Clone the
-    // arena entry and let `spawn_card_into_hand` allocate a fresh
-    // arena row + push to hand (the sampler's allocation stays
-    // unreachable but harmless — Python's reference impl follows the
-    // same "sample-then-clone-into-hand" pattern). We avoid the
-    // double-allocation by NOT calling spawn here and instead
-    // directly pushing the sampled uid to hand.
     set_card_var(state, new_uid, crate::cards::VarKey::FreeThisTurn, 1);
-    let _ = crate::cards::try_add_to_hand(&mut state.player, new_uid);
+    route_generated_into_hand(state, &sampled);
 }
 
 /// Content-side sampler signature for character-pool ethereal-only
@@ -4773,6 +5117,25 @@ mod tests {
         assert_eq!(state.creatures[3].current_hp, 0);
     }
 
+    #[test]
+    fn osty_area_attack_hits_rocket_before_crab_rage_grants_block() {
+        let mut state = CombatState::default();
+        state.player.current_hp = 80;
+        state.player.max_hp = 80;
+        state.init_player_creature();
+        state.summon_osty(5).unwrap();
+        let crusher = state.spawn_enemy(MonsterKind::Crusher);
+        let rocket = state.spawn_enemy(MonsterKind::Rocket);
+        state.creatures.iter_mut().find(|c| c.id == crusher.0).unwrap().current_hp = 1;
+        let hp = state.creatures.iter().find(|c| c.id == rocket.0).unwrap().current_hp;
+
+        deal_damage_from_osty_to_all_alive_enemies(&mut state, 11);
+
+        let survivor = state.creatures.iter().find(|c| c.id == rocket.0).unwrap();
+        assert_eq!(survivor.current_hp, hp - 11);
+        assert_eq!(survivor.block, 99);
+    }
+
     /// Osty-as-dealer attack path (`FromOsty`): a summoned Osty deals
     /// card damage to an enemy; `kill_osty` zeroes the pet but retains the
     /// corpse (DieForYou) + `pet_uid` so a later summon revives it.
@@ -5491,7 +5854,7 @@ mod tests {
         );
         let snapshot_hand = state.player.hand.clone();
         let snapshot_discard = state.player.discard.clone();
-        fire_late_effects(&mut state, &hooks::CardCtx::default());
+        fire_late_effects(&mut state, &hooks::CardCtx::default(), 0);
         assert_eq!(state.player.hand, snapshot_hand);
         assert_eq!(state.player.discard, snapshot_discard);
     }
@@ -5505,7 +5868,7 @@ mod tests {
         use std::sync::atomic::{AtomicU32, Ordering};
 
         static PROBE_COUNT: AtomicU32 = AtomicU32::new(0);
-        fn probe(_s: &mut CombatState, _w: CardUid, _c: &hooks::CardCtx) {
+        fn probe(_s: &mut CombatState, _w: CardUid, _c: &hooks::CardCtx, _energy: i32) {
             PROBE_COUNT.fetch_add(1, Ordering::SeqCst);
         }
         // `Burn` is a status card; no production code registers a
@@ -5535,7 +5898,7 @@ mod tests {
             PileKind::Exhaust,
         );
 
-        fire_late_effects(&mut state, &hooks::CardCtx::default());
+        fire_late_effects(&mut state, &hooks::CardCtx::default(), 0);
         assert_eq!(
             PROBE_COUNT.load(Ordering::SeqCst),
             3,
@@ -5544,7 +5907,7 @@ mod tests {
 
         // Restore: replace probe with a no-op so any later tests in
         // the same process don't observe spurious fires.
-        fn noop(_s: &mut CombatState, _w: CardUid, _c: &hooks::CardCtx) {}
+        fn noop(_s: &mut CombatState, _w: CardUid, _c: &hooks::CardCtx, _energy: i32) {}
         register_late_effect(crate::cards::CardId::Burn, noop as LateEffectFn);
     }
 
@@ -5553,7 +5916,7 @@ mod tests {
         use std::sync::atomic::{AtomicU32, Ordering};
 
         static PROBE_COUNT: AtomicU32 = AtomicU32::new(0);
-        fn probe(_s: &mut CombatState, _w: CardUid, _c: &hooks::CardCtx) {
+        fn probe(_s: &mut CombatState, _w: CardUid, _c: &hooks::CardCtx, _energy: i32) {
             PROBE_COUNT.fetch_add(1, Ordering::SeqCst);
         }
         register_late_effect(crate::cards::CardId::Burn, probe as LateEffectFn);
@@ -5579,14 +5942,14 @@ mod tests {
             );
         }
 
-        fire_late_effects(&mut state, &hooks::CardCtx::default());
+        fire_late_effects(&mut state, &hooks::CardCtx::default(), 0);
         assert_eq!(
             PROBE_COUNT.load(Ordering::SeqCst),
             1,
             "exactly the one handler-bearing Burn fires; the 5000 Anger copies are skipped"
         );
 
-        fn noop(_s: &mut CombatState, _w: CardUid, _c: &hooks::CardCtx) {}
+        fn noop(_s: &mut CombatState, _w: CardUid, _c: &hooks::CardCtx, _energy: i32) {}
         register_late_effect(crate::cards::CardId::Burn, noop as LateEffectFn);
     }
 
@@ -5600,12 +5963,12 @@ mod tests {
         use std::sync::Mutex;
 
         static FIRED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
-        fn probe(_s: &mut CombatState, w: CardUid, _c: &hooks::CardCtx) {
+        fn probe(_s: &mut CombatState, w: CardUid, _c: &hooks::CardCtx, _energy: i32) {
             FIRED.lock().expect("probe log").push(w.0.get());
         }
         fn sweep(state: &CombatState) -> Vec<u32> {
             FIRED.lock().expect("probe log").clear();
-            fire_late_effects(&mut state.clone(), &hooks::CardCtx::default());
+            fire_late_effects(&mut state.clone(), &hooks::CardCtx::default(), 0);
             FIRED.lock().expect("probe log").clone()
         }
         register_late_effect(crate::cards::CardId::Burn, probe as LateEffectFn);
@@ -5657,7 +6020,7 @@ mod tests {
         assert!(locked_none.is_empty());
         assert!(frozen_none.is_empty());
 
-        fn noop(_s: &mut CombatState, _w: CardUid, _c: &hooks::CardCtx) {}
+        fn noop(_s: &mut CombatState, _w: CardUid, _c: &hooks::CardCtx, _energy: i32) {}
         register_late_effect(crate::cards::CardId::Burn, noop as LateEffectFn);
     }
 

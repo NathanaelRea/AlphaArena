@@ -2,6 +2,7 @@ use smallvec::SmallVec;
 use std::num::NonZeroU32;
 
 use sts2_content::cards::dispatch as content_dispatch;
+use sts2_core::card_effects::apply_power_to_creature;
 use sts2_core::cards::{Card, CardId, CardType, TargetType};
 use sts2_core::hooks::{dispatch_after_turn_end, TurnSideCtx};
 use sts2_core::{
@@ -91,7 +92,7 @@ fn play(state: &mut CombatState, hand_idx: u8) {
 }
 
 #[test]
-fn skittish_grants_block_once_per_turn_after_the_card_resolves() {
+fn skittish_grants_block_once_per_turn_after_the_last_hit() {
     let mut state = gardener_state(0);
 
     // RIP_AND_TEAR hits the SAME target twice for `base_damage` each. If the
@@ -104,7 +105,7 @@ fn skittish_grants_block_once_per_turn_after_the_card_resolves() {
     assert_eq!(
         state.creatures[0].current_hp,
         200 - 14,
-        "both hits of the 2-hit card land on HP — the block arrives after the card"
+        "both hits land on HP before Skittish grants block"
     );
     assert_eq!(
         state.creatures[0].block, 6,
@@ -138,6 +139,55 @@ fn skittish_grants_block_once_per_turn_after_the_card_resolves() {
         state.creatures[0].block, 6,
         "Skittish re-arms every turn (the power is never removed)"
     );
+}
+
+#[test]
+fn skittish_blocks_sleight_of_flesh_from_blight_strikes_doom() {
+    let mut state = gardener_state(0);
+    let player = state.player.creature_uid.unwrap();
+    apply_power_to_creature(&mut state, player, PowerKind::SleightOfFlesh, 9);
+    let strike = push_card(&mut state, CardId::BlightStrike, 8);
+    state.player.hand.push(strike);
+    play(&mut state, 0);
+
+    assert_eq!(state.creatures[0].current_hp, 200 - 8 - (9 - 6));
+    assert_eq!(state.creatures[0].block, 0);
+    assert_eq!(skittish_counter(&state), 1);
+}
+
+#[test]
+fn skittish_waits_for_envenom_on_both_hits_of_twin_strike() {
+    let mut state = gardener_state(0);
+    let player = state.player.creature_uid.unwrap();
+    apply_power_to_creature(&mut state, player, PowerKind::SleightOfFlesh, 9);
+    apply_power_to_creature(&mut state, player, PowerKind::Envenom, 1);
+    let strike = push_card(&mut state, CardId::TwinStrike, 5);
+    state.player.hand.push(strike);
+    play(&mut state, 0);
+
+    assert_eq!(state.creatures[0].current_hp, 200 - 2 * (5 + 9));
+    assert_eq!(state.creatures[0].block, 6);
+}
+
+#[test]
+fn capture_spirit_leaves_skittish_ready_for_the_next_attack() {
+    use sts2_content::cards::{spec_index::spec_for_card_id, status::card_from_spec};
+    use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+
+    let mut state = gardener_state(0);
+    for id in [CardId::CaptureSpirit, CardId::StrikeNecrobinder] {
+        let card = card_from_spec(&spec_for_card_id(id).unwrap());
+        spawn_card_into_pile(&mut state, card, PileKind::Hand);
+    }
+
+    play(&mut state, 0);
+    assert_eq!(state.creatures[0].current_hp, 197);
+    assert_eq!(state.creatures[0].block, 0);
+    assert_eq!(skittish_counter(&state), 0);
+
+    play(&mut state, 0);
+    assert_eq!(state.creatures[0].current_hp, 191);
+    assert_eq!(state.creatures[0].block, 6);
 }
 
 #[test]

@@ -32,3 +32,19 @@ pub(crate) const fn spec() -> CardSpec {
 pub(crate) fn upgrade() -> Option<CardUpgradeDelta> {
     None
 }
+
+#[test]
+fn danse_macabre_checks_borrowed_time_cost_again_on_replay() {
+    super::install_pool();
+    let mut state = CombatState::default();
+    state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+    state.player.current_hp = 80;
+    state.player.energy = 1;
+    apply_power_to_player(&mut state, PowerKind::DanseMacabre, 4);
+    apply_power_to_player(&mut state, PowerKind::Burst, 1);
+    card_effects::spawn_card_into_hand(&mut state, card_from_spec(&spec()));
+
+    let _ = sts2_core::combat_loop::play_card(&mut state, 0, None);
+    assert_eq!(state.player.energy, 8);
+    assert_eq!(state.player.block, 4);
+}

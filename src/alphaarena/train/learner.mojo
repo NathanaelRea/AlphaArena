@@ -8,6 +8,7 @@ from alphaarena.data import Json, Rng, now
 from alphaarena.model import Net, FramePointer, frame_pointer
 from alphaarena.model.tape import Vec, zeros, add_into
 from alphaarena.teacher.distill import Distiller
+from .throttle import TrainingPacer
 from .rollout import Step, Batch, Reward, gae, log_probs
 
 
@@ -236,6 +237,7 @@ def device_minibatch(
             frame_pointer(batch.trajectories[pair[0]].steps[pair[1]].frame)
         )
     var first = 0
+    var pacer = TrainingPacer()
     while first < size:
         var end = net.batch_end(frames, first)
         var part = List[FramePointer]()
@@ -245,8 +247,8 @@ def device_minibatch(
         var staged = net.forward_batch(part, True, len(local), resident)
         var mid = now()
         clock[0] += mid - tick
-        # Net.unstage records cumulative times. Sample around this call to
-        # exclude imitation and keep the existing synchronization boundaries.
+        # Sample cumulative times around this call to exclude imitation.
+        # With device loss, waits can include the preceding batch's backward.
         var head = net.gpu.value().seconds[4]
         var device = net.gpu.value().seconds[5]
         var embed = net.gpu.value().seconds[6]
@@ -267,6 +269,7 @@ def device_minibatch(
                     value_coef,
                     value_scale,
                     acc,
+                    end < size,
                 ):
                     return False
                 phases.loss += max(
@@ -319,6 +322,7 @@ def device_minibatch(
         phases.embed += net.gpu.value().seconds[6] - embed
         phases.slowest = max(phases.slowest, elapsed)
         first = end
+        pacer.pace(tick)
     if len(local) > 0 and len(local[0]) > 0:
         var nw = len(local)
         var np = len(net.grads)
@@ -635,6 +639,9 @@ def update_steps(
         and net.begin_device_optimizer()
     )
     var moving = now() - moved
+    var fast_resident = on_device and resident and not imitate
+    if fast_resident:
+        net.zero_grad()
     for epoch in range(epochs):
         if not len(indices):
             break
@@ -648,7 +655,10 @@ def update_steps(
         for start in range(0, len(indices), minibatch):
             var size = min(len(indices) - start, minibatch)
             var sized = now()
-            net.zero_grad()
+            if fast_resident:
+                net.zero_host_grads()
+            else:
+                net.zero_grad()
             var acc = Array[Float64, 5](fill=0)
             var good = True
             if device:
@@ -726,8 +736,10 @@ def update_steps(
                 )
             var stepping = now()
             clock[5] += stepping - summed
-            var norm = net.update(
-                tc["lr"].f(), tc["max_grad_norm"].f(), threads
+            var norm = (
+                net.update_device_resident(tc["lr"].f(), tc["max_grad_norm"].f())
+                if fast_resident
+                else net.update(tc["lr"].f(), tc["max_grad_norm"].f(), threads)
             ) if good else Float64(-1)
             clock[4] += now() - stepping
             if norm < 0 or not isfinite(norm):

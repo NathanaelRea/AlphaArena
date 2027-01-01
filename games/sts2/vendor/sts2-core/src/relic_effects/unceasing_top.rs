@@ -11,7 +11,11 @@ pub(crate) fn on_after_hand_emptied_unceasing_top(
     ) {
         return EffectResult::NotImplemented;
     }
-    if !player_owns_relic(state, crate::RelicKind::UnceasingTop) {
+    // A lethal play can empty the hand before is_over is set. Drawing here
+    // would give a remaining Stampede stack another attack to select.
+    if !player_owns_relic(state, crate::RelicKind::UnceasingTop)
+        || crate::combat_loop::combat_is_ending(state)
+    {
         return EffectResult::NotImplemented;
     }
     state.draw_into_hand_card_effect(UNCEASING_TOP_DRAW);

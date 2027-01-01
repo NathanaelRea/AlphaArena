@@ -19,16 +19,10 @@ const RIGHT_HAND_HAND_ENERGY_THRESHOLD: i32 = 2;
 pub(crate) fn right_hand_hand_late_effect(
     state: &mut CombatState,
     watched_uid: sts2_core::CardUid,
-    played_ctx: &sts2_core::hooks::CardCtx,
+    _played_ctx: &sts2_core::hooks::CardCtx,
+    energy_spent: i32,
 ) {
-    let Some(played_uid) = played_ctx.card_uid else {
-        return;
-    };
-    let played_idx = played_uid.0.get() as usize - 1;
-    let Some(played) = state.cards.get(played_idx) else {
-        return;
-    };
-    if played.energy_spent < RIGHT_HAND_HAND_ENERGY_THRESHOLD {
+    if energy_spent < RIGHT_HAND_HAND_ENERGY_THRESHOLD {
         return;
     }
 

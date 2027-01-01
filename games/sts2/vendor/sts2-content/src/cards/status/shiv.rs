@@ -16,14 +16,14 @@ pub(crate) fn play_shiv(state: &mut CombatState, target: Option<CreatureUid>) ->
     };
     let Some(t) = single_target else {
         let card = sts2_core::card_effects::originating_card_id(state);
-        let targets: Vec<CreatureUid> = state.enemy_uids.iter().copied().collect();
         let _ = sts2_core::card_effects::deal_damage_to_all_alive_enemies(
             state,
             damage,
             sts2_core::hooks::ValueProps::MOVE,
             card,
         );
-        for uid in targets {
+        // Inky targets the enemies present after damage, including any death spawns.
+        for uid in state.enemy_uids.clone() {
             apply_enchantment_on_play(state, active, uid);
         }
         return EffectResult::Resolved;

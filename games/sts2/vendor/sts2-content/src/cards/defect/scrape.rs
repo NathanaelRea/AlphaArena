@@ -5,40 +5,7 @@ pub(crate) fn play_scrape(state: &mut CombatState, target: Option<CreatureUid>) 
     let t = target.expect("Scrape: Enemy-targeted");
     let base = current_card_damage(state);
     let _ = deal_damage_player_to_enemy(state, t, base);
-    let draws = if current_card_upgraded(state) { 5 } else { 4 };
-    // Scrape discards only its own draws. An Iteration draw triggered
-    // by a Status lands in the same hand but belongs to the power.
-    let mut drawn = smallvec::SmallVec::<[sts2_core::CardUid; 5]>::new();
-    for _ in 0..draws {
-        let before = state.player.hand.len();
-        if sts2_core::cards::draw_via_state(state, 1) == 0 {
-            break;
-        }
-        if let Some(&uid) = state.player.hand.get(before) {
-            drawn.push(uid);
-        }
-        if state.pending_choice.is_some() {
-            break;
-        }
-    }
-    let v0111 = state.game_version >= sts2_core::GameVersion::V0_111_0;
-    let to_discard: smallvec::SmallVec<[sts2_core::CardUid; 8]> = drawn
-        .into_iter()
-        .filter(|&uid| {
-            let idx = uid.0.get() as usize - 1;
-            let Some(card) = state.cards.get(idx) else {
-                return false;
-            };
-            if v0111 {
-                card.is_x_cost()
-                    || card.cost < 0
-                    || sts2_core::hooks::effective_card_cost_inst(state, card, uid) != 0
-            } else {
-                card.cost != 0
-            }
-        })
-        .collect();
-    let _ = sts2_core::card_effects::discard_and_draw_with_hooks(state, &to_discard, 0);
+    sts2_core::card_effects::draw_for_scrape(state, current_card_upgraded(state));
     EffectResult::Resolved
 }
 

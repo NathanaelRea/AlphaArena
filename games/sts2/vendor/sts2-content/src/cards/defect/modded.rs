@@ -8,9 +8,8 @@ use super::prelude::*;
 pub(crate) fn play_modded(state: &mut CombatState, _t: Option<CreatureUid>) -> EffectResult {
     let draws = if current_card_upgraded(state) { 2 } else { 1 };
     let _ = sts2_core::cards::draw_via_state(state, draws);
-    if state.player.orbs.capacity == 0 {
-        state.player.orbs = sts2_core::OrbSlots::with_default_capacity();
-    }
+    // A character with no orb slots ends up with exactly one: the game
+    // does not grant the Defect's base slots first.
     state.player.orbs.add_slots(1);
     // Bump the just-played card's persistent cost (mirrors Python
     // `card.cost += 1`, which mutates the CardInstance held in the

@@ -13,22 +13,6 @@ pub(crate) fn on_before_combat_start_red_skull(state: &mut CombatState) -> Effec
     EffectResult::Resolved
 }
 
-/// `RedSkull.after_damage_received` — `if target is owner: _check_hp`.
-pub(crate) fn on_after_damage_received_red_skull(
-    state: &mut CombatState,
-    ctx: &crate::hooks::DamageCtx,
-    _damage: i32,
-) -> EffectResult {
-    if !player_owns_relic(state, crate::RelicKind::RedSkull) {
-        return EffectResult::NotImplemented;
-    }
-    if !matches!(ctx.target, crate::hooks::CreatureRef::Player) {
-        return EffectResult::NotImplemented;
-    }
-    red_skull_check_hp(state);
-    EffectResult::Resolved
-}
-
 /// `RedSkull.after_combat_end` — `_strength_applied = False`. Python
 /// does not apply any power adjustment here (powers are scrubbed with
 /// the combat); only the flag is reset so the next combat re-probes
@@ -45,10 +29,6 @@ pub(crate) fn install() {
     register_before_combat_start(
         RelicId::RedSkull,
         on_before_combat_start_red_skull as BeforeCombatStartFn,
-    );
-    register_after_damage_received(
-        RelicId::RedSkull,
-        on_after_damage_received_red_skull as AfterDamageReceivedFn,
     );
     register_owned_after_combat_end(
         RelicId::RedSkull,

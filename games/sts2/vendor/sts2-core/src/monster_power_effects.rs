@@ -341,6 +341,12 @@ pub fn dispatch_after_damage_received_on_monster_powers(
         let Some(c) = state.creatures.iter().find(|c| c.id == target.0) else {
             return EffectResult::NotImplemented;
         };
+        // A later hit of a multi-hit attack can land on a monster the earlier
+        // hit already killed; its powers no longer react (a dead Entomancer's
+        // Personal Hive adds no Dazed).
+        if c.current_hp <= 0 {
+            return EffectResult::NotImplemented;
+        }
         c.powers
             .iter()
             .filter_map(|pu| state.powers.get_by_id(pu.0).map(|p| p.kind))
@@ -388,9 +394,18 @@ fn dampen_after_applied(
         if let Some(card) = state.cards.iter_mut().find(|c| c.uid == uid) {
             if card.upgraded {
                 card.downgrade_for(state.game_version);
+                // Raising the printed cost can expose Ethereal discounts below zero.
+                card.restore_banshees_cry_discount(&state.combat_log);
+                // Downgrading resets the keyword override to the base card's.
+                crate::card_effects::apply_enchant_keywords(card);
                 // Mark this card as downgraded by Dampen so we can re-upgrade
                 // it when Dampen is removed.
                 card.set_combat_var(crate::cards::VarKey::DampenDowngradedMarker, 1);
+                // The downgrade also strips an Ethereal the card was given
+                // for this combat (Ghost Seed's on a Strike+ or Defend+), and
+                // the upgrade that comes back with Dampen's end does not
+                // restore it.
+                card.set_combat_var(crate::cards::VarKey::EtherealThisCombat, 0);
             }
         }
     }
@@ -398,13 +413,17 @@ fn dampen_after_applied(
 }
 
 fn dampen_after_removed(state: &mut CombatState, _old_owner: CreatureUid) -> EffectResult {
-    // When Dampen is removed, re-upgrade any cards that were marked as
-    // downgraded by Dampen during the AfterApplied phase.
+    // On the final kill, the resolving card still sees the downgraded cards.
+    // Restoring them here would shrink Drain Power's random upgrade pool.
+    if crate::combat_loop::combat_is_ending(state) {
+        return EffectResult::Resolved;
+    }
     let uids = all_player_card_uids(state);
     for uid in uids {
         if let Some(card) = state.cards.iter_mut().find(|c| c.uid == uid) {
             if card.combat_var(crate::cards::VarKey::DampenDowngradedMarker) != 0 {
                 card.upgrade_for(state.game_version);
+                crate::card_effects::apply_enchant_keywords(card);
                 // Clear the marker.
                 card.set_combat_var(crate::cards::VarKey::DampenDowngradedMarker, 0);
             }

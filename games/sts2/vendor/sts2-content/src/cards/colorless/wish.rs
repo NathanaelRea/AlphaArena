@@ -22,20 +22,35 @@ pub(crate) fn play_wish(state: &mut CombatState, _t: Option<CreatureUid>) -> Eff
     if state.player.draw.is_empty() {
         return EffectResult::Resolved;
     }
-    let pick = state
-        .player
-        .draw
+    // The game lets the player choose the card (listed by rarity, then
+    // id); with a single card in the draw pile there is nothing to choose.
+    let mut candidates: Vec<sts2_core::CardUid> = state.player.draw.iter().copied().collect();
+    if let [only] = candidates.as_slice() {
+        state.move_card_to_hand(*only);
+        return EffectResult::Resolved;
+    }
+    candidates.sort_by(|a, b| {
+        let ca = &state.cards[a.0.get() as usize - 1];
+        let cb = &state.cards[b.0.get() as usize - 1];
+        crate::cards::spec_index::card_rarity_rank_csharp_in(ca.card_id, state.game_version)
+            .cmp(&crate::cards::spec_index::card_rarity_rank_csharp_in(
+                cb.card_id,
+                state.game_version,
+            ))
+            .then_with(|| ca.card_id.to_python_name().cmp(cb.card_id.to_python_name()))
+    });
+    let options: Vec<sts2_core::ChoiceOption> = candidates
         .iter()
-        .copied()
-        .min_by_key(|uid| {
+        .map(|uid| {
             let idx = uid.0.get() as usize - 1;
-            let card_id = state.cards[idx].card_id;
-            (
-                rarity_sort_key(card_rarity_for_id_in(card_id, state.game_version)),
-                card_id,
-            )
+            sts2_core::ChoiceOption {
+                card_id: state.cards[idx].card_id,
+                upgraded: state.cards[idx].upgraded,
+                card_uid: Some(*uid),
+                source_pile: Some(sts2_core::cards::PileKind::Draw),
+            }
         })
-        .expect("draw non-empty above");
-    state.move_card_to_hand(pick);
+        .collect();
+    state.request_card_choice(sts2_core::ChoiceKind::AddFromDrawByType, options, 1, 1, false);
     EffectResult::Resolved
 }

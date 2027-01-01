@@ -324,6 +324,7 @@ fn make_combat(seed: u64, variant: CharVariant, ascension: u8, enc_idx: usize) -
         last_added_card: None,
         is_elite: false,
         is_boss: false,
+        fur_coat_room: false,
         act_index: 1,
         active_attack: None,
         energy_wasted: 0,

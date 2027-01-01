@@ -5,7 +5,8 @@ use sts2_core::cards::{Card, CardId, CardType, TargetType};
 use sts2_core::combat_loop::{start_combat, start_player_turn};
 use sts2_core::{
     apply, legal_actions, Action, CardUid, CombatPhase, CombatState, Creature, CreatureUid,
-    EndTurnResume, IntentHistory, MonsterId, MonsterKind, PlayerCombatState, PowerKind, StepResult,
+    EndTurnResume, IntentHistory, MonsterId, MonsterKind, PlayerCombatState, PowerKind, Relic,
+    RelicKind, StepResult,
 };
 
 fn stampede_state() -> CombatState {
@@ -124,6 +125,36 @@ fn answer_choice(state: &mut CombatState) -> StepResult {
         })
         .expect("a non-empty ResolveChoice is legal while a select is surfaced");
     apply(state, Action::ResolveChoice { selection: pick })
+}
+
+#[test]
+fn stampede_draws_with_unceasing_top_after_headbutt_choice() {
+    let mut state = stampede_state();
+    state.relics.push(Relic::new(
+        std::num::NonZeroU32::MIN,
+        RelicKind::UnceasingTop,
+    ));
+    // Leave only Headbutt in hand and offer Seeker Strike first in the discard.
+    let seeker = state.player.hand.pop().unwrap();
+    let defend = state.player.draw.pop().unwrap();
+    state.player.discard.extend([seeker, defend]);
+    let headbutt = sts2_core::card_by_uid_mut(&mut state.cards, state.player.hand[0]).unwrap();
+    headbutt.card_id = CardId::Headbutt;
+    headbutt.base_damage = 9;
+
+    assert_eq!(
+        apply(&mut state, Action::EndTurn),
+        StepResult::PendingChoice
+    );
+    assert!(state.player.hand.is_empty());
+    let shuffle = state.run_rng.shuffle.counter();
+    assert_eq!(
+        answer_choice(&mut state),
+        StepResult::PendingChoice,
+        "Unceasing Top draws Seeker Strike for the second Stampede play"
+    );
+    assert_eq!(state.player.play.as_slice(), &[seeker]);
+    assert_eq!(state.run_rng.shuffle.counter(), shuffle + 1);
 }
 
 #[test]

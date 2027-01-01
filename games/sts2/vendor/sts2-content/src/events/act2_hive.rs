@@ -384,7 +384,9 @@ fn conveyor_roll(state: &RunState, sc: ConveyorScratch) -> (ConveyorScratch, sts
     if state.potions.len() < cap {
         list.push((DISH_SUSPICIOUS_CONDIMENT, 3.0));
     }
-    if state.current_hp != state.max_hp {
+    // The first dish is rolled before room-entry healing. The dispatcher
+    // clears event_entry_hp on the first choice, so later rolls use live HP.
+    if state.event_entry_hp.unwrap_or(state.current_hp) != state.max_hp {
         list.push((DISH_CLAM_ROLL, 6.0));
     }
     if grabs > 1 {
@@ -415,6 +417,12 @@ fn conveyor_commit(state: &mut RunState) -> (ConveyorScratch, sts2_core::dotnet_
     let (sc, rng) = conveyor_roll(state, conveyor_scratch(state));
     conveyor_store(state, sc, rng.clone());
     (sc, rng)
+}
+
+/// Keep the opening dish and its RNG position even if the player drinks a
+/// potion or the dispatcher clears the entry snapshot before the purchase.
+pub(super) fn start_endless_conveyor(state: &mut RunState) {
+    conveyor_commit(state);
 }
 
 fn endless_conveyor_grab(state: &mut RunState) -> EventOutcome {
@@ -591,30 +599,7 @@ pub const ENDLESS_CONVEYOR: EventSpec = EventSpec {
 
 pub const FAKE_MERCHANT_BUY_COST: i32 = 50;
 
-const FAKE_MERCHANT_STREAM: &str = "FAKE_MERCHANT";
-
-const FAKE_MERCHANT_INVENTORY: [RelicId; 9] = [
-    RelicId::FakeAnchor,
-    RelicId::FakeBloodVial,
-    RelicId::FakeHappyFlower,
-    RelicId::FakeLeesWaffle,
-    RelicId::FakeMango,
-    RelicId::FakeOrichalcum,
-    RelicId::FakeSneckoEye,
-    RelicId::FakeStrikeDummy,
-    RelicId::FakeVenerableTeaSet,
-];
-
-const FAKE_MERCHANT_STOCK_SIZE: usize = 6;
-
-fn fake_merchant_stock(state: &RunState) -> Vec<RelicId> {
-    let mut idx: Vec<usize> = (0..FAKE_MERCHANT_INVENTORY.len()).collect();
-    state.rng.named(FAKE_MERCHANT_STREAM).shuffle(&mut idx);
-    idx.truncate(FAKE_MERCHANT_STOCK_SIZE);
-    idx.into_iter()
-        .map(|i| FAKE_MERCHANT_INVENTORY[i])
-        .collect()
-}
+use sts2_core::shop::fake_merchant_stock;
 
 fn fake_merchant_buy(state: &mut RunState) -> EventOutcome {
     state.gold = state.gold.saturating_sub(FAKE_MERCHANT_BUY_COST);
@@ -632,10 +617,23 @@ fn fake_merchant_throw_foul(state: &mut RunState) -> EventOutcome {
     {
         let _ = state.remove_potion_from_belt(pos);
     }
+    stage_fake_merchant_combat(state);
+    EventOutcome {
+        finished: false,
+        description: "You hurl the foul potion. The merchant drops the act — fight!".to_string(),
+        effects: Vec::new(),
+    }
+}
+
+/// Both the event option and the shop action have already consumed the potion.
+pub fn stage_fake_merchant_combat(state: &mut RunState) {
     let mut victory_rewards = vec![Reward::Relic(RelicReward::new(RelicId::FakeMerchantsRug))];
     victory_rewards.extend(
         fake_merchant_stock(state)
             .into_iter()
+            // Only unsold relics drop. These fakes are unique to this shop,
+            // and purchases remain owned even if the shelf was closed.
+            .filter(|id| !state.relics.contains(id))
             .map(|id| Reward::Relic(RelicReward::new(id))),
     );
     state.event_combat = Some(EventCombatRequest::no_resume(
@@ -643,11 +641,6 @@ fn fake_merchant_throw_foul(state: &mut RunState) -> EventOutcome {
         EventId::FakeMerchant,
         victory_rewards,
     ));
-    EventOutcome {
-        finished: false,
-        description: "You hurl the foul potion. The merchant drops the act — fight!".to_string(),
-        effects: Vec::new(),
-    }
 }
 
 fn fake_merchant_generate_options(state: &RunState, spec: &EventSpec) -> Vec<EventOptionInfo> {
@@ -815,10 +808,16 @@ const JUNGLE_MAZE_SOLO_GOLD_BASE: f64 = 150.0;
 const JUNGLE_MAZE_JOIN_GOLD_BASE: f64 = 50.0;
 
 fn jungle_maze_gold(rs: &RunState) -> (i32, i32) {
+    let (solo, join) = jungle_maze_gold_exact(rs);
+    (solo as i32, join as i32)
+}
+
+/// The unrounded rolls: the game floors only after gold multipliers apply.
+fn jungle_maze_gold_exact(rs: &RunState) -> (f64, f64) {
     let mut rng = rs.rng.named("JUNGLE_MAZE_ADVENTURE");
     let solo = JUNGLE_MAZE_SOLO_GOLD_BASE + f64::from(rng.next_float_range(-15.0, 15.0) as f32);
     let join = JUNGLE_MAZE_JOIN_GOLD_BASE + f64::from(rng.next_float_range(-15.0, 15.0) as f32);
-    (solo as i32, join as i32)
+    (solo, join)
 }
 
 fn jungle_maze_generate_options(state: &RunState, _spec: &EventSpec) -> Vec<EventOptionInfo> {
@@ -848,13 +847,13 @@ fn jungle_maze_generate_options(state: &RunState, _spec: &EventSpec) -> Vec<Even
 fn jungle_maze_solo(state: &mut RunState) -> EventOutcome {
     let (solo_gold, _join) = jungle_maze_gold(state);
     let lost = state.lose_hp(JUNGLE_MAZE_SOLO_DAMAGE);
-    state.gain_gold(solo_gold);
+    state.gain_gold_fractional(jungle_maze_gold_exact(state).0);
     EventOutcome::finished(format!("Took {lost} damage, gained {solo_gold} gold."))
 }
 
 fn jungle_maze_join(state: &mut RunState) -> EventOutcome {
     let (_solo, join_gold) = jungle_maze_gold(state);
-    state.gain_gold(join_gold);
+    state.gain_gold_fractional(jungle_maze_gold_exact(state).1);
     EventOutcome::finished(format!("Gained {join_gold} gold."))
 }
 
@@ -1170,7 +1169,7 @@ fn ranwid_asks_for(state: &RunState) -> (Option<usize>, Option<RelicId>) {
         .relics
         .iter()
         .copied()
-        .filter(|&id| crate::relics::tradable::relic_is_tradable(id))
+        .filter(|&id| super::relic_trader_can_take(state, id))
         .collect();
     let relic = (!tradable.is_empty()).then(|| {
         let len = i32::try_from(tradable.len()).unwrap_or(1);
@@ -1460,6 +1459,39 @@ mod tests {
     // multi-page doll-pick sub-page; see the multi-page tests above.)
 
     // ── EndlessConveyor ────────────────────────────────────────────
+
+    #[test]
+    fn endless_conveyor_fixes_first_dish_before_planisphere_heals() {
+        use crate::events::dispatch::{bind_pending_event_callback, present, resolve_by_index};
+        use sts2_core::map::{MapCoord, MapPointType};
+        use sts2_core::potions::PotionKind;
+        use sts2_core::runstate::{Room, RoomType};
+
+        crate::relics::dispatch::ensure_installed();
+        crate::cards::dispatch::ensure_installed();
+        let mut rs = rs_with_gold(150);
+        rs.sls2_real_mode = true;
+        rs.game_version = sts2_core::GameVersion::V0_111_0;
+        rs.rng = sts2_core::RunRngSet::new_for(
+            rs.game_version,
+            rs.game_version.run_seed_hash("AA65047"),
+        );
+        rs.acts[0].event_ids_shuffled = vec!["EndlessConveyor"];
+        rs.relics.push(RelicId::Planisphere);
+        rs.max_potion_slots = 2;
+        rs.potions = vec![PotionKind::EntropicBrew, PotionKind::BloodPotion];
+        rs.current_hp = rs.max_hp - 1;
+        rs.enter_room(Room::at(MapCoord::new(0, 1), MapPointType::Unknown, RoomType::Event));
+        assert_eq!(rs.current_hp, rs.max_hp);
+        bind_pending_event_callback(&mut rs);
+
+        // At full HP the same roll would give Jelly Liver (a transform).
+        assert_eq!(present(&rs).unwrap()[0].loc_key, dish_option_key(DISH_FRIED_EEL));
+        resolve_by_index(&mut rs, 0).unwrap();
+        assert_eq!(rs.master_deck.len(), 1);
+        assert_eq!(rs.event_state.rng.as_ref().unwrap().counter(), 1);
+        assert_eq!(present(&rs).unwrap()[0].loc_key, dish_option_key(DISH_SPICY_SNAPPY));
+    }
 
     #[test]
     fn endless_conveyor_grab_deducts_grab_cost() {
@@ -1885,6 +1917,29 @@ mod tests {
             req.encounter,
             sts2_core::events::EventEncounter::FakeMerchant
         );
+    }
+
+    #[test]
+    fn fake_merchant_victory_offers_rug_then_unsold_relics_in_shelf_order() {
+        use sts2_core::shop::{buy_relic, generate_fake_merchant_inventory, ShopPurchaseOutcome};
+
+        let mut rs = rs_with_gold(200);
+        rs.enter_event_room(EventId::FakeMerchant);
+        let mut shelf = generate_fake_merchant_inventory(&mut rs);
+        for slot in [5, 2] {
+            assert_eq!(
+                buy_relic(&mut rs, &mut shelf, slot),
+                ShopPurchaseOutcome::Bought
+            );
+        }
+
+        stage_fake_merchant_combat(&mut rs);
+        let mut expected = vec![Reward::Relic(RelicReward::new(RelicId::FakeMerchantsRug))];
+        for slot in [0, 1, 3, 4] {
+            let id = shelf.relics[slot].relic_id.unwrap();
+            expected.push(Reward::Relic(RelicReward::new(id)));
+        }
+        assert_eq!(rs.event_combat.unwrap().victory_rewards, expected);
     }
 
     // ── JungleMazeAdventure gold (mutant coverage) ───────────────────

@@ -2,9 +2,10 @@
 use super::prelude::*;
 
 pub(crate) fn drink_clarity(state: &mut CombatState, _target: Option<u8>) -> EffectResult {
-    let _ = sts2_core::cards::draw_via_state(state, 1);
-    if let Some(uid) = state.player.creature_uid {
-        apply_power_to_creature(state, uid, PowerKind::Clarity, 3);
-    }
+    sts2_core::cards::draw_then(
+        state,
+        1,
+        sts2_core::PostChoiceEffect::ApplyPlayerPower(PowerKind::Clarity, 3),
+    );
     EffectResult::Resolved
 }

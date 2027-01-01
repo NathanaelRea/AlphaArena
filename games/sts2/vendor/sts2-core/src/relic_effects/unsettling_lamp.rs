@@ -11,7 +11,9 @@ pub(crate) fn on_before_power_amount_changed_unsettling_lamp(
     if unsettling_lamp_state(state) != Some(UNSETTLING_LAMP_ARMED) {
         return EffectResult::NotImplemented;
     }
-    if !unsettling_lamp_eligible(ctx) {
+    // The applier matters only when triggering the Lamp. Once triggered,
+    // it also doubles later enemy-sourced debuffs copied by the same card.
+    if !matches!(ctx.applier, None | Some(CreatureRef::Player)) || !unsettling_lamp_eligible(ctx) {
         return EffectResult::NotImplemented;
     }
     if let Some(r) = unsettling_lamp_relic_mut(state) {

@@ -18,9 +18,7 @@ pub(crate) fn play_rattle(state: &mut CombatState, target: Option<CreatureUid>) 
     let dmg = if current_card_upgraded(state) { 9 } else { 7 };
 
     let hits = resolving_preview(state, preview_rattle, target);
-    for _ in 0..hits {
-        deal_damage_from_osty_to_enemy(state, t, dmg);
-    }
+    card_effects::resolve_osty_attack(state, &[t], dmg, hits);
 
     EffectResult::Resolved
 }
@@ -118,8 +116,8 @@ mod tests {
             "1 + 1 prior Osty attack → two 7-damage hits"
         );
         assert_eq!(
-            state.combat_log.osty_attacks_this_turn, 3,
-            "snapshot=2 hits added to the existing 1 → 3 total this turn"
+            state.combat_log.osty_attacks_this_turn, 2,
+            "both hits belong to one new attack"
         );
     }
 }

@@ -244,25 +244,39 @@ fn counted(
     state: &mut CombatState,
     watched: CardUid,
     played: &CardCtx,
+    energy: i32,
 ) {
     let was_in_hand = state.player.hand.contains(&watched);
-    (installed.get().expect("installed handler saved"))(state, watched, played);
+    (installed.get().expect("installed handler saved"))(state, watched, played, energy);
     if !was_in_hand && state.player.hand.contains(&watched) {
         returns.fetch_add(1, Ordering::Relaxed);
     }
 }
 
-fn make_it_so_counted(state: &mut CombatState, watched: CardUid, played: &CardCtx) {
-    counted(&MAKE_IT_SO, &MAKE_IT_SO_RETURNS, state, watched, played);
+fn make_it_so_counted(state: &mut CombatState, watched: CardUid, played: &CardCtx, energy: i32) {
+    counted(
+        &MAKE_IT_SO,
+        &MAKE_IT_SO_RETURNS,
+        state,
+        watched,
+        played,
+        energy,
+    );
 }
 
-fn right_hand_hand_counted(state: &mut CombatState, watched: CardUid, played: &CardCtx) {
+fn right_hand_hand_counted(
+    state: &mut CombatState,
+    watched: CardUid,
+    played: &CardCtx,
+    energy: i32,
+) {
     counted(
         &RIGHT_HAND_HAND,
         &RIGHT_HAND_HAND_RETURNS,
         state,
         watched,
         played,
+        energy,
     );
 }
 

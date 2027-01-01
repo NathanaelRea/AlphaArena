@@ -167,6 +167,7 @@ def defaults() raises -> Json:
   "actor_device_memory_mb": 512,
   "actor_threads": 0,
   "batch_games": false,
+  "pair_actors": false,
   "reset_overlap": 0,
   "bridge": {
    "bind": "0.0.0.0",

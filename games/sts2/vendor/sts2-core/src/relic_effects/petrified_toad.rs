@@ -5,9 +5,7 @@ pub(crate) fn on_before_combat_start_petrified_toad(state: &mut CombatState) -> 
     if !player_owns_relic(state, crate::RelicKind::PetrifiedToad) {
         return EffectResult::NotImplemented;
     }
-    let _ = state
-        .player
-        .add_potion_first_free_slot(crate::potions::PotionKind::PotionShapedRock);
+    let _ = state.procure_potion(crate::potions::PotionKind::PotionShapedRock);
     EffectResult::Resolved
 }
 

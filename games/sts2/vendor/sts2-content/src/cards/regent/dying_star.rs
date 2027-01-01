@@ -2,19 +2,24 @@
 use super::prelude::*;
 
 pub(crate) fn play_dying_star(state: &mut CombatState, _t: Option<CreatureUid>) -> EffectResult {
+    // Death effects can spawn new enemies during damage. Only the original
+    // targets that survive the hit lose Strength.
+    let targets = state.enemy_uids.clone();
     deal_damage_all_enemies(state, current_damage(state));
     let strength_loss = if current_card_upgraded(state) { 11 } else { 9 };
-    let uids: Vec<CreatureUid> = state.enemy_uids.iter().copied().collect();
-    for uid in uids {
+    for uid in targets {
         if state
             .creatures
             .iter()
             .any(|c| c.id == uid.0 && c.current_hp > 0)
         {
-            let warded = enemy_has_artifact(state, uid);
+            // The Strength loss is what the power actually gained: Artifact can
+            // block it and Unsettling Lamp can double it.
+            let before = enemy_power_amount(state, uid, PowerKind::DyingStar);
             apply_power_to_enemy(state, uid, PowerKind::DyingStar, strength_loss);
-            if !warded {
-                add_power_to_enemy_signed(state, uid, PowerKind::Strength, -strength_loss);
+            let applied = enemy_power_amount(state, uid, PowerKind::DyingStar) - before;
+            if applied > 0 {
+                add_power_to_enemy_signed(state, uid, PowerKind::Strength, -applied);
             }
         }
     }

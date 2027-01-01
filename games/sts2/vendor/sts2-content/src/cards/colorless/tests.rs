@@ -129,6 +129,33 @@ fn seeker_strike_damages_and_opens_draw_select() {
 }
 
 #[test]
+fn seeker_strike_shuffles_by_game_card_id() {
+    install_pool();
+    let (mut state, euid) = fresh_state(CardId::SeekerStrike, 9, 0);
+    add_player_creature(&mut state);
+    let version = sts2_core::GameVersion::V0_111_0;
+    state.game_version = version;
+    state.run_rng = sts2_core::RunRngSet::new_for(version, version.run_seed_hash("X11"));
+    for id in [
+        CardId::SeekerStrike,
+        CardId::Thunderclap,
+        CardId::ThunderCard,
+        CardId::Anger,
+    ] {
+        push_draw_card_id(&mut state, id);
+    }
+
+    let _ = play_seeker_strike(&mut state, Some(euid));
+    let choice = state.pending_choice.as_ref().expect("opens a choice");
+    let offered: Vec<_> = choice.options.iter().map(|o| o.card_id).collect();
+    assert_eq!(
+        offered,
+        [CardId::Anger, CardId::SeekerStrike, CardId::ThunderCard]
+    );
+    assert_eq!(state.run_rng.combat_card_selection.counter(), 3);
+}
+
+#[test]
 fn seeker_strike_stable_shuffle_key_is_entry_upgraded_not_uid() {
     install_pool();
 
@@ -277,6 +304,34 @@ fn entropy_transform_to_random_picks_from_pool_and_advances_rng_once() {
 }
 
 #[test]
+fn entropy_transformed_wither_uses_current_aeonglass_intensity() {
+    for level in 0..=2 {
+        let mut state = CombatState::default();
+        state.player.current_hp = 80;
+        state.player.max_hp = 80;
+        state.init_player_creature();
+        let boss = state.spawn_enemy(MonsterKind::Aeonglass);
+        let mut ai = crate::monsters::act3_glory::create_aeonglass_ai();
+        ai.set_counter(level);
+        state.set_creature_ai(boss, ai);
+        let debris = sts2_core::card_effects::spawn_card_into_hand(
+            &mut state,
+            card_from_spec(&sspecs::debris()),
+        );
+
+        // This roll selects Wither from the status pool excluding Debris.
+        state.run_rng.combat_card_selection = sts2_core::dotnet_rng::Rng::new(52);
+        let uid = transform_card_to_random_for_hook(&mut state, debris).unwrap();
+        assert_eq!(state.cards[uid.0.get() as usize - 1].card_id, CardId::Wither);
+        assert_eq!(state.run_rng.combat_card_selection.counter(), 1);
+
+        state.phase = sts2_core::CombatPhase::PlayerEndTurnPhaseOne;
+        let _ = sts2_core::combat_loop::end_player_turn_phase_two(&mut state);
+        assert_eq!(state.player.current_hp, 80 - 3 * (level + 1));
+    }
+}
+
+#[test]
 fn entropy_transforms_token_original_into_colorless_not_status() {
     use super::helpers::{
         colorless_combat_generatable_card_ids, transform_card_to_random_for_hook,
@@ -331,6 +386,25 @@ fn entropy_transforms_token_original_into_colorless_not_status() {
         !status_ids.contains(&new_id),
         "Token original must NOT transform into a status card, got {new_id:?}",
     );
+}
+
+#[test]
+fn entropy_transforms_quest_cards_from_the_colorless_pool() {
+    use super::helpers::transform_card_to_random_for_hook;
+
+    let transform = |id| {
+        let (mut state, _) = fresh_state(id, 0, 0);
+        state.player.character = Some(sts2_core::potions::CharacterId::Ironclad);
+        let uid = state.player.play.pop().unwrap();
+        state.player.hand.push(uid);
+        let new_uid = transform_card_to_random_for_hook(&mut state, uid).unwrap();
+        state.cards.iter().find(|c| c.uid == new_uid).unwrap().card_id
+    };
+    // The same selection roll for a token and a quest gives the same card.
+    let expected = transform(CardId::Shiv);
+    for id in [CardId::SpoilsMap, CardId::ByrdonisEgg, CardId::LanternKey, CardId::Dowsing] {
+        assert_eq!(transform(id), expected, "{id:?}");
+    }
 }
 
 #[test]
@@ -417,11 +491,14 @@ fn catastrophe_auto_plays_picked_cards_to_discard() {
     install_pool();
     let (mut state, _euid) = fresh_state(CardId::Catastrophe, 0, 0);
     add_player_creature(&mut state);
-    // Two playable, non-drawing cards in the draw pile (Apparition
-    // grants Intangible to self — no pile churn to confound the
-    // routing assertion).
-    let d1 = push_draw_card_id(&mut state, CardId::Apparition);
-    let d2 = push_draw_card_id(&mut state, CardId::Apparition);
+    // Two playable, non-drawing cards in the draw pile (Entrench only
+    // doubles block — no pile churn to confound the routing assertion).
+    // It carries no Exhaust keyword, so the result pile is the discard
+    // whether or not another test in this process has installed the
+    // keyword registries (Apparition, used here before, exhausts once they
+    // are, which made this test depend on test order).
+    let d1 = push_draw_card_id(&mut state, CardId::Entrench);
+    let d2 = push_draw_card_id(&mut state, CardId::Entrench);
     let _ = lookup(CardId::Catastrophe).expect("registered")(&mut state, None);
     // Both picked cards were auto-played → resolved out of hand and
     // routed to discard; the draw pile is fully consumed.
@@ -434,6 +511,84 @@ fn catastrophe_auto_plays_picked_cards_to_discard() {
         "Catastrophe auto-plays, it does not move cards to hand"
     );
     assert!(state.player.draw.is_empty(), "both draw cards consumed");
+}
+
+#[test]
+fn catastrophe_gains_a_third_pick_when_upgraded_during_play() {
+    install_pool();
+    let (mut state, _) = fresh_state(CardId::Catastrophe, 0, 0);
+    add_player_creature(&mut state);
+    // At least one of the first two picks upgrades the resolving card.
+    for _ in 0..3 {
+        push_draw_card_id(&mut state, CardId::Apotheosis);
+    }
+    push_draw_card_id(&mut state, CardId::Entrench);
+
+    let before = state.run_rng.shuffle.counter();
+    let _ = play_catastrophe(&mut state, None);
+    assert!(state.cards[0].upgraded);
+    assert_eq!(state.player.draw.len(), 1);
+    assert_eq!(state.run_rng.shuffle.counter() - before, 3 + 2 + 1);
+}
+
+#[test]
+fn catastrophe_keeps_shuffling_the_remaining_pool_after_lethal() {
+    install_pool();
+    let (mut state, _) = fresh_state(CardId::Catastrophe, 0, 0);
+    add_player_creature(&mut state);
+    state.cards[0].upgraded = true;
+    state.creatures[0].current_hp = 1;
+    for _ in 0..5 {
+        let uid = push_draw_card_id(&mut state, CardId::DramaticEntrance);
+        let card = &mut state.cards[uid.0.get() as usize - 1];
+        card.card_type = CardType::Attack;
+        card.target_type = TargetType::AllEnemies;
+        card.base_damage = 11;
+    }
+
+    let before = state.run_rng.shuffle.counter();
+    let _ = play_catastrophe(&mut state, None);
+    assert_eq!(state.creatures[0].current_hp, 0);
+    // Five choices for the lethal play, then four for both skipped plays.
+    assert_eq!(state.run_rng.shuffle.counter() - before, 4 + 3 + 3);
+    assert_eq!(state.player.draw.len(), 4);
+}
+
+#[test]
+fn catastrophe_excludes_lethal_shining_strike_from_remaining_picks() {
+    crate::cards::regent::install_pool();
+    let strike = crate::cards::regent::shining_strike::spec();
+    for (hp, expected_reads) in [(8, 3 + 2), (16, 3 + 3)] {
+        let (mut state, _) = fresh_state(CardId::Catastrophe, 0, 0);
+        add_player_creature(&mut state);
+        state.creatures[0].current_hp = hp;
+        for _ in 0..4 {
+            state.add_card_to_draw_pile(card_from_spec(&strike));
+        }
+
+        let before = state.run_rng.shuffle.counter();
+        let _ = play_catastrophe(&mut state, None);
+        assert_eq!(state.creatures[0].current_hp, 0);
+        // Only a nonlethal first strike returns to the pool for the second pick.
+        assert_eq!(state.run_rng.shuffle.counter() - before, expected_reads);
+    }
+}
+
+#[test]
+fn catastrophe_lethal_dagger_throw_leaves_the_remaining_draw_pile_intact() {
+    install_pool();
+    let (mut state, _) = fresh_state(CardId::Catastrophe, 0, 0);
+    add_player_creature(&mut state);
+    state.creatures[0].current_hp = 9;
+    for _ in 0..8 {
+        state.add_card_to_draw_pile(card_from_spec(&crate::cards::silent::dagger_throw::spec()));
+    }
+
+    let before = state.run_rng.shuffle.counter();
+    let _ = play_catastrophe(&mut state, None);
+    assert_eq!(state.creatures[0].current_hp, 0);
+    assert_eq!(state.player.draw.len(), 7);
+    assert_eq!(state.run_rng.shuffle.counter() - before, 7 + 6);
 }
 
 #[test]
@@ -515,6 +670,36 @@ fn catastrophe_any_ally_exhaust_card_routes_to_exhaust_not_discard() {
 }
 
 #[test]
+fn catastrophe_pauses_for_both_put_back_choices() {
+    use sts2_core::{resolve_choice_atomic_apply, ChoiceKind, StepResult};
+
+    install_pool();
+    let (mut state, _) = fresh_state(CardId::Catastrophe, 0, 0);
+    add_player_creature(&mut state);
+    for _ in 0..6 {
+        push_draw_card_id(&mut state, CardId::ThinkingAhead);
+    }
+
+    let _ = play_catastrophe(&mut state, None);
+    let first = state.pending_choice.as_ref().unwrap();
+    assert_eq!(first.kind, ChoiceKind::PutBack);
+    assert_eq!(
+        resolve_choice_atomic_apply(&mut state, &[0]),
+        StepResult::PendingChoice
+    );
+    let second = state.pending_choice.as_ref().unwrap();
+    assert_eq!(second.kind, ChoiceKind::PutBack);
+    assert_eq!(second.options.len(), 3);
+    // The second shuffle includes the card put back by the first play.
+    assert_eq!(state.run_rng.shuffle.counter(), 5 + 3);
+    let chosen = state.player.hand[2];
+    resolve_choice_atomic_apply(&mut state, &[2]);
+    assert_eq!(state.player.draw[0], chosen);
+    assert!(state.pending_choice.is_none());
+    assert!(state.pending_autoplay_resume.is_none());
+}
+
+#[test]
 fn catastrophe_suspends_across_secret_technique_select() {
     install_pool();
     let (mut state, _euid) = fresh_state(CardId::Catastrophe, 0, 0);
@@ -547,7 +732,7 @@ fn catastrophe_suspends_across_secret_technique_select() {
         .as_ref()
         .expect("loop suspended");
     let cont = resume.continuation.as_ref().expect("continuation recorded");
-    assert_eq!(cont.iters, 1, "one Catastrophe iteration still owed");
+    assert_eq!(cont.iters, 1, "one Catastrophe pick already made");
     assert_eq!(
         state.run_rng.shuffle.counter(),
         0,
@@ -930,6 +1115,35 @@ fn thinking_ahead_draws_two_and_opens_putback() {
 }
 
 #[test]
+fn thinking_ahead_finishes_drawing_after_stratagem_before_putback() {
+    use sts2_core::{resolve_choice_atomic_apply, ChoiceKind, StepResult};
+
+    install_pool();
+    let (mut state, _) = fresh_state(CardId::ThinkingAhead, 0, 0);
+    add_player_creature(&mut state);
+    play_stratagem(&mut state, None);
+    let a = push_draw_card_id(&mut state, CardId::Finesse);
+    let b = push_draw_card_id(&mut state, CardId::FlashOfSteel);
+    state.player.draw.clear();
+    state.player.discard.extend([a, b]);
+    let first = push_draw_card_id(&mut state, CardId::Impatience);
+
+    play_thinking_ahead(&mut state, None);
+    assert_eq!(state.player.hand.as_slice(), &[first]);
+    let pick = state.pending_choice.as_ref().unwrap();
+    assert_eq!(pick.kind, ChoiceKind::AddFromDrawToHand);
+    assert_eq!(pick.options.len(), 2);
+    assert_eq!(
+        resolve_choice_atomic_apply(&mut state, &[0]),
+        StepResult::PendingChoice
+    );
+    let put_back = state.pending_choice.as_ref().unwrap();
+    assert_eq!(put_back.kind, ChoiceKind::PutBack);
+    assert_eq!(put_back.options.len(), 3);
+    assert_eq!(put_back.options[0].card_uid, Some(first));
+}
+
+#[test]
 fn thinking_ahead_putback_option_order_is_raw_hand_order() {
     install_pool();
     let (mut state, _euid) = fresh_state(CardId::ThinkingAhead, 0, 0);
@@ -978,17 +1192,21 @@ fn thinking_ahead_putback_option_order_is_raw_hand_order() {
 }
 
 #[test]
-fn thinking_ahead_single_card_auto_takes_to_draw_top_no_choice() {
+fn thinking_ahead_single_card_forced_putback_pins_draw_top() {
     install_pool();
     let (mut state, _euid) = fresh_state(CardId::ThinkingAhead, 0, 0);
     // Exactly one card available to draw (empty hand before draw).
     let only = push_draw_card_id(&mut state, CardId::Finesse);
 
     let _ = lookup(CardId::ThinkingAhead).expect("registered")(&mut state, None);
-    assert!(
-        state.pending_choice.is_none(),
-        "≤1 hand card auto-takes — no choice surfaced",
-    );
+    // The decision layer automatically submits a mandatory one-card selection.
+    let pick = state.pending_choice.as_ref().unwrap();
+    assert_eq!(pick.kind, sts2_core::ChoiceKind::PutBack);
+    assert_eq!((pick.min_select, pick.max_select), (1, 1));
+    assert!(!pick.can_skip);
+    assert_eq!(pick.options.len(), 1);
+    sts2_core::resolve_choice_atomic_apply(&mut state, &[0]);
+    assert!(state.pending_choice.is_none());
     assert!(
         state.player.hand.is_empty(),
         "the single drawn card was moved out of hand",
@@ -1071,6 +1289,34 @@ fn jackpot_damages_and_generates_three_cards() {
         "generates 3 cards"
     );
     assert_eq!(state.player.hand.len() - hand0, 3, "3 land in hand");
+}
+
+#[test]
+fn lethal_jackpot_rolls_three_cards_without_feeding_another_stampede() {
+    use sts2_core::hooks::{apply_effect, Effect};
+
+    install_pool();
+    let (mut state, _) = fresh_state(CardId::Jackpot, 25, 0);
+    add_player_creature(&mut state);
+    state.player.character = Some(sts2_core::potions::CharacterId::Ironclad);
+    state.creatures[0].current_hp = 1;
+    let jackpot = state.player.play.pop().unwrap();
+    state.player.hand.push(jackpot);
+    let generation = state.run_rng.combat_card_generation.counter();
+    let shuffle = state.run_rng.shuffle.counter();
+
+    apply_effect(
+        &mut state,
+        Effect::AutoPlayRandomAttacksFromHand { count: 2 },
+    );
+
+    assert!(sts2_core::combat_loop::combat_is_ending(&state));
+    assert_eq!(
+        state.run_rng.combat_card_generation.counter() - generation,
+        3
+    );
+    assert_eq!(state.run_rng.shuffle.counter() - shuffle, 1);
+    assert!(state.player.hand.is_empty());
 }
 
 #[test]
@@ -1891,6 +2137,34 @@ fn apotheosis_spec_matches_python_pin() {
 
 // ---- Behavioral ----
 #[test]
+fn hand_of_greed_ectoplasm_blocks_gold_and_gold_gain_relics() {
+    use sts2_core::{Relic, RelicKind};
+
+    install_pool();
+    let play = lookup(CardId::HandOfGreed).expect("registered");
+    for (ectoplasm, gold, max_hp) in [(false, 38, 81), (true, 13, 80)] {
+        let (mut state, target) = fresh_state(CardId::HandOfGreed, 20, 0);
+        add_player_creature(&mut state);
+        state.creatures[0].current_hp = 20;
+        state.gold = 13;
+        let mut add_relic = |id, kind| {
+            state
+                .relics
+                .push(Relic::new(NonZeroU32::new(id).unwrap(), kind));
+        };
+        add_relic(1, RelicKind::BowlerHat);
+        add_relic(2, RelicKind::DragonFruit);
+        if ectoplasm {
+            add_relic(3, RelicKind::Ectoplasm);
+        }
+
+        let _ = play(&mut state, Some(target));
+        assert_eq!(state.creatures[0].current_hp, 0);
+        assert_eq!((state.gold, state.player.max_hp), (gold, max_hp));
+    }
+}
+
+#[test]
 fn play_flash_of_steel_deals_damage_and_draws_one() {
     use sts2_core::CardUid;
     install_pool();
@@ -2017,13 +2291,14 @@ fn play_secret_technique_with_no_skills_is_noop() {
 }
 
 #[test]
-fn play_wish_picks_lowest_rarity_card_from_draw() {
+fn play_wish_offers_the_draw_pile_lowest_rarity_first() {
     use sts2_core::cards::{Card, CardType, TargetType};
     use sts2_core::CardUid;
     install_pool();
     let (mut state, _euid) = fresh_state(CardId::Wish, 0, 0);
-    // Seed draw with one Rare (DemonForm) and one Common (Anger).
-    // Wish must pick Anger (lower rarity_key).
+    // Seed draw with one Rare (DemonForm) and one Common (Anger). The
+    // player chooses; the options are listed lowest rarity first, so Anger
+    // (Common) is option 0.
     let push = |state: &mut CombatState, card_id: CardId| {
         let raw = u32::try_from(state.cards.len() + 1).unwrap();
         let uid = CardUid(NonZeroU32::new(raw).unwrap());
@@ -2047,11 +2322,29 @@ fn play_wish_picks_lowest_rarity_card_from_draw() {
     let hand_before = state.player.hand.len();
     let f = lookup(CardId::Wish).expect("registered");
     f(&mut state, None);
+    let pc = state
+        .pending_choice
+        .as_ref()
+        .expect("two draw-pile cards open a selection");
+    assert_eq!((pc.min_select, pc.max_select), (1, 1));
+    let offered: Vec<CardId> = pc.options.iter().map(|o| o.card_id).collect();
+    assert_eq!(
+        offered,
+        [CardId::Anger, CardId::DemonFormCard],
+        "options are listed lowest rarity first"
+    );
+    assert_eq!(pc.options[0].card_uid, Some(common));
+    assert_eq!(
+        state.player.hand.len(),
+        hand_before,
+        "nothing moves before the pick"
+    );
+    let _ = sts2_core::resolve_choice_atomic_apply(&mut state, &[0]);
     assert_eq!(state.player.draw.len(), draw_before - 1);
     assert_eq!(state.player.hand.len(), hand_before + 1);
     assert!(
         state.player.hand.contains(&common),
-        "Wish picked the lowest-rarity card (Anger/Common)"
+        "the chosen card (Anger/Common) moved to hand"
     );
 }
 
@@ -2175,31 +2468,88 @@ fn play_jack_of_all_trades_spawns_one_colorless_into_hand() {
 fn calamity_generates_one_attack_into_hand_on_attack_played() {
     use sts2_core::card_effects::apply_power_to_creature;
     crate::cards::dispatch::ensure_installed();
-    let mut state = CombatState {
-        rng: sts2_core::dotnet_rng::Rng::new(0_i32),
-        ..Default::default()
-    };
+    crate::relics::dispatch::ensure_installed();
+    let (mut state, _) = fresh_state(CardId::StrikeIronclad, 6, 0);
     add_player_creature(&mut state);
     state.player.character = Some(sts2_core::CharacterId::Ironclad);
+    state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+    state.player.energy = 3;
+    state.player.hand.push(state.player.play.pop().unwrap());
+    state.relics.push(sts2_core::Relic {
+        id: NonZeroU32::new(1).unwrap(),
+        kind: sts2_core::RelicKind::MusicBox,
+        counter: 0,
+        is_wax: false,
+        is_melted: false,
+    });
     let puid = state.player.creature_uid.expect("player mirror");
     apply_power_to_creature(&mut state, puid, sts2_core::powers::PowerKind::Calamity, 1);
     let gen_before = state.run_rng.combat_card_generation.counter();
-    let hand_before = state.player.hand.len();
-    let ctx = sts2_core::hooks::CardCtx {
-        card_type: Some(CardType::Attack),
-        ..Default::default()
-    };
-    sts2_core::hooks::dispatch_after_card_played(&mut state, &ctx);
-    assert_eq!(
-        state.player.hand.len(),
-        hand_before + 1,
-        "1 Calamity stack ⇒ 1 generated attack into hand"
-    );
+    sts2_core::combat_loop::play_card(&mut state, 0, Some(0));
+    assert_eq!(state.player.hand.len(), 2);
+    let copy = &state.cards[state.player.hand[1].get() as usize - 1];
+    assert_eq!(copy.card_id, CardId::StrikeIronclad);
+    assert_eq!(copy.combat_var(sts2_core::cards::VarKey::EtherealThisCombat), 1);
     assert_eq!(
         state.run_rng.combat_card_generation.counter(),
         gen_before + 1,
         "GetForCombat with-replacement amount=1 ⇒ exactly 1 combat_card_generation read"
     );
+}
+
+#[test]
+fn calamity_and_serpent_form_kill_resolve_in_power_order() {
+    use sts2_core::combat_loop::{auto_play_specific_card, play_card};
+    use sts2_core::{PowerKind, Relic, RelicKind};
+
+    crate::cards::dispatch::ensure_installed();
+    crate::relics::dispatch::ensure_installed();
+    for auto in [false, true] {
+        for calamity_first in [false, true] {
+            let (mut state, _) = fresh_state(CardId::StrikeSilent, 6, 0);
+            add_player_creature(&mut state);
+            state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+            state.player.character = Some(sts2_core::CharacterId::Silent);
+            state.player.energy = 3;
+            state.spawn_enemy(MonsterKind::Nibbit);
+            state.relics.push(Relic::new(NonZeroU32::MIN, RelicKind::GremlinHorn));
+            let player = state.player.creature_uid.unwrap();
+            let mut powers = [(PowerKind::SerpentForm, 100), (PowerKind::Calamity, 1)];
+            if calamity_first {
+                powers.reverse();
+            }
+            for (kind, amount) in powers {
+                apply_power_to_creature(&mut state, player, kind, amount);
+            }
+            let draw = push_draw_card_id(&mut state, CardId::Deflect);
+            let uid = state.player.play.pop().unwrap();
+            let before = state.run_rng.combat_card_generation.counter();
+            if auto {
+                state.player.draw.push(uid);
+                assert!(auto_play_specific_card(&mut state, uid, false));
+            } else {
+                state.player.hand.push(uid);
+                play_card(&mut state, 0, Some(0));
+            }
+            assert_eq!(state.player.hand.len(), 2);
+            assert_eq!(state.player.hand[usize::from(calamity_first)], draw);
+            assert_eq!(state.run_rng.combat_card_generation.counter(), before + 1);
+        }
+    }
+}
+
+#[test]
+fn big_hat_samples_two_distinct_necrobinder_ethereal_cards() {
+    use sts2_core::potions::CharacterId;
+    crate::cards::dispatch::install_default_registry();
+    let mut state = CombatState::default();
+    let cards = create_character_ethereal_cards_into_arena(&mut state, CharacterId::Necrobinder, 2);
+    assert_eq!(cards.len(), 2);
+    assert_ne!(state.cards[0].card_id, state.cards[1].card_id);
+    for card in &state.cards {
+        assert!(sts2_core::card_effects::card_ethereal(card.card_id));
+    }
+    assert_eq!(state.run_rng.combat_card_generation.counter(), 7);
 }
 
 #[test]
@@ -2238,7 +2588,15 @@ fn orange_dough_generates_two_distinct_colorless_into_hand_via_card_generation()
     );
     let new_ids: Vec<CardId> = state.player.hand[hand_before..]
         .iter()
-        .map(|uid| state.cards[uid.0.get() as usize - 1].card_id)
+        .map(|uid| {
+            let card = &state.cards[uid.get() as usize - 1];
+            assert_eq!(
+                card.combat_var(sts2_core::cards::VarKey::GeneratedInCombat),
+                1,
+                "Thieving Hopper must skip Orange Dough cards"
+            );
+            card.card_id
+        })
         .collect();
     assert_ne!(
         new_ids[0], new_ids[1],
@@ -2263,13 +2621,12 @@ fn orange_dough_generates_two_distinct_colorless_into_hand_via_card_generation()
 }
 
 #[test]
-fn play_dual_wield_clones_leftmost_attack_or_power() {
+fn play_dual_wield_asks_which_attack_or_power_to_copy() {
     use sts2_core::cards::{Card, CardType, TargetType};
     use sts2_core::CardUid;
     install_pool();
     let (mut state, _euid) = fresh_state(CardId::DualWield, 0, 0);
-    // Seed hand with a Skill (non-clonable), a Power (target), and an
-    // Attack — the Power should be picked because it comes first.
+    // A Skill cannot be copied; the Power and the Attack are offered.
     let push_card = |state: &mut CombatState, ct: CardType| -> CardUid {
         let raw = u32::try_from(state.cards.len() + 1).unwrap();
         let uid = CardUid(NonZeroU32::new(raw).unwrap());
@@ -2294,6 +2651,11 @@ fn play_dual_wield_clones_leftmost_attack_or_power() {
     let cards_before = state.cards.len();
     let f = lookup(CardId::DualWield).expect("registered");
     f(&mut state, None);
+    let pc = state.pending_choice.as_ref().expect("two candidates open a selection");
+    assert_eq!(pc.kind, sts2_core::ChoiceKind::CopyInHand);
+    assert_eq!(pc.options.len(), 2);
+    assert_eq!(state.player.hand.len(), hand_before, "nothing copied before the pick");
+    let _ = sts2_core::resolve_choice_atomic_apply(&mut state, &[0]);
     assert_eq!(
         state.player.hand.len(),
         hand_before + 1,
@@ -2306,6 +2668,21 @@ fn play_dual_wield_clones_leftmost_attack_or_power() {
         state.cards[power_uid.0.get() as usize - 1].card_type,
         "clone matches the picked Power card type"
     );
+}
+
+#[test]
+fn upgraded_dual_wield_makes_two_copies_with_or_without_a_choice() {
+    install_pool();
+    for n in [1, 2] {
+        let (mut state, _) = fresh_state(CardId::DualWield, 0, 0);
+        state.cards[0].upgraded = true;
+        push_hand_strikes(&mut state, n);
+        play_dual_wield(&mut state, None);
+        if n == 2 {
+            let _ = sts2_core::resolve_choice_atomic_apply(&mut state, &[1]);
+        }
+        assert_eq!(state.player.hand.len(), n + 2);
+    }
 }
 
 #[test]
@@ -2531,6 +2908,46 @@ fn play_mind_blast_damage_scales_with_draw_pile() {
 }
 
 #[test]
+fn volley_stops_rolling_targets_when_only_minions_remain() {
+    install_pool();
+    let (mut state, leader) = fresh_state(CardId::Volley, 10, 0);
+    state.cards[0].energy_spent = 3;
+    state.creatures[0].current_hp = 10;
+    let minion = state.spawn_enemy(MonsterKind::Noisebot);
+    apply_power_to_creature(&mut state, minion, PowerKind::Minion, 1);
+    let hp_before = enemy_hp(&state, minion);
+    // The first roll targets the leader.
+    state.run_rng.combat_targets = sts2_core::dotnet_rng::Rng::new(42);
+
+    play_volley(&mut state, None);
+
+    assert_eq!(enemy_hp(&state, leader), 0);
+    assert_eq!(enemy_hp(&state, minion), hp_before);
+    assert_eq!(state.run_rng.combat_targets.counter(), 1);
+}
+
+#[test]
+fn omnislice_splash_triggers_thorns_without_reapplying_vulnerable() {
+    install_pool();
+    let (mut state, primary) = fresh_state(CardId::Omnislice, 8, 0);
+    let secondary = CreatureUid::new(2).unwrap();
+    state.creatures.push(Creature {
+        id: secondary.0,
+        ..state.creatures[0].clone()
+    });
+    state.enemy_uids.push(secondary);
+    add_player_creature(&mut state);
+    apply_power_to_creature(&mut state, secondary, PowerKind::Thorns, 2);
+    apply_power_to_creature(&mut state, secondary, PowerKind::Vulnerable, 1);
+
+    play_omnislice(&mut state, Some(primary));
+
+    assert_eq!(enemy_hp(&state, primary), 92);
+    assert_eq!(enemy_hp(&state, secondary), 92);
+    assert_eq!(state.player.current_hp, 78);
+}
+
+#[test]
 fn play_shockwave_aoes_weak_and_vulnerable_three() {
     use sts2_core::powers::PowerKind;
     install_pool();
@@ -2624,6 +3041,35 @@ fn play_brightest_flame_draws_two_gains_energy_loses_max_hp() {
         .expect("player mirror")
         .max_hp;
     assert_eq!(player_max_hp, 79, "loses 1 max HP");
+}
+
+#[test]
+fn brightest_flame_grants_energy_before_stratagem_and_loses_max_hp_after_drawing() {
+    use sts2_core::{resolve_choice_atomic_apply, ChoiceKind, GameVersion};
+
+    install_pool();
+    let (mut state, _) = fresh_state(CardId::BrightestFlame, 0, 0);
+    state.game_version = GameVersion::V0_111_0;
+    add_player_creature(&mut state);
+    state.player.energy = 0;
+    play_stratagem(&mut state, None);
+    let first = push_draw_card_id(&mut state, CardId::Impatience);
+    push_draw_card_id(&mut state, CardId::Finesse);
+    push_draw_card_id(&mut state, CardId::FlashOfSteel);
+    state.player.discard.extend(state.player.draw.drain(1..));
+
+    play_brightest_flame(&mut state, None);
+    assert_eq!(state.player.hand.as_slice(), &[first]);
+    let pick = state.pending_choice.as_ref().unwrap();
+    assert_eq!(pick.kind, ChoiceKind::AddFromDrawToHand);
+    assert_eq!(state.player.energy, 2);
+    assert_eq!(state.player.max_hp, 80);
+
+    let _ = resolve_choice_atomic_apply(&mut state, &[0]);
+    assert_eq!(state.player.hand.len(), 3, "two draws plus the pick");
+    assert_eq!(state.player.energy, 2);
+    assert_eq!(state.player.max_hp, 78);
+    assert_eq!(state.player.current_hp, 78);
 }
 
 #[test]
@@ -3050,6 +3496,29 @@ fn play_restlessness_empty_hand_draws_two_and_gains_two_energy() {
     assert_eq!(r, EffectResult::Resolved);
     assert_eq!(state.player.hand.len(), 2, "draws 2 cards");
     assert_eq!(state.player.energy, 3, "gains 2 energy (1 + 2)");
+}
+
+#[test]
+fn restlessness_waits_for_stratagem_before_granting_energy() {
+    install_pool();
+    for (upgraded, amount) in [(false, 2), (true, 3)] {
+        let (mut state, _) = fresh_state(CardId::Restlessness, 0, 0);
+        add_player_creature(&mut state);
+        play_stratagem(&mut state, None);
+        state.cards[0].upgraded = upgraded;
+        state.player.energy = 0;
+        for _ in 0..4 {
+            push_draw_card_id(&mut state, CardId::DefendRegent);
+        }
+        state.player.discard.append(&mut state.player.draw);
+
+        play_restlessness(&mut state, None);
+        assert!(state.pending_choice.is_some());
+        assert_eq!(state.player.energy, 0);
+        sts2_core::resolve_choice_atomic_apply(&mut state, &[0]);
+        assert_eq!(state.player.hand.len(), 1 + amount as usize);
+        assert_eq!(state.player.energy, amount);
+    }
 }
 
 /// Restlessness with a non-empty hand: no-op (Python pin: `if combat.hand: return`).
@@ -3726,6 +4195,24 @@ fn play_entrench_doubles_block() {
     assert_eq!(state.player.block, 14, "Entrench doubles current block");
 }
 
+#[test]
+fn entrench_adds_nimble_to_the_block_it_copies() {
+    install_pool();
+    for initial in [0, 5] {
+        let (mut state, _) = fresh_state(CardId::Entrench, 0, 0);
+        state.cards[0].set_enchantment(sts2_core::cards::EnchantmentId::Nimble, 2);
+        state.player.block = initial;
+        play_entrench(&mut state, None);
+        assert_eq!(state.player.block, 2 * initial + 2);
+
+        // A separate unpowered grant during the play has no card source.
+        assert_eq!(
+            sts2_core::card_effects::gain_block_player_unpowered(&mut state, 1),
+            1
+        );
+    }
+}
+
 // ---- Deep pin: Apotheosis ----
 /// Apotheosis = "Upgrade ALL cards in hand for combat." The upgrade
 /// machinery (P7) is not wired in this bead; the handler is a marker.
@@ -4008,6 +4495,29 @@ fn play_anointed_caps_rares_by_free_hand_space() {
 }
 
 #[test]
+fn play_anointed_shuffles_rares_even_with_a_full_hand() {
+    install_pool();
+    let (mut state, _) = fresh_state(CardId::Anointed, 0, 0);
+    let hand = push_hand_strikes(&mut state, sts2_core::cards::HAND_LIMIT);
+    for id in [
+        CardId::Bombardment,
+        CardId::Anger,
+        CardId::Anointed,
+        CardId::HeavenlyDrill,
+    ] {
+        push_draw_card_id(&mut state, id);
+    }
+    let draw = state.player.draw.clone();
+    let before = state.run_rng.combat_card_selection.counter();
+
+    let _ = play_anointed(&mut state, None);
+
+    assert_eq!(state.player.hand.as_slice(), hand.as_slice());
+    assert_eq!(state.player.draw, draw);
+    assert_eq!(state.run_rng.combat_card_selection.counter(), before + 2);
+}
+
+#[test]
 fn gang_up_deals_flat_base_in_solo_ignoring_player_own_hits() {
     install_pool();
     let (mut state, euid) = fresh_state(CardId::GangUp, 0, 0);
@@ -4138,6 +4648,31 @@ fn play_hidden_gem_upgraded_increments_replay_count_by_three() {
         super::HIDDEN_GEM_REPLAY_UPGRADED,
         "HiddenGem+ must add HIDDEN_GEM_REPLAY_UPGRADED (=3)"
     );
+}
+
+#[test]
+fn hidden_gem_skips_active_replays_without_rolling_until_glam_is_used() {
+    use sts2_core::cards::EnchantmentId;
+
+    install_pool();
+    let (mut state, _) = fresh_state(CardId::HiddenGem, 0, 0);
+    let strike = crate::cards::ironclad::strike_ironclad::spec();
+    let glam = push_draw_card(&mut state, &strike).get() as usize - 1;
+    let spiral = push_draw_card(&mut state, &strike).get() as usize - 1;
+    state.cards[glam].set_enchantment(EnchantmentId::Glam, 1);
+    state.cards[spiral].set_enchantment(EnchantmentId::Spiral, 1);
+    let before = state.run_rng.combat_card_selection.counter();
+
+    assert_eq!(play_hidden_gem(&mut state, None), EffectResult::Resolved);
+    assert_eq!(state.run_rng.combat_card_selection.counter(), before);
+    assert_eq!(state.cards[glam].base_replay_count, 0);
+    assert_eq!(state.cards[spiral].base_replay_count, 0);
+
+    crate::enchantments::mark_glam_used(&mut state.cards[glam]);
+    assert_eq!(play_hidden_gem(&mut state, None), EffectResult::Resolved);
+    assert_eq!(state.run_rng.combat_card_selection.counter(), before + 1);
+    assert_eq!(state.cards[glam].base_replay_count, HIDDEN_GEM_REPLAY);
+    assert_eq!(state.cards[spiral].base_replay_count, 0);
 }
 
 /// HiddenGem with only a playable Status (FranticEscape) in the draw pile.
@@ -4358,6 +4893,429 @@ fn play_enlightenment_caps_high_cost_hand_cards_at_one() {
             now, expected,
             "uid {uid:?} (was {original}) → expected {expected}, got {now}"
         );
+    }
+}
+
+#[test]
+fn enlightenment_expires_once_on_play_or_turn_end() {
+    use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+    use sts2_core::hooks::effective_card_cost;
+
+    for played in [false, true] {
+        let (mut state, _) = fresh_state(CardId::Enlightenment, 0, 0);
+        let bash = card_from_spec(&crate::cards::ironclad::bash::spec());
+        let uid = spawn_card_into_pile(&mut state, bash, PileKind::Hand);
+        let _ = play_enlightenment(&mut state, None);
+        assert_eq!(effective_card_cost(&state, uid), 1);
+        if played {
+            state.restore_wire_cost_expiring_on_play(uid);
+            assert_eq!(effective_card_cost(&state, uid), 2);
+        }
+        state.restore_wire_transient_costs_for_turn_start();
+        assert_eq!(effective_card_cost(&state, uid), 2);
+        state.restore_wire_cost_expiring_on_play(uid);
+        assert_eq!(effective_card_cost(&state, uid), 2);
+    }
+}
+
+#[test]
+fn enlightenment_keeps_bash_at_one_cost_through_replays() {
+    use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+    use sts2_core::combat_loop::{auto_play_specific_card, play_card};
+    use sts2_core::hooks::effective_card_cost;
+
+    crate::cards::dispatch::ensure_installed();
+    for auto in [false, true] {
+        let (mut state, _) = fresh_state(CardId::Enlightenment, 0, 0);
+        add_player_creature(&mut state);
+        state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+        state.player.energy = 3;
+        let player = state.player.creature_uid.unwrap();
+        apply_power_to_creature(&mut state, player, PowerKind::DanseMacabre, 4);
+        apply_power_to_creature(&mut state, player, PowerKind::Duplication, 1);
+        let bash = card_from_spec(&crate::cards::ironclad::bash::spec());
+        let uid = spawn_card_into_pile(&mut state, bash, PileKind::Hand);
+        let _ = play_enlightenment(&mut state, None);
+        if auto {
+            state.player.draw.push(state.player.hand.pop().unwrap());
+            assert!(auto_play_specific_card(&mut state, uid, false));
+        } else {
+            play_card(&mut state, 0, Some(0));
+        }
+        assert_eq!(state.creatures[0].current_hp, 80, "Bash hit twice");
+        assert_eq!(state.player.block, 0, "neither play triggers Danse Macabre");
+        assert_eq!(effective_card_cost(&state, uid), 2);
+    }
+}
+
+#[test]
+fn touch_of_insanity_supersedes_enlightenment_on_play_and_turn_end() {
+    use crate::potions::dispatch::touch_of_insanity::drink_touch_of_insanity;
+    use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+    use sts2_core::hooks::effective_card_cost;
+
+    for played in [false, true] {
+        let (mut state, _) = fresh_state(CardId::Enlightenment, 0, 0);
+        let bash = card_from_spec(&crate::cards::ironclad::bash::spec());
+        let uid = spawn_card_into_pile(&mut state, bash, PileKind::Hand);
+        let _ = play_enlightenment(&mut state, None);
+        assert_eq!(effective_card_cost(&state, uid), 1);
+        let _ = drink_touch_of_insanity(&mut state, None);
+        assert_eq!(effective_card_cost(&state, uid), 0);
+        if played {
+            state.restore_wire_cost_expiring_on_play(uid);
+            assert_eq!(effective_card_cost(&state, uid), 0);
+        }
+        state.restore_wire_transient_costs_for_turn_start();
+        assert_eq!(effective_card_cost(&state, uid), 0);
+    }
+}
+
+#[test]
+fn frantic_escape_keeps_its_cost_increase_after_enlightenment_expires() {
+    use sts2_core::card_effects::PileKind;
+    use sts2_core::hooks::effective_card_cost;
+
+    crate::cards::dispatch::ensure_installed();
+    let (mut state, _) = fresh_state(CardId::Enlightenment, 0, 0);
+    add_player_creature(&mut state);
+    state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+    state.player.energy = 3;
+    let uid = crate::cards::status::spawn_frantic_escape(&mut state, PileKind::Hand);
+    state.cards[uid.get() as usize - 1].cost = 2;
+    let _ = play_enlightenment(&mut state, None);
+    assert_eq!(effective_card_cost(&state, uid), 1);
+    sts2_core::combat_loop::play_card(&mut state, 0, None);
+    assert_eq!(effective_card_cost(&state, uid), 3);
+    state.restore_wire_transient_costs_for_turn_start();
+    assert_eq!(effective_card_cost(&state, uid), 3);
+}
+
+#[test]
+fn enlightenment_then_snecko_restores_the_original_cost_once_on_play() {
+    use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+    use sts2_core::hooks::effective_card_cost;
+
+    for roll in 0..=3 {
+        let (mut state, _) = fresh_state(CardId::Enlightenment, 0, 0);
+        let bash = card_from_spec(&crate::cards::ironclad::bash::spec());
+        let uid = spawn_card_into_pile(&mut state, bash, PileKind::Hand);
+        let _ = play_enlightenment(&mut state, None);
+        let card = &mut state.cards[uid.get() as usize - 1];
+        card.set_combat_var(VarKey::SneckoRollLive, 1);
+        card.set_combat_var(VarKey::SneckoCostDeltaThisTurn, roll - i32::from(card.cost));
+        card.cost = roll as i8;
+
+        state.restore_wire_cost_expiring_on_play(uid);
+        state.cards[uid.get() as usize - 1].expire_snecko_roll(&state.combat_log);
+        assert_eq!(effective_card_cost(&state, uid), 2);
+        state.restore_wire_transient_costs_for_turn_start();
+        assert_eq!(effective_card_cost(&state, uid), 2);
+    }
+}
+
+#[test]
+fn melancholy_keeps_death_discounts_after_enlightenment_expires() {
+    use sts2_core::card_effects::spawn_card_into_hand;
+    use sts2_core::hooks::effective_card_cost;
+
+    for played in [false, true] {
+        for deaths in 1..=4 {
+            let (mut state, _) = fresh_state(CardId::Enlightenment, 0, 0);
+            let card = card_from_spec(&crate::cards::necrobinder::melancholy::spec());
+            let uid = spawn_card_into_hand(&mut state, card);
+            let _ = play_enlightenment(&mut state, None);
+            assert_eq!(effective_card_cost(&state, uid), 1);
+            for _ in 0..deaths {
+                state.reduce_melancholy_cost_on_death();
+            }
+            assert_eq!(effective_card_cost(&state, uid), 0);
+            let expected = (3 - deaths).max(0);
+            if played {
+                state.restore_wire_cost_expiring_on_play(uid);
+                assert_eq!(effective_card_cost(&state, uid), expected);
+            }
+            state.restore_wire_transient_costs_for_turn_start();
+            assert_eq!(effective_card_cost(&state, uid), expected);
+            state.restore_wire_cost_expiring_on_play(uid);
+            assert_eq!(effective_card_cost(&state, uid), expected);
+        }
+    }
+}
+
+#[test]
+fn banshees_cry_keeps_ethereal_discounts_after_enlightenment_expires() {
+    use sts2_core::card_effects::spawn_card_into_hand;
+    use sts2_core::hooks::effective_card_cost;
+
+    for played in [false, true] {
+        for count in 1..=5 {
+            let (mut state, _) = fresh_state(CardId::Enlightenment, 0, 0);
+            let cry = card_from_spec(&crate::cards::necrobinder::banshees_cry::spec());
+            let uid = spawn_card_into_hand(&mut state, cry);
+            let _ = play_enlightenment(&mut state, None);
+            assert_eq!(effective_card_cost(&state, uid), 1);
+            for _ in 0..count {
+                state.combat_log.ethereal_cards_played_this_combat += 1;
+                state.discount_banshees_cry_on_ethereal_played();
+            }
+            assert_eq!(effective_card_cost(&state, uid), 0);
+            let expected = (9 - 2 * count).max(0);
+            if played {
+                state.restore_wire_cost_expiring_on_play(uid);
+                assert_eq!(effective_card_cost(&state, uid), expected);
+            }
+            state.restore_wire_transient_costs_for_turn_start();
+            assert_eq!(effective_card_cost(&state, uid), expected);
+            state.restore_wire_cost_expiring_on_play(uid);
+            assert_eq!(effective_card_cost(&state, uid), expected);
+        }
+    }
+}
+
+#[test]
+fn enlightenment_does_not_restore_an_expired_snecko_roll_on_later_play() {
+    use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+    use sts2_core::hooks::effective_card_cost;
+
+    let (mut state, _) = fresh_state(CardId::Enlightenment, 0, 0);
+    let mut strike = card_from_spec(&crate::cards::ironclad::strike_ironclad::spec());
+    strike.cost = 2;
+    strike.set_combat_var(VarKey::SneckoRollLive, 1);
+    strike.set_combat_var(VarKey::SneckoCostDeltaThisTurn, 1);
+    let uid = spawn_card_into_pile(&mut state, strike, PileKind::Hand);
+    let _ = play_enlightenment(&mut state, None);
+    assert_eq!(effective_card_cost(&state, uid), 1);
+    state.restore_snecko_costs_for_turn_start();
+    state.restore_wire_transient_costs_for_turn_start();
+    assert_eq!(effective_card_cost(&state, uid), 1);
+    state.restore_wire_cost_expiring_on_play(uid);
+    assert_eq!(effective_card_cost(&state, uid), 1);
+}
+
+#[test]
+fn upgraded_enlightenment_caps_both_snecko_roll_and_restored_cost() {
+    use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+
+    for original in [0, 1, 2, 5] {
+        for roll in 0..=3 {
+            let (mut state, _) = fresh_state(CardId::Enlightenment, 0, 0);
+            state.cards[0].upgraded = true;
+            let mut card = card_from_spec(&crate::cards::ironclad::strike_ironclad::spec());
+            card.cost = roll;
+            card.set_combat_var(VarKey::CostAbsolutelySet, 1);
+            card.set_combat_var(
+                VarKey::SneckoRollLive,
+                sts2_core::cards::SNECKO_ROLL_RAISED_FLAG,
+            );
+            card.set_combat_var(VarKey::SneckoCostDeltaThisTurn, i32::from(roll - original));
+            let uid = spawn_card_into_pile(&mut state, card, PileKind::Hand);
+            let idx = uid.0.get() as usize - 1;
+            let _ = play_enlightenment(&mut state, None);
+            assert_eq!(state.cards[idx].cost, roll.min(1));
+            state.restore_snecko_costs_for_turn_start();
+            assert_eq!(state.cards[idx].cost, original.min(1));
+            assert_eq!(
+                state.cards[idx].combat_var(VarKey::CostAbsolutelySet),
+                i32::from(original >= 1)
+            );
+        }
+    }
+}
+
+#[test]
+fn upgraded_enlightenment_keeps_one_cost_cards_capped_through_dampen() {
+    use crate::cards::spec_index::card_pod_from_id;
+    use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+    use sts2_core::hooks::effective_card_cost;
+
+    sts2_core::register_card_factory(card_pod_from_id);
+    for upgraded in [false, true] {
+        let (mut state, _) = fresh_state(CardId::Enlightenment, 0, 0);
+        state.cards[0].upgraded = upgraded;
+        let stars = card_pod_from_id(CardId::SevenStars, true).unwrap();
+        let uid = spawn_card_into_pile(&mut state, stars, PileKind::Hand);
+        assert_eq!(effective_card_cost(&state, uid), 1);
+        let _ = play_enlightenment(&mut state, None);
+        state.restore_wire_transient_costs_for_turn_start();
+        assert!(state.cards[uid.get() as usize - 1].downgrade());
+        assert_eq!(
+            effective_card_cost(&state, uid),
+            if upgraded { 1 } else { 2 }
+        );
+    }
+}
+
+#[test]
+fn enlightenment_cap_tracks_cost_upgrades_before_and_after_play() {
+    use sts2_core::card_effects::{spawn_card_into_pile, upgrade_card_uid, PileKind};
+    use sts2_core::hooks::effective_card_cost;
+
+    crate::cards::dispatch::ensure_installed();
+    for upgraded in [false, true] {
+        let (mut state, _) = fresh_state(CardId::Enlightenment, 0, 0);
+        state.cards[0].upgraded = upgraded;
+        let blade = crate::cards::spec_index::card_pod_from_id(CardId::SovereignBlade, false)
+            .unwrap();
+        let uid = spawn_card_into_pile(&mut state, blade, PileKind::Hand);
+        let _ = play_enlightenment(&mut state, None);
+        assert!(upgrade_card_uid(&mut state, uid));
+        assert_eq!(effective_card_cost(&state, uid), 1);
+        state.restore_wire_cost_expiring_on_play(uid);
+        state.restore_wire_transient_costs_for_turn_start();
+        assert_eq!(effective_card_cost(&state, uid), 1);
+    }
+}
+
+#[test]
+fn enlightenment_cap_survives_upgrade_when_it_matches_an_older_base_cost() {
+    use sts2_core::card_effects::{spawn_card_into_hand, upgrade_card_uid};
+    use sts2_core::hooks::effective_card_cost;
+
+    crate::cards::dispatch::ensure_installed();
+    let (mut state, _) = fresh_state(CardId::Enlightenment, 0, 0);
+    state.game_version = sts2_core::GameVersion::V0_111_0;
+    let outbreak = crate::cards::spec_index::card_pod_from_id(CardId::OutbreakCard, false).unwrap();
+    let uid = spawn_card_into_hand(&mut state, outbreak);
+    assert_eq!(effective_card_cost(&state, uid), 3);
+    let _ = play_enlightenment(&mut state, None);
+    assert!(upgrade_card_uid(&mut state, uid));
+    assert_eq!(effective_card_cost(&state, uid), 1);
+    state.restore_wire_transient_costs_for_turn_start();
+    state.restore_wire_cost_expiring_on_play(uid);
+    assert_eq!(effective_card_cost(&state, uid), 3);
+}
+
+#[test]
+fn music_box_copies_enlightenment_before_the_original_cost_resets() {
+    use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+    use sts2_core::combat_loop::{auto_play_specific_card, play_card};
+
+    crate::cards::dispatch::ensure_installed();
+    crate::relics::dispatch::ensure_installed();
+    for auto in [false, true] {
+        let (mut state, _) = fresh_state(CardId::Enlightenment, 0, 0);
+        add_player_creature(&mut state);
+        state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+        state.player.energy = 3;
+        state.relics.push(sts2_core::Relic {
+            id: NonZeroU32::new(1).unwrap(),
+            kind: sts2_core::RelicKind::MusicBox,
+            counter: 0,
+            is_wax: false,
+            is_melted: false,
+        });
+        let bash = card_from_spec(&crate::cards::ironclad::bash::spec());
+        let uid = spawn_card_into_pile(&mut state, bash, PileKind::Hand);
+        let _ = play_enlightenment(&mut state, None);
+        if auto {
+            state.player.draw.push(state.player.hand.pop().unwrap());
+            assert!(auto_play_specific_card(&mut state, uid, false));
+        } else {
+            play_card(&mut state, 0, Some(0));
+        }
+        let copy = state.player.hand[0];
+        assert_eq!(state.cards[uid.get() as usize - 1].cost, 2);
+        assert_eq!(state.cards[copy.get() as usize - 1].cost, 1);
+        state.restore_wire_cost_expiring_on_play(copy);
+        assert_eq!(state.cards[copy.get() as usize - 1].cost, 2);
+    }
+}
+
+#[test]
+fn enlightenment_and_stomp_discounts_expire_independently() {
+    use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+    use sts2_core::hooks::effective_card_cost;
+
+    for prior_attack in [false, true] {
+        for played in [true, false] {
+            let (mut state, _) = fresh_state(CardId::Enlightenment, 0, 0);
+            let stomp = card_from_spec(&crate::cards::ironclad::stomp::spec());
+            let uid = spawn_card_into_pile(&mut state, stomp, PileKind::Hand);
+            if prior_attack {
+                state.discount_stomp_on_attack_played();
+            }
+            let _ = play_enlightenment(&mut state, None);
+            assert_eq!(effective_card_cost(&state, uid), 1);
+            if played {
+                // Stomp itself triggers the attack discount before its cap expires.
+                state.discount_stomp_on_attack_played();
+                state.restore_wire_cost_expiring_on_play(uid);
+            }
+            state.restore_stomp_costs_for_turn_start();
+            state.restore_wire_transient_costs_for_turn_start();
+            assert_eq!(effective_card_cost(&state, uid), 3);
+            state.restore_wire_cost_expiring_on_play(uid);
+            assert_eq!(effective_card_cost(&state, uid), 3);
+        }
+    }
+}
+
+#[test]
+fn upgraded_enlightenment_caps_stomp_after_attack_discounts_expire() {
+    use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+    use sts2_core::hooks::effective_card_cost;
+
+    for attacks in 1..=3 {
+        let (mut state, _) = fresh_state(CardId::Enlightenment, 0, 0);
+        state.cards[0].upgraded = true;
+        let stomp = card_from_spec(&crate::cards::ironclad::stomp::spec());
+        let uid = spawn_card_into_pile(&mut state, stomp, PileKind::Hand);
+        for _ in 0..attacks {
+            state.discount_stomp_on_attack_played();
+        }
+        let _ = play_enlightenment(&mut state, None);
+        assert_eq!(effective_card_cost(&state, uid), (3 - attacks).min(1));
+        state.restore_stomp_costs_for_turn_start();
+        assert_eq!(effective_card_cost(&state, uid), 1);
+    }
+}
+
+#[test]
+fn upgraded_enlightenment_makes_an_existing_temporary_cap_permanent() {
+    use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+    use sts2_core::hooks::effective_card_cost;
+
+    let (mut state, _) = fresh_state(CardId::Enlightenment, 0, 0);
+    let bludgeon = card_from_spec(&crate::cards::ironclad::bludgeon::spec());
+    let uid = spawn_card_into_pile(&mut state, bludgeon, PileKind::Hand);
+    let _ = play_enlightenment(&mut state, None);
+    assert_eq!(effective_card_cost(&state, uid), 1);
+    state.cards[0].upgraded = true;
+    let _ = play_enlightenment(&mut state, None);
+    state.restore_wire_cost_expiring_on_play(uid);
+    assert_eq!(effective_card_cost(&state, uid), 1);
+    state.restore_wire_transient_costs_for_turn_start();
+    assert_eq!(effective_card_cost(&state, uid), 1);
+}
+
+#[test]
+fn enlightenment_caps_rocket_punch_after_existing_discounts() {
+    use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+    use sts2_core::hooks::effective_card_cost;
+
+    for upgraded in [false, true] {
+        for statuses in 0..=2 {
+            let (mut state, _) = fresh_state(CardId::Enlightenment, 0, 0);
+            state.game_version = sts2_core::GameVersion::V0_111_0;
+            state.cards[0].upgraded = upgraded;
+            let rocket = card_from_spec(&crate::cards::defect::rocket_punch::spec());
+            let uid = spawn_card_into_pile(&mut state, rocket, PileKind::Hand);
+            for _ in 0..statuses {
+                let _ = crate::cards::status::spawn_dazed(&mut state, PileKind::Discard);
+            }
+            let _ = play_enlightenment(&mut state, None);
+            assert_eq!(effective_card_cost(&state, uid), (2 - statuses).min(1));
+
+            let _ = crate::cards::status::spawn_dazed(&mut state, PileKind::Discard);
+            assert_eq!(effective_card_cost(&state, uid), 0);
+            state.restore_wire_cost_expiring_on_play(uid);
+            state.restore_wire_transient_costs_for_turn_start();
+            assert_eq!(
+                effective_card_cost(&state, uid),
+                if upgraded { 1 } else { 2 }
+            );
+        }
     }
 }
 
@@ -5036,7 +5994,7 @@ fn auto_played_purity_surfaces_exhaust_choice() {
 }
 
 #[test]
-fn two_auto_played_purities_surface_first_then_resume_inline() {
+fn two_auto_played_purities_each_surface_their_choice() {
     install_pool();
     let (mut state, _euid) = fresh_state(CardId::Finesse, 0, 0);
     add_player_creature(&mut state);
@@ -5069,10 +6027,9 @@ fn two_auto_played_purities_surface_first_then_resume_inline() {
     // Resolve the surfaced choice under the SEQUENTIAL decomposition (bead
     // `sts2-rs-sopgf`): the first Purity's `min0/max3` exhaust takes one
     // incremental `[0]` pick (re-opens, no effect) then FINALIZE `[]` (exhaust
-    // 1, finish the first Purity). The resume then plays the second Purity with
-    // inline-resolve raised — its choice DRAINS via
-    // `resolve_inline_auto_play_choices` (which picks `min_select.max(1) == 1`
-    // option, exhaust 1), not surfaces.
+    // 1, finish the first Purity). The resume then plays the second Purity,
+    // which asks for its own selection as the game does; it is resolved the
+    // same way (one pick, then finalize).
     let pick0: smallvec::SmallVec<[u8; 4]> = [0u8].into_iter().collect();
     let _ = sts2_core::apply(
         &mut state,
@@ -5091,6 +6048,22 @@ fn two_auto_played_purities_surface_first_then_resume_inline() {
     );
 
     assert!(
+        state.pending_choice.is_some(),
+        "the second auto-played Purity surfaces its own exhaust choice"
+    );
+    let pick0: smallvec::SmallVec<[u8; 4]> = [0u8].into_iter().collect();
+    let _ = sts2_core::apply(
+        &mut state,
+        sts2_core::Action::ResolveChoice { selection: pick0 },
+    );
+    let _ = sts2_core::apply(
+        &mut state,
+        sts2_core::Action::ResolveChoice {
+            selection: smallvec::SmallVec::new(),
+        },
+    );
+
+    assert!(
         state.pending_choice.is_none(),
         "no choice may be left pending after the resume completes"
     );
@@ -5098,8 +6071,7 @@ fn two_auto_played_purities_surface_first_then_resume_inline() {
         state.pending_autoplay_resume.is_none(),
         "the suspended two-card auto-play resumed and finished"
     );
-    // Each Purity exhausts one hand card (first surfaced + first-legal, second
-    // inline option-0), so two total.
+    // Each Purity exhausts the one hand card picked for it, so two total.
     assert_eq!(
         state.player.hand.len(),
         hand_before - 2,

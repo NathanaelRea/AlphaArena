@@ -14,7 +14,10 @@ pub(crate) fn play_collision_course(
 ) -> EffectResult {
     let t = target.expect("CollisionCourse: Enemy-targeted");
     let _ = deal_damage_player_to_enemy(state, t, current_damage(state));
-    let _ = spawn_card_into_hand(state, card_from_spec(&sspecs::debris()));
+    // A combat-ending hit skips Debris and its Trash to Treasure orb roll.
+    if !sts2_core::combat_loop::combat_is_ending(state) {
+        let _ = spawn_card_into_hand(state, card_from_spec(&sspecs::debris()));
+    }
     EffectResult::Resolved
 }
 

@@ -7,16 +7,34 @@ use super::{
 
 // ── TheArchitect ─────────────────────────────────────────────────────
 
-/// `TheArchitect::proceed` — flavor-only outcome. Python's
-/// `EventResult` carries `event_combat_setup="the_architect"` +
-/// `post_combat_phase="RUN_OVER"`, which are run-loop driver fields
-/// not yet ported. When the act-transition surface lands, this
-/// handler will write a hand-off marker into `RunState` so the
-/// driver can launch the final combat. Today it just signals
-/// finished — the run-loop driver short-circuits before the option
-/// is actually presentable in pool play. Port pin:
-/// `act3.py:41-47`.
-fn the_architect_proceed(_state: &mut RunState) -> EventOutcome {
+/// The closing dialogue has a character-specific number of pages before Proceed.
+fn architect_dialogue(state: &RunState) -> Option<&'static str> {
+    use sts2_core::potions::CharacterId::*;
+    if !state.sls2_real_mode {
+        return None;
+    }
+    match (state.character_id, state.event_state.page) {
+        (Ironclad | Necrobinder | Defect | Regent, 0) => Some("THE_ARCHITECT.dialogue.0"),
+        (Defect | Regent, 1) => Some("THE_ARCHITECT.dialogue.1"),
+        _ => None,
+    }
+}
+
+fn architect_options(state: &RunState, spec: &EventSpec) -> Vec<EventOptionInfo> {
+    let mut options = default_option_info_from_spec(state, spec);
+    options[0].loc_key = architect_dialogue(state).unwrap_or("PROCEED");
+    options
+}
+
+fn the_architect_proceed(state: &mut RunState) -> EventOutcome {
+    if let Some(key) = architect_dialogue(state) {
+        state.event_state.page += 1;
+        return EventOutcome {
+            finished: false,
+            description: key.to_string(),
+            effects: Vec::new(),
+        };
+    }
     EventOutcome::finished("The Architect emerges.")
 }
 
@@ -37,7 +55,7 @@ pub const THE_ARCHITECT: EventSpec = EventSpec {
     id: EventId::TheArchitect,
     python_name: "TheArchitect",
     is_allowed: never_allowed,
-    generate_options: default_option_info_from_spec,
+    generate_options: architect_options,
     options: THE_ARCHITECT_OPTIONS,
 };
 

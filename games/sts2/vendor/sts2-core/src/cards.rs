@@ -75,6 +75,8 @@ pub enum VarKey {
     GeneticAlgorithmBlock,
     /// Ritual Dagger / Rite of the Quill scaling damage.
     RitualDaggerDamage,
+    /// Positive values store the temporary energy cost plus one (1 = free).
+    /// Negative values represent a further discount or free stars alone.
     FreeThisTurn,
     EtherealThisCombat,
     StarCostFreeThisCombat,
@@ -110,7 +112,28 @@ pub enum VarKey {
     Generic,
     SneckoRollLive,
     CostReductionUntilPlayed,
+    BansheesCryCostReduction,
+    /// Flatten is free if Osty attacked after the last cost roll this turn.
+    OstyAttacksAtCostRoll,
+    /// Until-played reductions hidden by the current Snecko Oil roll.
+    SneckoSuspendedReduction,
+    /// Portion of Banshee's Cry's discount below zero hidden by a cost roll.
+    BansheesCryExcessAtRoll,
+    /// Death discounts beyond zero. Negative Card::cost values denote special cards.
+    MelancholyExcess,
+    /// A blocked Havoc play still forces this card to exhaust on a retry this turn.
+    ForceExhaustThisTurn,
+    /// Hand size recorded by this Regret before the turn's orb passives.
+    RegretHandSize,
 }
+
+/// A discount applied after [`VarKey::FreeThisTurn`] suppresses surcharges
+/// until the temporary cost expires or is replaced.
+pub(crate) const FREE_THIS_TURN_BELOW_ZERO: i32 = -1;
+
+/// A random roll replaced the energy cost. The star discount still expires on
+/// play or at turn end, just like the original FreeThisTurn modifier.
+pub(crate) const FREE_THIS_TURN_STARS_ONLY: i32 = -2;
 
 /// [`VarKey::SneckoRollLive`]: the Snecko roll raised `CostAbsolutelySet`, so
 /// its expiry clears the flag.
@@ -331,6 +354,10 @@ pub enum CardTag {
     OstyAttack = 3,
     /// Shiv-family tag (e.g. Silent's generated `Shiv`).
     Shiv = 4,
+    /// Marker, not a game tag: this deck card was created by Bing Bong.
+    /// The game never copies such a card again when it re-enters the deck
+    /// (a stolen copy reclaimed from a Thieving Hopper).
+    BingBongCopy = 5,
 }
 
 impl CardTag {
@@ -376,6 +403,13 @@ impl CardTags {
         Self(self.0 | tag.bit())
     }
 
+    /// Remove `tag` from the set, returning the new value.
+    #[inline]
+    #[must_use]
+    pub const fn without(self, tag: CardTag) -> Self {
+        Self(self.0 & !tag.bit())
+    }
+
     /// `true` if the set is empty (matches Python `len(tags) == 0`).
     #[inline]
     #[must_use]
@@ -394,6 +428,7 @@ impl CardTags {
             CardTag::Minion,
             CardTag::OstyAttack,
             CardTag::Shiv,
+            CardTag::BingBongCopy,
         ] {
             if self.contains(tag) {
                 out.push(tag);
@@ -409,8 +444,8 @@ impl CardTags {
 
 /// Card type. Mirrors `sts2_env/core/enums.py::CardType`.
 ///
-/// `Quest` is intentionally omitted for Phase 1 — token deck only contains
-/// the standard five buckets. Phase 6 may add it.
+/// `Quest` is the type of the unplayable quest cards (Spoils Map, Lantern
+/// Key, Byrdonis Egg, Dowsing): the game does not count them as Skills.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CardType {
     Attack,
@@ -418,6 +453,7 @@ pub enum CardType {
     Power,
     Curse,
     Status,
+    Quest,
 }
 
 impl CardType {
@@ -433,7 +469,9 @@ impl CardType {
             CardType::Skill => 1,
             CardType::Power => 2,
             CardType::Curse => 3,
-            CardType::Status => 4,
+            // Quest cards are unplayable, so they never reach the counter;
+            // they share the last bucket to keep the array at five.
+            CardType::Status | CardType::Quest => 4,
         }
     }
 }
@@ -610,13 +648,8 @@ pub struct Card {
     /// mutators may follow as Phase-7 wires more replay-count surfaces
     /// (e.g. HiddenGem's upgrade-form `+= 4`). Bead `sts2-rs-6ynt.8.4`.
     pub base_replay_count: i32,
-    /// Per-instance absolute keyword set, set when this card's upgrade
-    /// changes its keywords (see [`KeywordOverride`]). `None` for every
-    /// un-upgraded card and every upgrade that leaves keywords intact —
-    /// in that case the engine-side `CardId`-keyed registries in
-    /// [`crate::card_effects`] remain authoritative. Populated by
-    /// `sts2-content`'s `apply_spec_upgrade` (creation path) and copied
-    /// forward by [`Card::upgrade`] (runtime path). Bead `sts2-rs-59atd`.
+    /// Absolute keyword set after upgrades and per-instance effects.
+    /// `None` defers to the `CardId` registries in [`crate::card_effects`].
     pub keyword_override: Option<KeywordOverride>,
     pub affliction: Option<crate::card_afflictions::CardAffliction>,
 }
@@ -710,15 +743,148 @@ impl Card {
         self.combat_vars.set(key, value);
     }
 
-    pub fn expire_snecko_roll(&mut self) {
+    /// Stomp and Pinpoint restore their own discounts at turn end. Exclude
+    /// them on both sides of the comparison when expiring another modifier.
+    #[must_use]
+    pub fn cost_before_play_discounts(&self) -> i32 {
+        i32::from(self.cost)
+            + self.combat_var(VarKey::StompCostReductionThisTurn)
+            + self.combat_var(VarKey::PinpointCostReductionThisTurn)
+    }
+
+    pub(crate) fn discount_free_this_turn(&mut self) {
+        if self.combat_var(VarKey::FreeThisTurn) != 0 {
+            self.set_combat_var(VarKey::FreeThisTurn, FREE_THIS_TURN_BELOW_ZERO);
+        }
+    }
+
+    /// Only the discount that fit above zero is stored in the cost reduction
+    /// bank. Negative costs are reserved for special cards.
+    pub(crate) fn banshees_cry_excess(&self, log: &crate::TurnEvents) -> i32 {
+        let reduction = log.ethereal_cards_played_this_combat.saturating_mul(2);
+        i32::try_from(reduction)
+            .unwrap_or(i32::MAX)
+            .saturating_sub(self.combat_var(VarKey::BansheesCryCostReduction))
+            .max(0)
+    }
+
+    /// A temporary cap or roll can hide part of an Ethereal discount below
+    /// zero. Once both expire, apply the remainder to the restored cost.
+    pub(crate) fn restore_banshees_cry_discount(&mut self, log: &crate::TurnEvents) {
+        if self.card_id != CardId::BansheesCry
+            || self.combat_var(VarKey::SneckoRollLive) != 0
+            || self.combat_var(VarKey::WireTransientCostThisTurn) != 0
+            || self.combat_var(VarKey::WireCostExpiringOnPlay) != 0
+        {
+            return;
+        }
+        let excess = self.banshees_cry_excess(log) - self.combat_var(VarKey::BansheesCryExcessAtRoll);
+        // A high roll can also have absorbed more than the original cost.
+        let adjustment = excess.max(0).min(i32::from(self.cost));
+        if adjustment != 0 {
+            self.cost -= adjustment as i8;
+            let key = VarKey::BansheesCryCostReduction;
+            self.set_combat_var(key, self.combat_var(key) + adjustment);
+        }
+    }
+
+    pub(crate) fn melancholy_cost(&self) -> i32 {
+        i32::from(self.cost) - self.combat_var(VarKey::MelancholyExcess)
+    }
+
+    pub fn transfigure(&mut self) {
+        if !self.is_x_cost() && self.cost >= 0 {
+            // The increase applies after a temporary zero and survives its expiry.
+            let temporary = self.combat_var(VarKey::FreeThisTurn);
+            if temporary > 0 {
+                self.set_combat_var(VarKey::FreeThisTurn, temporary.saturating_add(1));
+            }
+            // A death can discount Melancholy past its displayed cost of zero.
+            if self.card_id == CardId::Melancholy && self.melancholy_cost() < 0 {
+                self.set_melancholy_cost(self.melancholy_cost() + 1);
+            } else {
+                self.cost = self.cost.saturating_add(1);
+            }
+        }
+        self.base_replay_count = self.base_replay_count.saturating_add(1);
+    }
+
+    pub(crate) fn set_melancholy_cost(&mut self, cost: i32) {
+        self.cost = cost.max(0) as i8;
+        if cost < 0 {
+            self.set_combat_var(VarKey::MelancholyExcess, -cost);
+        } else {
+            self.combat_vars.zero(VarKey::MelancholyExcess);
+        }
+    }
+
+    /// Slither, Confused and Snecko Oil reroll energy costs while leaving
+    /// any temporary star discount in place.
+    pub(crate) fn set_random_cost(&mut self, rolled: i8, log: &crate::TurnEvents) {
+        self.cost = rolled;
+        if self.card_id == CardId::Flatten && log.osty_attacks_this_turn > 0 {
+            self.set_combat_var(VarKey::OstyAttacksAtCostRoll, log.osty_attacks_this_turn);
+        }
+        if self.card_id == CardId::BansheesCry {
+            self.set_combat_var(VarKey::BansheesCryExcessAtRoll, self.banshees_cry_excess(log));
+        }
+        if self.card_id == CardId::Melancholy {
+            self.combat_vars.zero(VarKey::MelancholyExcess);
+        }
+        if self.combat_var(VarKey::FreeThisTurn) != 0 {
+            let remaining = if crate::card_base_star_cost(self.card_id) > 0 {
+                FREE_THIS_TURN_STARS_ONLY
+            } else {
+                0
+            };
+            self.set_combat_var(VarKey::FreeThisTurn, remaining);
+        }
+    }
+
+    pub(crate) fn set_drawn_cost(&mut self, rolled: i8, log: &crate::TurnEvents) {
+        self.set_random_cost(rolled, log);
+        // Slither and Confused both set an absolute cost. A cost upgrade
+        // caps the roll at the new printed cost, preserving cheaper rolls.
+        self.set_combat_var(VarKey::CostAbsolutelySet, 1);
+        self.combat_vars.zero(VarKey::CostReductionUntilPlayed);
+    }
+
+    /// Touch of Insanity supersedes earlier temporary cost changes. Expire
+    /// Oil first so its turn-start restore cannot undo the new cost.
+    pub fn make_free_this_combat(&mut self, log: &crate::TurnEvents) {
+        self.expire_snecko_roll(log);
+        // Enlightenment must no longer restore the old cost on play or turn end.
+        self.combat_vars.zero(VarKey::WireTransientCostThisTurn);
+        self.combat_vars.zero(VarKey::WireCostExpiringOnPlay);
+        self.combat_vars.zero(VarKey::WireCostStable);
+        self.cost = 0;
+        self.set_combat_var(VarKey::StarCostFreeThisCombat, 1);
+        self.set_combat_var(VarKey::CostAbsolutelySet, 1);
+        self.combat_vars.zero(VarKey::StompCostReductionThisTurn);
+        self.combat_vars.zero(VarKey::PinpointCostReductionThisTurn);
+    }
+
+    pub fn expire_snecko_roll(&mut self, log: &crate::TurnEvents) {
         let live = self.combat_var(VarKey::SneckoRollLive);
         let banked = self.combat_var(VarKey::SneckoCostDeltaThisTurn);
         if live == 0 && banked == 0 {
             return;
         }
-        self.cost = self.cost.saturating_sub(banked as i8);
+        if self.card_id == CardId::Melancholy {
+            self.set_melancholy_cost(self.melancholy_cost() - banked);
+        } else {
+            self.cost = self.cost.saturating_sub(banked as i8);
+        }
         self.set_combat_var(VarKey::SneckoCostDeltaThisTurn, 0);
         self.set_combat_var(VarKey::SneckoRollLive, 0);
+        self.combat_vars.zero(VarKey::BansheesCryExcessAtRoll);
+        self.restore_banshees_cry_discount(log);
+        let suspended = self.combat_var(VarKey::SneckoSuspendedReduction);
+        if suspended > 0 {
+            let active = self.combat_var(VarKey::CostReductionUntilPlayed);
+            self.set_combat_var(VarKey::CostReductionUntilPlayed, active + suspended);
+            self.combat_vars.zero(VarKey::SneckoSuspendedReduction);
+        }
         if live != SNECKO_ROLL_FLAG_PREOWNED {
             self.set_combat_var(VarKey::CostAbsolutelySet, 0);
         }
@@ -781,8 +947,23 @@ impl Card {
     /// Its strength-dependent amount is absent from the flat block field.
     #[must_use]
     pub fn eligible_for_nimble(&self, version: crate::GameVersion) -> bool {
+        // The game checks for a block variable. These cards have one that the
+        // flat block field leaves at zero.
         self.base_block > 0
             || (version >= crate::GameVersion::V0_111_0 && self.card_id == CardId::ExpectAFight)
+            || matches!(
+                self.card_id,
+                CardId::DemonicShield
+                    | CardId::Entrench
+                    | CardId::Fisticuffs
+                    | CardId::MadScience
+                    | CardId::Mimic
+                    | CardId::Mirage
+                    | CardId::Sacrifice
+                    | CardId::SecondWind
+                    | CardId::SovereignBlade
+                    | CardId::Stack
+            )
     }
 
     /// The downstream relic bodies (`BoneTea`, `HistoryCourse`,
@@ -837,7 +1018,14 @@ impl Card {
         let Some(new) = factory(self.card_id, self.upgraded, version) else {
             return;
         };
-        if self.cost == old.cost && self.combat_var(VarKey::CostAbsolutelySet) == 0 {
+        // A temporary adjustment can land on the old build's base cost
+        // (e.g. Enlightenment caps Outbreak at one). Its expiry already
+        // restores the current build's cost.
+        if self.cost == old.cost
+            && self.combat_var(VarKey::CostAbsolutelySet) == 0
+            && self.combat_var(VarKey::WireTransientCostThisTurn) == 0
+            && self.combat_var(VarKey::WireCostExpiringOnPlay) == 0
+        {
             self.cost = new.cost;
         }
         if self.base_damage == old.base_damage {
@@ -857,8 +1045,7 @@ impl Card {
         }
     }
 
-    /// [`Self::downgrade`] in game build `version` — the exact inverse of
-    /// [`Self::upgrade_for`]. The default build is exactly [`Self::downgrade`].
+    /// [`Self::downgrade`] using the printed values for game build `version`.
     pub fn downgrade_for(&mut self, version: crate::GameVersion) -> bool {
         if version.is_default() {
             return self.downgrade();
@@ -886,7 +1073,23 @@ impl Card {
     /// upgraded factory builds of this card's id.
     fn apply_upgrade_delta(&mut self, base: &Card, upgraded: &Card) {
         let cost_delta = upgraded.cost - base.cost;
-        if self.combat_var(VarKey::CostAbsolutelySet) != 0 {
+        // Enlightenment caps the cost until play or turn end. Upgrade the
+        // underlying cost, then keep only the part still above the cap in
+        // both expiry slots. Otherwise the second expiry restores it again.
+        let on_play = self.combat_var(VarKey::WireCostExpiringOnPlay);
+        let stable = self.combat_var(VarKey::WireCostStable);
+        if cost_delta < 0
+            && on_play > 0
+            && on_play == self.combat_var(VarKey::WireTransientCostThisTurn)
+            && stable == self.cost_before_play_discounts() + on_play
+        {
+            let upgraded_stable = (stable + i32::from(cost_delta)).max(0);
+            self.cost = self.cost.min(upgraded_stable as i8);
+            let remaining = (upgraded_stable - self.cost_before_play_discounts()).max(0);
+            self.set_combat_var(VarKey::WireCostStable, upgraded_stable);
+            self.set_combat_var(VarKey::WireCostExpiringOnPlay, remaining);
+            self.set_combat_var(VarKey::WireTransientCostThisTurn, remaining);
+        } else if self.combat_var(VarKey::CostAbsolutelySet) != 0 {
             if cost_delta < 0 {
                 let new_base = upgraded.cost.max(0);
                 self.cost = self.cost.min(new_base);
@@ -902,7 +1105,14 @@ impl Card {
             // cost_delta >= 0: the absolute modifier still owns the
             // evaluated cost — leave `self.cost` untouched.
         } else {
-            self.cost = self.cost.saturating_add(cost_delta);
+            // Combat discounts can leave less than the upgrade would
+            // subtract. Negative costs are reserved for special cards.
+            let cost = self.cost.saturating_add(cost_delta);
+            self.cost = if self.cost >= 0 && upgraded.cost >= 0 {
+                cost.max(0)
+            } else {
+                cost
+            };
         }
         self.base_damage = self
             .base_damage
@@ -910,25 +1120,22 @@ impl Card {
         self.base_block = self
             .base_block
             .saturating_add(upgraded.base_block - base.base_block);
-        // Bead `sts2-rs-59atd`: carry the upgrade-aware keyword set
-        // forward. The factory's upgraded build runs
-        // `apply_spec_upgrade`, which stamps `keyword_override` from
-        // the `CardUpgradeDelta.keywords` table for the ~27 cards
-        // whose keywords change on upgrade (Aggression gains INNATE,
-        // BurningPact drops EXHAUST, …). Cards with no keyword delta
-        // leave `keyword_override == None` and continue to defer to
-        // the `CardId`-keyed registries. Unlike the stat fields this
-        // is an absolute set, not an additive delta — the upgraded
-        // build already encodes the final keyword set.
-        if upgraded.keyword_override.is_some() {
-            self.keyword_override = upgraded.keyword_override;
+        // Apply only the printed keyword changes so effects such as
+        // Call of the Void's Ethereal survive an upgrade that adds Retain.
+        if let Some(after) = upgraded.keyword_override {
+            let before = base
+                .keyword_override
+                .unwrap_or_else(|| crate::card_effects::registry_keyword_override(self.card_id));
+            let current = self.keyword_override.unwrap_or(before);
+            let added = after.0 & !before.0;
+            let removed = before.0 & !after.0;
+            self.keyword_override = Some(KeywordOverride((current.0 & !removed) | added));
+            crate::card_effects::apply_enchant_keywords(self);
         }
     }
 
-    /// Revert a previously-upgraded card to its un-upgraded form. The
-    /// exact inverse of [`Self::upgrade`]: it subtracts the same
-    /// `upgrade_delta` (built from the registered card factory) that
-    /// `upgrade` added, and restores the un-upgraded keyword set.
+    /// Revert a previously-upgraded card to its un-upgraded form, preserving
+    /// absolute cost overrides and restoring the un-upgraded keyword set.
     /// Instance state (uid, combat_vars, enchantments, …) is preserved.
     ///
     /// Used by the `Reflections` event (`downgrade 2, upgrade 4`),
@@ -960,7 +1167,11 @@ impl Card {
     }
 
     fn revert_upgrade_delta(&mut self, base: &Card, upgraded: &Card) {
-        self.cost = self.cost.saturating_sub(upgraded.cost - base.cost);
+        // Dampen changes the printed cost, but a cost already rolled by
+        // Confused still overrides it, even when the roll was zero.
+        if self.combat_var(VarKey::CostAbsolutelySet) == 0 {
+            self.cost = self.cost.saturating_sub(upgraded.cost - base.cost);
+        }
         self.base_damage = self
             .base_damage
             .saturating_sub(upgraded.base_damage - base.base_damage);
@@ -1022,7 +1233,13 @@ impl Card {
     #[inline]
     #[must_use]
     pub const fn is_x_cost(&self) -> bool {
-        self.cost == -1 && !matches!(self.card_type, CardType::Curse | CardType::Status)
+        // The unplayable quest cards are Skills with the same -1 sentinel.
+        self.cost == -1
+            && !matches!(self.card_type, CardType::Curse | CardType::Status)
+            && !matches!(
+                self.card_id,
+                CardId::ByrdonisEgg | CardId::LanternKey | CardId::SpoilsMap | CardId::Dowsing
+            )
     }
 }
 
@@ -1922,7 +2139,12 @@ fn reshuffle_rank(card_id: CardId) -> u16 {
         // sort compares, is unchanged.
         let all = CardId::all_for(crate::GameVersion::V0_111_0);
         let mut by_name: Vec<CardId> = all.clone();
-        by_name.sort_by(|a, b| a.to_python_name().cmp(b.to_python_name()));
+        // The game's model entries omit the Python disambiguator "_CARD".
+        // In particular, THUNDER sorts before THUNDERCLAP.
+        by_name.sort_by_key(|id| {
+            let name = id.to_python_name();
+            name.strip_suffix("_CARD").unwrap_or(name)
+        });
         let mut table = vec![0u16; all.len()];
         for (rank, cid) in by_name.iter().enumerate() {
             // `cid as usize` is the declaration-order discriminant, which is
@@ -2137,9 +2359,11 @@ pub fn discard_pile_into_draw_pile_signaling(
     // pins were referring to the now-empty pre-reshuffle draw pile).
     player.pinned_top.clear();
     player.pinned_bottom.clear();
+    let perfect_fit = perfect_fit_top_order(&player.discard, cards);
     player.draw.extend(player.discard.drain(..));
     presort_draw_for_reshuffle(player, cards);
     shuffle(player, rng);
+    float_perfect_fit(player, &perfect_fit);
     // Phase 6+: apply_enchantment_shuffle_order(state.draw, is_initial_shuffle=False)
     // Bead `sts2-rs-jlc`: the caller now fires the `after_shuffle`
     // relic-bus channel based on the returned signal.
@@ -2155,11 +2379,39 @@ pub fn shuffle_draw_and_discard(
     // A full shuffle scrambles all draw-pile position knowledge.
     player.pinned_top.clear();
     player.pinned_bottom.clear();
+    // Perfect Fit moves draw-pile cards to the top first, then discard
+    // cards. Keep this separate from the stable shuffle's input order.
+    let mut perfect_fit = perfect_fit_top_order(&player.discard, cards);
+    perfect_fit.extend(perfect_fit_top_order(&player.draw, cards));
     let mut merged: smallvec::SmallVec<[CardUid; 32]> = player.discard.drain(..).collect();
     merged.extend(player.draw.drain(..));
     player.draw.extend(merged);
     presort_draw_for_reshuffle(player, cards);
     shuffle(player, rng);
+    float_perfect_fit(player, &perfect_fit);
+}
+
+/// The Perfect Fit cards of a pile about to be shuffled, in the order they
+/// end up on top of the draw pile: each is moved to the top in pile order,
+/// so the last one in the pile is drawn first.
+fn perfect_fit_top_order(pile: &[CardUid], cards: &CardStore) -> smallvec::SmallVec<[CardUid; 4]> {
+    pile.iter()
+        .rev()
+        .copied()
+        .filter(|uid| {
+            cards
+                .get((uid.get() as usize).saturating_sub(1))
+                .is_some_and(|c| c.has_enchantment(EnchantmentId::PerfectFit))
+        })
+        .collect()
+}
+
+fn float_perfect_fit(player: &mut PlayerCombatState, top: &[CardUid]) {
+    if top.is_empty() {
+        return;
+    }
+    player.draw.retain(|uid| !top.contains(uid));
+    player.draw.insert_many(0, top.iter().copied());
 }
 
 /// Number of shuffles that occurred during the most recent
@@ -2320,9 +2572,22 @@ pub fn draw_after_explicit_shuffle(state: &mut crate::CombatState, n: i32) {
             remaining: n,
             from_hand_draw: false,
             resume_turn_setup: false,
+            until_non_attack: false,
+            scrape: None,
+            post_effect: None,
         });
     } else {
         let _ = draw_via_state(state, n);
+    }
+}
+
+/// Finish a card's effect only after its draw and any intervening choices.
+pub fn draw_then(state: &mut crate::CombatState, n: i32, effect: crate::PostChoiceEffect) {
+    let _ = draw_via_state(state, n);
+    if let Some(draw) = &mut state.pending_draw_resume {
+        draw.post_effect = Some(effect);
+    } else {
+        crate::apply_post_choice_effect(state, Some(effect));
     }
 }
 
@@ -2333,6 +2598,11 @@ pub fn draw_via_state(state: &mut crate::CombatState, n: i32) -> usize {
     // piles, full hand) so a caller like Pillage can distinguish "no card
     // drawn" from "card drawn then auto-played out of hand by Hellraiser".
     state.last_drawn_card = None;
+    // A lethal hit stops the card's draw, even with cards left in the
+    // pile. Catastrophe still shuffles that pile for its remaining picks.
+    if crate::combat_loop::combat_is_ending(state) {
+        return 0;
+    }
     if card_effect_draw_blocked(state) {
         if crate::event_log::armed(state) && state.player_power_amount(crate::PowerKind::NoDraw) > 0
         {
@@ -2345,11 +2615,6 @@ pub fn draw_via_state(state: &mut crate::CombatState, n: i32) -> usize {
     if state.per_card_draw_loop_required() || may_reshuffle {
         return state.draw_suspending(n, false);
     }
-    let n = if crate::combat_loop::combat_is_ending(state) {
-        n.min(i32::try_from(state.player.draw.len()).unwrap_or(i32::MAX))
-    } else {
-        n
-    };
     let hand_len_before = state.player.hand.len();
     let moved = draw(
         &mut state.player,
@@ -2366,14 +2631,9 @@ pub fn draw_via_state(state: &mut crate::CombatState, n: i32) -> usize {
         state.last_drawn_card = state.player.hand.get(hand_len_before + moved - 1).copied();
     }
     if moved > 0 {
-        let drawn: smallvec::SmallVec<[crate::CardUid; 8]> = state.player.hand[hand_len_before..]
-            .iter()
-            .copied()
-            .collect();
-        for uid in drawn {
-            crate::enchantment_hooks::dispatch_on_card_drawn(state, uid, false);
-        }
-        state.invoke_card_drawn_for_newly_drawn(hand_len_before, false);
+        let own_last_drawn = state.last_drawn_card;
+        state.invoke_batch_draw_hooks(hand_len_before, false);
+        state.last_drawn_card = own_last_drawn;
     }
     if let Ok(moved_u16) = u16::try_from(moved) {
         state.cards_drawn = state.cards_drawn.saturating_add(moved_u16);
@@ -2923,6 +3183,28 @@ mod tests {
     }
 
     #[test]
+    fn full_shuffle_draws_perfect_fit_from_discard_before_draw() {
+        let mut store = store_with_ids(&[CardId::PommelStrike; 5]);
+        for card in store.iter_mut().take(4) {
+            card.set_enchantment(EnchantmentId::PerfectFit, 1);
+        }
+        let mut player = PlayerCombatState::default();
+        player.discard.extend([uid(1), uid(2)]);
+        player.draw.extend([uid(3), uid(5), uid(4)]);
+        shuffle_draw_and_discard(&mut player, &store, &mut rng());
+        assert_eq!(player.draw.as_slice(), &[uid(2), uid(1), uid(4), uid(3), uid(5)]);
+    }
+
+    #[test]
+    fn reshuffle_sorts_by_game_entry_without_card_suffix() {
+        let store = store_with_ids(&[CardId::Thunderclap, CardId::ThunderCard]);
+        let mut player = PlayerCombatState::default();
+        player.draw.extend([uid(1), uid(2)]);
+        presort_draw_for_reshuffle(&mut player, &store);
+        assert_eq!(player.draw.as_slice(), &[uid(2), uid(1)]);
+    }
+
+    #[test]
     fn reshuffle_orders_duplicate_ids_by_upgrade_level() {
         let store: CardStore = [
             Card {
@@ -3277,6 +3559,33 @@ mod tests {
         c.add_enchantment(EnchantmentId::Nimble, 1);
         assert_eq!(c.enchantment(EnchantmentId::Sharp), 3);
         assert_eq!(c.enchantment(EnchantmentId::Nimble), 1);
+    }
+
+    #[test]
+    fn upgrade_cannot_make_a_discounted_card_cost_negative() {
+        let mut base = sample_card(1);
+        base.card_id = CardId::BansheesCry;
+        base.cost = 9;
+        let upgraded = Card { cost: 7, ..base };
+        for (cost, expected) in [(0, 0), (1, 0), (3, 1)] {
+            let mut discounted = Card { cost, ..base };
+            discounted.apply_upgrade_delta(&base, &upgraded);
+            assert_eq!(discounted.cost, expected);
+        }
+    }
+
+    #[test]
+    fn cost_upgrade_caps_slither_rolls_at_the_upgraded_cost() {
+        let mut base = sample_card(1);
+        base.card_id = CardId::BarricadeCard;
+        base.cost = 3;
+        let upgraded = Card { cost: 2, ..base };
+        for (roll, expected) in [(0, 0), (1, 1), (2, 2), (3, 2)] {
+            let mut card = base.clone();
+            card.set_drawn_cost(roll, &crate::TurnEvents::default());
+            card.apply_upgrade_delta(&base, &upgraded);
+            assert_eq!(card.cost, expected);
+        }
     }
 
     #[test]
@@ -3874,6 +4183,7 @@ mod tests {
         use crate::{CombatState, Power, PowerKind, PowerUid};
         // Sanity: no NoDraw stack -> draws normally.
         let mut state = CombatState::default();
+        state.player.current_hp = 10;
         for n in 1u32..=5 {
             state.player.draw.push(uid(n));
         }
@@ -3882,6 +4192,7 @@ mod tests {
 
         // Reset + attach a NoDraw power.
         let mut state = CombatState::default();
+        state.player.current_hp = 10;
         for n in 1u32..=5 {
             state.player.draw.push(uid(n));
         }
@@ -3910,6 +4221,7 @@ mod tests {
     fn q6bix_draw_via_state_respects_mirror_no_draw_gate() {
         use crate::{CombatState, Power, PowerKind, PowerUid};
         let mut state = CombatState::default();
+        state.player.current_hp = 10;
         for n in 1u32..=5 {
             state.player.draw.push(uid(n));
         }
@@ -3939,6 +4251,8 @@ mod tests {
     fn draw_via_state_fires_slither_reroll_on_effect_draw() {
         use crate::CombatState;
         let mut state = CombatState::default();
+        // The reroll is skipped once the fight is decided, so keep the player alive.
+        state.player.current_hp = 10;
         let mut enchanted = Card {
             uid: uid(1),
             card_id: CardId::ShrugItOff,
@@ -3984,6 +4298,7 @@ mod tests {
     fn iteration_first_status_draw_pulls_amount_extra() {
         use crate::{CombatState, Power, PowerKind, PowerUid};
         let mut state = CombatState::default();
+        state.player.current_hp = 10;
         // 8 cards: uid 1 and uid 5 are Status; the rest Attacks. The draw
         // pile is ordered so uid 1 (Status) is on top, then 4 attacks, then
         // uid 5 (the second Status), then more attacks.

@@ -758,21 +758,15 @@ pub fn combat_state_to_value(state: &CombatState) -> Result<Value, EmitError> {
         let focus = sts2_core::orbs::focus_bonus(state);
         let mut orbs_list = Vec::new();
         let mut idx: i32 = 0;
-        // Focus-scaled passive/evoke clamp at 0 (C# `FocusPower.ModifyOrbValue`
-        // → `Math.Max(value + focus, 0)`); `focus_scaled` applies the same clamp
-        // the engine effect sites use, so a negative-Focus orb serializes 0 (not
-        // a negative passive) to match the C# parity surface.
-        use sts2_core::orbs::focus_scaled;
-        // sls2：Infused Core 给闪电球 +1（C# `InfusedCore.ModifyOrbValue`），内核结算时已算（`orbs::lightning_orb_bonus`），显示也要算
-        let lb = i32::from(state.relics.iter().any(|r| !r.is_melted && r.kind == sts2_core::RelicKind::InfusedCore));
+        use sts2_core::orbs::{focus_scaled, lightning_value};
         for orb in &state.player.orbs.slots {
             let (type_str, loc_key, passive, evoke) = match orb {
                 Orb::Empty => continue,
                 Orb::Lightning => (
                     "Lightning",
                     "LIGHTNING_ORB.title",
-                    focus_scaled(3 + lb, focus),
-                    focus_scaled(8 + lb, focus),
+                    lightning_value(state, 3, focus),
+                    lightning_value(state, 8, focus),
                 ),
                 Orb::Frost => (
                     "Frost",

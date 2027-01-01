@@ -1,0 +1,61 @@
+# Train all five characters over all ascensions. Build instructions in README.md.
+[simulator]
+kind = "capi"
+library = "benchmarks/sts2/target/release/libaa_sts2.so"
+
+[settings.train]
+# Uniform by default. train_loop.sh replaces this list at launch with the mix
+# curriculum.py derives from the run's win rates.
+ascension = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+character = ["IRONCLAD", "SILENT", "DEFECT", "REGENT", "NECROBINDER"]
+
+[settings.eval]
+ascension = 10
+
+[reward]
+win = 1.0
+loss = -1.0
+[[reward.shaping]]
+scalar = "floor"
+weight = 0.02
+
+[model]
+d_model = 256
+n_layers = 6
+n_heads = 4
+ff_mult = 4
+head_hidden = 256
+bf16 = true
+gpu_embeddings = true
+gpu_value = true
+pool_value = true
+token_group = "record.group"
+
+[train]
+device = "gpu"
+actor_device = "gpu"
+gpu_optimizer = true
+gpu_loss = true
+overlap = true
+batch_games = true
+# Two processes share inference across four independent actor jobs.
+pair_actors = true
+reset_overlap = 0
+n_actors = 4
+envs_per_actor = 32
+learner_threads = 1
+actor_threads = 1
+device_memory_mb = 1792
+actor_device_memory_mb = 640
+steps_per_update = 65536
+minibatch = 8192
+epochs = 2
+lr = 0.000075
+gamma = 1.0
+ema_decay = 0.999
+total_updates = 0
+time_limit_minutes = 0
+checkpoint_every = 50
+
+[eval]
+background = false

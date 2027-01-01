@@ -193,6 +193,9 @@ impl ValueProps {
 
     pub const SKIP_HURT_ANIM: Self = Self(16);
 
+    /// An unpowered hit that still provokes Thorns (Omnislice splash).
+    pub const TRIGGERS_THORNS: Self = Self(32);
+
     /// Combine two flag sets (set union).
     #[inline]
     #[must_use]
@@ -431,6 +434,7 @@ impl PowerHook {
             Self::AfterTurnEnd => AFTER_TURN_END_ARMS
                 .union(ON_TURN_END_ENEMY_SIDE_KINDS)
                 .union(Set::from_kinds(&[
+                    PowerKind::ConsumingShadow,
                     PowerKind::DarkEmbrace,
                     PowerKind::PaleBlueDot,
                     PowerKind::Skittish,
@@ -791,6 +795,12 @@ pub enum Effect {
         /// `FlameBarrier`: `UNPOWERED`; Poison: `UNBLOCKABLE | UNPOWERED`.
         props: ValueProps,
     },
+    /// One hit to all enemies. Death reactions wait until every target is hit.
+    DealAreaDamage {
+        dealer: CreatureRef,
+        amount: i32,
+        props: ValueProps,
+    },
     DoomKill {
         /// Creature whose HP has reached its Doom threshold.
         target: CreatureRef,
@@ -995,12 +1005,7 @@ pub enum Effect {
 ///
 /// **Recursion**: [`Effect::DealHpLoss`] recursively calls
 /// [`crate::damage::apply_damage`]. Termination is guaranteed by the
-/// `is_powered()` guard on Thorns / `FlameBarrier` listener arms — the
-/// reflected hit carries `UNPOWERED`, so the recursive listener walk emits
-/// zero new effects. Python's recursion has the same shape (see
-/// `sts2_env/core/damage.py:106` — `apply_damage` is re-entrant; Thorns'
-/// `before_damage_received:58` short-circuits on
-/// `props.is_powered() or is_omnislice` (Omnislice is out of Phase-2 scope)).
+/// reflected hit being unpowered and never inheriting `TRIGGERS_THORNS`.
 ///
 /// Effects are applied in iteration order (matching listener iteration
 /// order), preserving determinism for byte-equality with Python.
@@ -1015,6 +1020,9 @@ pub fn apply_effects(state: &mut CombatState, effects: &[Effect]) {
 /// exercise individual variants.
 pub fn apply_effect(state: &mut CombatState, effect: Effect) {
     match effect {
+        Effect::DealAreaDamage { dealer, amount, props } => {
+            crate::card_effects::deal_area_damage(state, dealer, amount, props, None);
+        }
         Effect::DealHpLoss {
             dealer,
             target,
@@ -1339,7 +1347,7 @@ pub fn apply_effect(state: &mut CombatState, effect: Effect) {
             auto_play_random_attacks_from_hand(state, u32::try_from(count.max(0)).unwrap_or(0));
         }
         Effect::CloneCardToHand { card_uid, count } => {
-            clone_card_to_hand(state, card_uid, count, false);
+            clone_card_to_hand(state, card_uid, count);
         }
         Effect::ForceMonsterMove { target, state_id } => {
             if let Some(c) = state.creatures.iter_mut().find(|c| c.id == target.0) {
@@ -1455,10 +1463,27 @@ fn auto_play_random_attack_from_hand(state: &mut CombatState) {
         .run_rng
         .shuffle
         .next_int_exclusive(0, playable.len() as i32) as usize];
+    // Stampede still selects for each remaining stack after lethal, but
+    // combat end prevents the selected attack from leaving the hand.
+    if crate::combat_loop::combat_is_ending(state) {
+        return;
+    }
     if let Some(pos) = state.player.hand.iter().position(|u| *u == chosen) {
         let uid = state.player.hand.remove(pos);
         state.player.play.push(uid);
+        let plays_started = state.player.card_plays_started_this_turn;
         crate::combat_loop::resolve_auto_played_card(state, uid, /*force_exhaust=*/ false);
+        // The play may have emptied the hand: Unceasing Top draws, and a
+        // further Stampede stack can play what it drew. A card that a play
+        // limit (Sloth, Normality) sent to the discard pile unplayed is not
+        // a play, and Unceasing Top does not draw for it.
+        if state.player.card_plays_started_this_turn != plays_started
+            && state.pending_choice.is_none()
+            && state.pending_autoplay_resume.is_none()
+            && !state.is_over
+        {
+            crate::combat_loop::check_for_empty_hand(state);
+        }
     }
 }
 
@@ -1487,7 +1512,20 @@ pub fn juggling_before_card_played_v0111(
     }
     if let Some(amount) = clone_amount {
         crate::event_log::flash_player_power(state, PowerKind::Juggling);
-        clone_card_to_hand(state, card_uid, amount, false);
+        let first_new = state.cards.len();
+        clone_card_to_hand(state, card_uid, amount);
+        // The copy of a Stomp keeps the cost the played Stomp had: the
+        // discount for this very play (applied right after this hook) does
+        // not reach a card created during the play.
+        let var = crate::cards::VarKey::StompCostReductionThisTurn;
+        for idx in first_new..state.cards.len() {
+            let c = &mut state.cards[idx];
+            let banked = c.combat_var(var);
+            if c.card_id == crate::cards::CardId::Stomp && c.cost > 0 && banked > 0 {
+                c.cost += 1;
+                c.set_combat_var(var, banked - 1);
+            }
+        }
     }
 }
 
@@ -1521,20 +1559,14 @@ pub fn pale_blue_dot_after_card_played_v0111(state: &mut CombatState) {
     }
 }
 
-fn clone_card_to_hand(
-    state: &mut CombatState,
-    card_uid: CardUid,
-    count: i32,
-    clear_affliction: bool,
-) {
+fn clone_card_to_hand(state: &mut CombatState, card_uid: CardUid, count: i32) {
     let idx = card_uid.0.get() as usize - 1;
-    let Some(mut template) = state.cards.get(idx).copied() else {
-        return;
-    };
-    if clear_affliction {
-        let _ = template.clear_affliction();
+    if let Some(template) = state.cards.get(idx).copied() {
+        clone_template_to_hand(state, template, count);
     }
-    template.set_combat_var(crate::cards::VarKey::ReturnIfPlayedRound, 0);
+}
+
+fn clone_template_to_hand(state: &mut CombatState, template: crate::Card, count: i32) {
     for _ in 0..count.max(0) {
         crate::card_effects::spawn_card_into_hand(state, template);
     }
@@ -1576,7 +1608,20 @@ fn apply_dealhploss(
             };
             state.player.block -= absorbed;
             let unblocked = (amount - absorbed).max(0);
-            let modified = if unblocked > 0 {
+            // A relic that takes the whole loss (Tungsten Rod against 1 HP)
+            // acts before Buffer, as in `apply_damage_to_player`: nothing is
+            // left to prevent, so Buffer keeps its stack.
+            let relic_takes_all = unblocked > 0
+                && relic_channel_live(state, PlannedChannel::ModifyHpLost)
+                && CreatureRef::Player.to_creature_uid(state).is_some_and(|target_uid| {
+                    let ml_ctx = crate::relic_effects::ModifyHpLostCtx {
+                        target: target_uid,
+                        dealer: dealer.to_creature_uid(state),
+                        props,
+                    };
+                    crate::relic_effects::dispatch_modify_hp_lost(state, &ml_ctx, unblocked) == 0
+                });
+            let modified = if unblocked > 0 && !relic_takes_all {
                 let hp_lost_ctx = HpLostCtx {
                     dealer,
                     target: CreatureRef::Player,
@@ -1599,11 +1644,14 @@ fn apply_dealhploss(
             } else {
                 0
             };
+            let hp_before = state.player.current_hp;
             state.player.current_hp -= modified;
             if state.player.current_hp < 0 {
                 state.player.current_hp = 0;
             }
             if modified > 0 {
+                state.combat_log.hp_lost_this_combat = state.combat_log.hp_lost_this_combat
+                    .saturating_add((hp_before - state.player.current_hp).max(0) as u32);
                 state.combat_log.hp_lost_this_turn =
                     state.combat_log.hp_lost_this_turn.saturating_add(1);
                 state.combat_log.unblocked_damage_received_this_combat = state
@@ -1621,6 +1669,9 @@ fn apply_dealhploss(
             state.sync_creature_current_hp_from_player();
             let killed = state.player.current_hp == 0;
             if modified > 0 && !killed {
+                if let Some(player) = state.player.creature_uid {
+                    dispatch_after_current_hp_changed(state, player, -modified);
+                }
                 let dctx = DamageCtx {
                     dealer,
                     target: CreatureRef::Player,
@@ -1688,26 +1739,69 @@ fn creature_ref_current_hp(state: &CombatState, target: CreatureRef) -> i32 {
 }
 
 pub fn doom_kill(state: &mut CombatState, target: CreatureRef) {
+    apply_doom_batch(state, &[Effect::DoomKill { target }]);
+}
+
+/// Resolve effects in order, then notify relics of every Doom kill. Fatal
+/// eligibility for Reattach depends on which siblings survived the whole batch.
+pub(crate) fn apply_doom_batch(state: &mut CombatState, effects: &[Effect]) {
+    let mut victims = SmallVec::<[CreatureUid; 4]>::new();
+    for &effect in effects {
+        if let Effect::DoomKill { target } = effect {
+            if let Some(victim) = resolve_doom_kill(state, target) {
+                victims.push(victim);
+            }
+        } else {
+            apply_effect(state, effect);
+        }
+    }
+    for victim in victims {
+        let ctx = crate::relic_effects::DiedToDoomCtx { victim };
+        let _ = crate::relic_effects::dispatch_after_died_to_doom(state, &ctx);
+    }
+}
+
+/// Direct kills bypass damage modifiers and hit counters, but still allow revival.
+fn kill_player_directly(state: &mut CombatState) {
+    state.player.current_hp = 0;
+    state.sync_creature_current_hp_from_player();
+    let mut prevented = crate::combat_loop::try_fairy_in_a_bottle_prevent_death(state);
+    if !prevented || state.player.current_hp <= 0 {
+        prevented = crate::relic_effects::dispatch_should_die_late(state) || prevented;
+    }
+    if !prevented || state.player.current_hp <= 0 {
+        state.is_over = true;
+        state.player_won = false;
+        crate::combat_loop::clear_player_powers_on_death(state);
+    }
+}
+
+fn resolve_doom_kill(state: &mut CombatState, target: CreatureRef) -> Option<CreatureUid> {
     let current_hp = creature_ref_current_hp(state, target);
     if current_hp <= 0 {
-        return;
+        return None;
     }
     let props = ValueProps::UNBLOCKABLE.union(ValueProps::UNPOWERED);
-    match target {
+    let killed = match target {
+        // Steam Eruption can restore HP during the killing hit.
         CreatureRef::Enemy(uid) => {
-            let _ = crate::damage::apply_damage_direct_kill(state, target, uid, current_hp, props);
+            crate::damage::apply_damage_direct_kill(state, target, uid, current_hp, props)
+                .was_target_killed
         }
-        CreatureRef::Player | CreatureRef::Ally(_) => {
+        CreatureRef::Player => {
+            kill_player_directly(state);
+            state.player.current_hp <= 0
+        }
+        CreatureRef::Ally(_) => {
             apply_dealhploss(state, target, target, current_hp, props);
+            creature_ref_current_hp(state, target) <= 0
         }
-        // Nothing to kill.
-        CreatureRef::Nobody => {}
-    }
-    if creature_ref_current_hp(state, target) <= 0 {
-        if let Some(victim) = target.to_creature_uid(state) {
-            let ctx = crate::relic_effects::DiedToDoomCtx { victim };
-            let _ = crate::relic_effects::dispatch_after_died_to_doom(state, &ctx);
-        }
+        CreatureRef::Nobody => false,
+    };
+    if killed {
+        target.to_creature_uid(state)
+    } else {
+        None
     }
 }
 
@@ -2685,7 +2779,7 @@ fn active_card_is_shiv(state: &CombatState) -> bool {
 /// **Weak arm (P2-2 sts2-rs-6w8):** mirrors Python
 /// `sts2_env/powers/common.py::WeakPower.modify_damage_multiplicative` at
 /// lines 91-99 — returns `0.75` (= `DamageMul::WEAK = 3/4`) on powered
-/// attacks dealt by the owner.
+/// attacks dealt by the owner, before Debilitate and Paper Krane.
 ///
 /// **Owner-target / `is_powered` checks (P2-2c sts2-rs-v7d):** Python guards
 /// on `target is owner and props.is_powered()` (Vulnerable) and
@@ -2735,7 +2829,7 @@ fn modify_damage_multiplicative_with_owner(
 
 /// The power arm of [`modify_damage_multiplicative`], on an already-resolved
 /// power. Every arm needs the owner to be the dealer, the target, or
-/// (Lethality) the player when the dealer is the player's Osty — see
+/// the player when the dealer is the player's Osty — see
 /// [`power_modify_damage_additive`].
 fn power_modify_damage_multiplicative(
     state: &CombatState,
@@ -2743,6 +2837,9 @@ fn power_modify_damage_multiplicative(
     owner: Option<CreatureRef>,
     ctx: &DamageCtx,
 ) -> DamageMul {
+    let dealer_is_owner_or_osty = owner == Some(ctx.dealer)
+        || (owner == Some(CreatureRef::Player)
+            && matches!(ctx.dealer, CreatureRef::Enemy(uid) if state.player.pet_uid == Some(uid)));
     match power.kind {
         PowerKind::Vulnerable => {
             if owner == Some(ctx.target) && ctx.props.is_powered() {
@@ -2796,7 +2893,9 @@ fn power_modify_damage_multiplicative(
             }
         }
         PowerKind::Hang => {
-            if owner != Some(ctx.target) || power.amount <= 0 {
+            // Only the Hang card's own hit is multiplied; relic damage that
+            // lands while Hang is in play (Kusarigama) is not.
+            if owner != Some(ctx.target) || power.amount <= 0 || !ctx.props.is_powered() {
                 return DamageMul::ONE;
             }
             let from_hang_card = state
@@ -2812,20 +2911,29 @@ fn power_modify_damage_multiplicative(
             }
         }
         PowerKind::Weak => {
-            // Python: `if dealer is owner and props.is_powered(): return 0.75`
-            if owner == Some(ctx.dealer) && ctx.props.is_powered() {
-                if creature_power_amount(state, ctx.dealer, PowerKind::Debilitate).is_some() {
-                    DamageMul::HALF
-                } else {
-                    DamageMul::WEAK
-                }
-            } else {
-                DamageMul::ONE
+            if owner != Some(ctx.dealer) || !ctx.props.is_powered() {
+                return DamageMul::ONE;
+            }
+            let debilitated =
+                creature_power_amount(state, ctx.dealer, PowerKind::Debilitate).is_some();
+            // Paper Krane deepens Weak by 15 percentage points even after
+            // Toy Box melts it. The active relic listeners skip melted copies.
+            let paper_krane = power.amount > 0
+                && ctx.target == CreatureRef::Player
+                && ctx.dealer != CreatureRef::Player
+                && state
+                    .relics
+                    .iter()
+                    .any(|r| r.kind == crate::RelicKind::PaperKrane);
+            match (debilitated, paper_krane) {
+                (false, false) => DamageMul::WEAK,
+                (true, false) => DamageMul::HALF,
+                (false, true) => DamageMul::new(12, 20),
+                (true, true) => DamageMul::new(7, 20),
             }
         }
         PowerKind::DoubleDamage => {
-            if owner == Some(ctx.dealer) && ctx.props.is_powered() && !state.player.play.is_empty()
-            {
+            if dealer_is_owner_or_osty && ctx.props.is_powered() && !state.player.play.is_empty() {
                 DamageMul::DOUBLE
             } else {
                 DamageMul::ONE
@@ -2846,15 +2954,19 @@ fn power_modify_damage_multiplicative(
             }
         }
         PowerKind::Lethality => {
-            let dealer_is_owner_or_osty = owner == Some(ctx.dealer)
-                || (owner == Some(CreatureRef::Player)
-                    && state
-                        .player
-                        .pet_uid
-                        .is_some_and(|p| ctx.dealer == CreatureRef::Enemy(p)));
+            // The turn tally only includes finished plays. An enclosing
+            // attack (e.g. Uproar) already claimed the bonus, but cards
+            // queued for later in an auto-play batch haven't started yet.
+            let enclosing_attack = state.player.play.iter().rev().skip(1).any(|&uid| {
+                crate::card_by_uid(&state.cards, uid).is_some_and(|card| {
+                    card.card_type == crate::cards::CardType::Attack
+                        && card.combat_var(crate::cards::VarKey::PendingBatchAutoPlay) == 0
+                })
+            });
             if ctx.props.is_powered()
                 && dealer_is_owner_or_osty
                 && !state.player.play.is_empty()
+                && !enclosing_attack
                 && state.player.cards_played_this_turn[crate::cards::CardType::Attack.index()] == 0
             {
                 // +Amount% → (100 + Amount) / 100.
@@ -2932,7 +3044,11 @@ fn power_modify_damage_multiplicative(
         PowerKind::Tracking => {
             let target_is_weak =
                 creature_power_amount(state, ctx.target, PowerKind::Weak).is_some();
-            if owner == Some(ctx.dealer) && ctx.props.is_powered() && target_is_weak {
+            let player_osty = state.game_version >= crate::GameVersion::V0_111_0
+                && owner == Some(CreatureRef::Player)
+                && matches!(ctx.dealer, CreatureRef::Enemy(uid) if state.player.pet_uid == Some(uid));
+            if (owner == Some(ctx.dealer) || player_osty) && ctx.props.is_powered() && target_is_weak
+            {
                 if state.game_version >= crate::GameVersion::V0_111_0 {
                     DamageMul::new(100 + i64::from(power.amount), 100)
                 } else {
@@ -2967,9 +3083,7 @@ fn power_modify_damage_multiplicative(
             }
         }
         PowerKind::Gigantification => {
-            let osty_card_hit = owner == Some(CreatureRef::Player)
-                && matches!(ctx.dealer, CreatureRef::Enemy(uid) if state.player.pet_uid == Some(uid));
-            if (owner == Some(ctx.dealer) || osty_card_hit) && ctx.props.is_powered() {
+            if dealer_is_owner_or_osty && ctx.props.is_powered() {
                 DamageMul::new(3, 1)
             } else {
                 DamageMul::ONE
@@ -2992,16 +3106,6 @@ fn relic_modify_damage_multiplicative(
 ) -> DamageMul {
     // Bead `sts2-rs-35lor`: per-RelicKind multiplicative damage
     // mods. Mirrors Python `shop_event.py` listener bodies.
-    //
-    // Bead `sts2-rs-1l2wo`: VitruvianMinion damage leg uses the
-    // play-stack lookup (`state.player.play.last()`) — same
-    // source `card_effects::originating_card_id` uses to populate
-    // `relic_effects::ModifyDamageCtx.card` on the additive
-    // channel. The play stack carries the source card on top
-    // during card-effect dispatch (Hand → Play before dispatch,
-    // Play → Discard after), so this is byte-equivalent to
-    // threading `card` through `DamageCtx` without the
-    // cross-cutting refactor across 67+ literal sites.
     match relic.kind {
         crate::RelicKind::UndyingSigil => {
             // Python `UndyingSigil.modify_damage_multiplicative`:
@@ -3033,11 +3137,9 @@ fn relic_modify_damage_multiplicative(
             }
         }
         crate::RelicKind::VitruvianMinion => {
-            // Python `VitruvianMinion.modify_damage_multiplicative`:
-            // double damage when `dealer is owner and card is
-            // tagged Minion`. Owner is the player (relic owner);
-            // source card comes from the play-stack top.
-            if owner != Some(ctx.dealer) {
+            // A Minion can still be resolving when a power such as Serpent
+            // Form deals its own unpowered damage. Only double the attack.
+            if owner != Some(ctx.dealer) || !ctx.props.is_powered() {
                 return DamageMul::ONE;
             }
             let is_minion = crate::card_effects::resolving_card_inst(state)
@@ -3100,7 +3202,8 @@ fn power_modify_damage_cap(
 /// **Thorns arm (P2-2b sts2-rs-3to):** mirrors Python
 /// `sts2_env/powers/damage_reactions.py::ThornsPower.before_damage_received`
 /// at lines 47-64 — when the listener's owner is the damage target AND the
-/// dealer exists AND `props.is_powered()`, emit a [`Effect::DealHpLoss`]
+/// dealer exists AND the hit is powered or explicitly triggers Thorns,
+/// emit a [`Effect::DealHpLoss`]
 /// with `dealer = owner`, `target = dealer`, `amount = power.amount`,
 /// `props = UNPOWERED | SKIP_HURT_ANIM`. The `UNPOWERED` flag short-circuits
 /// any Thorns / `FlameBarrier` on the new target → recursion bounded at depth 1.
@@ -3116,16 +3219,10 @@ pub fn before_damage_received(
     let power = state.powers.get_by_id(uid.0)?;
     match power.kind {
         PowerKind::Thorns => {
-            // Python guard: `target is owner and dealer is not None and props.is_powered()`.
-            // Rust: `owner == ctx.target && ctx.props.is_powered()`. The
-            // `dealer is not None` check is collapsed because Rust's CreatureRef
-            // is non-optional (Python's `dealer: Creature | None` collapses to
-            // `CreatureRef::Player` at the apply_damage call site for self-
-            // inflicted damage; reflective Thorns on self-damage is a corner
-            // case Python guards out via `dealer is not None`). For Phase-2
-            // canonical fixtures the dealer is always a non-self attacker.
             let owner = owner_of_listener(state, listener)?;
-            if owner == ctx.target && ctx.props.is_powered() {
+            if owner == ctx.target
+                && (ctx.props.is_powered() || ctx.props.contains(ValueProps::TRIGGERS_THORNS))
+            {
                 let mut effects = SmallVec::new();
                 if crate::event_log::armed(state) {
                     effects.push(Effect::FlashPower {
@@ -3176,7 +3273,11 @@ pub fn after_damage_received(
         PowerKind::FlameBarrier => {
             // Python guard: `target is owner and dealer is not None and props.is_powered()`.
             let owner = owner_of_listener(state, listener)?;
-            if owner == ctx.target && ctx.props.is_powered() {
+            // A hit that takes the owner to 0 HP is not answered, even when
+            // Lizard Tail then revives them.
+            let owner_down =
+                matches!(owner, CreatureRef::Player) && state.player.current_hp <= 0;
+            if owner == ctx.target && ctx.props.is_powered() && !owner_down {
                 let mut effects = SmallVec::new();
                 effects.push(Effect::DealHpLoss {
                     dealer: owner,
@@ -4097,6 +4198,13 @@ pub fn modify_card_cost(
     if owner_of_listener(state, listener) != Some(ctx.owner) {
         return None;
     }
+    // Free-play charges and Void Form apply in Hand and Play. Corruption
+    // still zeroes Skills selected directly from other piles.
+    let in_hand_or_play = || {
+        ctx.card_uid.is_none_or(|uid| {
+            state.player.hand.contains(&uid) || state.player.play.contains(&uid)
+        })
+    };
     match power.kind {
         PowerKind::Corruption => {
             if card_type == CardType::Skill {
@@ -4106,21 +4214,21 @@ pub fn modify_card_cost(
             }
         }
         PowerKind::FreeAttack => {
-            if power.amount > 0 && card_type == CardType::Attack {
+            if power.amount > 0 && card_type == CardType::Attack && in_hand_or_play() {
                 Some(CardCostMod::Override(0))
             } else {
                 None
             }
         }
         PowerKind::FreeSkill => {
-            if power.amount > 0 && card_type == CardType::Skill {
+            if power.amount > 0 && card_type == CardType::Skill && in_hand_or_play() {
                 Some(CardCostMod::Override(0))
             } else {
                 None
             }
         }
         PowerKind::FreePower => {
-            if power.amount > 0 && card_type == CardType::Power {
+            if power.amount > 0 && card_type == CardType::Power && in_hand_or_play() {
                 Some(CardCostMod::Override(0))
             } else {
                 None
@@ -4146,13 +4254,17 @@ pub fn modify_card_cost(
             }
             let cuid = ctx.card_uid?;
             let card = state.cards.iter().find(|c| c.uid == cuid)?;
-            if crate::card_effects::card_ethereal_inst(card) {
+            // Use the same Ethereal check that consumes the charge on play.
+            if crate::combat_loop::card_is_ethereal_at_play(state, card) {
                 Some(CardCostMod::Override(0))
             } else {
                 None
             }
         }
         PowerKind::VoidForm => {
+            if !in_hand_or_play() {
+                return None;
+            }
             let played = crate::combat_loop::void_form_cards_played_this_turn(state);
             crate::powers::regent::void_form_cost_override(power.amount, played, true)
                 .map(CardCostMod::Override)
@@ -4315,26 +4427,7 @@ noop_hook!(on_card_drawn, CardDrawnCtx, (), ());
 
 // ── Turn boundary hooks ───────────────────────────────────────────────
 
-/// Per-listener `before_turn_end` dispatch. Returns
-/// `Option<SmallVec<[Effect; 4]>>` (P7-7 follow-up `sts2-rs-rnv6`) so
-/// `HailstormPower` can emit one [`Effect::DealHpLoss`] per alive enemy
-/// without widening the dispatcher to a `&mut CombatState` walk.
-///
-/// **`HailstormPower` arm (`sts2-rs-rnv6`):** mirrors Python
-/// `sts2-rl-agent@01c094d:sts2_env/powers/remaining_b.py:108-150`
-/// (`HailstormPower.before_turn_end`). When the listener fires on the
-/// owner's side AND the owner's orb belt contains at least one Frost
-/// orb (`FROST_ORB_THRESHOLD = 1`), emit one
-/// [`Effect::DealHpLoss`] per alive enemy with
-/// `amount = power.amount` and `props = UNPOWERED`. At this pin only
-/// the player has an orb belt — `state.orbs` — and `HailstormPower` is
-/// a Defect (player-side) power, so the orb-count is read from
-/// `state.player.orbs.count_kind(OrbKind::Frost)`. The dealer slot is the
-/// owner (`CreatureRef::Player`); Python passes `dealer=owner`.
-///
-/// The empty-belt (zero Frost orbs) and zero-amount cases short-circuit
-/// to `None` so the dispatcher's `apply_effects` post-walk stays a no-op
-/// on the hot path.
+/// Collect each listener's effects for the end of the current side's turn.
 #[allow(clippy::needless_pass_by_value)]
 pub fn before_turn_end(
     state: &CombatState,
@@ -4374,21 +4467,12 @@ pub fn before_turn_end(
                     power: PowerKind::Hailstorm,
                 });
             }
-            for enemy_uid in state.enemy_uids.iter().copied() {
-                let alive = state
-                    .creatures
-                    .iter()
-                    .any(|c| c.id == enemy_uid.0 && c.current_hp > 0);
-                if alive {
-                    effects.push(Effect::DealHpLoss {
-                        dealer: owner,
-                        target: CreatureRef::Enemy(enemy_uid),
-                        amount: power.amount,
-                        props: ValueProps::UNPOWERED,
-                    });
-                }
-            }
-            (!effects.is_empty()).then_some(effects)
+            effects.push(Effect::DealAreaDamage {
+                dealer: owner,
+                amount: power.amount,
+                props: ValueProps::UNPOWERED,
+            });
+            Some(effects)
         }
         PowerKind::TheBomb => {
             let owner = owner_of_listener(state, listener)?;
@@ -4411,20 +4495,11 @@ pub fn before_turn_end(
                     power: PowerKind::TheBomb,
                 });
             }
-            for enemy_uid in state.enemy_uids.iter().copied() {
-                let alive = state
-                    .creatures
-                    .iter()
-                    .any(|c| c.id == enemy_uid.0 && c.current_hp > 0);
-                if alive {
-                    effects.push(Effect::DealHpLoss {
-                        dealer: owner,
-                        target: CreatureRef::Enemy(enemy_uid),
-                        amount: power.counter,
-                        props: ValueProps::UNPOWERED,
-                    });
-                }
-            }
+            effects.push(Effect::DealAreaDamage {
+                dealer: owner,
+                amount: power.counter,
+                props: ValueProps::UNPOWERED,
+            });
             effects.push(Effect::RemovePower { listener });
             Some(effects)
         }
@@ -4722,26 +4797,14 @@ pub fn after_turn_end(
                 return None;
             }
             let owner = owner_of_listener(state, listener)?;
-            let CreatureRef::Enemy(owner_uid) = owner else {
-                return None;
-            };
-            let owner_has_intangible = state
-                .creatures
-                .iter()
-                .find(|c| c.id == owner_uid.0)
-                .is_some_and(|c| {
-                    c.powers.iter().any(|pu| {
-                        state
-                            .powers
-                            .get_by_id(pu.0)
-                            .is_some_and(|p| p.kind == PowerKind::Intangible)
-                    })
-                });
-            if owner_has_intangible {
+            if !matches!(owner, CreatureRef::Enemy(_)) {
                 return None;
             }
+            // Nemesis toggles Intangible at its own position in the turn-end
+            // order. Later powers such as Demise see both transitions.
+            let intangible = creature_power_amount(state, owner, PowerKind::Intangible).is_some();
             let mut effects = SmallVec::new();
-            if crate::event_log::armed(state) {
+            if !intangible && crate::event_log::armed(state) {
                 effects.push(Effect::FlashPower {
                     creature: owner,
                     power: PowerKind::Nemesis,
@@ -4750,7 +4813,7 @@ pub fn after_turn_end(
             effects.push(Effect::ApplyPower {
                 target: owner,
                 kind: PowerKind::Intangible,
-                amount: 1,
+                amount: if intangible { -1 } else { 1 },
                 applier: None,
             });
             Some(effects)
@@ -4758,6 +4821,13 @@ pub fn after_turn_end(
         PowerKind::Intangible => {
             if ctx.side != Side::Enemy {
                 return None;
+            }
+            // Ordinary Intangible expires in insertion order. Nemesis
+            // already handles the tick for its owner.
+            if let Some(owner @ CreatureRef::Enemy(_)) = owner_of_listener(state, listener) {
+                if creature_power_amount(state, owner, PowerKind::Nemesis).is_some() {
+                    return None;
+                }
             }
             let mut effects = SmallVec::new();
             if power.amount <= 1 {
@@ -5359,6 +5429,12 @@ pub fn after_turn_end(
             Some(effects)
         }
         PowerKind::Strangle => {
+            // Strangle lasts through the turn of the creature it is on: it is
+            // still listed while the enemy acts after the player's turn.
+            let owner = owner_of_listener(state, listener)?;
+            if creature_ref_side(owner) != ctx.side {
+                return None;
+            }
             let mut effects = SmallVec::new();
             effects.push(Effect::RemovePower { listener });
             Some(effects)
@@ -5740,21 +5816,13 @@ pub fn before_side_turn_start(
             Some(effects)
         }
         PowerKind::Plating => {
-            // Python `PlatingPower.before_side_turn_start`: enemy Plating
-            // grants block on round 1 when the player's side starts.
-            // `counter` tracks the `_first_round_block_given` guard (0=not
-            // given, 1=given).
-            if ctx.side != Side::Player {
+            // Extra player turns (e.g. Ambergris) stay in the same round
+            // and trigger enemy Plating again while it is still round one.
+            if ctx.side != Side::Player || state.round_no() != 1 {
                 return None;
             }
             let owner = owner_of_listener(state, listener)?;
             if matches!(owner, CreatureRef::Player) {
-                return None;
-            }
-            if power.counter != 0 {
-                return None;
-            }
-            if state.round_no() != 1 {
                 return None;
             }
             let mut effects = SmallVec::new();
@@ -5762,7 +5830,6 @@ pub fn before_side_turn_start(
                 target: owner,
                 amount: power.amount,
             });
-            effects.push(Effect::SetPowerCounter { listener, value: 1 });
             Some(effects)
         }
         PowerKind::Aggression => {
@@ -6307,10 +6374,9 @@ pub fn after_side_turn_start(
             Some(effects)
         }
         PowerKind::Rampart => {
-            if ctx.side != Side::Player {
-                return None;
-            }
-            if power.amount <= 0 {
+            // Extra player turns repeat this hook without advancing the round.
+            let round = i32::from(state.round_no());
+            if ctx.side != Side::Player || power.amount <= 0 || power.counter == round {
                 return None;
             }
             if let Some(CreatureRef::Enemy(owner_uid)) = owner_of_listener(state, listener) {
@@ -6336,7 +6402,14 @@ pub fn after_side_turn_start(
                     });
                 }
             }
-            (!effects.is_empty()).then_some(effects)
+            if effects.is_empty() {
+                return None;
+            }
+            effects.push(Effect::SetPowerCounter {
+                listener,
+                value: round,
+            });
+            Some(effects)
         }
         // Other Phase-2 powers do not fire on `after_side_turn_start`.
         _ => None,
@@ -6530,6 +6603,11 @@ pub fn update_surrounded_facing(state: &mut CombatState, target: CreatureUid) {
 /// The body of [`update_surrounded_facing`], run when its liveness bit is
 /// set.
 fn update_surrounded_facing_body(state: &mut CombatState, target: CreatureUid) {
+    // Later plays can retain a dead target (e.g. Knife Trap's remaining
+    // Shivs). Keep the facing set by the death of that enemy.
+    if !creature_uid_alive(state, target) {
+        return;
+    }
     let seated = state.player_power_uids();
     let Some((puid, facing)) = state
         .powers
@@ -6563,14 +6641,43 @@ pub fn dispatch_after_death(state: &mut CombatState, ctx: &AfterDeathCtx) {
 /// [`dispatch_after_death`] for the seated player (and, outside a co-op seat pass,
 /// the enemies). Co-op teammates hear it in [`crate::coop::seat_pass`].
 fn dispatch_after_death_seated(state: &mut CombatState, ctx: &AfterDeathCtx) {
+    // Surrounded turns the player immediately. Enemy powers such as Crab
+    // Rage wait until Gremlin Horn finishes drawing, even across a choice.
+    let effects = if state.combat_log.after_death_resume == Some(ctx.dead) {
+        collect_after_death_from(state, ctx, friendly_power_listeners(state))
+    } else {
+        collect_after_death_from(state, ctx, iter_power_listeners(state))
+    };
+    apply_effects(state, &effects);
+}
+
+pub(crate) fn resume_enemy_after_death(state: &mut CombatState, dead: CreatureUid) {
+    let ctx = AfterDeathCtx { dead, dead_side: Side::Enemy };
+    let effects = collect_after_death_from(state, &ctx, enemy_power_listeners(state));
+    apply_effects(state, &effects);
+}
+
+fn collect_after_death_from(
+    state: &CombatState,
+    ctx: &AfterDeathCtx,
+    listeners: impl Iterator<Item = ListenerRef>,
+) -> SmallVec<[Effect; 4]> {
     let mut effects: SmallVec<[Effect; 4]> = SmallVec::new();
-    for listener in iter_power_listeners(state) {
+    for listener in listeners {
         if let Some(listener_effects) = after_death(state, listener, ctx) {
             effects.extend(listener_effects);
         }
     }
-    apply_effects(state, &effects);
+    effects
+}
+
+/// Cards react after relics. Gremlin Horn can draw Melancholy and reroll
+/// its cost before the discount for this death applies.
+pub(crate) fn dispatch_card_after_death(state: &mut CombatState) {
     state.reduce_melancholy_cost_on_death();
+    crate::coop::seat_pass(state, &(), |state, ()| {
+        state.reduce_melancholy_cost_on_death();
+    });
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -6650,7 +6757,17 @@ fn after_block_broken_hand_drill_v0111(state: &mut CombatState, ctx: &AfterBlock
     if !by_owner || Some(ctx.broken) == player {
         return;
     }
-    crate::card_effects::apply_power_to_creature(state, ctx.broken, PowerKind::Vulnerable, 2);
+    // The Vulnerable comes from the relic, not from the card whose hit broke
+    // the block: Unsettling Lamp neither doubles it nor is spent by it.
+    without_card_source(state, |state| {
+        crate::card_effects::apply_power_to_creature(state, ctx.broken, PowerKind::Vulnerable, 2);
+    });
+}
+
+fn without_card_source(state: &mut CombatState, react: impl FnOnce(&mut CombatState)) {
+    let prev = std::mem::replace(&mut state.combat_log.non_card_power_application, true);
+    react(state);
+    state.combat_log.non_card_power_application = prev;
 }
 
 // ── Creature lifecycle ────────────────────────────────────────────────
@@ -6789,6 +6906,10 @@ noop_hook!(after_forge, ForgeCtx, (), ());
 // ---------------------------------------------------------------------------
 
 pub fn iter_power_listeners(state: &CombatState) -> impl Iterator<Item = ListenerRef> + '_ {
+    friendly_power_listeners(state).chain(enemy_power_listeners(state))
+}
+
+fn friendly_power_listeners(state: &CombatState) -> impl Iterator<Item = ListenerRef> + '_ {
     // Bead sts2-rs-4zxc0: post-au4l2 (commit 62d8c3ff) card-driven
     // `apply_power_to_player` routes through
     // `state.creatures[player_uid].powers`; legacy paths and many
@@ -6822,6 +6943,10 @@ pub fn iter_power_listeners(state: &CombatState) -> impl Iterator<Item = Listene
             .filter(move |uid| !creature_powers.contains(uid)),
     );
     let ally_powers = state.allies.iter().flat_map(|a| a.powers.iter().copied());
+    player_powers.chain(ally_powers).map(ListenerRef::Power)
+}
+
+fn enemy_power_listeners(state: &CombatState) -> impl Iterator<Item = ListenerRef> + '_ {
     // In a co-op seat pass the enemies already heard the event in the main
     // walk; the pass is for the seated teammate's own listeners
     // (`crate::coop::seat_pass`).
@@ -6836,10 +6961,7 @@ pub fn iter_power_listeners(state: &CombatState) -> impl Iterator<Item = Listene
             .into_iter()
             .flatten()
     });
-    player_powers
-        .chain(ally_powers)
-        .chain(enemy_powers)
-        .map(ListenerRef::Power)
+    enemy_powers.map(ListenerRef::Power)
 }
 
 pub fn iter_relic_listeners(state: &CombatState) -> impl Iterator<Item = ListenerRef> + '_ {
@@ -7187,7 +7309,7 @@ fn after_damage_received_staged(
     });
 
     // Bead `sts2-rs-9jhc`: relic-side `after_damage_received` fan-out
-    // (CentennialPuzzle / BurningBlood-style listeners). Fires after
+    // (SelfFormingClay and other listeners). Fires after
     // the power-side walk so relics see the same post-mitigation
     // `damage` value, but before the Inferno post-walk so relics
     // observe state before Inferno's enemy-fan-out lands. Listeners
@@ -7300,6 +7422,9 @@ fn after_damage_received_lanes(
     if damage > 0
         && matches!(ctx.target, CreatureRef::Player)
         && state.side == Side::Player
+        // A hit that takes the owner to 0 HP gives no Strength, even when
+        // the death is then prevented (Fairy in a Bottle).
+        && state.player.current_hp > 0
         && power_kind_live(state, PowerKind::Rupture)
     {
         // q6bix F-Q: Rupture is applied by Ironclad cards through the
@@ -7362,6 +7487,9 @@ fn after_damage_received_lanes(
     if damage > 0
         && ctx.props.is_powered()
         && matches!(ctx.target, CreatureRef::Player)
+        // A lethal hit goes straight to death prevention. If revived, the
+        // player still has The Gambit for the next unblocked hit.
+        && state.player.current_hp > 0
         && power_kind_live(state, PowerKind::TheGambit)
     {
         let gambit_uids: SmallVec<[PowerUid; 2]> = state
@@ -7384,32 +7512,28 @@ fn after_damage_received_lanes(
                 );
             }
             crate::event_log::flash_player_power(state, PowerKind::TheGambit);
-            state.player.current_hp = 0;
-            state.sync_creature_current_hp_from_player();
-            let mut prevented = crate::combat_loop::try_fairy_in_a_bottle_prevent_death(state);
-            if !prevented || state.player.current_hp <= 0 {
-                prevented = crate::relic_effects::dispatch_should_die_late(state) || prevented;
-            }
-            if !prevented || state.player.current_hp <= 0 {
-                state.is_over = true;
-                state.player_won = false;
-                crate::combat_loop::clear_player_powers_on_death(state);
-            }
+            kill_player_directly(state);
             return;
         }
     }
 
-    // ── Inferno post-walk reaction ──────────────────────────────────────
-    // Python predicate: `target is owner and damage > 0 and current_side == owner.side`.
-    // Inferno is player-only at this pin, so owner == Player. The
-    // global `state.side` carries the current-side discriminant.
-    if damage <= 0 {
-        return;
+    if damage > 0 && matches!(ctx.target, CreatureRef::Player) {
+        inferno_on_player_hp_loss(state);
+        if state.side == Side::Player && power_kind_live(state, PowerKind::Inferno) {
+            crate::relic_effects::centennial_puzzle::on_player_hp_loss(state);
+        }
     }
-    if !matches!(ctx.target, CreatureRef::Player) {
-        return;
-    }
+}
+
+/// Inferno reacts once per loss of current HP, including a max HP reduction
+/// that forces current HP down.
+pub(crate) fn inferno_on_player_hp_loss(state: &mut CombatState) {
     if state.side != Side::Player {
+        return;
+    }
+    // A hit that takes the owner to 0 HP does not retaliate, even when the
+    // death is then prevented (Fairy in a Bottle).
+    if state.player.current_hp <= 0 {
         return;
     }
     // present_kinds lane gate (perf): no live Inferno ⇒ `player_power_amount`
@@ -7421,28 +7545,13 @@ fn after_damage_received_lanes(
     if amount <= 0 {
         return;
     }
-    // Snapshot enemy uids first (deal_damage may mutate the arena).
-    let targets: SmallVec<[CreatureUid; 4]> = state
-        .enemy_uids
-        .iter()
-        .copied()
-        .filter(|uid| {
-            state
-                .creatures
-                .iter()
-                .any(|c| c.id == uid.0 && c.current_hp > 0)
-        })
-        .collect();
-    for enemy_uid in targets {
-        crate::damage::apply_damage(
-            state,
-            CreatureRef::Player,
-            enemy_uid,
-            amount,
-            ValueProps::UNPOWERED,
-            None,
-        );
-    }
+    // Inferno hits all enemies before any death reactions grant block.
+    let _ = crate::card_effects::deal_damage_to_all_alive_enemies(
+        state,
+        amount,
+        ValueProps::UNPOWERED,
+        None,
+    );
 }
 
 /// [`PowerKind`]s with a non-default arm in [`after_damage_received`] (only
@@ -7501,6 +7610,7 @@ pub fn dispatch_after_damage_given(
             unblocked_damage,
             total_damage,
             was_fully_blocked,
+            false,
         );
     });
 }
@@ -7517,6 +7627,7 @@ pub(crate) fn dispatch_after_damage_given_enemy_target(
     unblocked_damage: i32,
     total_damage: i32,
     was_fully_blocked: bool,
+    was_target_killed: bool,
 ) {
     debug_assert!(
         matches!(ctx.target, CreatureRef::Enemy(_)),
@@ -7530,6 +7641,7 @@ pub(crate) fn dispatch_after_damage_given_enemy_target(
             unblocked_damage,
             total_damage,
             was_fully_blocked,
+            was_target_killed,
         );
     });
 }
@@ -7542,6 +7654,7 @@ fn dispatch_after_damage_given_body(
     unblocked_damage: i32,
     total_damage: i32,
     was_fully_blocked: bool,
+    was_target_killed: bool,
 ) {
     // ── Read-only listener walk ─────────────────────────────────────────
     // Perf (sts2-rs-05mjm / #51): `after_damage_given` is a `noop_hook!` no-op
@@ -7573,14 +7686,41 @@ fn dispatch_after_damage_given_body(
                 crate::event_log::flash_power(state, dealer_uid, PowerKind::Imbalanced);
                 if let Some(creature) = state.creatures.iter_mut().find(|c| c.id == dealer_uid.0) {
                     if let Some(ai) = creature.ai.as_mut() {
-                        ai.set_counter(1);
+                        // Bowlbug Rock has its own dizzy move; any other
+                        // holder (Misery copies the power) is plainly stunned
+                        // and then repeats the move that was blocked.
+                        if ai.states.contains_key("CHECK") && ai.states.contains_key("DIZZY") {
+                            ai.set_counter(1);
+                        } else if ai.stun_generic() {
+                            creature.intent = ai.current_move().intents.first().copied();
+                        }
                     }
                 }
             }
         }
     }
 
-    if ctx.props.is_powered() && total_damage > 0 && power_kind_live(state, PowerKind::ReaperForm) {
+    // Damage-triggered powers supply their own debuffs. Restore the card
+    // source before the attack continues (e.g. Blight Strike's own Doom).
+    without_card_source(state, |state| {
+        after_damage_given_powers(state, ctx, unblocked_damage, total_damage, was_target_killed);
+    });
+}
+
+fn after_damage_given_powers(
+    state: &mut CombatState,
+    ctx: &DamageCtx,
+    unblocked_damage: i32,
+    total_damage: i32,
+    was_target_killed: bool,
+) {
+    let mut died_during_doom = false;
+    // Reaper Form skips killing hits even if the target already revived (Steam Eruption).
+    if !was_target_killed
+        && ctx.props.is_powered()
+        && total_damage > 0
+        && power_kind_live(state, PowerKind::ReaperForm)
+    {
         let dealer_is_owner_or_pet = match ctx.dealer {
             CreatureRef::Player => true,
             CreatureRef::Enemy(uid) => state.player.pet_uid == Some(uid),
@@ -7605,6 +7745,7 @@ fn dispatch_after_damage_given_body(
                     .sum();
                 if reaper_total > 0 {
                     let doom = total_damage.saturating_mul(reaper_total);
+                    let was_alive = creature_uid_alive(state, target_uid);
                     crate::card_effects::apply_power_to_creature_with_applier(
                         state,
                         target_uid,
@@ -7612,6 +7753,7 @@ fn dispatch_after_damage_given_body(
                         doom,
                         state.player.creature_uid,
                     );
+                    died_during_doom = was_alive && !creature_uid_alive(state, target_uid);
                 }
             }
         }
@@ -7679,7 +7821,9 @@ fn dispatch_after_damage_given_body(
         }
     }
 
-    if power_kind_live(state, PowerKind::SicEmPower) {
+    // A lethal Osty hit still triggers Sic 'Em. If Sleight of Flesh kills
+    // the survivor while Doom resolves, the mark is gone before its turn.
+    if !died_during_doom && power_kind_live(state, PowerKind::SicEmPower) {
         if let (CreatureRef::Enemy(dealer_uid), Some(pet_uid)) = (ctx.dealer, state.player.pet_uid)
         {
             if dealer_uid == pet_uid {
@@ -7767,19 +7911,36 @@ fn dispatch_after_damage_given_body(
                     }
                 }
             }
+            // A dealer killed by its own hit (the player's Thorns answers
+            // before this) no longer cuts: the game leaves max HP alone.
+            let dealer_alive = state
+                .creatures
+                .iter()
+                .any(|c| c.id == dealer_uid.0 && c.current_hp > 0);
             for amount in pending_papercuts {
+                if !dealer_alive {
+                    break;
+                }
                 state.creature_lose_max_hp(player_uid, amount);
             }
             for amount in pending_painful_stabs {
                 if amount <= 0 {
                     continue;
                 }
-                crate::event_log::flash_power(state, dealer_uid, PowerKind::PainfulStabs);
-                for _ in 0..amount {
-                    crate::card_effects::spawn_wound_into_pile(
-                        state,
-                        crate::card_effects::PileKind::Discard,
-                    );
+                // Centennial Puzzle's draw must finish first, even when
+                // Stratagem pauses it for a choice during the hit.
+                let effect = crate::PostChoiceEffect::PainfulStabs {
+                    dealer: dealer_uid,
+                    amount,
+                };
+                if let Some(draw) = state
+                    .pending_draw_resume
+                    .as_mut()
+                    .filter(|d| d.post_effect.is_none())
+                {
+                    draw.post_effect = Some(effect);
+                } else {
+                    crate::apply_post_choice_effect(state, Some(effect));
                 }
             }
         }
@@ -7896,7 +8057,7 @@ fn power_listener_owner_rows(state: &CombatState) -> PowerListenerOwnerRows {
 /// The hot folds pass the owners their arms can act for, so every row this
 /// skips returns its stage's identity:
 /// - [`modify_damage_parts`]: the dealer, the target, and the player when the
-///   dealer is the player's Osty (the Calcify and Lethality arms);
+///   dealer is the player's Osty (Calcify, Lethality and Tracking);
 /// - [`modify_block`] and [`modify_hp_lost_inner`]: the target.
 ///
 /// A uid that does not resolve returns the identity from every arm too. The
@@ -8182,7 +8343,21 @@ impl DamageParts {
 
 #[must_use]
 pub fn modify_damage(state: &CombatState, base_damage: i32, ctx: &DamageCtx) -> i32 {
-    let parts = modify_damage_parts(state, ctx);
+    modify_damage_with_additive(state, base_damage, 0, ctx)
+}
+
+/// [`modify_damage`] with an extra flat bonus (Strike Dummy, Miniature
+/// Cannon, ...) that joins Strength in the additive stage: the played card's
+/// enchantment multiplier (Instinct, Favored, Corrupted) does not scale it.
+#[must_use]
+pub fn modify_damage_with_additive(
+    state: &CombatState,
+    base_damage: i32,
+    extra_additive: i32,
+    ctx: &DamageCtx,
+) -> i32 {
+    let mut parts = modify_damage_parts(state, ctx);
+    parts.additive = parts.additive.saturating_add(extra_additive);
     let cap = parts.cap;
 
     // Step 1-3: 附魔（加、乘）→ 加值（Strength, Vigor, ...）→ 倍率，最后取整一次（div_euclid = math.floor）。
@@ -8251,7 +8426,7 @@ pub fn modify_damage_parts(state: &CombatState, ctx: &DamageCtx) -> DamageParts 
     }
     if run_add || run_mul || run_cap {
         // One walk over the rows of the dealer, the target and (Calcify,
-        // Lethality) the player when its Osty deals the hit, each stage's arm
+        // Lethality, Tracking) the player when its Osty deals the hit, each stage's arm
         // only for the kinds it has an arm for — bit-identical, see
         // [`damage_power_stage`].
         (additive, power_mul, cap) = damage_power_stage(state, ctx, run_add, run_mul, run_cap);
@@ -8491,29 +8666,34 @@ pub fn modify_damage_frac(
     base_den: i64,
     ctx: &DamageCtx,
 ) -> i32 {
-    let mut additive: i32 = 0;
-    let mut power_mul = DamageMul::ONE;
-    let mut cap: i32 = i32::MAX;
-    for listener in iter_power_listeners(state) {
-        additive = additive.saturating_add(modify_damage_additive(state, listener, ctx));
-        power_mul = power_mul.compose(modify_damage_multiplicative(state, listener, ctx));
-        cap = cap.min(modify_damage_cap(state, listener, ctx));
-    }
-    for listener in iter_relic_listeners(state) {
-        additive = additive.saturating_add(modify_damage_additive(state, listener, ctx));
-        power_mul = power_mul.compose(modify_damage_multiplicative(state, listener, ctx));
-        cap = cap.min(modify_damage_cap(state, listener, ctx));
-    }
-    let relic_mul = if relic_channel_live(state, PlannedChannel::ModifyDamageMultiplicative) {
-        crate::relic_effects::dispatch_modify_damage_multiplicative(state, ctx)
-    } else {
-        DamageMul::ONE
-    };
-    let mul = power_mul.compose(relic_mul);
-    // after_add = (base_num/base_den) + additive  →  rational over base_den.
-    let add_num = base_num.saturating_add(i64::from(additive).saturating_mul(base_den));
-    let after_mul = mul.apply_frac(add_num, base_den);
-    after_mul.min(cap).max(0)
+    modify_damage_frac_with_additive(state, base_num, base_den, 0, ctx)
+}
+
+/// [`modify_damage_frac`] with an extra flat bonus in the additive stage; see
+/// [`modify_damage_with_additive`].
+#[must_use]
+pub fn modify_damage_frac_with_additive(
+    state: &CombatState,
+    base_num: i64,
+    base_den: i64,
+    extra_additive: i32,
+    ctx: &DamageCtx,
+) -> i32 {
+    // Same fold as [`modify_damage`], the played card's enchantments
+    // (Vigorous, Sharp, ...) included, over a rational base:
+    // ((base + enchant add) x enchant mul + additive) x mul, floored once.
+    let mut parts = modify_damage_parts(state, ctx);
+    parts.additive = parts.additive.saturating_add(extra_additive);
+    let den = i128::from(base_den.max(1));
+    let em_n = i128::from(parts.enchant_mul.num);
+    let em_d = i128::from(parts.enchant_mul.den);
+    let scaled = (i128::from(base_num) + i128::from(parts.enchant_add) * den) * em_n
+        + i128::from(parts.additive) * em_d * den;
+    let n = scaled * i128::from(parts.mul.num);
+    let d = den * em_d * i128::from(parts.mul.den);
+    let after_mul =
+        i32::try_from(n.div_euclid(d)).unwrap_or(if n < 0 { i32::MIN } else { i32::MAX });
+    after_mul.min(parts.cap).max(0)
 }
 
 #[must_use]
@@ -8577,8 +8757,8 @@ dispatch_fold_hook!(
 /// Block has **no cap pass** (Python `modify_block` does not iterate
 /// `modify_block_cap`); only the damage pipeline is capped.
 ///
-/// Phase 2 caveat: enchantment additive (`hooks.py:142-143`) is not
-/// threaded yet — same insertion-only deferral as `modify_damage`.
+/// Card enchantments add Block before multipliers, even for unpowered
+/// grants from the card itself (Entrench).
 #[must_use]
 pub fn modify_block(state: &CombatState, base_block: i32, ctx: &BlockCtx) -> i32 {
     // Single-pass listener fold (additive sum + multiplicative compose are
@@ -8764,34 +8944,15 @@ fn after_block_gained_listeners(state: &mut CombatState, ctx: &BlockGainedCtx) {
     //   `if creature is owner and amount > 0:
     //       target = random.choice(combat.alive_enemies)
     //       combat.deal_damage(owner, target, self.amount, UNPOWERED)`.
-    // Juggernaut is player-only at this pin (applied by Ironclad). The
-    // random-enemy selection draws from the same `&mut state.rng` used by
-    // SerpentForm/Havoc, keeping the parity stream aligned. Inline here
-    // because choosing a random enemy + dealing damage needs `&mut state`
-    // (the per-listener `after_block_gained` fn is read-only).
+    // Block can arrive after a lethal attack. Skip the target roll when
+    // combat is ending, even if the defeated enemy still has live minions.
     if ctx.amount > 0 && matches!(ctx.target, CreatureRef::Player) {
         // q6bix F-C: walk the mirror+legacy union — card-driven
         // `apply_power_to_player` writes Juggernaut to the mirror Creature,
         // so a raw `state.player.powers` scan would silently no-op it.
         let amount = state.player_power_amount(PowerKind::Juggernaut);
         if amount > 0 {
-            let alive: SmallVec<[crate::CreatureUid; 4]> = state
-                .enemy_uids
-                .iter()
-                .copied()
-                .filter(|uid| {
-                    state
-                        .creatures
-                        .iter()
-                        .any(|c| c.id == uid.0 && c.current_hp > 0)
-                })
-                .collect();
-            if !alive.is_empty() {
-                let idx = state
-                    .run_rng
-                    .combat_targets
-                    .next_int_exclusive(0, alive.len() as i32) as usize;
-                let target = alive[idx];
+            if let Some(target) = state.get_random_enemy() {
                 crate::event_log::flash_player_power(state, PowerKind::Juggernaut);
                 crate::damage::apply_damage(
                     state,
@@ -9351,9 +9512,23 @@ const MODIFY_CARD_COST_KINDS: crate::PowerKindSet = crate::PowerKindSet::from_ki
 /// then rejects the 3-cost play for lack of energy (GH bug report).
 #[must_use]
 pub fn card_cost_locally_zeroed(state: &CombatState, card: &crate::cards::Card) -> bool {
-    (card.card_id == crate::cards::CardId::Flatten && state.combat_log.osty_attacks_this_turn > 0)
-        || card.combat_var(crate::cards::VarKey::FreeThisTurn) != 0
-        || card.combat_var(crate::cards::VarKey::FreeUntilPlayed) != 0
+    local_cost_override(state, card).is_some_and(|cost| cost <= 0)
+}
+
+/// Temporary local energy cost before global modifiers. A cost below zero
+/// also suppresses surcharges.
+#[must_use]
+pub fn local_cost_override(state: &CombatState, card: &crate::cards::Card) -> Option<i32> {
+    match card.combat_var(crate::cards::VarKey::FreeThisTurn) {
+        0 | crate::cards::FREE_THIS_TURN_STARS_ONLY => {}
+        n if n > 0 => return Some(n - 1),
+        n => return Some(n),
+    }
+    ((card.card_id == crate::cards::CardId::Flatten
+        && state.combat_log.osty_attacks_this_turn
+            > card.combat_var(crate::cards::VarKey::OstyAttacksAtCostRoll))
+        || card.combat_var(crate::cards::VarKey::FreeUntilPlayed) != 0)
+        .then_some(0)
 }
 
 /// Resolve the play-time cost of a card in [`CombatState::cards`] by
@@ -9419,8 +9594,12 @@ pub fn effective_card_cost_inst_with_mask(
     card_uid: CardUid,
     mods_present: bool,
 ) -> i32 {
+    // X spends all available energy. Adding a surcharge to its -1 sentinel
+    // would deduct energy before spend_card_energy captures X.
+    if card.is_x_cost() {
+        return 0;
+    }
     if card.cost >= 0
-        && !card.is_x_cost()
         && state
             .relics
             .iter()
@@ -9429,8 +9608,23 @@ pub fn effective_card_cost_inst_with_mask(
     {
         return 0;
     }
-    let base_cost = if card_cost_locally_zeroed(state, card) {
-        0
+    // A discount past zero prevents surcharges, unlike an exact reduction
+    // to zero or a zero roll from Snecko Oil.
+    if card.card_id == crate::cards::CardId::Melancholy && card.melancholy_cost() < 0 {
+        return 0;
+    }
+    if card.card_id == crate::cards::CardId::BansheesCry
+        && card.cost == 0
+        && card.banshees_cry_excess(&state.combat_log)
+            > card.combat_var(crate::cards::VarKey::BansheesCryExcessAtRoll)
+    {
+        return 0;
+    }
+    let base_cost = if let Some(cost) = local_cost_override(state, card) {
+        if cost < 0 {
+            return 0;
+        }
+        cost
     } else {
         i32::from(card.cost) - card.combat_var(crate::cards::VarKey::CostReductionUntilPlayed)
     };
@@ -9714,13 +9908,34 @@ fn dispatch_before_card_played_powers_body(
     let mut total_stars: i32 = 0;
     let mut flash_sealed_throne = false;
     let mut flash_danse_macabre = false;
+    let mut current_cost = resolved_cost;
     for uid in player_power_uids.iter().copied() {
         if let Some(power) = state.powers.get_by_id(uid.0) {
             if power.amount <= 0 {
                 continue;
             }
             match power.kind {
-                PowerKind::DanseMacabre if resolved_cost >= 2 => {
+                PowerKind::Veilpiercer if card_is_ethereal => {
+                    // Danse Macabre checks the cost when its turn comes in power order.
+                    // Removing the discount here does not change the energy already paid.
+                    apply_effect(
+                        state,
+                        Effect::DecrementPowerAmount {
+                            listener: ListenerRef::Power(uid),
+                            delta: -1,
+                        },
+                    );
+                    if let Some(card) = state
+                        .player
+                        .play
+                        .last()
+                        .and_then(|&id| crate::card_by_uid(&state.cards, id))
+                        .filter(|card| !card.is_x_cost())
+                    {
+                        current_cost = effective_card_cost_inst(state, card, card.uid);
+                    }
+                }
+                PowerKind::DanseMacabre if current_cost >= 2 => {
                     flash_danse_macabre = true;
                     total_block = total_block.saturating_add(power.amount);
                 }
@@ -9751,35 +9966,6 @@ fn dispatch_before_card_played_powers_body(
     }
     if total_block > 0 {
         crate::card_effects::gain_block_player_unpowered(state, total_block);
-    }
-
-    if card_is_ethereal {
-        let veil_uids: SmallVec<[PowerUid; 2]> = player_power_uids
-            .iter()
-            .copied()
-            .filter(|uid| {
-                state
-                    .powers
-                    .iter()
-                    .any(|p| p.id == uid.0 && p.kind == PowerKind::Veilpiercer && p.amount > 0)
-            })
-            .collect();
-        for vuid in veil_uids {
-            let mut remove_pid = None;
-            if let Some(p) = state.powers.get_mut_by_id(vuid.0) {
-                p.amount = p.amount.saturating_sub(1);
-                if p.amount <= 0 {
-                    remove_pid = Some(vuid.0);
-                }
-            }
-            if let Some(pid) = remove_pid {
-                state.powers.retain(|p| p.id != pid);
-                state.player.powers.retain(|u| u.0 != pid);
-                for c in &mut state.creatures {
-                    c.powers.retain(|u| u.0 != pid);
-                }
-            }
-        }
     }
 
     let foreign: SmallVec<[std::num::NonZeroU32; 2]> = if crate::coop::has_seats(state) {
@@ -9834,27 +10020,23 @@ pub fn arm_storm_snapshot(state: &mut CombatState) {
 }
 
 pub fn dispatch_before_hand_draw_powers(state: &mut CombatState) {
-    // Sum each power's amount across the player's mirror+legacy power union
-    // (Counter stack type — normally one instance, but summing is robust). Built
-    // without a character guard up front: SentryMode generates a fixed token and
-    // does not need the character pool (only CallOfTheVoid does).
-    let mut cotv_total: i32 = 0;
-    let mut sentry_total: i32 = 0;
-    let mut infinite_blades_total: i32 = 0;
+    run_before_hand_draw_powers(state, false);
+}
+
+/// The pending Foregone Conclusion power marks where the generator walk
+/// paused. Its selected cards are already in hand when we resume.
+pub(crate) fn resume_after_foregone_choice(state: &mut CombatState) {
+    run_before_hand_draw_powers(state, true);
+}
+
+fn run_before_hand_draw_powers(state: &mut CombatState, resuming: bool) {
+    // Keep first-application order. Generators share the card RNG and the
+    // hand limit, so their effects must run in order, even before the draw.
+    let mut generators: SmallVec<[(PowerKind, i32, PowerUid); 4]> = SmallVec::new();
     let mut foregone_total: i32 = 0;
-    let mut spectrum_total: i32 = 0;
-    let mut creative_ai_total: i32 = 0;
-    let mut hello_world_total: i32 = 0;
+    let mut foregone_position = None;
     let mut foregone_uids: SmallVec<[PowerUid; 2]> = SmallVec::new();
-    let mut nightmare_jobs: SmallVec<[(PowerUid, Option<CardUid>, i32); 2]> = SmallVec::new();
-    // Sum the five relevant power kinds over the player's mirror+legacy
-    // power union WITHOUT materializing it. The prior code cloned the
-    // mirror power list and dedup-pushed the legacy list into a second
-    // SmallVec on every hand draw — the single hottest dispatch leaf in
-    // the 2026-06-13 rollout profile. Iterate `mirror ++ (legacy \ mirror)`
-    // directly: same sequence, zero allocation. All borrows here are
-    // immutable reads of disjoint `state` fields, dropped before the
-    // mutating card-generation passes below.
+    // Walk the mirror and legacy power lists once, skipping shared entries.
     {
         let mirror: &[PowerUid] = state
             .player
@@ -9872,37 +10054,28 @@ pub fn dispatch_before_hand_draw_powers(state: &mut CombatState) {
         for uid in union {
             if let Some(power) = state.powers.get_by_id(uid.0) {
                 match power.kind {
-                    PowerKind::CallOfTheVoid => {
-                        cotv_total = cotv_total.saturating_add(power.amount);
-                    }
-                    PowerKind::SentryMode => {
-                        sentry_total = sentry_total.saturating_add(power.amount);
-                    }
-                    PowerKind::InfiniteBlades => {
-                        infinite_blades_total = infinite_blades_total.saturating_add(power.amount);
+                    PowerKind::CallOfTheVoid
+                    | PowerKind::SentryMode
+                    | PowerKind::InfiniteBlades
+                    | PowerKind::SpectrumShift
+                    | PowerKind::CreativeAi
+                    | PowerKind::HelloWorld => {
+                        if let Some((_, amount, _)) =
+                            generators.iter_mut().find(|(kind, _, _)| *kind == power.kind)
+                        {
+                            *amount = amount.saturating_add(power.amount);
+                        } else {
+                            generators.push((power.kind, power.amount, uid));
+                        }
                     }
                     PowerKind::ForegoneConclusion => {
+                        foregone_position.get_or_insert(generators.len());
                         foregone_total = foregone_total.saturating_add(power.amount);
                         foregone_uids.push(uid);
                     }
-                    PowerKind::SpectrumShift => {
-                        spectrum_total = spectrum_total.saturating_add(power.amount);
-                    }
-                    PowerKind::CreativeAi => {
-                        creative_ai_total = creative_ai_total.saturating_add(power.amount);
-                    }
-                    PowerKind::HelloWorld => {
-                        hello_world_total = hello_world_total.saturating_add(power.amount);
-                    }
                     PowerKind::Nightmare => {
-                        // counter == 0 ⇒ "not set" (either never stashed, or
-                        // lost in a wire round-trip). Clone only when a uid is
-                        // recoverable AND clones remain to emit, but ALWAYS
-                        // queue the job so the power is removed either way.
-                        let card_uid = (power.amount > 0 && power.counter > 0)
-                            .then(|| CardUid::new(power.counter as u32))
-                            .flatten();
-                        nightmare_jobs.push((uid, card_uid, power.amount));
+                        // Each instance has its own card and place in the generation order.
+                        generators.push((power.kind, power.amount, uid));
                     }
                     _ => {}
                 }
@@ -9910,131 +10083,43 @@ pub fn dispatch_before_hand_draw_powers(state: &mut CombatState) {
         }
     }
 
-    if spectrum_total > 0 {
-        let uids = crate::card_effects::sample_distinct_colorless_cards(
-            state,
-            spectrum_total.max(0) as usize,
-        );
-        crate::card_effects::route_generated_into_hand(state, &uids);
-        crate::event_log::flash_player_power(state, PowerKind::SpectrumShift);
+    let (before, after) = generators.split_at(foregone_position.unwrap_or(generators.len()));
+    if !resuming {
+        generate_before_draw(state, before);
     }
-
-    if infinite_blades_total > 0 {
-        crate::event_log::flash_player_power(state, PowerKind::InfiniteBlades);
-    }
-    for _ in 0..infinite_blades_total {
-        if let Some(card) = crate::lookup_card_factory().and_then(|f| f(CardId::Shiv, false)) {
-            let _ = crate::card_effects::spawn_card_into_pile_with_origin(
-                state,
-                card,
-                crate::card_effects::PileKind::Hand,
-                true,
-            );
-        }
-    }
-
-    for _ in 0..sentry_total {
-        if let Some(card) =
-            crate::lookup_card_factory().and_then(|f| f(CardId::SweepingGaze, false))
-        {
-            let _ = crate::card_effects::spawn_card_into_pile_with_origin(
-                state,
-                card,
-                crate::card_effects::PileKind::Hand,
-                true,
-            );
-        }
-    }
-
-    if cotv_total > 0 {
-        let Some(character) = state.player.character else {
-            return;
-        };
-        crate::event_log::flash_player_power(state, PowerKind::CallOfTheVoid);
-        for _ in 0..cotv_total {
-            let uids = crate::card_effects::sample_character_cards(state, character, 1, None);
-            for &uid in &uids {
-                if let Some(card) = state.cards.iter_mut().find(|c| c.uid == uid) {
-                    crate::card_effects::apply_ethereal_keyword(card);
-                }
-            }
-            crate::card_effects::route_generated_into_hand(state, &uids);
-        }
-    }
-
-    if hello_world_total >= 1 {
-        crate::event_log::flash_player_power(state, PowerKind::HelloWorld);
-        if let Some(character) = state.player.character {
-            let uids = crate::card_effects::sample_character_common_cards(
-                state,
-                character,
-                hello_world_total.max(0) as usize,
-            );
-            crate::card_effects::route_generated_into_hand(state, &uids);
-        }
-    }
-
-    if creative_ai_total > 0 {
-        if let Some(character) = state.player.character {
-            for _ in 0..creative_ai_total {
-                let uids = crate::card_effects::sample_character_cards(
-                    state,
-                    character,
-                    1,
-                    Some(crate::cards::CardType::Power),
-                );
-                crate::card_effects::route_generated_into_hand(state, &uids);
-            }
-        }
-    }
-
-    if foregone_total > 0 {
+    if foregone_total > 0 && !resuming {
         if state.player.draw.is_empty() {
             let _ = state.reshuffle_into_draw_with_after_shuffle();
         }
-        let rarity_rank = crate::lookup_card_rarity_rank();
-        let mut keyed: Vec<(u8, &'static str, crate::CardUid)> = state
-            .player
-            .draw
-            .iter()
-            .filter_map(|&uid| {
-                state.cards.get(uid.0.get() as usize - 1).map(|c| {
-                    (
-                        rarity_rank.map_or(0, |f| f(c.card_id, state.game_version)),
-                        c.card_id.to_python_name(),
-                        uid,
-                    )
-                })
-            })
-            .collect();
-        keyed.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
-        let sorted: Vec<crate::CardUid> = keyed.into_iter().map(|(_, _, uid)| uid).collect();
         let take = foregone_total as usize;
-        if sorted.len() <= take {
-            for uid in sorted {
-                if let Some(pos) = state.player.draw.iter().position(|&u| u == uid) {
-                    let moved = state.player.draw.remove(pos);
-                    // Bead `sts2-rs-09x5n`/`sts2-rs-ztl78`: raw index removal
-                    // that bypasses `cards::pop_next_card` — clear any stale
-                    // pin on the removed card so a later `pop_next_card`
-                    // doesn't short-circuit to a deterministic pop and skip a
-                    // chance node (matches `resolve_add_from_draw_by_type`).
-                    crate::cards::unpin(&mut state.player, moved);
-                    let _ = crate::cards::try_add_to_hand(&mut state.player, moved);
-                }
-            }
-            for puid in foregone_uids {
-                let pid = puid.0;
-                state.powers.retain(|p| p.id != pid);
-                state.player.powers.retain(|u| u.0 != pid);
-                for c in &mut state.creatures {
-                    c.powers.retain(|u| u.0 != pid);
-                }
+        if state.player.draw.len() <= take {
+            // Only the selection prompt sorts cards. Taking the whole pile
+            // moves cards into the hand in draw order without drawing them.
+            while !state.player.draw.is_empty() {
+                let uid = state.player.draw.remove(0);
+                crate::cards::unpin(&mut state.player, uid);
+                let _ = crate::cards::try_add_to_hand(&mut state.player, uid);
             }
         } else if state.pending_choice.is_none() {
-            let options: Vec<crate::ChoiceOption> = sorted
+            let rarity_rank = crate::lookup_card_rarity_rank();
+            let mut keyed: Vec<(u8, &'static str, crate::CardUid)> = state
+                .player
+                .draw
+                .iter()
+                .filter_map(|&uid| {
+                    state.cards.get(uid.0.get() as usize - 1).map(|c| {
+                        (
+                            rarity_rank.map_or(0, |f| f(c.card_id, state.game_version)),
+                            c.card_id.to_python_name(),
+                            uid,
+                        )
+                    })
+                })
+                .collect();
+            keyed.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+            let options: Vec<crate::ChoiceOption> = keyed
                 .into_iter()
-                .map(|uid| {
+                .map(|(_, _, uid)| {
                     let card = state.cards.get(uid.0.get() as usize - 1);
                     crate::ChoiceOption {
                         card_id: card.map_or(crate::cards::CardId::StrikeIronclad, |c| c.card_id),
@@ -10052,18 +10137,107 @@ pub fn dispatch_before_hand_draw_powers(state: &mut CombatState) {
                 sel,
                 false,
             );
+            return;
         }
     }
-
-    for (puid, card_uid, count) in nightmare_jobs {
-        if let Some(card_uid) = card_uid {
-            clone_card_to_hand(state, card_uid, count, true);
+    if foregone_total > 0 && state.pending_choice.is_none() {
+        for uid in foregone_uids {
+            state.drop_power(uid.0);
         }
-        let pid = puid.0;
-        state.powers.retain(|p| p.id != pid);
-        state.player.powers.retain(|u| u.0 != pid);
-        for c in &mut state.creatures {
-            c.powers.retain(|u| u.0 != pid);
+    }
+    generate_before_draw(state, after);
+}
+
+fn generate_before_draw(state: &mut CombatState, generators: &[(PowerKind, i32, PowerUid)]) {
+    for &(kind, amount, puid) in generators {
+        if kind == PowerKind::Nightmare {
+            let saved = &mut state.player.nightmare_cards;
+            let template = saved
+                .iter()
+                .position(|(id, _)| *id == puid)
+                .map(|i| saved.remove(i).1)
+                // Reconstructed powers may carry only the original uid.
+                .or_else(|| {
+                    let counter = state.powers.get_by_id(puid.0)?.counter;
+                    let uid = CardUid::new(u32::try_from(counter).ok()?)?;
+                    crate::card_by_uid(&state.cards, uid).copied()
+                });
+            if let Some(mut template) = template {
+                let _ = template.clear_affliction();
+                clone_template_to_hand(state, template, amount);
+            }
+            state.drop_power(puid.0);
+            continue;
+        }
+        if amount <= 0 {
+            continue;
+        }
+        match kind {
+            PowerKind::SpectrumShift => {
+                let uids =
+                    crate::card_effects::sample_distinct_colorless_cards(state, amount as usize);
+                crate::card_effects::route_generated_into_hand(state, &uids);
+                crate::event_log::flash_player_power(state, kind);
+            }
+            PowerKind::InfiniteBlades | PowerKind::SentryMode => {
+                let id = if kind == PowerKind::InfiniteBlades {
+                    crate::event_log::flash_player_power(state, kind);
+                    CardId::Shiv
+                } else {
+                    CardId::SweepingGaze
+                };
+                for _ in 0..amount {
+                    if let Some(card) = crate::lookup_card_factory().and_then(|f| f(id, false)) {
+                        let _ = crate::card_effects::spawn_card_into_pile_with_origin(
+                            state,
+                            card,
+                            crate::card_effects::PileKind::Hand,
+                            true,
+                        );
+                    }
+                }
+            }
+            PowerKind::CallOfTheVoid => {
+                let Some(character) = state.player.character else {
+                    return;
+                };
+                crate::event_log::flash_player_power(state, kind);
+                for _ in 0..amount {
+                    let uids =
+                        crate::card_effects::sample_character_cards(state, character, 1, None);
+                    for &uid in &uids {
+                        if let Some(card) = state.cards.iter_mut().find(|c| c.uid == uid) {
+                            crate::card_effects::apply_ethereal_keyword(card);
+                        }
+                    }
+                    crate::card_effects::route_generated_into_hand(state, &uids);
+                }
+            }
+            PowerKind::HelloWorld => {
+                crate::event_log::flash_player_power(state, kind);
+                if let Some(character) = state.player.character {
+                    let uids = crate::card_effects::sample_character_common_cards(
+                        state,
+                        character,
+                        amount as usize,
+                    );
+                    crate::card_effects::route_generated_into_hand(state, &uids);
+                }
+            }
+            PowerKind::CreativeAi => {
+                if let Some(character) = state.player.character {
+                    for _ in 0..amount {
+                        let uids = crate::card_effects::sample_character_cards(
+                            state,
+                            character,
+                            1,
+                            Some(crate::cards::CardType::Power),
+                        );
+                        crate::card_effects::route_generated_into_hand(state, &uids);
+                    }
+                }
+            }
+            _ => unreachable!(),
         }
     }
 }
@@ -10073,6 +10247,21 @@ pub fn dispatch_after_current_hp_changed(
     creature: CreatureUid,
     hp_delta: i32,
 ) {
+    // Red Skull checks on any creature's HP loss, before Paper Cuts can
+    // lower max HP. A max HP change alone leaves the bonus in place.
+    if hp_delta < 0 && state.relics.owns(crate::RelicKind::RedSkull) {
+        crate::relic_effects::helpers::red_skull_check_hp(state);
+    }
+
+    // Inferno resolves before Centennial Puzzle. A lethal retaliation
+    // prevents the draw from reshuffling the discard pile.
+    if hp_delta < 0
+        && state.player.creature_uid == Some(creature)
+        && !(state.side == Side::Player && power_kind_live(state, PowerKind::Inferno))
+    {
+        crate::relic_effects::centennial_puzzle::on_player_hp_loss(state);
+    }
+
     // Only HP LOSS on the player's Osty triggers NecroMastery.
     if hp_delta >= 0 || state.player.pet_uid != Some(creature) {
         return;
@@ -10223,45 +10412,38 @@ pub(crate) fn withering_presence_after_card_played(state: &mut CombatState, _ctx
         if played < total {
             continue;
         }
-        // Reached `amount` cards: reset the countdown and add a Wither,
-        // FakeUpgraded once per accumulated `WitherUpgradeCount` (the owning
-        // monster's AI counter; 0 if no AI is attached).
+        // Reached `amount` cards. Reset the countdown and generate a Wither.
         if let Some(p) = state.powers.get_mut_by_id(pid) {
             p.counter = 0;
         }
-        let upgrade_count = state
-            .creatures
-            .iter()
-            .find(|c| c.id == cid)
-            .and_then(|c| c.ai.as_ref())
-            .map_or(0, crate::monster_ai::MonsterAi::counter)
-            .max(0);
-        let card_uid =
-            crate::card_effects::spawn_wither_into_pile(state, crate::card_effects::PileKind::Hand);
-        crate::event_log::flash_power(state, CreatureUid(cid), PowerKind::WitheringPresence);
-        for _ in 0..upgrade_count {
-            if let Some(card) = state.cards.get_mut(card_uid.0.get() as usize - 1) {
-                let next = card.combat_var(crate::cards::VarKey::WitherFakeUpgradeLevel) + 1;
-                card.set_combat_var(crate::cards::VarKey::WitherFakeUpgradeLevel, next);
-            }
+        // Iron Club can pause for Stratagem. The selected card and the
+        // interrupted draw both enter the hand before the enemy's Wither.
+        if let Some(draw) = state.pending_draw_resume.as_mut().filter(|d| d.post_effect.is_none()) {
+            draw.post_effect = Some(crate::PostChoiceEffect::AddWitherToHand(CreatureUid(cid)));
+        } else {
+            add_wither_to_hand(state, CreatureUid(cid));
         }
     }
 }
 
+pub(crate) fn add_wither_to_hand(state: &mut CombatState, owner: CreatureUid) {
+    crate::card_effects::spawn_wither_into_pile(state, crate::card_effects::PileKind::Hand);
+    crate::event_log::flash_power(state, owner, PowerKind::WitheringPresence);
+}
+
 /// Every [`PowerKind`] a `player_power_uids`-consuming lane of
 /// [`dispatch_after_card_played`] discriminates on: the commutative
-/// `pending` collection (Rage / Calamity / Vigor / DevourLifePower /
+/// `pending` collection (Rage / Vigor / DevourLifePower /
 /// Gigantification), the armed-gate collections (Afterimage, Storm /
-/// Subroutine), the ordered enemy-hitting walk (SerpentForm / Haunt /
-/// Panache), and the Juggling / Tender / Monologue lookups. When none is
+/// Subroutine), the ordered reactions (SerpentForm / Haunt / Panache /
+/// Calamity), and the Juggling / Tender / Monologue lookups. When none is
 /// live the union build + all those lanes are skipped. The arena-wide lanes
-/// (Slow / Enrage / Oblivion / Strangle / Galvanic / CurlUp) do NOT read the
+/// (Slow / Enrage / CurlUp / Oblivion / Strangle / Galvanic) do NOT read the
 /// union — each has its own single-kind gate at its lane. See
 /// [`MODIFY_DAMAGE_ADDITIVE_KINDS`] on drift safety.
 const AFTER_CARD_PLAYED_PLAYER_REACT_KINDS: crate::PowerKindSet =
     crate::PowerKindSet::from_kinds(&[
         PowerKind::Rage,
-        PowerKind::Calamity,
         PowerKind::Vigor,
         PowerKind::DevourLifePower,
         PowerKind::Gigantification,
@@ -10271,6 +10453,7 @@ const AFTER_CARD_PLAYED_PLAYER_REACT_KINDS: crate::PowerKindSet =
         PowerKind::SerpentForm,
         PowerKind::Haunt,
         PowerKind::Panache,
+        PowerKind::Calamity,
         PowerKind::Juggling,
         PowerKind::Tender,
         PowerKind::Monologue,
@@ -10287,18 +10470,18 @@ const AFTER_CARD_PLAYED_PLAYER_REACT_KINDS: crate::PowerKindSet =
 /// kinds there is nothing to disarm/bump).
 const AFTER_CARD_PLAYED_PENDING_KINDS: crate::PowerKindSet = crate::PowerKindSet::from_kinds(&[
     PowerKind::Rage,
-    PowerKind::Calamity,
     PowerKind::Vigor,
     PowerKind::DevourLifePower,
     PowerKind::Gigantification,
 ]);
 const AFTER_CARD_PLAYED_SNAPSHOT_KINDS: crate::PowerKindSet =
     crate::PowerKindSet::from_kinds(&[PowerKind::Storm, PowerKind::Subroutine]);
-const AFTER_CARD_PLAYED_ORDERED_ENEMY_HIT_KINDS: crate::PowerKindSet =
+const AFTER_CARD_PLAYED_ORDERED_KINDS: crate::PowerKindSet =
     crate::PowerKindSet::from_kinds(&[
         PowerKind::SerpentForm,
         PowerKind::Haunt,
         PowerKind::Panache,
+        PowerKind::Calamity,
     ]);
 
 pub fn grant_latched_skittish(state: &mut CombatState) {
@@ -10336,7 +10519,135 @@ pub fn grant_latched_skittish(state: &mut CombatState) {
     }
 }
 
-pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
+/// Spend the player's Vigor as soon as the attack that used it has landed,
+/// when that attack card is about to open a card selection. The game removes
+/// Vigor when the attack finishes, before the selection is shown; without
+/// this it would stay visible until `dispatch_after_card_played`.
+pub fn consume_latched_vigor(state: &mut CombatState) {
+    if !power_kind_live(state, PowerKind::Vigor) {
+        return;
+    }
+    let Some(latched) = state.player.vigor_latch_card else {
+        return;
+    };
+    if crate::card_effects::resolving_card_uid(state) != Some(latched)
+        || state.player.attack_command_suppressed_this_play
+    {
+        return;
+    }
+    let is_player_attack = crate::card_effects::resolving_card_inst(state).is_some_and(|c| {
+        c.card_type == crate::cards::CardType::Attack && !c.card_id.is_osty_attack()
+    });
+    if !is_player_attack {
+        return;
+    }
+    let vigor_pid = state.player_power_uids().into_iter().find_map(|uid| {
+        state
+            .powers
+            .get_by_id(uid.0)
+            .filter(|p| p.kind == PowerKind::Vigor)
+            .map(|_| uid.0)
+    });
+    let Some(pid) = vigor_pid else {
+        return;
+    };
+    state.powers.retain(|p| p.id != pid);
+    state.player.powers.retain(|u| u.0 != pid);
+    for c in &mut state.creatures {
+        c.powers.retain(|u| u.0 != pid);
+    }
+    state.player.vigor_latch_card = None;
+}
+
+fn osty_attacked_this_play(state: &CombatState) -> bool {
+    state.combat_log.osty_attacks_this_turn > state.combat_log.osty_attacks_at_card_play_start
+}
+
+/// Spend one stack when an attack has landed before a card selection opens.
+/// Osty's attacks use a separate hit count from the player's powered hits.
+pub fn consume_spent_gigantification(state: &mut CombatState) {
+    if !power_kind_live(state, PowerKind::Gigantification) {
+        return;
+    }
+    let Some(card) = crate::card_effects::resolving_card_inst(state) else {
+        return;
+    };
+    let hit = if card.card_id.is_osty_attack() {
+        osty_attacked_this_play(state)
+    } else {
+        !state.player.attack_command_suppressed_this_play
+            && state.player.powered_hits_this_turn > state.player.powered_hits_at_card_play_start
+    };
+    if card.card_type != crate::cards::CardType::Attack || !hit {
+        return;
+    }
+    for uid in state.player_power_uids() {
+        let Some(power) = state.powers.get_mut_by_id(uid.0) else {
+            continue;
+        };
+        if power.kind == PowerKind::Gigantification && !power.skip_next_tick {
+            // A remaining stack must survive further choices and the after-play tick.
+            power.skip_next_tick = true;
+            apply_effect(
+                state,
+                Effect::ConsumePowerStack {
+                    listener: ListenerRef::Power(uid),
+                },
+            );
+            break;
+        }
+    }
+}
+
+fn calamity_after_attack(state: &mut CombatState, amount: i32) {
+    if amount <= 0 {
+        return;
+    }
+    let Some(character) = state.player.character else {
+        return;
+    };
+    let uids = crate::card_effects::sample_character_cards_with_replacement(
+        state,
+        character,
+        amount as usize,
+        Some(crate::cards::CardType::Attack),
+    );
+    crate::card_effects::route_generated_into_hand(state, &uids);
+    // The attack that triggered Calamity already counts as
+    // played for a Stomp generated here, but the per-turn
+    // tally the entered-combat back-fill reads is only
+    // bumped after this hook: shave that one play now.
+    for uid in uids {
+        let idx = uid.0.get() as usize - 1;
+        if let Some(c) = state.cards.get_mut(idx) {
+            if c.card_id == crate::cards::CardId::Stomp && c.cost > 0 {
+                c.cost -= 1;
+                let var = crate::cards::VarKey::StompCostReductionThisTurn;
+                let banked = c.combat_var(var);
+                c.set_combat_var(var, banked.saturating_add(1));
+            }
+        }
+    }
+}
+
+pub const IRON_CLUB_CARD_THRESHOLD: i32 = 4;
+
+/// Returns the card count after player powers and before relic copies, so
+/// an Ethereal play discounts a Calamity-generated Banshee's Cry.
+pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) -> usize {
+    // Skittish grants block after the attack's last hit, before powers like
+    // Serpent Form deal damage, even when no after-play relics fired.
+    if power_kind_live(state, PowerKind::Skittish) {
+        grant_latched_skittish(state);
+        // Disarm any latch that could not be granted (owner died to the very
+        // card that armed it) so it cannot fire on a later play this turn.
+        for p in &mut state.powers {
+            if p.kind == PowerKind::Skittish {
+                p.skip_next_tick = false;
+            }
+        }
+    }
+
     // ── Read-only listener walk ─────────────────────────────────────────
     // Listener bodies are `() -> ()` no-ops at this pin (`noop_hook!`). Perf
     // (sts2-rs-05mjm / #51): the per-power walk over every player/ally/enemy
@@ -10444,7 +10755,6 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
                     // commutative `pending` lane. Bead
                     // `sts2-rs-after-card-played-power-order-w2i4c`.
                     PowerKind::Rage
-                    | PowerKind::Calamity
                     | PowerKind::Vigor
                     | PowerKind::DevourLifePower
                     | PowerKind::Gigantification => {
@@ -10480,10 +10790,8 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
         .is_some_and(crate::cards::CardId::is_osty_attack);
     let attack_command_suppressed = state.player.attack_command_suppressed_this_play;
     let is_player_attack = is_attack && !is_osty_attack && !attack_command_suppressed;
-    let osty_attacked_this_play =
-        state.combat_log.osty_attacks_this_turn > state.combat_log.osty_attacks_at_card_play_start;
     let is_gigantification_attack =
-        is_player_attack || (is_attack && is_osty_attack && osty_attacked_this_play);
+        is_player_attack || (is_attack && is_osty_attack && osty_attacked_this_play(state));
     if state
         .powers
         .present_kinds()
@@ -10570,36 +10878,17 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
                 }
             PowerKind::Gigantification
                 if is_gigantification_attack && amount > 0 => {
-                    let mut remove_pid = None;
-                    for uid in player_power_uids.iter().copied() {
-                        if let Some(power) = state.powers.get_mut_by_id(uid.0) {
-                            if power.kind == PowerKind::Gigantification {
-                                power.amount = power.amount.saturating_sub(1).max(0);
-                                if power.amount == 0 {
-                                    remove_pid = Some(uid.0);
-                                }
-                                break;
-                            }
-                        }
-                    }
-                    if let Some(pid) = remove_pid {
-                        state.powers.retain(|p| p.id != pid);
-                        state.player.powers.retain(|u| u.0 != pid);
-                        for c in &mut state.creatures {
-                            c.powers.retain(|u| u.0 != pid);
-                        }
-                    }
-                }
-            PowerKind::Calamity
-                if is_attack && amount > 0 => {
-                    if let Some(character) = state.player.character {
-                        let uids = crate::card_effects::sample_character_cards_with_replacement(
+                    if let Some(uid) = player_power_uids.iter().find(|uid| {
+                        state.powers.get_by_id(uid.0)
+                            .is_some_and(|p| p.kind == PowerKind::Gigantification)
+                    }) {
+                        apply_effect(
                             state,
-                            character,
-                            amount as usize,
-                            Some(crate::cards::CardType::Attack),
+                            Effect::TickPowerOrSkip {
+                                listener: ListenerRef::Power(*uid),
+                                delta: -1,
+                            },
                         );
-                        crate::card_effects::route_generated_into_hand(state, &uids);
                     }
                 }
             PowerKind::DevourLifePower
@@ -10615,26 +10904,23 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
         }
     }
 
-    // Ally powers (including Calamity) add their cards before the enemy's Wither.
-    if power_kind_live(state, PowerKind::WitheringPresence) {
-        withering_presence_after_card_played(state, ctx);
-    }
-
     let ordered_walk_uids: &[crate::PowerUid] = if state
         .powers
         .present_kinds()
-        .intersects(&AFTER_CARD_PLAYED_ORDERED_ENEMY_HIT_KINDS)
+        .intersects(&AFTER_CARD_PLAYED_ORDERED_KINDS)
     {
         &player_power_uids
     } else {
         &[]
     };
     for uid in ordered_walk_uids.iter().copied() {
-        let kind = match state.powers.get_by_id(uid.0) {
-            Some(power) => power.kind,
-            None => continue,
+        let Some(power) = state.powers.get_by_id(uid.0) else {
+            continue;
         };
-        match kind {
+        match power.kind {
+            // Death reactions such as Gremlin Horn draw immediately, so
+            // Calamity must claim hand slots in power application order.
+            PowerKind::Calamity if is_attack => calamity_after_attack(state, power.amount),
             // SerpentForm: `counter` holds the pre-OnPlay AMOUNT snapshot (set
             // by the before-play arm; only instances armed BEFORE this card's
             // OnPlay fire, so a freshly-played SerpentForm card deals no
@@ -10652,24 +10938,7 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
                     _ => continue,
                 };
                 if snapshot > 0 {
-                    let alive: SmallVec<[crate::CreatureUid; 4]> = state
-                        .enemy_uids
-                        .iter()
-                        .copied()
-                        .filter(|uid| {
-                            state
-                                .creatures
-                                .iter()
-                                .any(|c| c.id == uid.0 && c.current_hp > 0)
-                        })
-                        .collect();
-                    if !alive.is_empty() {
-                        let idx = state
-                            .run_rng
-                            .combat_targets
-                            .next_int_exclusive(0, alive.len() as i32)
-                            as usize;
-                        let target = alive[idx];
+                    if let Some(target) = state.get_random_enemy() {
                         crate::damage::apply_damage(
                             state,
                             CreatureRef::Player,
@@ -10741,6 +11010,93 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
         }
     }
 
+    // Power hits and their death reactions finish first. Resolve relics in
+    // equip order: a lethal hit before Iron Club prevents its reshuffle and
+    // Confused roll, while a later hit leaves those draws intact.
+    let cards_before_relics = state.cards.len();
+    let music_box_attack = is_attack && state.relics.owns(crate::RelicKind::MusicBox);
+    let is_skill = ctx.card_type == Some(crate::cards::CardType::Skill);
+    let count_scarf = !state.combat_log.resolving_auto_play
+        && state.relics.owns(crate::RelicKind::BrilliantScarf);
+    if count_scarf
+        || state.relics.owns(crate::RelicKind::IronClub)
+        || music_box_attack
+        || (is_skill && state.relics.owns(crate::RelicKind::LetterOpener))
+        || (is_attack && state.relics.owns(crate::RelicKind::Kusarigama))
+        || (is_power
+            && (state.relics.owns(crate::RelicKind::LostWisp)
+                || state.relics.owns(crate::RelicKind::GamePiece)
+                || state.relics.owns(crate::RelicKind::MummifiedHand)))
+    {
+        for index in 0..state.relics.len() {
+            let relic = &mut state.relics[index];
+            if relic.is_melted {
+                continue;
+            }
+            match relic.kind {
+                // Mummified Hand sees the fifth-card discount change only
+                // if the Scarf precedes it in equip order.
+                crate::RelicKind::BrilliantScarf if count_scarf => {
+                    relic.counter = relic.counter.saturating_add(1);
+                }
+                crate::RelicKind::IronClub => {
+                    relic.counter = relic.counter.saturating_add(1);
+                    if relic.counter % IRON_CLUB_CARD_THRESHOLD == 0 {
+                        let _ = state.draw_into_hand_card_effect(1);
+                    }
+                }
+                crate::RelicKind::LetterOpener if is_skill => {
+                    crate::relic_effects::letter_opener::on_skill_played(state);
+                }
+                crate::RelicKind::Kusarigama if is_attack => {
+                    crate::relic_effects::kusarigama::on_attack_played(state);
+                }
+                crate::RelicKind::LostWisp if is_power => {
+                    let _ = crate::card_effects::deal_damage_to_all_alive_enemies(
+                        state,
+                        8,
+                        ValueProps::UNPOWERED,
+                        None,
+                    );
+                }
+                // A Storm kill can draw via Gremlin Horn before any relic
+                // reacts to the Power. Game Piece draws in equip order.
+                crate::RelicKind::GamePiece if is_power => {
+                    crate::relic_effects::game_piece::on_power_played(state);
+                }
+                crate::RelicKind::MummifiedHand if is_power => {
+                    crate::relic_effects::mummified_hand::free_random_hand_card(state);
+                }
+                crate::RelicKind::RazorTooth if music_box_attack => {
+                    if let Some(uid) = ctx.card_uid {
+                        crate::relic_effects::razor_tooth::upgrade_played_card(state, uid);
+                    }
+                }
+                crate::RelicKind::MusicBox if is_attack => {
+                    let Some(uid) = ctx.card_uid else { continue };
+                    if relic.counter >> 2 != uid.0.get() as i32 {
+                        continue;
+                    }
+                    relic.counter = 1;
+                    let card = state.cards[uid.0.get() as usize - 1];
+                    let copy = crate::card_effects::spawn_card_into_hand(state, card);
+                    crate::card_effects::set_card_var(
+                        state,
+                        copy,
+                        crate::cards::VarKey::EtherealThisCombat,
+                        1,
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Ally powers (including Calamity) add their cards before the enemy's Wither.
+    if power_kind_live(state, PowerKind::WitheringPresence) {
+        withering_presence_after_card_played(state, ctx);
+    }
+
     if is_attack
         && state.game_version < crate::GameVersion::V0_111_0
         && power_kind_live(state, PowerKind::Juggling)
@@ -10769,7 +11125,7 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
             }
             if let Some((_puid, amount)) = juggling_clone {
                 crate::event_log::flash_player_power(state, PowerKind::Juggling);
-                clone_card_to_hand(state, card_uid, amount, false);
+                clone_card_to_hand(state, card_uid, amount);
             }
         }
     }
@@ -10835,6 +11191,36 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
                 PowerKind::Strength,
                 amount,
             );
+        }
+    }
+
+    // Curl Up waits for all hits of the card, then grants block before
+    // Oblivion applies Doom and can trigger Sleight of Flesh.
+    if power_kind_live(state, PowerKind::CurlUp) {
+        let latched: SmallVec<[(CreatureUid, i32, crate::PowerUid); 2]> = state
+            .powers
+            .iter()
+            .filter(|p| p.kind == PowerKind::CurlUp && p.counter == 1 && p.amount > 0)
+            .filter_map(|p| {
+                state
+                    .creatures
+                    .iter()
+                    .find(|c| c.powers.iter().any(|pu| pu.0 == p.id) && c.current_hp > 0)
+                    .map(|c| (CreatureUid(c.id), p.amount, crate::PowerUid(p.id)))
+            })
+            .collect();
+        for (owner, amount, pid) in latched {
+            apply_effects(
+                state,
+                &[Effect::GainBlockCreature {
+                    target: CreatureRef::Enemy(owner),
+                    amount,
+                }],
+            );
+            state.powers.retain(|p| p.id != pid.0);
+            for c in &mut state.creatures {
+                c.powers.retain(|u| u.0 != pid.0);
+            }
         }
     }
 
@@ -10925,45 +11311,6 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
         }
     }
 
-    if power_kind_live(state, PowerKind::CurlUp) {
-        let latched: SmallVec<[(CreatureUid, i32, crate::PowerUid); 2]> = state
-            .powers
-            .iter()
-            .filter(|p| p.kind == PowerKind::CurlUp && p.counter == 1 && p.amount > 0)
-            .filter_map(|p| {
-                state
-                    .creatures
-                    .iter()
-                    .find(|c| c.powers.iter().any(|pu| pu.0 == p.id) && c.current_hp > 0)
-                    .map(|c| (CreatureUid(c.id), p.amount, crate::PowerUid(p.id)))
-            })
-            .collect();
-        for (owner, amount, pid) in latched {
-            apply_effects(
-                state,
-                &[Effect::GainBlockCreature {
-                    target: CreatureRef::Enemy(owner),
-                    amount,
-                }],
-            );
-            state.powers.retain(|p| p.id != pid.0);
-            for c in &mut state.creatures {
-                c.powers.retain(|u| u.0 != pid.0);
-            }
-        }
-    }
-
-    if power_kind_live(state, PowerKind::Skittish) {
-        grant_latched_skittish(state);
-        // Disarm any latch that could not be granted (owner died to the very
-        // card that armed it) so it cannot fire on a later play this turn.
-        for p in &mut state.powers {
-            if p.kind == PowerKind::Skittish {
-                p.skip_next_tick = false;
-            }
-        }
-    }
-
     if power_kind_live(state, PowerKind::Monologue) {
         let monologue_grants: SmallVec<[(crate::PowerUid, i32); 2]> = player_power_uids
             .iter()
@@ -11006,6 +11353,7 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardCtx) {
             }
         }
     }
+    cards_before_relics
 }
 
 fn reduce_midnight_costs_v0111(state: &mut CombatState) {
@@ -11045,6 +11393,11 @@ pub fn dispatch_after_card_exhausted(
     if crate::combat_loop::combat_is_ending(state) {
         return;
     }
+
+    // An exhaust is not part of an attack: Skittish block earned by a hit
+    // earlier in the same card is already up when exhaust effects (Charon's
+    // Ashes) deal their damage.
+    grant_latched_skittish(state);
 
     if state.game_version >= crate::GameVersion::V0_111_0 {
         reduce_midnight_costs_v0111(state);
@@ -11104,11 +11457,16 @@ pub fn dispatch_after_card_exhausted(
     }
 
     if ctx.card_id == Some(CardId::DrumOfBattleCard) {
-        let upgraded = ctx
+        // The card's own replays repeat its energy payout, but it exhausts only once.
+        let energy = ctx
             .card_uid
             .and_then(|uid| state.cards.get(uid.0.get() as usize - 1))
-            .is_some_and(|c| c.upgraded);
-        let energy = if upgraded { 3 } else { 2 };
+            .map_or(2, |card| {
+                let amount = if card.upgraded { 3 } else { 2 };
+                let replays = card.base_replay_count
+                    + crate::enchantment_hooks::enchant_play_count_bonus(card);
+                amount * (1 + replays)
+            });
         state.gain_energy(energy);
     }
 }
@@ -11164,9 +11522,7 @@ pub fn dispatch_on_card_drawn(state: &CombatState, ctx: &CardDrawnCtx) {
 }
 
 /// Fire `before_turn_end` on every listener and apply any deferred
-/// [`Effect`]s post-walk. **Bead `sts2-rs-rnv6`**: signature growth from
-/// `&CombatState` to `&mut CombatState` so `HailstormPower`'s per-enemy
-/// [`Effect::DealHpLoss`] emissions drain through [`apply_effects`].
+/// [`Effect`]s post-walk.
 /// Mirrors the collect/apply split already used by
 /// [`dispatch_after_side_turn_start`] (Poison / `DemonForm` /
 /// `NoxiousFumes` / Loop) — see [`collect_before_turn_end`] for the
@@ -11188,7 +11544,7 @@ pub fn dispatch_before_turn_end(state: &mut CombatState, ctx: &TurnSideCtx) {
 fn dispatch_before_turn_end_seated(state: &mut CombatState, ctx: &TurnSideCtx) {
     power_hook_dispatch(state, PowerHook::BeforeTurnEnd, |state| {
         let effects = collect_before_turn_end(state, ctx);
-        apply_effects(state, &effects);
+        apply_doom_batch(state, &effects);
     });
 }
 
@@ -11632,12 +11988,102 @@ fn dispatch_after_turn_end_seated(state: &mut CombatState, ctx: &TurnSideCtx) {
     });
 }
 
+/// Turn-end damage can strip powers while their effects are queued. The
+/// queued stat changes still resolve, but cleanup must not touch a new
+/// power that reused the old ID (e.g. Strength restored after Demise).
+fn apply_turn_end_effects(state: &mut CombatState, effects: &[Effect]) {
+    if !effects.iter().any(|e| {
+        matches!(
+            e,
+            Effect::DealHpLoss { .. } | Effect::DoomKillIfDoomed { .. }
+        )
+    }) {
+        return apply_effects(state, effects);
+    }
+    let listener_kind = |state: &CombatState, effect: &Effect| {
+        let listener = match effect {
+            Effect::RemovePower { listener }
+            | Effect::DecrementPowerAmount { listener, .. }
+            | Effect::TickPowerOrSkip { listener, .. }
+            | Effect::SetPowerCounter { listener, .. } => *listener,
+            _ => return None,
+        };
+        let ListenerRef::Power(uid) = listener else {
+            return None;
+        };
+        state.powers.get_by_id(uid.0).map(|p| p.kind)
+    };
+    let kinds: SmallVec<[_; 4]> = effects.iter().map(|e| listener_kind(state, e)).collect();
+    for (effect, expected) in effects.iter().zip(kinds) {
+        if listener_kind(state, effect) == expected {
+            apply_effect(state, *effect);
+        }
+    }
+}
+
 /// The body of [`dispatch_after_turn_end`], run when its liveness bit is set.
 fn dispatch_after_turn_end_body(state: &mut CombatState, ctx: &TurnSideCtx) {
     // Bead `sts2-rs-6ynt.6.1`: collect deferred effects from the
     // SetupStrike / ManglePower listener arms, then apply post-walk
     // so the listener iteration doesn't observe mutated power state.
+    // Asleep ticks before the other turn-end powers (it is the older power):
+    // Demise damage on the last sleeping turn finds her already awake, so it
+    // does not stun her.
+    if ctx.side == Side::Enemy && !state.coop.seat_pass {
+        // AsleepPower tick (LagavulinMatriarch), GH #362. Same shape as the
+        // Slumber lane above and, until now, entirely missing: a whole-workspace
+        // grep for `PowerKind::Asleep` found only the spawn table and the
+        // damage-wake leg, so nothing ever decremented it. The world ticks
+        // ASLEEP 3 → 2 → 1 → gone; the mirror sat +1 at every snapshot and
+        // still held ASLEEP 1 + PLATING 10 + 10 block on the wake turn (6
+        // records in the 2026-08-03 live Necrobinder A1 corpus, 2 more in
+        // Regent) — the search planned against an elite asleep a turn longer
+        // than it really is, with phantom Plating, and mis-timed the wake.
+        if power_kind_live(state, PowerKind::Asleep) {
+            let sleeping = creatures_with_live_power(state, PowerKind::Asleep);
+            for uid in sleeping {
+                tick_asleep_and_maybe_wake(state, uid);
+            }
+        }
+        // Slumber (Slumbering Beetle) ticks the same way, before the other
+        // turn-end powers: with Demise on it, the tick comes first and the
+        // Demise damage second. Slumber 2 → tick to 1 → the damage wakes it
+        // stunned with its Plating kept; Slumber 1 → the tick rolls it out
+        // (Plating shed) and the damage finds it already awake.
+        if power_kind_live(state, PowerKind::Slumber) {
+            let slumbering = creatures_with_live_power(state, PowerKind::Slumber);
+            for uid in slumbering {
+                tick_slumber_and_maybe_wake(state, uid, /* refresh_telegraph */ true);
+            }
+        }
+    }
+    let ordered_player_end =
+        ctx.side == Side::Player && state.game_version >= crate::GameVersion::V0_111_0;
+    // Older versions resolve Dark Embrace after the walk, so remember if
+    // No Draw was still active at the time of the deferred draw.
+    let mut no_draw_blocked_embraces: SmallVec<[std::num::NonZeroU32; 2]> = SmallVec::new();
+    if ctx.side == Side::Player
+        && !ordered_player_end
+        && power_kind_live(state, PowerKind::DarkEmbrace)
+        && power_kind_live(state, PowerKind::NoDraw)
+    {
+        let uids = state.player_power_uids();
+        let kind_of = |uid: &PowerUid| state.powers.get_by_id(uid.0).map(|p| p.kind);
+        let no_draw = uids
+            .iter()
+            .filter(|u| kind_of(u) == Some(PowerKind::NoDraw))
+            .map(|u| u.0)
+            .max();
+        if let Some(no_draw) = no_draw {
+            no_draw_blocked_embraces.extend(
+                uids.iter()
+                    .filter(|u| kind_of(u) == Some(PowerKind::DarkEmbrace) && u.0 < no_draw)
+                    .map(|u| u.0),
+            );
+        }
+    }
     let mut effects: SmallVec<[Effect; 4]> = SmallVec::new();
+    let mut late_block_snapshot = false;
     // present_kinds gate (perf-gates sweep 2026-07-04): [`after_turn_end`]'s
     // power arms only react to kinds in [`AFTER_TURN_END_ARMS`] (relics
     // return `None` up front), so the walk is skipped when none is live. See
@@ -11646,12 +12092,18 @@ fn dispatch_after_turn_end_body(state: &mut CombatState, ctx: &TurnSideCtx) {
         .powers
         .present_kinds()
         .intersects(&AFTER_TURN_END_ARMS)
+        || (ordered_player_end
+            && (power_kind_live(state, PowerKind::DarkEmbrace)
+                || power_kind_live(state, PowerKind::ConsumingShadow)))
     {
-        if ctx.side == Side::Player && state.game_version >= crate::GameVersion::V0_111_0 {
+        if ordered_player_end {
             let mut player_uids = state.player_power_uids();
             player_uids.sort_unstable_by_key(|u| u.0);
-            let rest = iter_power_listeners(state)
-                .filter(|l| !matches!(l, ListenerRef::Power(u) if player_uids.contains(u)));
+            // Snapshot listener IDs so powers created by an autoplay wait
+            // until next turn. Existing powers can still gain stacks.
+            let rest: SmallVec<[_; 8]> = iter_power_listeners(state)
+                .filter(|l| !matches!(l, ListenerRef::Power(u) if player_uids.contains(u)))
+                .collect();
             let mut late: SmallVec<[Effect; 2]> = SmallVec::new();
             for listener in player_uids
                 .iter()
@@ -11659,6 +12111,38 @@ fn dispatch_after_turn_end_body(state: &mut CombatState, ctx: &TurnSideCtx) {
                 .map(ListenerRef::Power)
                 .chain(rest)
             {
+                if let ListenerRef::Power(uid) = listener {
+                    if state.powers.get_by_id(uid.0).is_some_and(|p| {
+                        p.kind == PowerKind::ConsumingShadow && player_uids.contains(&uid)
+                    }) {
+                        // Earlier powers can remove Focus or kill the player via Doom.
+                        // A lethal evoke ends combat before any later Doom can fire.
+                        apply_turn_end_effects(state, &effects);
+                        effects.clear();
+                        crate::combat_loop::consuming_shadow_evoke(state);
+                        if !state.enemy_uids.is_empty() {
+                            crate::combat_loop::check_combat_end(state);
+                        }
+                        if state.is_over {
+                            return;
+                        }
+                        continue;
+                    }
+                    if let Some(power) = state.powers.get_mut_by_id(uid.0).filter(|p| {
+                        p.kind == PowerKind::DarkEmbrace
+                            && p.counter > 0
+                            && player_uids.contains(&uid)
+                    }) {
+                        // Hellraiser can play a Strike during this draw. Resolve
+                        // earlier expirations first, then read later powers anew.
+                        let count = power.amount.saturating_mul(power.counter);
+                        power.counter = 0;
+                        apply_turn_end_effects(state, &effects);
+                        effects.clear();
+                        let _ = state.draw_into_hand_card_effect(count);
+                        continue;
+                    }
+                }
                 if let Some(listener_effects) = after_turn_end(state, listener, ctx) {
                     let is_late = matches!(listener, ListenerRef::Power(u)
                         if state.powers.get_by_id(u.0).is_some_and(|p| p.kind == PowerKind::Disintegration));
@@ -11667,6 +12151,16 @@ fn dispatch_after_turn_end_body(state: &mut CombatState, ctx: &TurnSideCtx) {
                     } else {
                         effects.extend(listener_effects);
                     }
+                }
+            }
+            if !late.is_empty() {
+                // Parrying Shield reads the block left after Constrict's
+                // damage but before Disintegration's.
+                apply_turn_end_effects(state, &effects);
+                effects.clear();
+                late_block_snapshot = !state.coop.seat_pass;
+                if late_block_snapshot {
+                    state.combat_log.block_before_late_turn_end = state.player.block;
                 }
             }
             effects.extend(late);
@@ -11691,9 +12185,15 @@ fn dispatch_after_turn_end_body(state: &mut CombatState, ctx: &TurnSideCtx) {
     debug_assert_skipped_relic_walk(state, "after_turn_end", |listener| {
         after_turn_end(state, listener, ctx).is_none()
     });
-    apply_effects(state, &effects);
+    apply_turn_end_effects(state, &effects);
+    if ctx.side == Side::Player && !state.coop.seat_pass && !late_block_snapshot {
+        state.combat_log.block_before_late_turn_end = state.player.block;
+    }
 
-    if ctx.side == Side::Player && power_kind_live(state, PowerKind::DarkEmbrace) {
+    if !ordered_player_end
+        && ctx.side == Side::Player
+        && power_kind_live(state, PowerKind::DarkEmbrace)
+    {
         let mut pending_de_draws: SmallVec<[(std::num::NonZeroU32, i32); 2]> = SmallVec::new();
         for uid in state.player_power_uids() {
             if let Some(power) = state.powers.get_by_id(uid.0) {
@@ -11705,6 +12205,9 @@ fn dispatch_after_turn_end_body(state: &mut CombatState, ctx: &TurnSideCtx) {
         for (power_id, draw_amount) in pending_de_draws {
             if let Some(power) = state.powers.iter_mut().find(|p| p.id == power_id) {
                 power.counter = 0;
+            }
+            if no_draw_blocked_embraces.contains(&power_id) {
+                continue;
             }
             let _ = state.draw_into_hand_card_effect(draw_amount);
         }
@@ -11743,31 +12246,6 @@ fn dispatch_after_turn_end_body(state: &mut CombatState, ctx: &TurnSideCtx) {
     if ctx.side == Side::Enemy {
         let effects = collect_on_turn_end_enemy_side(state, &TurnSelfCtx::default());
         apply_effects(state, &effects);
-    }
-    // The enemies' own turn-end lanes: once, never in a co-op seat pass.
-    if ctx.side == Side::Enemy && !state.coop.seat_pass {
-        if power_kind_live(state, PowerKind::Slumber) {
-            let slumbering = creatures_with_live_power(state, PowerKind::Slumber);
-            for uid in slumbering {
-                tick_slumber_and_maybe_wake(state, uid, /* refresh_telegraph */ true);
-            }
-        }
-
-        // AsleepPower tick (LagavulinMatriarch), GH #362. Same shape as the
-        // Slumber lane above and, until now, entirely missing: a whole-workspace
-        // grep for `PowerKind::Asleep` found only the spawn table and the
-        // damage-wake leg, so nothing ever decremented it. The world ticks
-        // ASLEEP 3 → 2 → 1 → gone; the mirror sat +1 at every snapshot and
-        // still held ASLEEP 1 + PLATING 10 + 10 block on the wake turn (6
-        // records in the 2026-08-03 live Necrobinder A1 corpus, 2 more in
-        // Regent) — the search planned against an elite asleep a turn longer
-        // than it really is, with phantom Plating, and mis-timed the wake.
-        if power_kind_live(state, PowerKind::Asleep) {
-            let sleeping = creatures_with_live_power(state, PowerKind::Asleep);
-            for uid in sleeping {
-                tick_asleep_and_maybe_wake(state, uid);
-            }
-        }
     }
 }
 
@@ -11921,6 +12399,25 @@ const BEFORE_SIDE_TURN_START_KINDS: crate::PowerKindSet = crate::PowerKindSet::f
     PowerKind::Unmovable,
 ]);
 
+/// Player powers tick before their relics grant new powers (e.g. Blur).
+/// Enemy powers such as Rampart resolve after relics, including orb evocations.
+pub(crate) fn dispatch_player_side_turn_start(
+    state: &mut CombatState,
+    fire_relics: impl FnOnce(&mut CombatState),
+) {
+    let ctx = TurnSideCtx::default();
+    power_hook_dispatch(state, PowerHook::AfterSideTurnStart, |state| {
+        let effects = collect_side_start_from(state, &ctx, friendly_power_listeners(state));
+        apply_effects(state, &effects);
+    });
+    crate::coop::seat_pass(state, &ctx, dispatch_after_side_turn_start_seated);
+    fire_relics(state);
+    power_hook_dispatch(state, PowerHook::AfterSideTurnStart, |state| {
+        let effects = collect_side_start_from(state, &ctx, enemy_power_listeners(state));
+        apply_effects(state, &effects);
+    });
+}
+
 /// Fire `after_side_turn_start` on every listener and apply any deferred
 /// [`Effect`]s post-walk. **Bead sts2-rs-3to (P2-2b)**: takes `&mut state`
 /// (was `&state`) so Poison's self-tick + amount-decrement effects fire
@@ -12005,6 +12502,14 @@ pub fn collect_after_side_turn_start(
     state: &CombatState,
     ctx: &TurnSideCtx,
 ) -> SmallVec<[Effect; 4]> {
+    collect_side_start_from(state, ctx, iter_power_listeners(state))
+}
+
+fn collect_side_start_from(
+    state: &CombatState,
+    ctx: &TurnSideCtx,
+    listeners: impl Iterator<Item = ListenerRef>,
+) -> SmallVec<[Effect; 4]> {
     let mut effects: SmallVec<[Effect; 4]> = SmallVec::new();
     // present_kinds gate (perf-gates sweep 2026-07-04): the walk below only
     // reaches the [`after_side_turn_start`] arms in
@@ -12017,7 +12522,7 @@ pub fn collect_after_side_turn_start(
         .present_kinds()
         .intersects(&AFTER_SIDE_TURN_START_WALK_ARMS)
     {
-        for listener in iter_power_listeners(state) {
+        for listener in listeners {
             // Folded `AfterPlayerTurnStart` powers (Inferno / Loop / SummonNextTurn /
             // CrimsonMantle) are dispatched by `combat_loop` in the auto-play
             // cluster over the pre-auto-play snapshot — skip them here so they
@@ -12445,34 +12950,43 @@ pub fn dispatch_after_power_applied(state: &mut CombatState, ctx: &PowerAppliedC
     );
     if target_is_enemy && is_debuff && !is_temporary {
         if let Some(target_uid) = ctx.target.to_creature_uid(state) {
-            let sof_amounts: SmallVec<[i32; 2]> = state
-                .player_power_uids()
-                .into_iter()
-                .filter_map(|puid| state.powers.get_by_id(puid.0))
-                .filter(|p| p.kind == PowerKind::SleightOfFlesh && p.amount > 0)
-                .map(|p| p.amount)
-                .collect();
-            for amount in sof_amounts {
-                // Re-check the target is still alive between per-instance hits
-                // (a prior hit could have killed it).
-                let alive = state
-                    .creatures
-                    .iter()
-                    .any(|c| c.id == target_uid.0 && c.current_hp > 0);
-                if !alive {
-                    break;
-                }
-                crate::event_log::flash_player_power(state, PowerKind::SleightOfFlesh);
-                crate::damage::apply_damage(
-                    state,
-                    CreatureRef::Player,
-                    target_uid,
-                    amount,
-                    ValueProps::UNPOWERED,
-                    None,
-                );
-            }
+            sleight_of_flesh_on_enemy_debuffed(state, target_uid);
         }
+    }
+}
+
+/// Sleight of Flesh: the player's power damages an enemy each time the
+/// player debuffs it. Called from the after-power-applied dispatch for
+/// debuff power kinds, and directly by effects that lower an enemy's
+/// Strength without a wrapper power (Shared Fate, Malaise), which the game
+/// also counts as a debuff but which do not go through that dispatch.
+pub fn sleight_of_flesh_on_enemy_debuffed(state: &mut CombatState, target_uid: CreatureUid) {
+    let sof_amounts: SmallVec<[i32; 2]> = state
+        .player_power_uids()
+        .into_iter()
+        .filter_map(|puid| state.powers.get_by_id(puid.0))
+        .filter(|p| p.kind == PowerKind::SleightOfFlesh && p.amount > 0)
+        .map(|p| p.amount)
+        .collect();
+    for amount in sof_amounts {
+        // Re-check the target is still alive between per-instance hits
+        // (a prior hit could have killed it).
+        let alive = state
+            .creatures
+            .iter()
+            .any(|c| c.id == target_uid.0 && c.current_hp > 0);
+        if !alive {
+            break;
+        }
+        crate::event_log::flash_player_power(state, PowerKind::SleightOfFlesh);
+        crate::damage::apply_damage(
+            state,
+            CreatureRef::Player,
+            target_uid,
+            amount,
+            ValueProps::UNPOWERED,
+            None,
+        );
     }
 }
 
@@ -13427,10 +13941,30 @@ mod tests {
     }
 
     #[test]
+    fn serpent_form_skips_target_roll_when_only_minions_survive() {
+        let (mut state, _) = state_with_player_power(PowerKind::SerpentForm, 4);
+        state.player.current_hp = 50;
+        let _ = state.spawn_enemy(MonsterKind::Ovicopter);
+        let egg = state.spawn_enemy(MonsterKind::ToughEgg);
+        crate::card_effects::apply_power_to_creature(&mut state, egg, PowerKind::Minion, 1);
+        let egg_hp = state.creatures[1].current_hp;
+        let rolls = state.run_rng.combat_targets.counter();
+
+        dispatch_before_card_played_powers(&mut state, 0, false);
+        state.creatures[0].current_hp = 0;
+        dispatch_after_card_played(&mut state, &CardCtx::default());
+
+        assert_eq!(state.run_rng.combat_targets.counter(), rolls);
+        assert_eq!(state.creatures[1].current_hp, egg_hp);
+        assert_eq!(state.powers[0].counter, 0);
+    }
+
+    #[test]
     fn serpent_form_tick_uses_pre_stack_amount_snapshot() {
         use smallvec::SmallVec;
 
         let mut state = CombatState::default();
+        state.player.current_hp = 50;
         let pid = NonZeroU32::new(1).unwrap();
         state.powers.push(Power {
             id: pid,
@@ -13495,6 +14029,7 @@ mod tests {
         use smallvec::SmallVec;
 
         let mut state = CombatState::default();
+        state.player.current_hp = 50;
         let panache_pid = NonZeroU32::new(1).unwrap();
         let serpent_pid = NonZeroU32::new(2).unwrap();
         // Panache applied FIRST (counter 1 → decrements to 0 → triggers AoE 14).
@@ -13752,6 +14287,50 @@ mod tests {
             power.amount = 2;
         }
         assert_eq!(dispatch_modify_card_cost(&state, &attack_ctx), 3);
+    }
+
+    #[test]
+    fn banshees_cry_cost_roll_hides_only_earlier_discounts() {
+        let (mut state, _) = state_with_player_power(PowerKind::BorrowedTime, 1);
+        state.combat_log.ethereal_cards_played_this_combat = 5;
+        let uid = crate::card_effects::spawn_card_into_hand(
+            &mut state,
+            crate::Card {
+                card_id: CardId::BansheesCry,
+                card_type: crate::cards::CardType::Attack,
+                cost: 9,
+                ..crate::Card::pod_defaults()
+            },
+        );
+        assert_eq!(effective_card_cost(&state, uid), 0);
+        state.cards[0].set_random_cost(0, &state.combat_log);
+        assert_eq!(effective_card_cost(&state, uid), 1);
+        state.cards[0].set_random_cost(2, &state.combat_log);
+        state.combat_log.ethereal_cards_played_this_combat += 1;
+        state.discount_banshees_cry_on_ethereal_played();
+        assert_eq!(effective_card_cost(&state, uid), 1);
+        state.combat_log.ethereal_cards_played_this_combat += 1;
+        state.discount_banshees_cry_on_ethereal_played();
+        assert_eq!(effective_card_cost(&state, uid), 0);
+    }
+
+    #[test]
+    fn borrowed_time_preserves_energy_for_x_cost_cards() {
+        let (mut state, _) = state_with_player_power(PowerKind::BorrowedTime, 2);
+        state.player.energy = 8;
+        let uid = crate::card_effects::spawn_card_into_hand(
+            &mut state,
+            crate::Card {
+                card_id: CardId::Volley,
+                card_type: crate::cards::CardType::Attack,
+                cost: -1,
+                ..crate::Card::pod_defaults()
+            },
+        );
+        let cost = effective_card_cost(&state, uid);
+        crate::combat_loop::spend_card_energy(&mut state, 0, cost);
+        assert_eq!(state.cards[0].energy_spent, 8);
+        assert_eq!(state.player.energy, 0);
     }
 
     #[test]
@@ -14290,6 +14869,19 @@ mod tests {
     }
 
     #[test]
+    fn veilpiercer_discounts_the_next_card_made_ethereal_by_hex() {
+        let (mut state, _) = state_with_player_power(PowerKind::Veilpiercer, 1);
+        let uid = push_test_card(&mut state, 1, CardId::StrikeNecrobinder);
+        assert_eq!(effective_card_cost(&state, uid), 1);
+
+        crate::apply_player_power_legacy(&mut state, PowerKind::Hex, 2);
+        assert_eq!(effective_card_cost(&state, uid), 0);
+        let ethereal = crate::combat_loop::card_is_ethereal_at_play(&state, &state.cards[0]);
+        dispatch_before_card_played_powers(&mut state, 0, ethereal);
+        assert_eq!(effective_card_cost(&state, uid), 1);
+    }
+
+    #[test]
     fn effective_card_cost_flatten_is_zero_after_osty_attacked_this_turn() {
         use crate::cards::{CardId, CardTags, CardType, TargetType};
         let mut state = CombatState::default();
@@ -14314,12 +14906,21 @@ mod tests {
         // No Osty attack yet this turn → full base cost.
         assert_eq!(state.combat_log.osty_attacks_this_turn, 0);
         assert_eq!(effective_card_cost(&state, uid), 2);
-        // Osty has attacked → FLATTEN is free for the rest of the turn.
+        // Flatten is free until a later cost roll replaces that discount.
         state.combat_log.osty_attacks_this_turn = 1;
         assert_eq!(effective_card_cost(&state, uid), 0);
-        // Turn-start reset of the counter restores the base cost.
+        state.player.hand.push(uid);
+        state.snecko_randomize_hand_costs();
+        assert_eq!(effective_card_cost(&state, uid), i32::from(state.cards[0].cost));
+        state.combat_log.osty_attacks_this_turn = 2;
+        assert_eq!(effective_card_cost(&state, uid), 0);
+        state.cards[0].set_drawn_cost(3, &state.combat_log);
+        assert_eq!(effective_card_cost(&state, uid), 3);
+        state.combat_log.osty_attacks_this_turn = 3;
+        assert_eq!(effective_card_cost(&state, uid), 0);
+        // Turn-start reset of the counter restores the underlying cost.
         state.combat_log.osty_attacks_this_turn = 0;
-        assert_eq!(effective_card_cost(&state, uid), 2);
+        assert_eq!(effective_card_cost(&state, uid), 3);
     }
 
     #[test]
@@ -14369,6 +14970,10 @@ mod tests {
         assert_eq!(effective_card_cost(&state, x_power.uid), 0);
 
         crate::card_effects::apply_power_to_creature(&mut state, player, PowerKind::FreePower, 1);
+        state.player.draw.push(power.uid);
+        assert_eq!(effective_card_cost(&state, power.uid), 1);
+        state.player.draw.clear();
+        state.player.hand.push(power.uid);
         assert_eq!(effective_card_cost(&state, power.uid), 0);
     }
 
@@ -14603,18 +15208,16 @@ mod tests {
     }
 
     #[test]
-    fn foregone_conclusion_fast_path_unpins_stale_pin() {
+    fn foregone_conclusion_takes_all_in_draw_order_and_unpins() {
         use crate::cards::{CardId, CardType, TargetType};
-        // ForegoneConclusion Amount=2, exactly 2 cards in draw: `sorted.len()
-        // <= take` so the auto-take fast path fires (no surfaced choice).
         let (mut state, power_uid) = state_with_player_power(PowerKind::ForegoneConclusion, 2);
         state.player.deferred_draw_order = true;
         let mut uids = Vec::new();
-        for i in 0..2u32 {
-            let uid = crate::CardUid::new(i + 1).expect("nz");
+        for (i, card_id) in (1..).zip([CardId::StrikeIronclad, CardId::Bash]) {
+            let uid = crate::CardUid::new(i).expect("nz");
             state.cards.push(crate::Card {
                 uid,
-                card_id: CardId::StrikeIronclad,
+                card_id,
                 card_type: CardType::Attack,
                 target_type: TargetType::Enemy,
                 ..crate::Card::pod_defaults()
@@ -14628,7 +15231,7 @@ mod tests {
 
         dispatch_before_hand_draw_powers(&mut state);
 
-        assert_eq!(state.player.hand.len(), 2, "both cards taken (fast path)");
+        assert_eq!(state.player.hand.as_slice(), uids.as_slice());
         assert!(
             state.player.pinned_top.is_empty(),
             "the fast-take path must clear the stale pin on the removed card",
@@ -15150,6 +15753,9 @@ mod tests {
                 remaining: 1,
                 from_hand_draw: true,
                 resume_turn_setup: false,
+                until_non_attack: false,
+                scrape: None,
+                post_effect: None,
             }),
             "the undrawn remainder is stashed for the post-choice resume"
         );
@@ -17816,8 +18422,7 @@ mod tests {
             "1st enemy-turn-end: Nemesis applies Intangible(1)"
         );
 
-        // 2nd enemy-turn-end: Intangible arm removes it; Nemesis declines to
-        // re-apply (owner still Intangible in the snapshot).
+        // 2nd enemy-turn-end: Nemesis removes Intangible.
         dispatch_after_turn_end(&mut state, &TurnSideCtx { side: Side::Enemy });
         assert!(
             !has_intangible(&state),
@@ -17830,6 +18435,33 @@ mod tests {
             has_intangible(&state),
             "3rd enemy-turn-end: Nemesis re-applies Intangible(1)"
         );
+    }
+
+    #[test]
+    fn demise_uses_intangible_after_the_nemesis_toggle() {
+        let mut state = CombatState::default();
+        state.game_version = crate::GameVersion::V0_111_0;
+        let enemy = state.spawn_enemy(MonsterKind::Nibbit);
+        crate::card_effects::apply_power_to_creature(&mut state, enemy, PowerKind::Nemesis, 1);
+        crate::card_effects::apply_power_to_creature(&mut state, enemy, PowerKind::Demise, 9);
+        let hp = |s: &CombatState| crate::creature_by_id(&s.creatures, enemy.0).unwrap().current_hp;
+        for loss in [1, 9, 1] {
+            let before = hp(&state);
+            dispatch_after_turn_end(&mut state, &TurnSideCtx { side: Side::Enemy });
+            assert_eq!(before - hp(&state), loss);
+        }
+    }
+
+    #[test]
+    fn demise_before_ordinary_intangible_is_capped_on_its_last_turn() {
+        let mut state = CombatState::default();
+        let enemy = state.spawn_enemy(MonsterKind::Nibbit);
+        crate::card_effects::apply_power_to_creature(&mut state, enemy, PowerKind::Demise, 9);
+        crate::card_effects::apply_power_to_creature(&mut state, enemy, PowerKind::Intangible, 1);
+        let before = crate::creature_by_id(&state.creatures, enemy.0).unwrap().current_hp;
+        dispatch_after_turn_end(&mut state, &TurnSideCtx { side: Side::Enemy });
+        let after = crate::creature_by_id(&state.creatures, enemy.0).unwrap().current_hp;
+        assert_eq!(before - after, 1);
     }
 
     #[test]
@@ -18633,6 +19265,33 @@ mod tests {
     }
 
     #[test]
+    fn danse_macabre_checks_cost_in_power_order_with_veilpiercer() {
+        for (veil_first, charges, block) in [(true, 1, 4), (false, 1, 0), (true, 2, 0)] {
+            let mut state = CombatState::default();
+            let veil = (PowerKind::Veilpiercer, charges);
+            let danse = (PowerKind::DanseMacabre, 4);
+            let powers = if veil_first {
+                [veil, danse]
+            } else {
+                [danse, veil]
+            };
+            for (kind, amount) in powers {
+                crate::apply_player_power_legacy(&mut state, kind, amount);
+            }
+            let uid = push_test_card(&mut state, 1, CardId::EndOfDays);
+            state.cards[0].card_type = crate::cards::CardType::Skill;
+            state.cards[0].cost = 3;
+            state.cards[0].set_combat_var(crate::cards::VarKey::EtherealThisCombat, 1);
+            state.player.play.push(uid);
+            let cost = effective_card_cost(&state, uid);
+            assert_eq!(cost, 0);
+            dispatch_before_card_played_powers(&mut state, cost, true);
+            assert_eq!(state.player.block, block);
+            assert_eq!(state.player_power_amount(PowerKind::Veilpiercer), charges - 1);
+        }
+    }
+
+    #[test]
     fn danse_macabre_grants_block_on_cost_two_or_more() {
         let (mut state, _pid) = state_with_player_power(PowerKind::DanseMacabre, 4);
 
@@ -19218,6 +19877,24 @@ mod tests {
                 card_source: None,
             },
         );
+    }
+
+    #[test]
+    fn juggernaut_skips_target_roll_when_only_minions_survive() {
+        let (mut state, _) = state_with_player_power(PowerKind::Juggernaut, 8);
+        state.player.current_hp = 50;
+        let _ = state.spawn_enemy(MonsterKind::Fabricator);
+        let bot = state.spawn_enemy(MonsterKind::Guardbot);
+        crate::card_effects::apply_power_to_creature(&mut state, bot, PowerKind::Minion, 1);
+        let bot_hp = state.creatures[1].current_hp;
+        let rolls = state.run_rng.combat_targets.counter();
+
+        // Ornamental Fan grants block after the killing attack resolves.
+        state.creatures[0].current_hp = 0;
+        crate::card_effects::gain_block_player(&mut state, 4);
+
+        assert_eq!(state.run_rng.combat_targets.counter(), rolls);
+        assert_eq!(state.creatures[1].current_hp, bot_hp);
     }
 
     /// q6bix F-C: Juggernaut applied to the player's MIRROR Creature
@@ -20160,8 +20837,9 @@ mod tests {
     }
 
     #[test]
-    fn rampart_grants_block_to_turret_operators_on_player_turn_start() {
+    fn rampart_grants_block_to_turret_operators_once_per_round() {
         let mut state = CombatState::default();
+        state.round = 1;
         state.player.current_hp = 50;
         state.player.max_hp = 50;
         let _player_uid = state.init_player_creature();
@@ -20242,6 +20920,21 @@ mod tests {
             0,
             "Rampart owner gains no block itself"
         );
+
+        // An extra player turn keeps the block left after attacking the turret.
+        let turret = state
+            .creatures
+            .iter()
+            .position(|c| c.id == turret_id)
+            .unwrap();
+        state.creatures[turret].block = 1;
+        dispatch_after_side_turn_start(&mut state, &TurnSideCtx { side: Side::Player });
+        assert_eq!(state.creatures[turret].block, 1);
+
+        state.creatures[turret].block = 0;
+        state.round = 2;
+        dispatch_after_side_turn_start(&mut state, &TurnSideCtx { side: Side::Player });
+        assert_eq!(state.creatures[turret].block, 25);
     }
 
     #[test]
@@ -20378,6 +21071,83 @@ mod tests {
             }
         }
         state
+    }
+
+    #[test]
+    fn hailstorm_hits_both_arms_before_crab_rage_grants_block() {
+        let mut state = kaiser_crab_scenario();
+        let crusher = state.creatures.iter_mut().find(|c| c.id.get() == 10).unwrap();
+        crusher.current_hp = 4;
+        let player = state.player.creature_uid.unwrap();
+        crate::card_effects::apply_power_to_creature(&mut state, player, PowerKind::Hailstorm, 8);
+        state.player.orbs = crate::orbs::OrbSlots::with_default_capacity();
+        crate::orbs::channel_orb(&mut state, crate::orbs::Orb::Frost);
+
+        dispatch_before_turn_end(&mut state, &TurnSideCtx { side: Side::Player });
+
+        let rocket = state.creatures.iter().find(|c| c.id.get() == 11).unwrap();
+        assert_eq!((rocket.current_hp, rocket.block), (92, 99));
+    }
+
+    #[test]
+    fn the_bomb_hits_both_arms_before_crab_rage_grants_block() {
+        let mut state = kaiser_crab_scenario();
+        let crusher = state.creatures.iter_mut().find(|c| c.id.get() == 10).unwrap();
+        crusher.current_hp = 28;
+        let player = state.player.creature_uid.unwrap();
+        crate::card_effects::apply_power_to_creature(&mut state, player, PowerKind::TheBomb, 1);
+        let bomb = state.powers.iter_mut().find(|p| p.kind == PowerKind::TheBomb).unwrap();
+        bomb.counter = 40;
+
+        dispatch_before_turn_end(&mut state, &TurnSideCtx { side: Side::Player });
+
+        let rocket = state.creatures.iter().find(|c| c.id.get() == 11).unwrap();
+        assert_eq!((rocket.current_hp, rocket.block), (60, 99));
+    }
+
+    #[test]
+    fn crab_rage_waits_for_gremlin_horn_draw_but_surrounded_turns_immediately() {
+        crate::relic_effects::ensure_installed();
+        for area in [false, true] {
+            let mut state = kaiser_crab_scenario();
+            let crusher = state.enemy_uids[0];
+            let rocket = state.enemy_uids[1];
+            crate::creature_by_id_mut(&mut state.creatures, rocket.0).unwrap().current_hp = 6;
+            let player = state.player.creature_uid.unwrap();
+            crate::card_effects::apply_power_to_creature(&mut state, player, PowerKind::Stratagem, 1);
+            state
+                .relics
+                .push(crate::Relic::new(NonZeroU32::MIN, crate::RelicKind::GremlinHorn));
+            push_draw_test_card(&mut state);
+            push_draw_test_card(&mut state);
+            state.player.discard.append(&mut state.player.draw);
+
+            let attack = DamageCtx {
+                dealer: CreatureRef::Enemy(crusher),
+                target: CreatureRef::Player,
+                props: ValueProps::MOVE,
+            };
+            let block = |s: &CombatState| crate::creature_by_id(&s.creatures, crusher.0).unwrap().block;
+            assert_eq!(modify_damage(&state, 14, &attack), 21);
+            if area {
+                crate::card_effects::deal_damage_to_all_alive_enemies(
+                    &mut state,
+                    6,
+                    ValueProps::MOVE,
+                    None,
+                );
+            } else {
+                crate::card_effects::deal_damage_player_to_enemy(&mut state, rocket, 6);
+            }
+
+            assert!(state.pending_choice.is_some());
+            assert_eq!(modify_damage(&state, 14, &attack), 14);
+            assert_eq!(block(&state), 0);
+            crate::resolve_choice_atomic_apply(&mut state, &[0]);
+            assert_eq!(state.player.hand.len(), 2);
+            assert_eq!(modify_damage(&state, 14, &attack), 20);
+            assert_eq!(block(&state), 99);
+        }
     }
 
     #[test]
@@ -20530,6 +21300,13 @@ mod tests {
             facing(&state),
             SURROUNDED_FACING_LEFT,
             "player re-faces toward the lone surviving arm"
+        );
+
+        update_surrounded_facing(&mut state, rocket);
+        assert_eq!(
+            facing(&state),
+            SURROUNDED_FACING_LEFT,
+            "an auto-play targeting the dead arm keeps the player facing the survivor"
         );
     }
 
@@ -21089,6 +21866,24 @@ mod tests {
     }
 
     #[test]
+    fn plating_enemy_grants_block_on_each_player_turn_start_in_round_one() {
+        let (mut state, _) = state_with_enemy_power(PowerKind::Plating, 8);
+        let player_start = TurnSideCtx { side: Side::Player };
+        state.round = 1;
+        dispatch_before_side_turn_start(&mut state, &player_start);
+        assert_eq!(state.creatures[0].block, 8);
+
+        // A Strike leaves 2 block before Ambergris grants another player turn.
+        state.creatures[0].block = 2;
+        dispatch_before_side_turn_start(&mut state, &player_start);
+        assert_eq!(state.creatures[0].block, 10);
+
+        state.round = 2;
+        dispatch_before_side_turn_start(&mut state, &player_start);
+        assert_eq!(state.creatures[0].block, 10);
+    }
+
+    #[test]
     fn plating_enemy_regrants_block_to_owner_on_enemy_turn_end() {
         let (mut state, _) = state_with_enemy_power(PowerKind::Plating, 15);
         state.round = 1;
@@ -21299,6 +22094,92 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn stampede_triggers_unceasing_top_only_if_the_last_attack_plays() {
+        crate::relic_effects::ensure_installed();
+        for prior_plays in [1, 2] {
+            let mut state = stampede_arena(3);
+            state.spawn_enemy(MonsterKind::Nibbit);
+            let draw = state.player.hand.pop().unwrap();
+            state.player.draw.push(draw);
+            state
+                .relics
+                .push(Relic::new(relic_uid(1).0, RelicKind::UnceasingTop));
+            state.powers.get_mut_by_id(power_uid(1).0).unwrap().amount = 2;
+            let sloth = power_uid(2);
+            state.powers.push(Power::new(sloth.0, PowerKind::Sloth, 3));
+            state.player.powers.push(sloth);
+            state.player.card_plays_started_this_turn = prior_plays;
+
+            assert!(crate::combat_loop::run_stampede_auto_post_play(&mut state));
+            assert_eq!(state.player.card_plays_started_this_turn, 3);
+            if prior_plays == 1 {
+                assert_eq!(state.player.hand.as_slice(), &[draw]);
+            } else {
+                assert!(state.player.hand.is_empty());
+                assert_eq!(state.player.draw.as_slice(), &[draw]);
+            }
+        }
+    }
+
+    #[test]
+    fn stampede_only_plays_one_bound_attack_per_turn() {
+        use crate::card_afflictions::{CardAffliction, CardAfflictionKind};
+        let mut state = stampede_arena(0);
+        state.spawn_enemy(MonsterKind::Nibbit);
+        state.powers.get_mut_by_id(power_uid(1).0).unwrap().amount = 2;
+        let chains = power_uid(2);
+        state.powers.push(Power::new(chains.0, PowerKind::ChainsOfBinding, 3));
+        state.player.powers.push(chains);
+        for _ in 0..2 {
+            let strike = crate::Card {
+                card_id: CardId::StrikeIronclad,
+                card_type: crate::cards::CardType::Attack,
+                target_type: crate::cards::TargetType::Enemy,
+                base_damage: 6,
+                affliction: Some(CardAffliction::new(CardAfflictionKind::Bound, 1)),
+                ..crate::Card::pod_defaults()
+            };
+            crate::card_effects::spawn_card_into_hand(&mut state, strike);
+        }
+        let targets = state.run_rng.combat_targets.counter();
+        let shuffle = state.run_rng.shuffle.counter();
+        assert!(crate::combat_loop::run_stampede_auto_post_play(&mut state));
+        assert_eq!(state.player.card_plays_started_this_turn, 1);
+        assert_eq!(state.run_rng.combat_targets.counter(), targets + 1);
+        assert_eq!(state.run_rng.shuffle.counter(), shuffle + 2);
+    }
+
+    #[test]
+    fn stampede_keeps_selecting_after_lethal_without_playing_another_attack() {
+        crate::relic_effects::ensure_installed();
+        for attacks in [1, 2] {
+            let mut state = stampede_arena(0);
+            let _ = state.spawn_enemy(crate::MonsterKind::Nibbit);
+            state
+                .relics
+                .push(Relic::new(relic_uid(1).0, RelicKind::UnceasingTop));
+            let strike = crate::cards::Card {
+                card_type: crate::cards::CardType::Attack,
+                target_type: crate::cards::TargetType::Enemy,
+                card_id: CardId::StrikeIronclad,
+                base_damage: 100,
+                ..crate::cards::Card::pod_defaults()
+            };
+            let draw = state.add_card_to_draw_pile(strike);
+            for _ in 0..attacks {
+                crate::card_effects::spawn_card_into_hand(&mut state, strike);
+            }
+            let shuffle = state.run_rng.shuffle.counter();
+            let targets = state.run_rng.combat_targets.counter();
+            auto_play_random_attacks_from_hand(&mut state, 4);
+            assert_eq!(state.player.draw.as_slice(), &[draw]);
+            let selections = if attacks == 1 { 1 } else { 4 };
+            assert_eq!(state.run_rng.shuffle.counter() - shuffle, selections);
+            assert_eq!(state.run_rng.combat_targets.counter() - targets, 1);
         }
     }
 
@@ -22188,6 +23069,60 @@ mod tests {
         );
     }
 
+    #[test]
+    fn inferno_triggers_once_only_when_max_hp_loss_lowers_current_hp() {
+        for (side, hp, damage) in [
+            (Side::Player, 80, 9),
+            (Side::Player, 79, 9),
+            (Side::Player, 78, 0),
+            (Side::Enemy, 80, 0),
+        ] {
+            let mut state = CombatState::default();
+            state.side = side;
+            state.player.max_hp = 80;
+            state.player.current_hp = hp;
+            let player = state.init_player_creature();
+            crate::card_effects::apply_power_to_creature(&mut state, player, PowerKind::Inferno, 9);
+            let enemy = state.spawn_enemy(crate::MonsterKind::Nibbit);
+            let enemy_hp = |s: &CombatState| {
+                crate::creature_by_id(&s.creatures, enemy.0)
+                    .unwrap()
+                    .current_hp
+            };
+            let before = enemy_hp(&state);
+
+            state.creature_lose_max_hp(player, 2);
+
+            assert_eq!(before - enemy_hp(&state), damage, "{side:?} at {hp} HP");
+        }
+    }
+
+    #[test]
+    fn inferno_hits_rocket_before_crab_rage_grants_block() {
+        let mut state = kaiser_crab_scenario();
+        state.side = Side::Player;
+        let player = state.player.creature_uid.unwrap();
+        crate::card_effects::apply_power_to_creature(&mut state, player, PowerKind::Inferno, 9);
+        let crusher = state.enemy_uids[0];
+        let rocket = state.enemy_uids[1];
+        crate::creature_by_id_mut(&mut state.creatures, crusher.0)
+            .unwrap()
+            .current_hp = 3;
+
+        apply_effect(
+            &mut state,
+            Effect::DealHpLoss {
+                dealer: CreatureRef::Player,
+                target: CreatureRef::Player,
+                amount: 1,
+                props: ValueProps::UNBLOCKABLE.union(ValueProps::UNPOWERED),
+            },
+        );
+
+        let survivor = crate::creature_by_id(&state.creatures, rocket.0).unwrap();
+        assert_eq!((survivor.current_hp, survivor.block), (91, 99));
+    }
+
     /// **Inferno mirror-power regression (q6bix card:INFERNO_CARD)** — the
     /// fan-out must resolve the Inferno stack via the mirror+legacy union
     /// (`player_power_amount`), NOT the raw `state.player.powers` surface.
@@ -22757,6 +23692,23 @@ mod tests {
     }
 
     #[test]
+    fn double_damage_boosts_powered_osty_card_hits() {
+        let (mut state, _) = state_with_player_power(PowerKind::DoubleDamage, 1);
+        let osty = CreatureUid::new(7).unwrap();
+        state.player.pet_uid = Some(osty);
+        let mut ctx = DamageCtx {
+            dealer: CreatureRef::Enemy(osty),
+            target: CreatureRef::Enemy(CreatureUid::new(99).unwrap()),
+            props: ValueProps::MOVE,
+        };
+        assert_eq!(modify_damage(&state, 9, &ctx), 9);
+        state.player.play.push(crate::CardUid::new(1).unwrap());
+        assert_eq!(modify_damage(&state, 9, &ctx), 18);
+        ctx.props = ValueProps::UNPOWERED;
+        assert_eq!(modify_damage(&state, 9, &ctx), 9);
+    }
+
+    #[test]
     fn lethality_boosts_first_osty_dealt_attack_of_turn() {
         let (mut state, _) = state_with_player_power(PowerKind::Lethality, 75);
         let osty_uid = CreatureUid::new(7).unwrap();
@@ -22827,6 +23779,20 @@ mod tests {
         assert_eq!(modify_damage(&state, 5, &ctx), 10);
     }
 
+    #[test]
+    fn vitruvian_minion_does_not_double_serpent_form_during_minion_play() {
+        let mut state = state_with_vitruvian_minion();
+        let tags = crate::cards::CardTags::one(crate::cards::CardTag::Minion);
+        let _ = push_play_card_with_tags(&mut state, tags);
+
+        let ctx = DamageCtx {
+            dealer: CreatureRef::Player,
+            target: CreatureRef::Enemy(CreatureUid::new(99).unwrap()),
+            props: ValueProps::UNPOWERED,
+        };
+        assert_eq!(modify_damage(&state, 4, &ctx), 4);
+    }
+
     /// VitruvianMinion leaves non-Minion card damage unchanged.
     #[test]
     fn vitruvian_minion_passes_through_non_minion_card() {
@@ -22887,6 +23853,7 @@ mod tests {
     #[test]
     fn vicious_draws_on_vulnerable_apply_by_player() {
         let (mut state, _vicious_uid) = state_with_player_power(PowerKind::Vicious, 2);
+        state.player.current_hp = 10;
         let a = push_draw_test_card(&mut state);
         let b = push_draw_test_card(&mut state);
         let c = push_draw_test_card(&mut state);
@@ -22905,6 +23872,7 @@ mod tests {
         // into one, but the dispatcher iterates all matching powers and sums
         // amounts, so verify the summation path.)
         let mut state = CombatState::default();
+        state.player.current_hp = 10;
         let v1 = power_uid(1);
         let v2 = power_uid(2);
         for (uid, amt) in [(v1, 1), (v2, 2)] {
@@ -23293,7 +24261,7 @@ mod power_kind_mask_drift {
         "AFTER_CARD_PLAYED_PLAYER_REACT_KINDS",
         "AFTER_CARD_PLAYED_PENDING_KINDS",
         "AFTER_CARD_PLAYED_SNAPSHOT_KINDS",
-        "AFTER_CARD_PLAYED_ORDERED_ENEMY_HIT_KINDS",
+        "AFTER_CARD_PLAYED_ORDERED_KINDS",
     ];
 
     /// Kinds `dispatch_after_card_played` only ever APPLIES to a creature
@@ -23565,8 +24533,8 @@ mod power_kind_mask_drift {
                 super::AFTER_CARD_PLAYED_SNAPSHOT_KINDS,
             ),
             (
-                "AFTER_CARD_PLAYED_ORDERED_ENEMY_HIT_KINDS",
-                super::AFTER_CARD_PLAYED_ORDERED_ENEMY_HIT_KINDS,
+                "AFTER_CARD_PLAYED_ORDERED_KINDS",
+                super::AFTER_CARD_PLAYED_ORDERED_KINDS,
             ),
         ] {
             for &kind in PowerKind::all() {
@@ -23595,8 +24563,8 @@ mod power_kind_mask_drift {
                 "intersects(&AFTER_CARD_PLAYED_SNAPSHOT_KINDS)",
             ),
             (
-                "AFTER_CARD_PLAYED_ORDERED_ENEMY_HIT_KINDS",
-                super::AFTER_CARD_PLAYED_ORDERED_ENEMY_HIT_KINDS,
+                "AFTER_CARD_PLAYED_ORDERED_KINDS",
+                super::AFTER_CARD_PLAYED_ORDERED_KINDS,
                 "for uid in ordered_walk_uids",
             ),
         ] {
@@ -23613,7 +24581,7 @@ mod power_kind_mask_drift {
         // depends on the outer union gate having built the list: its kind
         // must ALSO be in the union mask (Afterimage / Juggling / Tender /
         // Monologue today). Arena-walking self-gated lanes (Slow / Enrage /
-        // Oblivion / Strangle / Galvanic / CurlUp / …) don't touch the list
+        // CurlUp / Oblivion / Strangle / Galvanic / …) don't touch the list
         // and need no union coverage.
         let gates = self_gates(body);
         assert!(
@@ -25662,7 +26630,7 @@ mod power_hook_liveness {
             }
             PowerHook::AfterDamageGiven | PowerHook::AfterDamageGivenEnemyTarget => {
                 for fully_blocked in [false, true] {
-                    super::dispatch_after_damage_given_body(s, &damage, 3, 5, fully_blocked);
+                    super::dispatch_after_damage_given_body(s, &damage, 3, 5, fully_blocked, false);
                 }
             }
             PowerHook::ModifyHpLost => {
@@ -26497,6 +27465,27 @@ mod owner_scoped_power_folds {
 
     fn enemy(n: u32) -> CreatureRef {
         CreatureRef::Enemy(CreatureUid(id(n)))
+    }
+
+    #[test]
+    fn tracking_boosts_powered_osty_damage_against_weak_targets() {
+        let mut state = duel();
+        state.game_version = crate::GameVersion::V0_111_0;
+        let tracking = push_power(&mut state, PowerKind::Tracking, 50, 0);
+        state.creatures[0].powers.push(tracking);
+        state.creatures.push(creature(OSTY, &[]));
+        state.player.pet_uid = Some(CreatureUid(id(OSTY)));
+        let mut ctx = DamageCtx {
+            dealer: enemy(OSTY),
+            target: enemy(2),
+            props: ValueProps::MOVE,
+        };
+        assert_eq!(super::modify_damage(&state, 6, &ctx), 6);
+        let weak = push_power(&mut state, PowerKind::Weak, 1, 0);
+        state.creatures[1].powers.push(weak);
+        assert_eq!(super::modify_damage(&state, 6, &ctx), 9);
+        ctx.props = ValueProps::UNPOWERED;
+        assert_eq!(super::modify_damage(&state, 6, &ctx), 6);
     }
 
     /// Calcify and Lethality sit on the player but act on its Osty's hits, so

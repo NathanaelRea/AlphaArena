@@ -10,7 +10,7 @@ pub(crate) fn play_enfeebling_touch(
     apply_power_to_enemy(state, t, PowerKind::EnfeeblingTouch, strength_loss);
     let after = creature_power_amount(state, t, PowerKind::EnfeeblingTouch);
     if after > before {
-        apply_power_signed_to_creature(state, t, PowerKind::Strength, -strength_loss);
+        apply_power_signed_to_creature(state, t, PowerKind::Strength, -(after - before));
     }
     EffectResult::Resolved
 }
@@ -71,6 +71,39 @@ mod tests {
             -8,
             "BeforeApplied folds −8 Strength"
         );
+    }
+
+    #[test]
+    fn lethal_sleight_of_flesh_during_enfeebling_touch_on_an_illusion() {
+        for (hits, damage, expected_strength, expected_restore) in
+            [(1, 22, -5, 0), (2, 13, -13, 16)]
+        {
+            let mut state = CombatState::default();
+            state.spawn_enemy(sts2_core::MonsterKind::TheObscura);
+            let enemy = state.spawn_enemy(sts2_core::MonsterKind::Parafright);
+            apply_power_to_enemy(&mut state, enemy, PowerKind::Strength, 3);
+            apply_power_to_player(&mut state, PowerKind::SleightOfFlesh, damage);
+            for _ in 0..hits {
+                mint_enfeebling_into_play(&mut state);
+                play_enfeebling_touch(&mut state, Some(enemy));
+            }
+
+            assert_eq!(
+                sts2_core::creature_by_id(&state.creatures, enemy.0)
+                    .unwrap()
+                    .current_hp,
+                0
+            );
+            assert_eq!(
+                creature_power_amount(&state, enemy, PowerKind::Strength),
+                expected_strength
+            );
+            assert_eq!(
+                creature_power_amount(&state, enemy, PowerKind::EnfeeblingTouch),
+                expected_restore,
+                "only a previously active debuff restores Strength on revival"
+            );
+        }
     }
 
     #[test]

@@ -2328,17 +2328,23 @@ fn shadow_skipped_steps<F: Copy, A: Copy + PartialEq + std::fmt::Debug>(
     }
 }
 
-/// Dispatch `before_combat_start` to every registered listener.
+/// Dispatch combat-start effects in acquisition order. Ruined Helmet doubles
+/// the first Strength gain, so the order of relics like Vajra and Red Skull matters.
 pub fn dispatch_before_combat_start(state: &mut CombatState) -> EffectResult {
     if is_empty_before_combat_start() {
         return EffectResult::NotImplemented;
     }
-    let listeners = listeners_before_combat_start();
+    let mut listeners = collect_equip_order_listeners(registry_before_combat_start(), state);
+    // Delicate Frond fills the belt first, then Petrified Toad gets a spare
+    // slot. Both precede Belt Buckle's empty-belt check regardless of order.
+    listeners.sort_by_key(|&(_, id, _)| match id {
+        RelicId::DelicateFrond => 0,
+        RelicId::PetrifiedToad => 1,
+        _ => 2,
+    });
     let mut any_resolved = false;
-    for (_id, f) in listeners {
-        if f(state) == EffectResult::Resolved {
-            any_resolved = true;
-        }
+    for (_, _, f) in listeners {
+        any_resolved |= f(state) == EffectResult::Resolved;
     }
     if any_resolved {
         EffectResult::Resolved
@@ -2352,12 +2358,45 @@ pub fn dispatch_before_hand_draw(state: &mut CombatState) -> EffectResult {
     if is_empty_before_hand_draw() {
         return EffectResult::NotImplemented;
     }
+    // Opening effects run in obtain order. Jeweled Mask can shrink the
+    // draw pile before Funerary Mask rolls its Soul insertion positions.
+    if state.turn_number() == 1 {
+        return before_hand_draw_in_obtain_order(state, 0);
+    }
     walk_guarded_event(
         registry_before_hand_draw(),
         GuardedChannel::BeforeHandDraw,
         state,
         |f, state| f(state),
     )
+}
+
+fn before_hand_draw_in_obtain_order(state: &mut CombatState, from: usize) -> EffectResult {
+    let owned = collect_equip_order_listeners(registry_before_hand_draw(), state);
+    let mut any_resolved = false;
+    for (i, (_, _, f)) in owned.iter().enumerate().skip(from) {
+        let had_choice = state.pending_choice.is_some();
+        any_resolved |= f(state) == EffectResult::Resolved;
+        if !had_choice && state.pending_choice.is_some() {
+            if i + 1 < owned.len() {
+                state.combat_log.before_hand_draw_resume_from = u8::try_from(i + 1).ok();
+            }
+            break;
+        }
+    }
+    if any_resolved {
+        EffectResult::Resolved
+    } else {
+        EffectResult::NotImplemented
+    }
+}
+
+/// Run the before-hand-draw effects a relic's choice held back (see
+/// [`dispatch_before_hand_draw`]).
+pub fn resume_before_hand_draw(state: &mut CombatState) {
+    if let Some(from) = state.combat_log.before_hand_draw_resume_from.take() {
+        let _ = before_hand_draw_in_obtain_order(state, usize::from(from));
+    }
 }
 
 /// Dispatch `after_side_turn_start` to every OWNED relic's listener, in
@@ -2516,6 +2555,9 @@ pub fn dispatch_after_card_played(state: &mut CombatState, ctx: &CardEventCtx) -
     if state.relics.is_empty() {
         return EffectResult::NotImplemented;
     }
+    // Skittish block earned by a hit of this card is up before relics that
+    // react to the finished play (e.g. Letter Opener) deal damage.
+    crate::hooks::grant_latched_skittish(state);
     let mut any_resolved = false;
     for (_, _, f) in collect_equip_order_listeners(registry_after_card_played(), state) {
         if f(state, ctx) == EffectResult::Resolved {
@@ -2564,12 +2606,59 @@ pub fn dispatch_after_card_exhausted(state: &mut CombatState, ctx: &CardEventCtx
     if is_empty_after_card_exhausted() || crate::combat_loop::combat_is_ending(state) {
         return EffectResult::NotImplemented;
     }
+    // See `hooks::dispatch_after_card_exhausted`: Skittish block from an
+    // earlier hit of this card is up before exhaust relics deal damage.
+    crate::hooks::grant_latched_skittish(state);
+    // Joss Paper can interrupt the exhaust with a draw and a Stratagem pick.
+    // Only relics obtained before it have resolved when the pick opens.
+    if state.relics.owns(crate::RelicKind::JossPaper) {
+        return after_exhaust_in_obtain_order(state, ctx, 0);
+    }
     walk_guarded_event(
         registry_after_card_exhausted(),
         GuardedChannel::AfterCardExhausted,
         state,
         |f, state| f(state, ctx),
     )
+}
+
+pub(crate) fn after_exhaust_in_obtain_order(
+    state: &mut CombatState,
+    ctx: &CardEventCtx,
+    from: usize,
+) -> EffectResult {
+    let (result, next) = walk_until_draw_choice(
+        registry_after_card_exhausted(),
+        state,
+        from,
+        |f, state| f(state, ctx),
+    );
+    if let Some(next) = next {
+        state.combat_log.after_exhaust_resume = Some((next, *ctx));
+    }
+    result
+}
+
+/// Run owned relics in obtain order. If a draw opens a choice, return the
+/// first listener still owed after the draw finishes.
+fn walk_until_draw_choice<F: Copy + 'static>(
+    registry: &ChannelRegistry<F>,
+    state: &mut CombatState,
+    from: usize,
+    call: impl Fn(F, &mut CombatState) -> EffectResult,
+) -> (EffectResult, Option<usize>) {
+    let owned = collect_equip_order_listeners(registry, state);
+    let mut result = EffectResult::NotImplemented;
+    for (i, &(_, _, f)) in owned.iter().enumerate().skip(from) {
+        let drawing = state.pending_draw_resume.is_some();
+        if call(f, state) == EffectResult::Resolved {
+            result = EffectResult::Resolved;
+        }
+        if !drawing && state.pending_draw_resume.is_some() && i + 1 < owned.len() {
+            return (result, Some(i + 1));
+        }
+    }
+    (result, None)
 }
 
 /// Dispatch `after_room_entered` to every registered listener.
@@ -2667,6 +2756,9 @@ pub fn dispatch_after_combat_victory(state: &mut CombatState) -> EffectResult {
     if is_empty_after_combat_victory() {
         return EffectResult::NotImplemented;
     }
+    // Meat on the Bone reads the hp the combat ended with, so it goes
+    // before the other victory heals instead of at its relic-id position.
+    super::meat_on_the_bone::heal_at_combat_victory(state);
     walk_guarded_event(
         registry_after_combat_victory(),
         GuardedChannel::AfterCombatVictory,
@@ -2684,12 +2776,21 @@ pub fn dispatch_before_turn_end(state: &mut CombatState, side: Side) -> EffectRe
     if state.relics.is_empty() {
         return EffectResult::NotImplemented;
     }
-    let mut any_resolved = false;
-    for f in owned_listeners(
+    // A block gain can roll a Juggernaut target before a later relic
+    // ends combat. Only a single listener can safely run in registry order.
+    let mut listeners = owned_listeners(
         registry_before_turn_end(),
         OwnedChannel::BeforeTurnEnd,
         state,
-    ) {
+    );
+    let Some(first) = listeners.next() else {
+        return EffectResult::NotImplemented;
+    };
+    if listeners.next().is_none() {
+        return first(state, side);
+    }
+    let mut any_resolved = false;
+    for (_, _, f) in collect_equip_order_listeners(registry_before_turn_end(), state) {
         if f(state, side) == EffectResult::Resolved {
             any_resolved = true;
         }
@@ -2706,12 +2807,27 @@ pub fn dispatch_after_turn_end(state: &mut CombatState, side: Side) -> EffectRes
     if is_empty_after_turn_end() {
         return EffectResult::NotImplemented;
     }
+    // Ethereal exhausts count toward Joss Paper here, after the hand flush.
+    if side == Side::Player && state.relics.owns(crate::RelicKind::JossPaper) {
+        return after_turn_end_in_obtain_order(state, 0);
+    }
     walk_guarded_event(
         registry_after_turn_end(),
         GuardedChannel::AfterTurnEnd,
         state,
         |f, state| f(state, side),
     )
+}
+
+pub(crate) fn after_turn_end_in_obtain_order(state: &mut CombatState, from: usize) -> EffectResult {
+    let (result, next) = walk_until_draw_choice(
+        registry_after_turn_end(),
+        state,
+        from,
+        |f, state| f(state, Side::Player),
+    );
+    state.combat_log.after_turn_end_resume = next;
+    result
 }
 
 /// Dispatch `after_damage_given` to every registered listener.
@@ -4820,19 +4936,19 @@ mod plan_tests {
     #[test]
     fn replacing_a_handler_replaces_its_guard() {
         super::super::ensure_installed();
-        let bookmark = |guards: Vec<(RelicId, RelicGuard)>| {
+        let kusarigama = |guards: Vec<(RelicId, RelicGuard)>| {
             guards
                 .into_iter()
-                .find(|&(id, _)| id == RelicId::Bookmark)
+                .find(|&(id, _)| id == RelicId::Kusarigama)
                 .map(|(_, guard)| guard)
         };
         assert_eq!(
-            bookmark(listener_guards_after_turn_end()),
-            Some(RelicGuard::Owned(RelicKind::Bookmark))
+            kusarigama(listener_guards_after_turn_end()),
+            Some(RelicGuard::Owned(RelicKind::Kusarigama))
         );
-        register_after_turn_end(RelicId::Bookmark, counting_after_turn_end);
+        register_after_turn_end(RelicId::Kusarigama, counting_after_turn_end);
         assert_eq!(
-            bookmark(listener_guards_after_turn_end()),
+            kusarigama(listener_guards_after_turn_end()),
             Some(RelicGuard::Always)
         );
         freeze_all_channels();

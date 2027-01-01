@@ -1,34 +1,89 @@
 # Adapted from AlphaDefect (https://github.com/hmty-CHEN/AlphaDefect-Public, MIT, (c) 2026 Qiyue Chen), python/sts2env/protocol.py at 51b6ccb.
 from std.memory import bitcast
 from std.math import isfinite
+from std.sys import simd_width_of
 from alphaarena.data import Frame, Entities, Json
 
 comptime MAGIC = UInt32(0x31464141)
 
 
+@always_inline
+def _copy_f32[
+    o: Origin[mut=True]
+](dst: Pointer[Float32, o], src: Pointer[Float32, _], n: Int):
+    comptime W = simd_width_of[DType.float32]()
+    var i = 0
+    while i + W <= n:
+        dst.unsafe_store(i, src.unsafe_load[width=W](i))
+        i += W
+    while i < n:
+        dst[unsafe_offset=i] = src[unsafe_offset=i]
+        i += 1
+
+
+struct FrameLayout(Copyable, Movable):
+    """Pre-parsed schema dimensions for fast binary frame decoding."""
+
+    var type_count: Int
+    var max_actions: Int
+    var slots: Int
+    var action_fields: Int
+    var capacities: List[Int]
+    var field_widths: List[Int]
+
+    def __init__(out self, schema: Json):
+        var types = schema["entity_types"]
+        self.type_count = len(types)
+        self.max_actions = schema["max_actions"].i()
+        self.slots = max_slots(schema)
+        self.action_fields = len(schema["action_fields"])
+        self.capacities = List[Int](capacity=self.type_count)
+        self.field_widths = List[Int](capacity=self.type_count)
+        for i in range(self.type_count):
+            self.capacities.append(types[i]["capacity"].i())
+            self.field_widths.append(len(types[i]["fields"]))
+
+
 def put_word(mut data: List[UInt8], value: UInt32):
-    for i in range(4):
-        data.append(UInt8(value >> UInt32(8 * i)))
+    var old = len(data)
+    data.resize(unsafe_uninit_length=old + 4)
+    data.unsafe_ptr().unsafe_offset(old).unsafe_bitcast[UInt32]().unsafe_store(
+        value
+    )
 
 
 def word(data: List[UInt8], mut offset: Int) raises -> UInt32:
     if offset < 0 or offset > len(data) - 4:
         raise Error("Truncated protocol word")
-    var result = UInt32(0)
-    for i in range(4):
-        result |= UInt32(data[offset + i]) << UInt32(8 * i)
+    var result = (
+        data.unsafe_ptr()
+        .unsafe_offset(offset)
+        .unsafe_bitcast[UInt32]()
+        .unsafe_load()
+    )
     offset += 4
     return result
 
 
 def put_long(mut data: List[UInt8], value: UInt64):
-    put_word(data, UInt32(value))
-    put_word(data, UInt32(value >> 32))
+    var old = len(data)
+    data.resize(unsafe_uninit_length=old + 8)
+    data.unsafe_ptr().unsafe_offset(old).unsafe_bitcast[UInt64]().unsafe_store(
+        value
+    )
 
 
 def long_word(data: List[UInt8], mut offset: Int) raises -> UInt64:
-    var low = UInt64(word(data, offset))
-    return low | (UInt64(word(data, offset)) << 32)
+    if offset < 0 or offset > len(data) - 8:
+        raise Error("Truncated protocol word")
+    var result = (
+        data.unsafe_ptr()
+        .unsafe_offset(offset)
+        .unsafe_bitcast[UInt64]()
+        .unsafe_load()
+    )
+    offset += 8
+    return result
 
 
 def text_bytes(value: String) -> List[UInt8]:
@@ -54,7 +109,7 @@ def empty_frame(schema: Json) -> Frame:
     return frame^
 
 
-def encode_frame(schema: Json, frame: Frame, mut data: List[UInt8]):
+def frame_encoded_bytes(frame: Frame) -> Int:
     var words = (
         5
         + len(frame.entities)
@@ -65,26 +120,59 @@ def encode_frame(schema: Json, frame: Frame, mut data: List[UInt8]):
     )
     for entity in frame.entities:
         words += len(entity.ids) + len(entity.fields)
-    put_word(data, MAGIC)
-    put_word(data, UInt32(words * 4))
-    put_word(data, UInt32(len(frame.entities)))
-    put_word(data, UInt32(len(frame.action_type)))
-    put_word(data, UInt32(frame.to_play))
+    return words * 4
+
+
+def encode_frame(schema: Json, frame: Frame, mut data: List[UInt8]):
+    var total_bytes = frame_encoded_bytes(frame)
+    var old = len(data)
+    data.resize(unsafe_uninit_length=old + total_bytes)
+    var dst = data.unsafe_ptr().unsafe_offset(old).unsafe_bitcast[UInt32]()
+    dst[unsafe_offset=0] = MAGIC
+    dst[unsafe_offset=1] = UInt32(total_bytes)
+    dst[unsafe_offset=2] = UInt32(len(frame.entities))
+    dst[unsafe_offset=3] = UInt32(len(frame.action_type))
+    dst[unsafe_offset=4] = UInt32(frame.to_play)
+    var w = 5
     for entity in frame.entities:
-        put_word(data, UInt32(len(entity.ids)))
+        dst[unsafe_offset=w] = UInt32(len(entity.ids))
+        w += 1
     for entity in frame.entities:
-        for id in entity.ids:
-            put_word(data, UInt32(id))
-        for value in entity.fields:
-            put_word(data, bitcast[DType.uint32](value))
-    for kind in frame.action_type:
-        put_word(data, UInt32(kind))
-    for id in frame.action_id:
-        put_word(data, UInt32(id))
-    for slot in frame.action_slots:
-        put_word(data, UInt32(slot))
-    for value in frame.action_fields:
-        put_word(data, bitcast[DType.uint32](value))
+        var n_ids = len(entity.ids)
+        var ids_ptr = entity.ids.unsafe_ptr()
+        for j in range(n_ids):
+            dst[unsafe_offset=w + j] = UInt32(ids_ptr[unsafe_offset=j])
+        w += n_ids
+        var n_fields = len(entity.fields)
+        if n_fields > 0:
+            _copy_f32(
+                dst.unsafe_offset(w).unsafe_bitcast[Float32](),
+                entity.fields.unsafe_ptr(),
+                n_fields,
+            )
+            w += n_fields
+    var n_at = len(frame.action_type)
+    var at_ptr = frame.action_type.unsafe_ptr()
+    for j in range(n_at):
+        dst[unsafe_offset=w + j] = UInt32(at_ptr[unsafe_offset=j])
+    w += n_at
+    var n_ai = len(frame.action_id)
+    var ai_ptr = frame.action_id.unsafe_ptr()
+    for j in range(n_ai):
+        dst[unsafe_offset=w + j] = UInt32(ai_ptr[unsafe_offset=j])
+    w += n_ai
+    var n_as = len(frame.action_slots)
+    var as_ptr = frame.action_slots.unsafe_ptr()
+    for j in range(n_as):
+        dst[unsafe_offset=w + j] = UInt32(as_ptr[unsafe_offset=j])
+    w += n_as
+    var n_af = len(frame.action_fields)
+    if n_af > 0:
+        _copy_f32(
+            dst.unsafe_offset(w).unsafe_bitcast[Float32](),
+            frame.action_fields.unsafe_ptr(),
+            n_af,
+        )
 
 
 def max_slots(schema: Json) -> Int:
@@ -95,55 +183,98 @@ def max_slots(schema: Json) -> Int:
     return result
 
 
-def decode_frame(
-    schema: Json, data: List[UInt8], mut offset: Int
+def decode_frame_layout(
+    layout: FrameLayout, data: List[UInt8], mut offset: Int
 ) raises -> Frame:
     var start = offset
-    if word(data, offset) != MAGIC:
+    if start < 0 or start > len(data) - 20:
+        raise Error("Truncated protocol word")
+    var src = data.unsafe_ptr().unsafe_offset(start).unsafe_bitcast[UInt32]()
+    if src[unsafe_offset=0] != MAGIC:
         raise Error("Invalid frame magic")
-    var length = Int(word(data, offset))
-    var types = schema["entity_types"]
-    var type_count = Int(word(data, offset))
-    var action_count = Int(word(data, offset))
+    var length = Int(src[unsafe_offset=1])
+    var type_count = Int(src[unsafe_offset=2])
+    var action_count = Int(src[unsafe_offset=3])
     var frame = Frame()
-    frame.to_play = Int(word(data, offset))
+    frame.to_play = Int(src[unsafe_offset=4])
     if (
         length < 20 + 4 * type_count
         or length % 4 != 0
         or length > len(data) - start
-        or type_count != len(types)
+        or type_count != layout.type_count
     ):
         raise Error("Invalid frame length or entity count")
-    if action_count > schema["max_actions"].i():
+    if action_count > layout.max_actions:
         raise Error("Frame exceeds action capacity")
-    var counts = List[Int]()
-    var slots = max_slots(schema)
-    var fields = len(schema["action_fields"])
+    var counts = List[Int](unsafe_uninit_length=type_count)
+    var slots = layout.slots
+    var fields = layout.action_fields
     var words = 5 + type_count + action_count * (2 + slots + fields)
+    var w = 5
     for i in range(type_count):
-        var count = Int(word(data, offset))
-        if count > types[i]["capacity"].i():
+        var count = Int(src[unsafe_offset=w + i])
+        if count > layout.capacities[i]:
             raise Error("Frame exceeds entity capacity")
-        counts.append(count)
-        words += count * (1 + len(types[i]["fields"]))
+        counts[i] = count
+        words += count * (1 + layout.field_widths[i])
+    w += type_count
     if words != length // 4:
         raise Error("Frame length does not match its counts")
+    frame.entities = List[Entities](capacity=type_count)
     for i in range(type_count):
+        var count = counts[i]
         var entity = Entities()
-        for _ in range(counts[i]):
-            entity.ids.append(Int(Int32(word(data, offset))))
-        for _ in range(counts[i] * len(types[i]["fields"])):
-            entity.fields.append(bitcast[DType.float32](word(data, offset)))
+        if count > 0:
+            entity.ids = List[Int](unsafe_uninit_length=count)
+            var ids_ptr = entity.ids.unsafe_ptr()
+            for j in range(count):
+                ids_ptr[unsafe_offset=j] = Int(Int32(src[unsafe_offset=w + j]))
+            w += count
+            var n_fields = count * layout.field_widths[i]
+            if n_fields > 0:
+                entity.fields = List[Float32](unsafe_uninit_length=n_fields)
+                _copy_f32(
+                    entity.fields.unsafe_ptr(),
+                    src.unsafe_offset(w).unsafe_bitcast[Float32](),
+                    n_fields,
+                )
+                w += n_fields
         frame.entities.append(entity^)
-    for _ in range(action_count):
-        frame.action_type.append(Int(Int32(word(data, offset))))
-    for _ in range(action_count):
-        frame.action_id.append(Int(Int32(word(data, offset))))
-    for _ in range(action_count * slots):
-        frame.action_slots.append(Int(Int32(word(data, offset))))
-    for _ in range(action_count * fields):
-        frame.action_fields.append(bitcast[DType.float32](word(data, offset)))
+    if action_count > 0:
+        frame.action_type = List[Int](unsafe_uninit_length=action_count)
+        var at_ptr = frame.action_type.unsafe_ptr()
+        for j in range(action_count):
+            at_ptr[unsafe_offset=j] = Int(Int32(src[unsafe_offset=w + j]))
+        w += action_count
+        frame.action_id = List[Int](unsafe_uninit_length=action_count)
+        var ai_ptr = frame.action_id.unsafe_ptr()
+        for j in range(action_count):
+            ai_ptr[unsafe_offset=j] = Int(Int32(src[unsafe_offset=w + j]))
+        w += action_count
+        var n_slots = action_count * slots
+        if n_slots > 0:
+            frame.action_slots = List[Int](unsafe_uninit_length=n_slots)
+            var as_ptr = frame.action_slots.unsafe_ptr()
+            for j in range(n_slots):
+                as_ptr[unsafe_offset=j] = Int(Int32(src[unsafe_offset=w + j]))
+            w += n_slots
+        var n_af = action_count * fields
+        if n_af > 0:
+            frame.action_fields = List[Float32](unsafe_uninit_length=n_af)
+            _copy_f32(
+                frame.action_fields.unsafe_ptr(),
+                src.unsafe_offset(w).unsafe_bitcast[Float32](),
+                n_af,
+            )
+            w += n_af
+    offset = start + length
     return frame^
+
+
+def decode_frame(
+    schema: Json, data: List[UInt8], mut offset: Int
+) raises -> Frame:
+    return decode_frame_layout(FrameLayout(schema), data, offset)
 
 
 def frame_to_json(schema: Json, frame: Frame) -> Json:
@@ -353,7 +484,10 @@ def validate_frame(schema: Json, frame: Frame, done: Bool, players: Int) raises:
 
 
 def encode_frames(schema: Json, frames: List[Frame]) -> List[UInt8]:
-    var data = List[UInt8]()
+    var total = 4
+    for frame in frames:
+        total += frame_encoded_bytes(frame)
+    var data = List[UInt8](capacity=total)
     put_word(data, UInt32(len(frames)))
     for frame in frames:
         encode_frame(schema, frame, data)
@@ -369,9 +503,10 @@ def decode_frames(
         expected >= 0 and count != expected
     ):
         raise Error("Invalid frame batch count")
-    var frames = List[Frame]()
+    var layout = FrameLayout(schema)
+    var frames = List[Frame](capacity=count)
     for _ in range(count):
-        frames.append(decode_frame(schema, data, offset))
+        frames.append(decode_frame_layout(layout, data, offset))
     if offset != len(data):
         raise Error("Trailing bytes in frame batch")
     return frames^

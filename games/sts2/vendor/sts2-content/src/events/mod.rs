@@ -167,7 +167,12 @@ pub fn amalgamator_allowed(state: &RunState) -> bool {
     use sts2_core::cards::CardTag;
     let rank = sts2_core::lookup_card_rarity_rank();
     let version = state.game_version;
-    let is_basic = |c: &sts2_core::cards::Card| rank.is_none_or(|f| f(c.card_id, version) == 1);
+    // Only cards the event could actually take count: an Eternal Strike
+    // (e.g. one carrying Tezcatara's Ember) cannot be combined.
+    let removable = sts2_core::lookup_card_removable();
+    let is_basic = |c: &sts2_core::cards::Card| {
+        rank.is_none_or(|f| f(c.card_id, version) == 1) && removable.is_none_or(|f| f(c))
+    };
     let strikes = state
         .master_deck
         .iter()
@@ -239,7 +244,7 @@ pub fn ranwid_the_elder_allowed(state: &RunState) -> bool {
         && state
             .relics
             .iter()
-            .any(|&id| crate::relics::tradable::relic_is_tradable(id))
+            .any(|&id| relic_trader_can_take(state, id))
         && state.gold >= 100
         && !state.potions.is_empty()
 }
@@ -250,9 +255,22 @@ pub fn relic_trader_allowed(state: &RunState) -> bool {
         && state
             .relics
             .iter()
-            .filter(|&&id| crate::relics::tradable::relic_is_tradable(id))
+            .filter(|&&id| relic_trader_can_take(state, id))
             .count()
             >= 5
+}
+
+/// Whether a trade event (Relic Trader, Ranwid the Elder) may ask for the owned relic `id`: it is of a
+/// tradable kind and is not a melted Toy Box wax relic (a melted relic stays
+/// in the relic list but the trader never offers to take it).
+#[must_use]
+pub fn relic_trader_can_take(state: &RunState, id: sts2_core::relics::RelicId) -> bool {
+    use sts2_core::relics::RelicId;
+    // A Lizard Tail that has already revived the player is spent, and the
+    // trader does not take it.
+    let spent = id == RelicId::LizardTail
+        && state.relic_counters.get(&RelicId::LizardTail).copied().unwrap_or(0) != 0;
+    crate::relics::tradable::relic_is_tradable(id) && !state.melted_relics.contains(&id) && !spent
 }
 
 /// Every localized-template value for one option: the static

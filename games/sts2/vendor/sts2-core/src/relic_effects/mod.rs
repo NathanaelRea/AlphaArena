@@ -190,7 +190,6 @@ pub fn install_default_registry() {
         chandelier::install();
         big_hat::install();
         happy_flower::install();
-        bone_flute::install();
         book_repair_knife::install();
         phylactery_unbound::install();
         charons_ashes::install();
@@ -232,7 +231,6 @@ pub fn install_default_registry() {
         sturdy_clamp::install();
         horn_cleat::install();
         sparkling_rouge::install();
-        bookmark::install();
         intimidating_helmet::install();
         orange_dough::install();
         vexing_puzzlebox::install();
@@ -244,12 +242,10 @@ pub fn install_default_registry() {
         mini_regent::install();
         galactic_dust::install();
         razor_tooth::install();
-        mummified_hand::install();
         pocketwatch::install();
         rainbow_ring::install();
         tuning_fork::install();
         permafrost::install();
-        game_piece::install();
         mercury_hourglass::install();
         red_skull::install();
         centennial_puzzle::install();

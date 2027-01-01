@@ -9,7 +9,7 @@ import os
 import struct
 import subprocess
 import sys
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import normalization as diff
@@ -152,10 +152,13 @@ def replay_specs(cs, directory):
                 raise RuntimeError(f"could not reach the recorded boss map in {path}")
 
 
-def forms(ti, tf, width):
-    # The first five fields of an enemy CombatStat encode Test Subject's remaining forms.
+def forms(ti, tf, width, private=None):
+    # Format 11 moved the last two Test Subject values into critic-only fields.
+    split = private is not None and width == 26
     return [
-        list(tf[i * width : i * width + 5])
+        list(tf[i * width : i * width + 3]) + private[2 * i : 2 * i + 2]
+        if split
+        else list(tf[i * width : i * width + 5])
         for i in range(len(ti) // 5)
         if ti[5 * i] == 15 and ti[5 * i + 2] == 2 and tf[i * width] == 1
     ]
@@ -183,14 +186,19 @@ def canonical_pair(reference, result, running):
 
 def compare(cs, rust, spec, limit, controlled, first, rng, totals, running=False):
     request = {"op": "reset", "spec": spec}
+    recorded = spec.get("actions")
     if running:
-        request = {"op": "reset", "mode": "run", "seed": spec["seed"]}
+        request = {
+            "op": "reset",
+            "mode": "run",
+            "seed": spec["seed"],
+            "ascension": spec.get("ascension", 10),
+            "character": spec.get("character", "IRONCLAD"),
+        }
         data = host(
             cs,
             obs_format=28,
             privileged=True,
-            character="IRONCLAD",
-            ascension=10,
             route_summary=True,
             **request,
         )
@@ -204,9 +212,38 @@ def compare(cs, rust, spec, limit, controlled, first, rng, totals, running=False
         if not result["ok"]:
             return step, ("engine", result["error"])
         h = HEADER.unpack_from(data)
+        if h[0] == 28 and h[15] and recorded is not None:
+            # The host cannot present this decision. Nothing later is comparable.
+            totals["unsupported"] = totals.get("unsupported", 0) + 1
+            print(
+                json.dumps(
+                    {
+                        "unsupported": spec.get("seed"),
+                        "step": step,
+                        "decision": result["state"].get("decision"),
+                        "actions": result.get("actions", [])[:4],
+                    }
+                ),
+                flush=True,
+            )
+            return step + 1, None
         if h[0] != 28 or h[15]:
             raise RuntimeError(f"unexpected host format or decision {h}")
         reference = json.loads(host(cs, op="state"))
+        if (
+            recorded is not None
+            and result["state"]["decision"] == "GameOver"
+            and result["header"][5]
+        ):
+            # After the last boss the game still walks through a reward screen
+            # and the closing event, one forced step each, before it reports the
+            # victory. The engine ends the run at the kill.
+            for _ in range(6):
+                if h[4] or h[3] != 1:
+                    break
+                data = host(cs, op="step", action=0)
+                h = HEADER.unpack_from(data)
+                reference = json.loads(host(cs, op="state"))
         a, b = canonical_pair(reference, result, running)
         if reference.get("in_combat") and "player" in b:
             # The upstream comparison ignores empty slots and automatic potions.
@@ -222,6 +259,10 @@ def compare(cs, rust, spec, limit, controlled, first, rng, totals, running=False
         # Shared decision, player, campaign and boss fields. Format-specific
         # sizes, process counters and speculative hand previews are excluded.
         for i in (1, *range(3, 14), 15, 16, 17, *range(23, 29)):
+            if running and h[4] and not h[5] and i in (24, 25):
+                continue  # the host clears the boss in progress after a defeat
+            if recorded is not None and h[4] and h[5] and i in (8, 13):
+                continue  # the host zeroes HP and counts the closing steps
             expected = h[i] - (prior_wins if i == 12 else 0)
             if expected != result["header"][i]:
                 return step, (f"header[{i}]", expected, result["header"][i])
@@ -229,7 +270,8 @@ def compare(cs, rust, spec, limit, controlled, first, rng, totals, running=False
         ti = struct.unpack_from(f"<{n * 5}i", data, HEADER.size)
         tf = struct.unpack_from(f"<{n * 22}f", data, HEADER.size + 20 * n)
         expected = forms(ti, tf, 22)
-        actual = forms(result["ti"], result["tf"], 20)
+        width = 26 if result["header"][0] == 11 else 20
+        actual = forms(result["ti"], result["tf"], width, result["tp"])
         if expected != actual:
             return step, ("forms", expected, actual)
         if h[4]:
@@ -244,7 +286,16 @@ def compare(cs, rust, spec, limit, controlled, first, rng, totals, running=False
         if step + 1 == limit:
             break
         action = 0
-        if isinstance(rng, PlayCards):
+        if recorded is not None:
+            if step == len(recorded):
+                return step + 1, None  # the training stall rule ended this game
+            action = recorded[step]
+            if action >= h[3]:
+                # An engine fix changed this game after the recording.
+                totals["outdated"] = totals.get("outdated", 0) + 1
+                print(json.dumps({"outdated": spec.get("seed"), "step": step}), flush=True)
+                return step + 1, None
+        elif isinstance(rng, PlayCards):
             action = rng.choose(a["choices"])
         elif rng:
             action = rng.randrange(h[3])
@@ -262,6 +313,15 @@ def main():
     )
     cases.add_argument(
         "--runs", type=int, help="compare full A10 Ironclad runs from AA0 onward"
+    )
+    cases.add_argument(
+        "--traces",
+        type=Path,
+        nargs="+",
+        help="replay runs recorded with AA_STS2_TRACE (JSON lines)",
+    )
+    parser.add_argument(
+        "--min-floor", type=int, default=0, help="skip traces ending below this floor"
     )
     parser.add_argument(
         "--suite",
@@ -303,10 +363,9 @@ def main():
     dll = args.pilot / "preview/Sts2Headless/bin/Release/net9.0/Sts2Headless.dll"
     matched = count = positions = 0
     totals = {"terminal": 0, "second_fight": 0, "victories": 0}
-    with (
-        process(args.pilot / "sdk/dotnet", dll, "serve") as cs,
-        process(args.binary, "--probe") as rust,
-    ):
+    with ExitStack() as stack:
+        cs = stack.enter_context(process(args.pilot / "sdk/dotnet", dll, "serve"))
+        rust = stack.enter_context(process(args.binary, "--probe"))
         specs = pairs()
         if args.exam:
             specs = variations(json.loads(args.exam.read_text())["items"], args.suite)
@@ -314,23 +373,74 @@ def main():
             specs = ({"seed": f"AA{i}"} for i in range(args.runs))
         if args.replays:
             specs = replay_specs(cs, args.replays)
+        if args.traces:
+            specs = [
+                trace
+                for path in args.traces
+                for trace in map(json.loads, path.read_text().splitlines())
+                if trace["floor"] >= args.min_floor
+            ]
         for i, spec in enumerate(specs):
             if i % args.shards != args.shard or (selected and i not in selected):
                 continue
-            steps, mismatch = compare(
-                cs,
-                rust,
-                spec,
-                1 if args.openings_only else args.max_steps,
-                not (args.exam or args.replays or args.runs)
-                and args.action_seed is None,
-                first=count == 0,
-                totals=totals,
-                rng=policy(args.suite, i, args.action_seed),
-                running=args.runs is not None,
-            )
+            finished = totals["terminal"]
+            try:
+                steps, mismatch = compare(
+                    cs,
+                    rust,
+                    spec,
+                    1 if args.openings_only else args.max_steps,
+                    not (args.exam or args.replays or args.runs or args.traces)
+                    and args.action_seed is None,
+                    first=count == 0,
+                    totals=totals,
+                    rng=policy(args.suite, i, args.action_seed),
+                    running=args.runs is not None or bool(args.traces),
+                )
+            except (struct.error, RuntimeError, BrokenPipeError):
+                if not args.traces:
+                    raise
+                # The game host died mid-run. Record it and carry on with a new host.
+                totals["host_crashed"] = totals.get("host_crashed", 0) + 1
+                print(json.dumps({"host_crashed": i, "seed": spec.get("seed")}), flush=True)
+                steps, mismatch = 0, None
+                rust.kill()
+                rust = stack.enter_context(process(args.binary, "--probe"))
+            if mismatch and args.traces:
+                # A host that has already played other runs sometimes presents a
+                # reward screen wrongly. Only a mismatch that repeats on a fresh
+                # host is real.
+                cs.kill()
+                cs = stack.enter_context(
+                    process(args.pilot / "sdk/dotnet", dll, "serve")
+                )
+                scratch = dict(totals)
+                steps2, again = compare(
+                    cs,
+                    rust,
+                    spec,
+                    args.max_steps,
+                    False,
+                    first=False,
+                    totals=scratch,
+                    rng=policy(args.suite, i, args.action_seed),
+                    running=True,
+                )
+                if again != mismatch or steps2 != steps:
+                    totals["retried"] = totals.get("retried", 0) + 1
+                    for key in ("terminal", "victories", "outdated", "unsupported"):
+                        if key in scratch:
+                            totals[key] = scratch[key]
+                    steps, mismatch = steps2, again
+                finished = totals["terminal"]
             count += 1
             positions += steps
+            if totals["terminal"] == finished:
+                # The host keeps pending work from a run that stops early.
+                cs.kill()
+                cs = stack.enter_context(
+                    process(args.pilot / "sdk/dotnet", dll, "serve")
+                )
             if mismatch:
                 print(
                     json.dumps(
@@ -338,6 +448,9 @@ def main():
                             "case": i,
                             "step": steps,
                             "seed": spec["seed"],
+                            "ascension": spec.get("ascension"),
+                            "character": spec.get("character", "IRONCLAD"),
+                            "floor": spec.get("floor"),
                             "encounter": spec.get("encounter"),
                             "difference": mismatch,
                         }

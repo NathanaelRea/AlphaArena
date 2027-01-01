@@ -118,6 +118,8 @@ pub use helpers::CRESCENT_SPEAR_EXTRA_DAMAGE_UPGRADED;
 /// Register every handler in this pool. Called from
 /// [`crate::cards::dispatch::install_default_registry`].
 pub fn install_pool() {
+    // Both Big Bang's post-draw effect and Furnace forge through core.
+    card_effects::register_forge(helpers::combat_forge);
     card_effects::register_many(POOL);
     card_effects::register_many(POOL_V0111);
     // Bead `sts2-rs-j9x8`: late-effect bus consumers.

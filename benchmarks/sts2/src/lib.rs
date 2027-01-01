@@ -2,7 +2,8 @@
 mod observation;
 mod rules;
 
-use std::sync::OnceLock;
+use std::io::Write;
+use std::sync::{Mutex, OnceLock};
 
 use aa_sim::{Frame, Game, Outcome, Settings};
 use serde_json::{Value, json};
@@ -27,10 +28,31 @@ pub struct Sts2 {
     steps: i32,
     wins: i32,
     limits: rules::Limits,
+    trace: Option<Trace>,
+}
+
+// Opt-in record of the engine actions in each run, for replay against the game.
+#[derive(Clone)]
+struct Trace {
+    seed: String,
+    character: String,
+    ascension: u8,
+    actions: Vec<u16>,
+}
+
+fn trace_file() -> Option<&'static Mutex<std::fs::File>> {
+    static FILE: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
+    FILE.get_or_init(|| {
+        let dir = std::env::var_os("AA_STS2_TRACE")?;
+        let path = std::path::Path::new(&dir).join(format!("{}.jsonl", std::process::id()));
+        let file = std::fs::OpenOptions::new().create(true).append(true).open(path);
+        Some(Mutex::new(file.expect("open the STS2 trace file")))
+    })
+    .as_ref()
 }
 
 // Practice is opt-in. Do not silently train on the held-out boss exam.
-fn practice_spec(seed: u64) -> Value {
+fn practice_spec(seed: u64, character: &str) -> Value {
     static SPECS: OnceLock<Vec<Value>> = OnceLock::new();
     let specs = SPECS.get_or_init(|| {
         let path = std::env::var("AA_STS2_PRACTICE")
@@ -41,7 +63,17 @@ fn practice_spec(seed: u64) -> Value {
         assert!(!items.is_empty(), "empty practice set");
         items.iter().map(|i| i["spec"].clone()).collect()
     });
-    let mut spec = specs[seed as usize % specs.len()].clone();
+    seeded_practice_spec(specs[seed as usize % specs.len()].clone(), seed, character)
+}
+
+fn seeded_practice_spec(mut spec: Value, seed: u64, character: &str) -> Value {
+    if spec["character"].is_null() {
+        let snapshot = spec["player_snapshot"]
+            .as_str()
+            .and_then(|s| serde_json::from_str::<Value>(s).ok());
+        let id = snapshot.as_ref().and_then(|s| s["character_id"].as_str());
+        spec["character"] = json!(id.map_or(character, |s| s.trim_start_matches("CHARACTER.")));
+    }
     spec["seed"] = json!(format!("AA{seed}"));
     spec
 }
@@ -67,10 +99,19 @@ fn collect_relics(run: &mut RunSession) -> Result<(), String> {
 }
 
 impl Sts2 {
-    pub fn run(seed: &str) -> Result<Self, String> {
+    pub fn run(seed: &str, ascension: u8, character: &str) -> Result<Self, String> {
         obs::run::set_route_summary(true);
-        let r = RunSession::start(&json!({"character":"IRONCLAD","ascension":10,"seed":seed}))?;
-        Ok(Self::start(Episode::Run(Box::new(r))))
+        let r = RunSession::start(
+            &json!({"character":character,"ascension":ascension,"seed":seed}),
+        )?;
+        let mut game = Self::start(Episode::Run(Box::new(r)));
+        game.trace = trace_file().map(|_| Trace {
+            seed: seed.into(),
+            character: character.into(),
+            ascension,
+            actions: Vec::new(),
+        });
+        Ok(game)
     }
 
     pub fn practice(spec: &Value) -> Result<Self, String> {
@@ -84,6 +125,7 @@ impl Sts2 {
             steps: 0,
             wins: 0,
             limits: rules::Limits::default(),
+            trace: None,
         }
     }
 
@@ -95,11 +137,23 @@ impl Sts2 {
     }
 
     fn combat(&self) -> Option<&CombatState> {
+        self.any_combat().filter(|s| !s.is_over)
+    }
+
+    /// The latest combat, finished or not (it stays in place until the next one starts).
+    fn any_combat(&self) -> Option<&CombatState> {
         match &self.episode {
             Episode::Run(r) => r.rm.combat.as_ref(),
             Episode::Practice(c) => Some(c.obs_state()),
         }
-        .filter(|s| !s.is_over)
+    }
+
+    /// Combats entered so far; it changes exactly when a step starts a new one.
+    fn combats_entered(&self) -> u32 {
+        match &self.episode {
+            Episode::Run(r) => r.rm.combats_entered,
+            Episode::Practice(c) => c.stage as u32,
+        }
     }
 
     fn floor(&self) -> i32 {
@@ -140,6 +194,14 @@ impl Sts2 {
         )
     }
 
+    fn probe_unchecked(&self) -> Result<Value, String> {
+        let (decision, actions) = match &self.episode {
+            Episode::Practice(c) => (c.choice_json(), c.actions_json()),
+            Episode::Run(r) => (r.state_json()?["decision"].clone(), r.choices_json()),
+        };
+        Ok(json!({"decision": decision, "floor": self.floor(), "actions": actions}))
+    }
+
     // Diagnostic protocol only. Private piles and counters never pass through Game::describe.
     pub fn probe(&self) -> Result<Value, String> {
         let (state, choice, actions) = match &self.episode {
@@ -174,8 +236,14 @@ impl Sts2 {
             }
             slots
         });
+        let deck_select = match &self.episode {
+            Episode::Run(r) => r.obs_deck_select().map(|d| {
+                json!({"kind": d.kind, "min": d.min, "max": d.max, "picked": d.picked, "options": d.options})
+            }),
+            Episode::Practice(_) => None,
+        };
         Ok(json!({
-            "ok": true, "belt": belt, "state": state, "choice": choice, "actions": actions,
+            "ok": true, "belt": belt, "deck_select": deck_select, "state": state, "choice": choice, "actions": actions,
             "header": view.header.as_slice(), "ti": view.frame.ti, "tf": view.frame.tf,
             "tp": view.frame.tp, "ci": view.frame.ci, "cf": view.frame.cf,
         }))
@@ -186,6 +254,7 @@ impl Sts2 {
             return Err(format!("invalid action {action} at step {}", self.steps));
         }
         let was_fighting = self.combat().is_some();
+        let entered = self.combats_entered();
         let floor = self.floor();
         match &mut self.episode {
             Episode::Run(r) => {
@@ -195,13 +264,52 @@ impl Sts2 {
             Episode::Practice(c) => c.step(action)?,
         }
         self.steps += 1;
+        if let Some(trace) = &mut self.trace {
+            trace.actions.push(action as u16);
+        }
         if was_fighting && (self.combat().is_none() || self.floor() != floor) {
-            if !self.is_over() || self.won() {
+            // A fight that ended on the player's death and was survived anyway
+            // (Feed's max HP after lethal Thorns) is not a win in the game.
+            let survived_loss = self.any_combat().is_some_and(|c| c.is_over && !c.player_won);
+            if (!self.is_over() || self.won()) && !survived_loss {
                 self.wins += 1;
             }
             self.limits = rules::Limits::default();
+        } else if !was_fighting
+            && self.combats_entered() != entered
+            && self.any_combat().is_some_and(|c| c.is_over && c.player_won)
+        {
+            // A fight entered and won inside this one step (its opening effects killed everything),
+            // in a map room or inside an event (the Battleworn Dummy).
+            self.wins += 1;
         }
         Ok(())
+    }
+}
+
+impl Sts2 {
+    // A decision with one legal action teaches the policy nothing. Take it here
+    // so the trainer spends inference and updates on real choices only.
+    fn skip_forced(&mut self) {
+        while !self.is_over() && Game::n_actions(self) == 1 {
+            self.step_once(0);
+        }
+    }
+
+    /// One engine decision under the training limits, including forced ones.
+    pub fn step_once(&mut self, action: usize) {
+        let action = self.limits.end_turn.take().unwrap_or(action);
+        self.advance(action)
+            .unwrap_or_else(|e| panic!("STS2 step: {e}"));
+        self.check_limits();
+        // No real run needs this many decisions. End a loop as a loss.
+        if self.steps >= 4000 && !self.is_over() {
+            if let Ok(probe) = self.probe_unchecked() {
+                let text = probe.to_string();
+                eprintln!("STS2 endless game: {}", &text[..text.len().min(1500)]);
+            }
+            self.limits.stalled = true;
+        }
     }
 }
 
@@ -211,13 +319,15 @@ impl Game for Sts2 {
     }
 
     fn new(seed: u64, settings: &Settings) -> Self {
+        let character = settings.cat_name("character");
         let mut game = if settings.cat_name("mode") == "practice" {
-            Self::practice(&practice_spec(seed))
+            Self::practice(&practice_spec(seed, character))
         } else {
-            Self::run(&format!("AA{seed}"))
+            Self::run(&format!("AA{seed}"), settings.int("ascension") as u8, character)
         }
         .unwrap_or_else(|e| panic!("STS2 reset: {e}"));
         game.check_limits();
+        game.skip_forced();
         game
     }
 
@@ -235,10 +345,18 @@ impl Game for Sts2 {
     }
 
     fn step(&mut self, action: usize) {
-        let action = self.limits.end_turn.take().unwrap_or(action);
-        self.advance(action)
-            .unwrap_or_else(|e| panic!("STS2 step: {e}"));
-        self.check_limits();
+        self.step_once(action);
+        self.skip_forced();
+        if self.is_over()
+            && let Some(trace) = self.trace.take()
+            && let Some(file) = trace_file()
+        {
+            let line = json!({
+                "character": trace.character, "seed": trace.seed, "ascension": trace.ascension, "actions": trace.actions,
+                "won": self.won(), "floor": self.floor(), "stalled": self.limits.stalled,
+            });
+            writeln!(file.lock().unwrap(), "{line}").expect("write the STS2 trace");
+        }
     }
 
     fn is_over(&self) -> bool {
@@ -257,6 +375,27 @@ impl Game for Sts2 {
     fn encode(&self, f: &mut Frame) {
         let view = self.observation();
         assert_eq!(view.header[15], 0, "unsupported STS2 decision");
+        if self.n_actions() > 200
+            && let Ok(probe) = self.probe_unchecked()
+        {
+            eprintln!("STS2 wide decision: {probe}");
+        }
         view.encode(f, self.limits.end_turn);
+    }
+}
+
+#[test]
+fn practice_preserves_snapshot_character() {
+    for (spec, expected) in [
+        (json!({"character": "DEFECT"}), "DEFECT"),
+        (
+            json!({"player_snapshot": r#"{"character_id":"CHARACTER.SILENT"}"#}),
+            "SILENT",
+        ),
+        (json!({}), "IRONCLAD"),
+    ] {
+        let seeded = seeded_practice_spec(spec, 42, "IRONCLAD");
+        assert_eq!(seeded["character"], expected);
+        assert_eq!(seeded["seed"], "AA42");
     }
 }

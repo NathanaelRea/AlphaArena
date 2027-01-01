@@ -241,7 +241,9 @@ impl MonsterState {
     }
 
     fn should_appear_in_logs(&self) -> bool {
-        matches!(self, MonsterState::Move(_))
+        // A generic stun pauses the selected move. Monster-specific stun
+        // moves with their own follow-up still belong to the move sequence.
+        matches!(self, MonsterState::Move(m) if m.id != "STUNNED" || m.follow_up.is_some())
     }
 }
 
@@ -295,6 +297,8 @@ pub struct MonsterAi {
     /// [`MonsterAi::increment_counter`]. Default 0. Bead `sts2-rs-976k`.
     counter: i32,
     forced_next_state: Option<StateId>,
+    /// Move to resume if a stun cancels a temporary override this turn.
+    overridden_move: Option<StateId>,
     slot: Option<u8>,
     /// Optional listener invoked once per `(dead_creature, this_ai's
     /// owner)` pair at the end of each `perform_intent` call in
@@ -333,6 +337,7 @@ impl MonsterAi {
             owner_uid: None,
             counter: 0,
             forced_next_state: None,
+            overridden_move: None,
             after_death: None,
             slot: None,
         };
@@ -365,6 +370,7 @@ impl MonsterAi {
             owner_uid: None,
             counter: 0,
             forced_next_state: None,
+            overridden_move: None,
             after_death: None,
             slot: None,
         };
@@ -376,6 +382,7 @@ impl MonsterAi {
 
     fn set_current(&mut self, id: StateId) {
         self.current = id;
+        self.overridden_move = None;
         // An unknown id (force paths debug_assert against it) parks the
         // cache on an out-of-range slot: `cur()` then falls back to the
         // string lookup, which panics exactly where the old code did.
@@ -527,6 +534,13 @@ impl MonsterAi {
         self.forced_next_state = None;
     }
 
+    /// Replace the telegraphed move but let a stun restore the original choice.
+    pub fn override_until_stunned(&mut self, target: StateId) {
+        let original = self.current;
+        self.force_current_state(target);
+        self.overridden_move = Some(original);
+    }
+
     /// Restore the current move-state from a serialized [`current_state_id`]
     /// string. Looks the runtime `target` up among this AI's own move-state
     /// ids (which are `&'static str`) and, when found, forces it as the
@@ -574,10 +588,8 @@ impl MonsterAi {
         true
     }
 
-    /// Past performed-move state ids, oldest first. Mirrors Python's
-    /// `state_machine.state_log` — used by the REPL to render an
-    /// "intent history" line and by tests that pin a turn-by-turn
-    /// sequence.
+    /// Move history for repeat checks, oldest first. Includes moves
+    /// interrupted by a generic stun before they could be performed.
     #[must_use]
     pub fn move_history(&self) -> &[StateId] {
         &self.state_log
@@ -613,6 +625,7 @@ impl MonsterAi {
         self.initial_resolved = carried.initial_resolved;
         self.counter = carried.counter;
         self.forced_next_state = carried.forced_next_state;
+        self.overridden_move = carried.overridden_move;
         if self.slot.is_none() {
             self.slot = carried.slot;
         }
@@ -788,12 +801,18 @@ impl MonsterAi {
         if !self.can_transition_away() {
             return false;
         }
+        // Count both the interrupted choice and its later resumption for
+        // repeat limits. If the move has started, on_move_performed_state
+        // will already record it when its body finishes.
+        if !self.performed_at_least_once && !self.states[stun_state].should_appear_in_logs() {
+            self.state_log.push(self.current);
+        }
         let resume = next_move.or_else(|| {
             if self.current == stun_state {
                 self.forced_next_state
                     .or_else(|| self.current_move_opt().and_then(|m| m.follow_up))
             } else {
-                Some(self.current)
+                Some(self.overridden_move.unwrap_or(self.current))
             }
         });
         self.force_current_state(stun_state);

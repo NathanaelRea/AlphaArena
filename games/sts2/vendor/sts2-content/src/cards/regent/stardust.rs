@@ -12,33 +12,37 @@ use super::prelude::*;
 /// in place of the prior first-alive fallback.
 // Port-pin: sts2-rl-agent@01c094d:sts2_env/cards/regent.py:L540
 pub(crate) fn play_stardust(state: &mut CombatState, _t: Option<CreatureUid>) -> EffectResult {
-    let auto_star_x = state
-        .player
-        .play
-        .last()
-        .and_then(|&uid| state.cards.get(uid.0.get() as usize - 1))
-        .map_or(0, |c| c.combat_var(sts2_core::cards::VarKey::AutoPlayStarX));
-    let hits = if auto_star_x > 0 {
-        if let Some(idx) =
-            sts2_core::card_effects::resolving_card_uid(state).map(|u| u.0.get() as usize - 1)
-        {
-            if let Some(card) = state.cards.get_mut(idx) {
-                card.set_combat_var(sts2_core::cards::VarKey::AutoPlayStarX, 0);
-            }
-        }
-        auto_star_x - 1
+    use sts2_core::cards::VarKey;
+
+    // Auto-play captures X without paying. A hand play pays once and keeps
+    // the same X for every replay, including when the original X was zero.
+    let captured = card_effects::resolving_card_inst(state)
+        .map_or(0, |c| c.combat_var(VarKey::AutoPlayStarX));
+    let base_x = if captured > 0 {
+        captured - 1
     } else {
-        state.spend_stars(i32::from(state.player.stars))
+        let spent = state.spend_stars_for_card(i32::from(state.player.stars));
+        if let Some(uid) = card_effects::resolving_card_uid(state) {
+            state.cards[uid.0.get() as usize - 1].set_combat_var(VarKey::AutoPlayStarX, spent + 1);
+        }
+        spent
     };
-    if hits <= 0 {
-        return EffectResult::Resolved;
-    }
+    // Chemical X adds hits even at zero stars, without increasing the spend.
+    let hits = sts2_core::relic_effects::dispatch_modify_x_value(state, base_x);
     let dmg = current_damage(state);
     for _ in 0..hits {
+        // Surviving minions are still targetable until combat cleanup.
+        // Don't spend another target roll after the last primary enemy dies.
+        if sts2_core::combat_loop::combat_is_ending(state) {
+            break;
+        }
         let Some(uid) = card_effects::pick_random_alive_enemy(state) else {
             break;
         };
         let _ = deal_damage_player_to_enemy(state, uid, dmg);
+    }
+    if captured == 0 {
+        state.apply_black_hole_on_stars_event(base_x);
     }
     EffectResult::Resolved
 }

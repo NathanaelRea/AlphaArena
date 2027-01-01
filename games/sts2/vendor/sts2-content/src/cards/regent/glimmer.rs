@@ -9,26 +9,7 @@ use super::prelude::*;
 // Port-pin: sts2-rl-agent@01c094d:sts2_env/cards/regent.py:L358
 pub(crate) fn play_glimmer(state: &mut CombatState, _t: Option<CreatureUid>) -> EffectResult {
     let draws = if current_card_upgraded(state) { 4 } else { 3 };
-    let _ = sts2_core::cards::draw_via_state(state, draws);
-    if state.player.hand.is_empty() {
-        return EffectResult::Resolved;
-    }
-    let options: Vec<ChoiceOption> = state
-        .player
-        .hand
-        .iter()
-        .map(|uid| {
-            let idx = uid.0.get() as usize - 1;
-            let card = &state.cards[idx];
-            ChoiceOption {
-                card_id: card.card_id,
-                upgraded: card.upgraded,
-                card_uid: Some(*uid),
-                source_pile: Some(sts2_core::cards::PileKind::Hand),
-            }
-        })
-        .collect();
-    state.request_card_choice(ChoiceKind::PutBack, options, 1, 1, false);
+    sts2_core::cards::draw_then(state, draws, sts2_core::PostChoiceEffect::PutBackFromHand);
     EffectResult::Resolved
 }
 

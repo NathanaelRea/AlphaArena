@@ -150,38 +150,9 @@ pub(crate) fn enemy_vulnerable(state: &CombatState, target: CreatureUid) -> i32 
 }
 
 pub(crate) fn exhaust_hand_card(state: &mut CombatState, uid: sts2_core::CardUid) {
-    if !state.player.hand.contains(&uid) {
-        return;
+    if state.player.hand.contains(&uid) {
+        sts2_core::card_effects::exhaust_card_uid(state, uid);
     }
-    let idx = uid.0.get() as usize - 1;
-    let card = &state.cards[idx];
-    let card_id = card.card_id;
-    let card_type = card.card_type;
-    let card_tags = card.tags;
-    let _ = sts2_core::cards::move_card(
-        &mut state.player,
-        uid,
-        sts2_core::cards::PileKind::Hand,
-        sts2_core::cards::PileKind::Exhaust,
-    );
-    let exhaust_ctx = sts2_core::relic_effects::CardEventCtx {
-        card_id,
-        card_uid: Some(uid),
-        target: None,
-        card_tags,
-        energy_spent: 0,
-    };
-    let _ = sts2_core::relic_effects::dispatch_after_card_exhausted(state, &exhaust_ctx);
-    let hook_ctx = sts2_core::hooks::CardCtx {
-        card_id: Some(card_id),
-        card_uid: Some(uid),
-        card_tags,
-        card_type: Some(card_type),
-    };
-    // Mid-play hand-card exhaust (FiendFire / Thrash) — not the
-    // end-of-turn ethereal sweep, so `caused_by_ethereal = false`. Bead
-    // `sts2-rs-umouk`.
-    sts2_core::hooks::dispatch_after_card_exhausted(state, &hook_ctx, false);
 }
 
 pub(crate) fn hand_exhaust_options(state: &CombatState) -> Vec<sts2_core::ChoiceOption> {

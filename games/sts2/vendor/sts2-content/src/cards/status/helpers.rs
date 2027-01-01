@@ -130,8 +130,7 @@ pub fn spawn_dazed_into_draw_random(state: &mut CombatState) -> CardUid {
 }
 
 /// Spawn one [`CardId::Wither`] into `pile` (v0.107.1 Aeonglass status card).
-/// Returns the fresh [`CardUid`] so the caller can `FakeUpgrade` it to match
-/// the boss `WitherUpgradeCount`. Bead `sts2-rs-v0107-content-port-wb8lk.2`.
+/// Withering Presence applies the boss's current intensity on generation.
 pub fn spawn_wither(state: &mut CombatState, pile: PileKind) -> CardUid {
     spawn_card_into_pile(state, card_from_spec(&specs::wither()), pile)
 }

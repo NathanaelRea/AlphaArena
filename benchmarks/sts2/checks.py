@@ -122,6 +122,11 @@ class VerifierTests(unittest.TestCase):
             tf = [1] * width + values + [0] * (width - 5)
             self.assertEqual(verify.forms(ti, tf, width), [values])
 
+    def test_form_hp_is_read_from_critic_columns(self):
+        ti = [15, 0, 1, 0, 0, 15, 0, 2, 0, 0]
+        tf = [0] * 26 + [1, 1, 1] + [0] * 23
+        self.assertEqual(verify.forms(ti, tf, 26, [0, 0, 90, 101]), [[1, 1, 1, 90, 101]])
+
     def test_truncated_packet_fails(self):
         proc = SimpleNamespace(stdin=io.BytesIO(), stdout=io.BytesIO(b"\x08\0\0\0abc"))
         with self.assertRaisesRegex(RuntimeError, "truncated"):

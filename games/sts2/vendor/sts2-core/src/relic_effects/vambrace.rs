@@ -27,7 +27,7 @@ pub(crate) fn on_modify_block_multiplicative_vambrace(
     let Some(src) = ctx.card_source else {
         return crate::hooks::DamageMul::ONE;
     };
-    if !ctx.props.contains(ValueProps::MOVE) || !matches!(ctx.target, CreatureRef::Player) {
+    if !matches!(ctx.target, CreatureRef::Player) {
         return crate::hooks::DamageMul::ONE;
     }
     let counter = state

@@ -15,15 +15,25 @@ pub(crate) fn play_metamorphosis(state: &mut CombatState, _t: Option<CreatureUid
     );
     for uid in uids {
         if let Some(c) = state.cards.get_mut(uid.0.get() as usize - 1) {
-            c.cost = 0;
             c.set_combat_var(sts2_core::cards::VarKey::StarCostFreeThisCombat, 1);
-            c.set_combat_var(sts2_core::cards::VarKey::CostAbsolutelySet, 1);
+            // An X-cost card (Whirlwind) stays X in the game.
+            if !c.is_x_cost() {
+                c.cost = 0;
+                c.set_combat_var(sts2_core::cards::VarKey::CostAbsolutelySet, 1);
+            }
         }
         state.player.generated_cards_this_combat =
             state.player.generated_cards_this_combat.saturating_add(1);
         let len = state.player.draw.len();
         let insert_at = state.run_rng.shuffle.next_int(0, len as i32) as usize;
         state.player.draw.insert(insert_at, uid);
+        // Each created card is heard like any other (Arsenal gains Strength).
+        sts2_core::card_effects::fire_card_generation_listeners(
+            state,
+            uid,
+            sts2_core::card_effects::PileKind::Draw,
+            true,
+        );
     }
     EffectResult::Resolved
 }

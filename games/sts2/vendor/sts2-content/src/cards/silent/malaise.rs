@@ -8,7 +8,7 @@ pub(crate) fn play_malaise(state: &mut CombatState, target: Option<CreatureUid>)
         amt += 1;
     }
     if amt > 0 {
-        apply_power_signed_to_creature(state, t, PowerKind::Strength, -amt);
+        lose_enemy_strength_as_debuff(state, t, amt);
         apply_power_to_enemy(state, t, PowerKind::Weak, amt);
     }
     EffectResult::Resolved

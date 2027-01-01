@@ -112,8 +112,7 @@ impl Session {
         // C# CombatRoom.StartCombat：建好怪物后、开战前派发 AfterRoomEntered（Pantograph 回血等）
         rs.enter_room(sts2_core::runstate::Room::new(room));
         let mut obs_info = crate::obs::combat::RunInfo::from_run(rs, seed, enc.id, room);
-        let mut state = sts2_content::run_bridge::enter_combat_from_roster(rs, &roster, room);
-        state.assign_encounter_slots(enc.member_slots());
+        let mut state = sts2_content::run_bridge::enter_combat_with_slots(rs, &roster, room, enc.member_slots());
         obs_info.total_floor = floor as i32;
         obs_info.run_relics = rs.relics.iter().map(|&id| {
             let count = rs.relic_counters.get(&id).copied().unwrap_or_default();

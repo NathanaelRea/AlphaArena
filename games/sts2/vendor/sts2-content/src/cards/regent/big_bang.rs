@@ -5,10 +5,9 @@ use super::prelude::*;
 /// effects real (forge wired by `sts2-rs-5o9w`).
 // Port-pin: sts2-rl-agent@01c094d:sts2_env/cards/regent.py:L609
 pub(crate) fn play_big_bang(state: &mut CombatState, _t: Option<CreatureUid>) -> EffectResult {
-    let _ = sts2_core::cards::draw_via_state(state, 1);
-    state.player.energy = state.player.energy.saturating_add(1);
-    gain_stars(state, 1);
-    let _ = forge_from_card(state, 5);
+    // Stratagem can pause the draw before any of the three bonuses apply.
+    let source = sts2_core::card_effects::resolving_card_uid(state);
+    sts2_core::cards::draw_then(state, 1, sts2_core::PostChoiceEffect::BigBang(source));
     EffectResult::Resolved
 }
 

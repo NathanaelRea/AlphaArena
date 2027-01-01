@@ -323,17 +323,8 @@ pub fn install_pool() {
         RelicId::FencingManual,
         listener_fencing_manual as AfterSideTurnStartFn,
     );
-    // Bead `sts2-rs-78l88`: real `modify_unknown_map_point_room_types`
-    // listener for JuzuBracelet. Removes `RoomType::Monster` from the
-    // `?`-room candidate set while the run is "before act-3 treasure
-    // chest" — Python's `is_before_act3_treasure_chest(run_state)`
-    // returns `total_floor < 41` (single-player). Unblocked by
-    // sts2-rs-2c0ze (added `RunState.total_floor`) + sts2-rs-vuxmm
-    // (channel). Channel is the same one GoldenCompass uses
-    // (sts2-rs-k2nuu); ordering between the two is RelicId-sorted
-    // by the registry but observationally either order produces the
-    // same fixed-point set since GoldenCompass narrows to {Event}
-    // and JuzuBracelet removes Monster.
+    // JuzuBracelet removes `RoomType::Monster` from the `?`-room candidate
+    // set. Same channel GoldenCompass uses; either order gives the same set.
     register_modify_unknown_map_point_room_types(
         RelicId::JuzuBracelet,
         listener_juzu_bracelet as ModifyUnknownMapPointRoomTypesRunFn,
@@ -355,30 +346,15 @@ pub fn install_pool() {
     register_after_obtained(RelicId::WarPaint, listener_war_paint as AfterObtainedRunFn);
 }
 
-/// Single-player `is_before_act3_treasure_chest` threshold. Mirrors
-/// Python `relics/base.py::RelicInstance.is_before_act3_treasure_chest`:
-///
-/// ```python
-/// threshold = 38 if len(getattr(run_state, "players", [])) > 1 else 41
-/// return getattr(run_state, "total_floor", 0) < threshold
-/// ```
-///
-/// The Rust port is single-player at this pin so the 41 branch is
-/// the only one used. Bead `sts2-rs-78l88`. Hoisted as a top-level
-/// `const` so future relics that hit the same gate (JuzuBracelet
-/// here; rare/event-pool relics in `shop_event.rs` per the audit
-/// note in `tests/parity/known_divergences.md`) can re-use it
-/// without duplicating the magic number.
-const IS_BEFORE_ACT3_TREASURE_CHEST_TOTAL_FLOOR_SP: i32 = 41;
-
+/// Juzu Bracelet removes monster fights from `?` rooms for as long as it
+/// is owned. The game's "before the act 3 treasure chest" floor threshold
+/// only limits when the relic can be offered; a `?` room late in act 3
+/// still never rolls a fight (c7 AA17286: a shop on floor 46).
 fn listener_juzu_bracelet(
     rs: &mut RunState,
     room_types: &mut std::collections::BTreeSet<RoomType>,
 ) -> EffectResult {
     if !rs.owns_active_relic(RelicId::JuzuBracelet) {
-        return EffectResult::NotImplemented;
-    }
-    if rs.total_floor >= IS_BEFORE_ACT3_TREASURE_CHEST_TOTAL_FLOOR_SP {
         return EffectResult::NotImplemented;
     }
     let removed = room_types.remove(&RoomType::Monster);
@@ -646,6 +622,18 @@ fn listener_book_of_five_rings(rs: &mut RunState, _ctx: &CardAddedRunCtx) -> Eff
 fn listener_tiny_mailbox(rs: &mut RunState, rewards: &mut Vec<Reward>) -> EffectResult {
     if !rs.owns_active_relic(RelicId::TinyMailbox) {
         return EffectResult::NotImplemented;
+    }
+    if rs.sls2_real_mode {
+        // The game rolls each relic's rest rewards as the relic adds them,
+        // so these potions are rolled before a later relic's card reward.
+        for _ in 0..2 {
+            let character = rs.character_id;
+            let kind = crate::potions::all::create_random_potions_out_of_combat(&mut rs.rng.rewards, character, 1)
+                .into_iter()
+                .next();
+            rewards.push(Reward::Potion(PotionReward { potion_kind: kind }));
+        }
+        return EffectResult::Resolved;
     }
     rewards.push(Reward::Potion(PotionReward::empty()));
     rewards.push(Reward::Potion(PotionReward::empty()));
@@ -2483,7 +2471,7 @@ mod tests {
     }
 
     #[test]
-    fn listener_juzu_bracelet_noop_at_or_past_threshold() {
+    fn listener_juzu_bracelet_still_drops_monster_late_in_act3() {
         use sts2_core::run_effects::dispatch_modify_unknown_map_point_room_types;
         crate::relics::dispatch::ensure_installed();
 
@@ -2495,8 +2483,8 @@ mod tests {
         let _ = dispatch_modify_unknown_map_point_room_types(&mut rs, &mut room_types);
 
         assert!(
-            room_types.contains(&RoomType::Monster),
-            "at threshold the gate must be closed → Monster stays"
+            !room_types.contains(&RoomType::Monster),
+            "the floor threshold only limits when the relic is offered, not its effect"
         );
     }
 

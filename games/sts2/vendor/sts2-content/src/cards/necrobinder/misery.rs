@@ -111,6 +111,20 @@ fn copy_debuffs_v0111(state: &mut CombatState, t: CreatureUid, original: &[(Powe
                 if creature_power_amount(state, enemy, kind) > prev {
                     apply_power_signed_to_creature(state, enemy, PowerKind::Strength, -amount);
                 }
+            } else if kind == PowerKind::Strength && amount < 0 {
+                // Only the loss left after folding temporary powers is a
+                // separate debuff for Sleight of Flesh.
+                lose_enemy_strength_as_debuff(state, enemy, -amount);
+            } else if kind == PowerKind::Imbalanced {
+                // Keep the enemy as the applier so this copy cannot trigger
+                // Sleight of Flesh or activate Unsettling Lamp.
+                card_effects::apply_power_to_creature_with_applier(
+                    state,
+                    enemy,
+                    kind,
+                    amount,
+                    Some(t),
+                );
             } else if amount < 0 {
                 apply_power_signed_to_creature(state, enemy, kind, amount);
             } else {
@@ -134,4 +148,73 @@ fn creature_power_amount(state: &CombatState, uid: CreatureUid, kind: PowerKind)
                 .map(|p| p.amount)
         })
         .unwrap_or(0)
+}
+
+#[test]
+fn misery_copied_strength_loss_triggers_sleight_of_flesh() {
+    let mut state = CombatState::default();
+    state.game_version = sts2_core::GameVersion::V0_111_0;
+    let source = state.spawn_enemy(sts2_core::MonsterKind::Nibbit);
+    let other = state.spawn_enemy(sts2_core::MonsterKind::Nibbit);
+    apply_power_signed_to_creature(&mut state, source, PowerKind::Strength, -2);
+    apply_power_to_player(&mut state, PowerKind::SleightOfFlesh, 9);
+
+    play_misery(&mut state, Some(source));
+
+    assert_eq!(
+        creature_power_amount(&state, other, PowerKind::Strength),
+        -2
+    );
+    let enemy = sts2_core::creature_by_id(&state.creatures, other.0).unwrap();
+    assert_eq!(enemy.current_hp, enemy.max_hp - 9);
+}
+
+#[test]
+fn misery_copies_imbalanced_without_triggering_sleight_of_flesh() {
+    let mut state = CombatState::default();
+    state.game_version = sts2_core::GameVersion::V0_111_0;
+    let rock = state.spawn_enemy(sts2_core::MonsterKind::BowlbugRock);
+    let other = state.spawn_enemy(sts2_core::MonsterKind::BowlbugSilk);
+    apply_power_to_player(&mut state, PowerKind::SleightOfFlesh, 9);
+
+    play_misery(&mut state, Some(rock));
+
+    assert_eq!(
+        creature_power_amount(&state, other, PowerKind::Imbalanced),
+        1
+    );
+    let enemy = sts2_core::creature_by_id(&state.creatures, other.0).unwrap();
+    assert_eq!(enemy.current_hp, enemy.max_hp);
+}
+
+#[test]
+fn misery_doubles_imbalanced_only_after_weak_triggers_unsettling_lamp() {
+    crate::relics::dispatch::ensure_installed();
+    let mut state = CombatState::default();
+    state.game_version = sts2_core::GameVersion::V0_111_0;
+    let rock = state.spawn_enemy(sts2_core::MonsterKind::BowlbugRock);
+    let first = state.spawn_enemy(sts2_core::MonsterKind::BowlbugEgg);
+    let second = state.spawn_enemy(sts2_core::MonsterKind::BowlbugSilk);
+    apply_power_to_enemy(&mut state, rock, PowerKind::Weak, 1);
+    state.relics.push(sts2_core::Relic {
+        id: NonZeroU32::new(1).unwrap(),
+        kind: sts2_core::RelicKind::UnsettlingLamp,
+        counter: 0,
+        is_wax: false,
+        is_melted: false,
+    });
+    let mut card = card_from_spec(&spec());
+    card.uid = sts2_core::CardUid::new(1).unwrap();
+    state.player.play.push(card.uid);
+    state.cards.push(card);
+
+    play_misery(&mut state, Some(rock));
+
+    for (enemy, expected) in [(first, 1), (second, 2)] {
+        assert_eq!(
+            creature_power_amount(&state, enemy, PowerKind::Imbalanced),
+            expected
+        );
+        assert_eq!(creature_power_amount(&state, enemy, PowerKind::Weak), 2);
+    }
 }

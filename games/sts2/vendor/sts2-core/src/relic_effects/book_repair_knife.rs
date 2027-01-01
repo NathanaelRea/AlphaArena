@@ -7,7 +7,9 @@ pub(crate) fn on_after_died_to_doom(state: &mut CombatState, ctx: &DiedToDoomCtx
     if !player_owns_relic(state, crate::RelicKind::BookRepairKnife) {
         return EffectResult::NotImplemented;
     }
-    if state.player.creature_uid == Some(ctx.victim) {
+    if state.player.creature_uid == Some(ctx.victim)
+        || !crate::card_effects::should_owner_death_trigger_fatal(state, ctx.victim)
+    {
         return EffectResult::NotImplemented;
     }
     let Some(player_uid) = state.player.creature_uid else {

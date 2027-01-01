@@ -411,7 +411,7 @@ fn count_pile_card_types(
         if let Some(c) = state.cards.iter().find(|c| c.uid == *uid) {
             match c.card_type {
                 CardType::Attack => counts.attack += 1,
-                CardType::Skill => counts.skill += 1,
+                CardType::Skill | CardType::Quest => counts.skill += 1,
                 CardType::Power => counts.power += 1,
                 CardType::Curse => counts.curse += 1,
                 CardType::Status => counts.status += 1,
@@ -432,7 +432,7 @@ fn count_hand_card_types(state: &CombatState) -> PileTypeCounts {
         if let Some(c) = state.cards.iter().find(|c| c.uid == *uid) {
             match c.card_type {
                 CardType::Attack => counts.attack += 1,
-                CardType::Skill => counts.skill += 1,
+                CardType::Skill | CardType::Quest => counts.skill += 1,
                 CardType::Power => counts.power += 1,
                 CardType::Curse => counts.curse += 1,
                 CardType::Status => counts.status += 1,

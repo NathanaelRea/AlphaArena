@@ -2,16 +2,26 @@
 use super::prelude::*;
 
 pub(crate) fn play_crush_under(state: &mut CombatState, _t: Option<CreatureUid>) -> EffectResult {
+    // The Strength loss goes to the enemies the attack hit. Enemies that
+    // enter the fight because of the hit (a dying GremlinMerc's gremlins)
+    // were not targets and get nothing.
+    let targets: Vec<CreatureUid> = state.enemy_uids.iter().copied().collect();
     deal_damage_all_enemies(state, current_damage(state));
     let strength_loss = if current_card_upgraded(state) { 2 } else { 1 };
-    // Apply CrushUnder to every still-alive enemy (snapshot first so
-    // the death-recheck inside the signed-helper sees post-damage HP).
-    let uids: Vec<CreatureUid> = state.enemy_uids.iter().copied().collect();
+    let uids: Vec<CreatureUid> = state
+        .enemy_uids
+        .iter()
+        .copied()
+        .filter(|uid| targets.contains(uid))
+        .collect();
     for uid in uids {
-        let warded = enemy_has_artifact(state, uid);
+        // The Strength loss is what the power actually gained: Artifact can
+        // block it and Unsettling Lamp can double it.
+        let before = enemy_power_amount(state, uid, PowerKind::CrushUnder);
         apply_power_to_enemy(state, uid, PowerKind::CrushUnder, strength_loss);
-        if !warded {
-            add_power_to_enemy_signed(state, uid, PowerKind::Strength, -strength_loss);
+        let applied = enemy_power_amount(state, uid, PowerKind::CrushUnder) - before;
+        if applied > 0 {
+            add_power_to_enemy_signed(state, uid, PowerKind::Strength, -applied);
         }
     }
     EffectResult::Resolved

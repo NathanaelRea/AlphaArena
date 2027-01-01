@@ -358,6 +358,32 @@ pub fn sls2_offer_rewards(state: &mut RunState, rng: &mut Rng, revealed: &[Cryst
     offer_rewards(state, rng, revealed);
 }
 
+/// Driftwood: roll a revealed card reward again. The game continues the
+/// event's stream, kept in `sls2_event_reward_rng` after the rewards were rolled.
+pub fn sls2_reroll_card_reward(
+    state: &mut RunState,
+    rarity: sts2_core::card_rewards::RewardRarity,
+) -> Vec<Card> {
+    use sts2_core::card_rewards::RewardRarity as R;
+    let rarity = match rarity {
+        R::Common => CardRarity::Common,
+        R::Uncommon => CardRarity::Uncommon,
+        R::Rare => CardRarity::Rare,
+    };
+    let Some(mut rng) = state.sls2_event_reward_rng.take() else { return Vec::new() };
+    let character = state.character_id;
+    let rolled = crate::cards::spec_index::roll_uniform_rarity_reward_cards(
+        state,
+        character,
+        rarity,
+        CARD_REWARD_OPTIONS,
+        true,
+        Some(&mut rng),
+    );
+    state.sls2_event_reward_rng = Some(rng);
+    state.offer_card_slate(rolled, true)
+}
+
 /// A reward between `ToReward` and selection.
 enum SphereReward {
     Gold(i32),
@@ -419,20 +445,45 @@ fn offer_rewards(state: &mut RunState, rng: &mut Rng, revealed: &[CrystalSphereI
             }
         }
     }
-    rewards.sort_by_key(|(reward, _)| reward.rewards_set_index());
-    for (reward, _) in rewards {
+    // The game's sort is not stable for exactly three rewards: it compares
+    // and swaps the pairs (0,1), (0,2), (1,2), so [cards A, cards B, gold]
+    // comes out as gold, cards B, cards A. Other counts keep reveal order
+    // among equals (at most 14 rewards, an insertion sort in the game).
+    if rewards.len() == 3 {
+        for (i, j) in [(0, 1), (0, 2), (1, 2)] {
+            if rewards[i].0.rewards_set_index() > rewards[j].0.rewards_set_index() {
+                rewards.swap(i, j);
+            }
+        }
+    } else {
+        rewards.sort_by_key(|(reward, _)| reward.rewards_set_index());
+    }
+    for (reward, card_rarity) in rewards {
         match reward {
             SphereReward::Gold(amount) => state.gain_gold(amount),
             SphereReward::Potion(Some(kind)) if state.sls2_stage_rewards => state.sls2_staged_potions.push(kind),
             SphereReward::Potion(Some(kind)) => {
                 let _ = state.claim_potion_reward(kind);
             }
+            // The relic is a reward on the screen like the others, not taken for the player.
+            SphereReward::Relic(Some(id)) if state.sls2_stage_rewards => state.offer_relic_rewards(id, 1),
             SphereReward::Relic(Some(id)) => state.obtain_relic(id),
             // An empty slate would read as an unrolled sentinel to the drain;
             // the owner's pool always has cards of each rarity.
-            SphereReward::Cards(cards) if !cards.is_empty() => state.pending_rewards.push(
-                sts2_core::Reward::Card(sts2_core::CardReward::from_cards(&cards)),
-            ),
+            SphereReward::Cards(cards) if !cards.is_empty() => {
+                let mut reward = sts2_core::CardReward::from_cards(&cards);
+                use sts2_core::card_rewards::RewardRarity as R;
+                let rarity = match card_rarity {
+                    Some(CardRarity::Common) => Some(R::Common),
+                    Some(CardRarity::Uncommon) => Some(R::Uncommon),
+                    Some(CardRarity::Rare) => Some(R::Rare),
+                    _ => None,
+                };
+                if let Some(rarity) = rarity {
+                    reward.reroll = sts2_core::runstate::CardRewardReroll::EventRarity(rarity);
+                }
+                state.pending_rewards.push(sts2_core::Reward::Card(reward));
+            }
             SphereReward::Cards(_) | SphereReward::Potion(None) | SphereReward::Relic(None) => {}
         }
     }

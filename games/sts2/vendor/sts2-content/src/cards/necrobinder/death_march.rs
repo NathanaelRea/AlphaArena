@@ -66,6 +66,7 @@ mod tests {
     #[test]
     fn pagestorm_extra_draw_counts_toward_death_march_multiplier() {
         let mut state = CombatState::default();
+        state.player.current_hp = 10;
         // Player needs a mirror creature so the draw/power accessors resolve.
         state.player.energy = 3;
 
@@ -91,6 +92,50 @@ mod tests {
             state.combat_log.cards_drawn_by_effect_this_turn, 2,
             "Defy + the Pagestorm-triggered filler are both non-hand draws"
         );
+    }
+
+    #[test]
+    fn pagestorm_draws_before_the_turn_draw_fills_the_hand() {
+        crate::cards::dispatch::install_default_registry();
+        let mut state = CombatState::default();
+        state.player.current_hp = 10;
+        apply_power_to_player(&mut state, PowerKind::Pagestorm, 1);
+        for i in 0..10 {
+            let id = if i == 0 || i == 2 {
+                CardId::Defy
+            } else {
+                CardId::StrikeNecrobinder
+            };
+            let uid = mint(&mut state, id);
+            state.player.draw.push(uid);
+        }
+
+        // Both Defys trigger before the ninth regular draw runs out of space.
+        state.draw_into_hand(9);
+        assert_eq!(state.player.hand.len(), 10);
+        assert_eq!(state.combat_log.cards_drawn_by_effect_this_turn, 2);
+    }
+
+    #[test]
+    fn iteration_draws_before_the_turn_draw_fills_the_hand() {
+        let mut state = CombatState::default();
+        state.player.current_hp = 10;
+        apply_power_to_player(&mut state, PowerKind::Iteration, 3);
+        for i in 0..10 {
+            let id = if i == 2 {
+                CardId::Dazed
+            } else {
+                CardId::StrikeNecrobinder
+            };
+            let uid = mint(&mut state, id);
+            state.player.draw.push(uid);
+        }
+
+        // Dazed triggers all three effect draws, leaving room for only
+        // seven of the nine regular draws.
+        assert_eq!(state.draw_into_hand(9), 7);
+        assert_eq!(state.player.hand.len(), 10);
+        assert_eq!(state.combat_log.cards_drawn_by_effect_this_turn, 3);
     }
 
     fn mint_into_play(state: &mut CombatState, upgraded: bool) -> sts2_core::CardUid {

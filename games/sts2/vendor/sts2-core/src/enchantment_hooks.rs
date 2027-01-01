@@ -163,9 +163,15 @@ fn on_card_drawn_stub(state: &mut CombatState, card_uid: CardUid, _from_hand_dra
     if !card.has_enchantment(EnchantmentId::Slither) {
         return;
     }
+    // A draw that resolves after the fight is already decided (Pillage's
+    // killing blow) does not reroll in the game, and the cost stream is
+    // shared by every later combat of the run.
+    if crate::combat_loop::combat_is_ending(state) {
+        return;
+    }
     let new_cost: i8 = state.run_rng.combat_energy_costs.next_int(0, 3) as i8;
     if let Some(card) = state.cards.get_mut(idx) {
-        card.cost = new_cost;
+        card.set_drawn_cost(new_cost, &state.combat_log);
     }
 }
 
@@ -173,65 +179,62 @@ fn on_card_drawn_stub(state: &mut CombatState, card_uid: CardUid, _from_hand_dra
 // 2. after_player_turn_start
 // ---------------------------------------------------------------------------
 
-/// Fire enchantment `after_player_turn_start` once per player turn
-/// start. Walks the draw pile to surface Imbued cards (auto-play on
-/// turn 1).
-///
-/// Python entry: `enchantments.py:126` —
-/// `after_player_turn_start(owner, combat)`.
-///
-/// Empty-bus early-out: if no card in the draw pile has any
-/// enchantments, skip the walk entirely.
+/// Imbued auto-plays on turn one even if Power Cell or the opening draw
+/// has already moved the card into hand.
 pub fn dispatch_after_player_turn_start(state: &mut CombatState) {
-    if !pile_has_any_enchantments(state, &state.player.draw) {
-        return;
-    }
-    after_player_turn_start_stub(state);
-}
-
-#[inline]
-fn after_player_turn_start_stub(state: &mut CombatState) {
     if state.turn_number() > 1 {
         return;
     }
-    // Snapshot Imbued uids in current draw order.
     let imbued: Vec<CardUid> = state
         .player
         .draw
         .iter()
+        .chain(&state.player.hand)
         .copied()
-        .filter(|uid| {
-            let idx = (uid.get() as usize).saturating_sub(1);
-            state
-                .cards
-                .get(idx)
-                .is_some_and(|c| c.has_enchantment(EnchantmentId::Imbued))
-        })
+        .filter(|&uid| card_for(state, uid).is_some_and(|c| c.has_enchantment(EnchantmentId::Imbued)))
         .collect();
-    for uid in imbued {
-        // The card may have been auto-played + exhausted already if a
-        // prior auto-play reshuffled — check it's still in draw.
-        let Some(pos) = state.player.draw.iter().position(|u| *u == uid) else {
-            continue;
+    auto_play_imbued(state, &imbued);
+}
+
+/// Leave later cards in place until any selection from this play is answered.
+fn auto_play_imbued(state: &mut CombatState, uids: &[CardUid]) {
+    use crate::cards::{move_card, unpin, PileKind};
+
+    for (n, &uid) in uids.iter().enumerate() {
+        // The card is known even under BeliefDraw. Move it directly so the
+        // remaining draw order is preserved without sampling a random card.
+        let from = if state.player.hand.contains(&uid) {
+            PileKind::Hand
+        } else {
+            PileKind::Draw
         };
-        if state.player.deferred_draw_order {
-            // GH #785: under BeliefDraw the auto-play below pops the top
-            // through `cards::pop_top_card`, which only takes a KNOWN card
-            // deterministically. The Imbued card is known, so move it to the
-            // physical top and PIN it there (it is then popped with no RNG
-            // read). A swap would drop whatever sat at `draw[0]` (a pinned
-            // card, or the head of the sorted unknown middle) into the
-            // middle of the pile and break the pile's segment layout.
-            state.player.draw.remove(pos);
-            state.player.draw.insert(0, uid);
-            crate::cards::pin_top(&mut state.player, uid);
-        } else if pos != 0 {
-            state.player.draw.remove(pos);
-            state.player.draw.insert(0, uid);
+        if move_card(&mut state.player, uid, from, PileKind::Play).is_err() {
+            continue;
         }
-        let _ =
-            crate::combat_loop::auto_play_card_from_draw_top(state, /*force_exhaust=*/ false);
+        unpin(&mut state.player, uid);
+        crate::combat_loop::resolve_auto_played_card(state, uid, false);
+        if let Some(resume) = state.pending_autoplay_resume.as_mut() {
+            if n + 1 < uids.len() {
+                resume.continuation = Some(crate::AutoPlayLoopCont {
+                    resume_fn: auto_play_imbued_resume,
+                    iters: 0,
+                    uids: uids[n + 1..].iter().copied().collect(),
+                    force_exhaust: false,
+                });
+            }
+            return;
+        }
     }
+}
+
+/// Resume entry point stored on [`crate::AutoPlayLoopCont`]: the Imbued cards
+/// still owed their turn-one auto-play. Each is a play of its own, so its
+/// selection is the player's to answer, not resolved inline.
+fn auto_play_imbued_resume(state: &mut CombatState, _iters: u32, uids: &[CardUid], _fe: bool) {
+    let prev_inline = state.autoplay_inline_resolve;
+    state.autoplay_inline_resolve = false;
+    auto_play_imbued(state, uids);
+    state.autoplay_inline_resolve = prev_inline;
 }
 
 // ---------------------------------------------------------------------------
@@ -375,6 +378,18 @@ pub fn dispatch_on_card_played(state: &mut CombatState, card_uid: CardUid) {
     on_card_played_stub(state, card_uid);
 }
 
+// Swift and Sown are spent when they trigger. After-play effects such as
+// Music Box must copy the card with that bonus already consumed.
+fn take_first_play_bonus(card: &mut Card, enchantment: EnchantmentId, bit: i32) -> i32 {
+    let amount = card.enchantment(enchantment);
+    let used = card.combat_var(VarKey::Generic);
+    if amount <= 0 || used & bit != 0 {
+        return 0;
+    }
+    card.set_combat_var(VarKey::Generic, used | bit);
+    amount
+}
+
 /// Per-card listener body.
 ///
 /// **Wave 2 (`sts2-rs-vkpir`) — dynamic damage triplet wired:**
@@ -402,21 +417,16 @@ pub fn dispatch_on_card_played(state: &mut CombatState, card_uid: CardUid) {
 ///     wiring; inert here by design.
 #[inline]
 fn on_card_played_stub(state: &mut CombatState, card_uid: CardUid) {
-    // Snapshot enchantment counters BEFORE any mutation — borrow
-    // discipline: the immutable borrow of `card_for` dies before we
-    // call `apply_damage_to_player` / `gain_block_player` (which
-    // need `&mut state`).
-    let (momentum_amount, has_corrupted, adroit_amount, swift_amount, sown_amount, used_bits) = {
-        let Some(card) = card_for(state, card_uid) else {
+    let (momentum_amount, has_corrupted, adroit_amount, swift_amount, sown_amount) = {
+        let Some(card) = crate::card_by_uid_mut(&mut state.cards, card_uid) else {
             return;
         };
         (
             card.enchantment(EnchantmentId::Momentum),
             card.has_enchantment(EnchantmentId::Corrupted),
             card.enchantment(EnchantmentId::Adroit),
-            card.enchantment(EnchantmentId::Swift),
-            card.enchantment(EnchantmentId::Sown),
-            card.combat_var(VarKey::Generic),
+            take_first_play_bonus(card, EnchantmentId::Swift, SWIFT_USED_BIT),
+            take_first_play_bonus(card, EnchantmentId::Sown, SOWN_USED_BIT),
         )
     };
 
@@ -444,16 +454,11 @@ fn on_card_played_stub(state: &mut CombatState, card_uid: CardUid) {
         crate::card_effects::gain_block_player(state, adroit_amount);
     }
 
-    // Swift: draw N cards on first play per combat. Python pin checks
-    // `not combat_vars[_used_key("Swift")]`; the marker is set in
-    // `after_card_played` immediately after this site resolves.
-    if swift_amount > 0 && (used_bits & SWIFT_USED_BIT) == 0 {
+    if swift_amount > 0 {
         let _ = state.draw_into_hand_card_effect(swift_amount);
     }
 
-    // Sown: gain N energy on first play per combat. Same first-play
-    // gate as Swift; marker set in after_card_played.
-    if sown_amount > 0 && (used_bits & SOWN_USED_BIT) == 0 {
+    if sown_amount > 0 {
         state.gain_energy(sown_amount);
     }
 }
@@ -463,8 +468,8 @@ fn on_card_played_stub(state: &mut CombatState, card_uid: CardUid) {
 // ---------------------------------------------------------------------------
 
 /// Fire enchantment `after_card_played` for a card whose effect has
-/// fully resolved. Marks first-play-only enchantments (Swift / Sown /
-/// Vigorous / Glam) as consumed and ticks Goopy's exhaust scaling.
+/// fully resolved. Marks Vigorous and Glam as consumed and ticks Goopy's
+/// exhaust scaling.
 ///
 /// Python entry: `enchantments.py:184` — `after_card_played(card)`.
 pub fn dispatch_after_card_played(state: &mut CombatState, card_uid: CardUid) {
@@ -477,16 +482,6 @@ pub fn dispatch_after_card_played(state: &mut CombatState, card_uid: CardUid) {
     after_card_played_stub(state, card_uid);
 }
 
-/// Per-card listener body.
-///
-/// **Wave 2 (`sts2-rs-vkpir`):** Vigorous-used bit.
-///
-/// **Wave 3 (`sts2-rs-g7rni`):** Swift / Sown / Glam consumed markers.
-/// Mirrors Python's `for name in ("Swift", "Sown", "Vigorous", "Glam"):
-/// if card.has_enchantment(name): card.combat_vars[_used_key(name)] = 1`
-/// at `enchantments.py:184-194`.
-///
-/// Pending (Wave 4+): Goopy exhaust scaling tick.
 #[inline]
 fn after_card_played_stub(state: &mut CombatState, card_uid: CardUid) {
     let idx = (card_uid.get() as usize).saturating_sub(1);
@@ -499,12 +494,6 @@ fn after_card_played_stub(state: &mut CombatState, card_uid: CardUid) {
     }
     if card.has_enchantment(EnchantmentId::Glam) {
         bits |= GLAM_USED_BIT;
-    }
-    if card.has_enchantment(EnchantmentId::Swift) {
-        bits |= SWIFT_USED_BIT;
-    }
-    if card.has_enchantment(EnchantmentId::Sown) {
-        bits |= SOWN_USED_BIT;
     }
     card.set_combat_var(VarKey::Generic, bits);
     if card.has_enchantment(EnchantmentId::Goopy) {
@@ -898,7 +887,7 @@ mod tests {
     }
 
     /// Swift: draw N on first play; subsequent plays of the same card
-    /// instance are inert (consumed marker set in after_card_played).
+    /// instance are inert.
     #[test]
     fn swift_first_play_draws_then_consumed() {
         let mut state = state_with_one_enchanted_card(EnchantmentId::Swift, 1);
@@ -922,8 +911,6 @@ mod tests {
         dispatch_on_card_played(&mut state, uid(1));
         assert_eq!(state.player.hand.len(), hand_before + 1, "Swift drew 1");
         assert_eq!(state.player.draw.len(), draw_before - 1);
-        // Set the consumed marker (Wave 3 after_card_played wiring).
-        dispatch_after_card_played(&mut state, uid(1));
         assert_eq!(
             state.cards[0].combat_var(VarKey::Generic) & 0b0100,
             0b0100,
@@ -942,7 +929,6 @@ mod tests {
         state.player.energy = 0;
         dispatch_on_card_played(&mut state, uid(1));
         assert_eq!(state.player.energy, 2);
-        dispatch_after_card_played(&mut state, uid(1));
         assert_eq!(
             state.cards[0].combat_var(VarKey::Generic) & 0b1000,
             0b1000,
@@ -1126,6 +1112,17 @@ mod tests {
         assert_eq!(state.cards[0].cost, cost_before);
         assert_eq!(state.cards[0].combat_var(VarKey::Generic), generic_before);
         assert_eq!(shuffle, vec![uid(1)]);
+    }
+
+    #[test]
+    fn imbued_auto_plays_from_opening_hand() {
+        let mut state = state_with_one_enchanted_card(EnchantmentId::Imbued, 1);
+        state.cards[0].card_id = CardId::DefendIronclad;
+        state.cards[0].card_type = CardType::Skill;
+        state.cards[0].target_type = TargetType::Self_;
+        dispatch_after_player_turn_start(&mut state);
+        assert!(state.player.hand.is_empty());
+        assert_eq!(state.player.discard.as_slice(), &[uid(1)]);
     }
 
     /// Imbued: after_player_turn_start auto-plays each Imbued card

@@ -5,6 +5,7 @@ pub(crate) fn play_frantic_escape(
     state: &mut CombatState,
     _t: Option<CreatureUid>,
 ) -> EffectResult {
+    use sts2_core::cards::VarKey;
     use sts2_core::powers::PowerKind;
 
     // +1 the first alive Sandpit-carrying enemy's countdown.
@@ -34,6 +35,12 @@ pub(crate) fn play_frantic_escape(
         if let Some(card) = state.cards.get_mut(idx) {
             if card.card_id == CardId::FranticEscape {
                 card.cost = card.cost.saturating_add(1);
+                // Enlightenment expires on play or turn end. The increase
+                // persists through both, so advance its saved cost as well.
+                if card.combat_var(VarKey::WireCostExpiringOnPlay) != 0 {
+                    let stable = card.combat_var(VarKey::WireCostStable);
+                    card.set_combat_var(VarKey::WireCostStable, stable.saturating_add(1));
+                }
             }
         }
     }

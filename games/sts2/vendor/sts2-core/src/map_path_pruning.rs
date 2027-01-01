@@ -348,13 +348,13 @@ impl RouteWalker<'_> {
     /// Continue the route currently in `stack` (start .. v) from `v`,
     /// which sits at rank offset `rho_off` within the start node's
     /// arrival blocks.
-    fn explore(&mut self, v: MapPointIdx, rho_off: u32) {
+    fn explore(&mut self, v: MapPointIdx, rho_off: u32, max_len: usize) {
         if self.stack.len() >= 3 && is_valid_segment_end(self.map, v) && self.cnt[v as usize] > 0 {
             self.register_run(rho_off, self.cnt[v as usize]);
         }
         // Routes never continue past the Boss — `FindAllPaths` stops
         // there, so no path contains a node after it.
-        if self.map.point(v).point_type == MapPointType::Boss {
+        if self.stack.len() >= max_len || self.map.point(v).point_type == MapPointType::Boss {
             return;
         }
         for k in 0..self.child_offsets[v as usize].len() {
@@ -366,7 +366,7 @@ impl RouteWalker<'_> {
                 continue;
             }
             self.stack.push(c);
-            self.explore(c, rho_off + coff);
+            self.explore(c, rho_off + coff, max_len);
             self.stack.pop();
         }
     }
@@ -410,6 +410,69 @@ impl RouteWalker<'_> {
             first_hint: self.first_base_of_start + rho_off,
         });
         self.keys[kid as usize].runs.push(rid);
+    }
+}
+
+/// A duplicate bucket needs two equal-key paths with disjoint interiors.
+/// Walk two routes in lockstep, following only equal room types. A shared
+/// node can end a match but cannot occur in its interior. This bounds the
+/// length worth indexing without enumerating the exponentially many paths
+/// *after* a merge. Removals can only shorten this bound.
+///
+/// Keep every route within the bound, including ones that overlap both
+/// alternatives. An earlier such route can block both in the greedy pass.
+struct MatchLengths<'m> {
+    map: &'m ActMap,
+    // Only same-type pairs reachable together are memoized. Maps are narrow.
+    memo: Vec<Vec<(MapPointIdx, usize)>>,
+}
+
+impl MatchLengths<'_> {
+    fn max_len(&mut self, start: MapPointIdx) -> usize {
+        let point = self.map.point(start);
+        // Normally a key identifies its start uniquely. Preserve the full
+        // search on custom maps with duplicate coordinates or row-zero
+        // heads, whose column is omitted from the key.
+        if self.map.points.iter().enumerate().any(|(i, other)| {
+            i != start as usize
+                && (other.coord == point.coord || (point.row() == 0 && other.row() == 0))
+        }) {
+            return usize::MAX;
+        }
+        let mut best = 0;
+        for (i, &a) in point.children.iter().enumerate() {
+            for &b in &point.children[..i] {
+                best = best.max(self.suffix(a, b));
+            }
+        }
+        1 + best
+    }
+
+    fn suffix(&mut self, a: MapPointIdx, b: MapPointIdx) -> usize {
+        if a == b {
+            return 1;
+        }
+        let (a, b) = (a.min(b), a.max(b));
+        let (left, right) = (self.map.point(a), self.map.point(b));
+        if left.point_type != right.point_type {
+            return 0;
+        }
+        if let Some(&(_, len)) = self.memo[a as usize].iter().find(|&&(k, _)| k == b) {
+            return len;
+        }
+        let mut best = usize::from(left.coord == right.coord);
+        if left.point_type != MapPointType::Boss {
+            for &x in &left.children {
+                for &y in &right.children {
+                    let len = self.suffix(x, y);
+                    if len > 0 {
+                        best = best.max(1 + len);
+                    }
+                }
+            }
+        }
+        self.memo[a as usize].push((b, best));
+        best
     }
 }
 
@@ -498,7 +561,7 @@ impl SegmentIndex {
             assign_bases(map, start_idx, 0, &cnt, &mut bases);
         }
 
-        // 4. Distinct runs via route-DFS from every build-time-valid
+        // 4. Candidate runs via bounded route-DFS from every build-time-valid
         //    start that lies on some path. Enumeration order is
         //    irrelevant to the output (buckets are canonicalized by
         //    ordinal key + first-occurrence rank), but node-index
@@ -515,15 +578,23 @@ impl SegmentIndex {
             runs: Vec::new(),
             keys: Vec::new(),
         };
+        let mut lengths = MatchLengths {
+            map,
+            memo: vec![Vec::new(); n_points],
+        };
         for w in 0..n_points {
             let w = u16::try_from(w).expect("point idx fits u16");
             if bases[w as usize].is_empty() || !is_valid_segment_start(map, w) {
                 continue;
             }
+            let max_len = lengths.max_len(w);
+            if max_len < 3 {
+                continue;
+            }
             walker.first_base_of_start = bases[w as usize][0];
             walker.stack.clear();
             walker.stack.push(w);
-            walker.explore(w, 0);
+            walker.explore(w, 0, max_len);
         }
         let RouteWalker {
             cnt,
@@ -1122,6 +1193,58 @@ mod tests {
         let mut out = Vec::new();
         walk(map, start, &mut Vec::new(), &mut out);
         out
+    }
+
+    /// Exhaustively match all subpaths in arrival order, with no length
+    /// bound, index, or memoization. Also exercise changes in which
+    /// overlapping paths win the greedy selection after each removal.
+    #[test]
+    fn bounded_matching_agrees_with_all_paths_after_removals() {
+        let mut removals = 0;
+        for seed in 0..32 {
+            let mut rng = Rng::new(seed);
+            let mut map = generate_act_map(10, &mut rng, 0, false, 0, None);
+            let start = map.start.unwrap();
+            // Reintroduce duplicates on the already pruned map.
+            for point in &mut map.points {
+                if !matches!(point.point_type, MapPointType::Ancient | MapPointType::Boss)
+                    && point.row() % 3 != seed % 3
+                {
+                    point.point_type = MapPointType::Monster;
+                }
+            }
+            let mut index = SegmentIndex::build(&map, start);
+            loop {
+                let mut keys = std::collections::BTreeMap::<String, Vec<Segment>>::new();
+                for path in brute_force_paths(&map, start) {
+                    for i in 0..path.len() {
+                        if !is_valid_segment_start(&map, path[i]) {
+                            continue;
+                        }
+                        for j in i + 2..path.len() {
+                            if !is_valid_segment_end(&map, path[j]) {
+                                continue;
+                            }
+                            let seg = &path[i..=j];
+                            let key = generate_segment_key(&map, seg);
+                            let bucket = keys.entry(key).or_default();
+                            if !bucket.iter().any(|s| overlapping_segment(s, seg)) {
+                                bucket.push(seg.to_vec());
+                            }
+                        }
+                    }
+                }
+                let expected: Vec<_> = keys.into_values().filter(|b| b.len() > 1).collect();
+                assert_eq!(index.current_matching(&map), expected, "seed {seed}");
+                let mut log = PruneLog::default();
+                if !prune_paths(&mut map, &mut rng, &expected, &mut log) {
+                    break;
+                }
+                index.apply_removals(&log);
+                removals += 1;
+            }
+        }
+        assert!(removals > 0);
     }
 
     #[test]

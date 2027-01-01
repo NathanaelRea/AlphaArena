@@ -30,6 +30,18 @@ pub(crate) fn play_hidden_daggers(
             .collect();
         let n = u8::try_from(discard_count).expect("min(2, _) fits u8");
         state.request_card_choice(sts2_core::ChoiceKind::DiscardFromHand, options, n, n, false);
+        // The game discards first and only then adds the Shivs, so they
+        // are not in hand while the discard is being chosen.
+        let upgraded = current_card_upgraded(state);
+        if let Some(pc) = state.pending_choice.as_mut() {
+            if pc.kind == sts2_core::ChoiceKind::DiscardFromHand {
+                pc.post_effect = Some(sts2_core::PostChoiceEffect::AddShivsToHand {
+                    count: 2,
+                    upgraded,
+                });
+                return EffectResult::Resolved;
+            }
+        }
     }
     let upgraded = current_card_upgraded(state);
     for _ in 0..2 {

@@ -7,8 +7,7 @@ use std::collections::BTreeMap;
 
 use smallvec::smallvec;
 use sts2_core::monster_ai::{
-    ConditionFn, ConditionalBranch, ConditionalBranchState, MonsterAi, MonsterState,
-    MoveRepeatType, MoveState, RandomBranchState, WeightedBranch,
+    MonsterAi, MonsterState, MoveRepeatType, MoveState, RandomBranchState, WeightedBranch,
 };
 use sts2_core::monsters::Intent;
 use sts2_core::powers::PowerKind;
@@ -919,23 +918,7 @@ fn plow_after_damage(
     unblocked_damage: i32,
 ) -> sts2_core::EffectResult {
     use sts2_core::EffectResult;
-    if unblocked_damage <= 0 {
-        return EffectResult::NotImplemented;
-    }
-    let Some(creature) = state.creatures.iter().find(|c| c.id == owner.0) else {
-        return EffectResult::NotImplemented;
-    };
-    // Find the Plow power amount on this creature.
-    let Some(plow_amount) = creature.powers.iter().find_map(|puid| {
-        state
-            .powers
-            .iter()
-            .find(|p| p.id == puid.0 && p.kind == PowerKind::Plow)
-            .map(|p| p.amount)
-    }) else {
-        return EffectResult::NotImplemented;
-    };
-    if creature.current_hp > plow_amount {
+    if unblocked_damage <= 0 || !ceremonial_beast_hp_at_plow_threshold(state, owner) {
         return EffectResult::NotImplemented;
     }
     sts2_core::event_log::flash_power(state, owner, PowerKind::Plow);
@@ -1042,25 +1025,11 @@ pub fn create_ceremonial_beast_ai() -> MonsterAi {
                     amount: 2
                 }
             ],
-            "PLOW_CHECK",
+            // HP may already be below the threshold when STAMP grants Plow.
+            // Only plow_after_damage interrupts this loop with STUN.
+            "PLOW",
             ceremonial_beast_plow_effect,
         ),
-    );
-    s.insert(
-        "PLOW_CHECK",
-        MonsterState::ConditionalBranch(ConditionalBranchState {
-            id: "PLOW_CHECK",
-            branches: smallvec![
-                ConditionalBranch {
-                    condition: ConditionFn::OwnerAware(ceremonial_beast_hp_at_plow_threshold),
-                    state_id: "STUN",
-                },
-                ConditionalBranch {
-                    condition: ConditionFn::Stateless(|_| true),
-                    state_id: "PLOW",
-                },
-            ],
-        }),
     );
     s.insert(
         "STUN",
@@ -1672,10 +1641,6 @@ mod tests {
 
     #[test]
     fn ceremonial_beast_stamp_then_plow_self_loops() {
-        // Bead sts2-rs-msi1: in the no-combat AI path (no owner uid set)
-        // the OwnerAware PLOW_CHECK branch resolves to `false` and the
-        // always-true fallthrough fires — PLOW self-loops, matching the
-        // dominant Python case until external power-decrement kicks in.
         let mut ai = create_ceremonial_beast_ai();
         assert_eq!(run_three_moves(&mut ai), vec!["STAMP", "PLOW", "PLOW"]);
         for seed in 0..10 {
@@ -2024,33 +1989,21 @@ mod tests {
     }
 
     #[test]
-    fn ceremonial_beast_stuns_when_hp_reaches_plow_threshold() {
-        // HP above threshold (200 > 150) → keeps plowing.
-        let (above, owner) = beast_combat(200, 150, 0);
-        let mut ai = create_ceremonial_beast_ai();
-        ai.set_owner(owner);
-        assert_eq!(ai.current_move().id, "STAMP");
-        ai.on_move_performed();
-        assert_eq!(ai.roll_move_with_combat_seeded(0, &above).id, "PLOW");
-        ai.on_move_performed();
-        assert_eq!(
-            ai.roll_move_with_combat_seeded(0, &above).id,
-            "PLOW",
-            "HP above PLOW threshold should keep self-looping PLOW"
-        );
-
-        // HP at/under threshold (100 <= 150) → enters STUN phase.
-        let (below, owner2) = beast_combat(100, 150, 0);
-        let mut ai2 = create_ceremonial_beast_ai();
-        ai2.set_owner(owner2);
-        ai2.on_move_performed(); // STAMP
-        assert_eq!(ai2.roll_move_with_combat_seeded(0, &below).id, "PLOW");
-        ai2.on_move_performed();
-        assert_eq!(
-            ai2.roll_move_with_combat_seeded(0, &below).id,
-            "STUN",
-            "HP at/under the PLOW threshold should route PLOW_CHECK to STUN"
-        );
+    fn ceremonial_beast_keeps_plowing_without_damage_even_below_threshold() {
+        for hp in [200, 150, 100] {
+            let (combat, owner) = beast_combat(hp, 150, 0);
+            let mut ai = create_ceremonial_beast_ai();
+            ai.set_owner(owner);
+            assert_eq!(ai.current_move().id, "STAMP");
+            for _ in 0..3 {
+                ai.on_move_performed();
+                assert_eq!(
+                    ai.roll_move_with_combat_seeded(0, &combat).id,
+                    "PLOW",
+                    "hp={hp}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -2149,6 +2102,28 @@ mod tests {
         assert!(
             has(&combat, PowerKind::Weak),
             "non-family debuffs (Weak) survive the stun strip, as in C#"
+        );
+    }
+
+    #[test]
+    fn plow_clears_monarchs_gaze_on_the_stunning_hit_only() {
+        use sts2_core::card_effects::{apply_power_to_creature, deal_damage_player_to_enemy};
+
+        install_plow_handlers();
+        let (mut combat, owner) = beast_combat(156, 150, 6);
+        combat.player.current_hp = 80;
+        combat.player.max_hp = 80;
+        let player = combat.init_player_creature();
+        apply_power_to_creature(&mut combat, player, PowerKind::MonarchsGaze, 1);
+
+        deal_damage_player_to_enemy(&mut combat, owner, 6);
+        assert!(combat.creatures[0].powers.is_empty());
+
+        deal_damage_player_to_enemy(&mut combat, owner, 6);
+        assert_eq!(self_power_amount(&combat, 1, PowerKind::Strength), -1);
+        assert_eq!(
+            self_power_amount(&combat, 1, PowerKind::MonarchsGazeStrengthDown),
+            1
         );
     }
 

@@ -66,15 +66,22 @@ const REFLECTIONS_STREAM: &str = "REFLECTIONS";
 
 /// `Reflections::shatter` — Python duplicates the entire deck and
 /// adds a BadLuck curse (`shared.py:1361-1376`). Each clone gets a
-/// fresh instance UID (drawn from the rewards RNG stream) so pile
-/// bookkeeping can tell the copies apart, matching Python's
-/// `CardInstance.clone(new_id)`.
+/// fresh instance UID so pile bookkeeping can tell the copies apart,
+/// matching Python's `CardInstance.clone(new_id)`. The UID is derived
+/// from the copy's position: the game draws no random numbers here, so
+/// the rewards stream must stay untouched.
 fn reflections_shatter(state: &mut RunState) -> EventOutcome {
     let original_len = state.master_deck.len();
     let mut clones = Vec::with_capacity(original_len);
     for i in 0..original_len {
-        let seed = state.rng.rewards.next_int_exclusive(0, i32::MAX) as u64;
-        clones.push(state.master_deck[i].clone_with_seed(seed));
+        let source = &state.master_deck[i];
+        let seed = u64::from(source.uid.0.get())
+            ^ (i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        // A duplicate is a new card: Bing Bong copies it even when its
+        // source was itself a Bing Bong copy.
+        let mut clone = source.clone_with_seed(seed);
+        clone.tags = clone.tags.without(sts2_core::cards::CardTag::BingBongCopy);
+        clones.push(clone);
     }
     for clone in clones {
         state.add_card_to_deck_with_hooks(clone, sts2_core::relic_effects::AddSource::EventGain);
@@ -1723,14 +1730,22 @@ fn trial_noble_innocent(state: &mut RunState) -> EventOutcome {
 fn trial_nondescript_guilty(state: &mut RunState) -> EventOutcome {
     trial_add_curse(state, CardId::Doubt);
     for _ in 0..2 {
-        let cards: Vec<sts2_core::cards::Card> = crate::cards::spec_index::roll_character_reward_options_no_upgrade(state, 3)
-            .into_iter()
-            .filter_map(|id| card_pod_from_id(id, false))
-            .collect();
-        let cards = state.offer_card_slate(cards, true);
-        state.pending_rewards.push(Reward::Card(CardReward::from_cards(&cards)));
+        let cards = trial_card_reward_roll(state);
+        let mut reward = CardReward::from_cards(&cards);
+        // Driftwood rolls the same kind of cards again.
+        reward.reroll = sts2_core::runstate::CardRewardReroll::EventBaseOdds;
+        state.pending_rewards.push(Reward::Card(reward));
     }
     EventOutcome::finished("Guilty: Doubt and two card rewards.")
+}
+
+/// One of Trial's card rewards: three cards at base odds, without upgrades.
+pub fn trial_card_reward_roll(state: &mut RunState) -> Vec<sts2_core::cards::Card> {
+    let cards: Vec<sts2_core::cards::Card> = crate::cards::spec_index::roll_event_card_reward_options_no_upgrade(state, 3)
+        .into_iter()
+        .filter_map(|id| card_pod_from_id(id, false))
+        .collect();
+    state.offer_card_slate(cards, true)
 }
 
 fn trial_nondescript_innocent(state: &mut RunState) -> EventOutcome {
@@ -2257,6 +2272,21 @@ fn zen_weaver_remove(state: &mut RunState, count: u32) {
     }
 }
 
+/// The game locks an option the player cannot pay for (the event only
+/// needs 125 gold to appear, Arachnid Acupuncture costs 250).
+fn zen_weaver_options(state: &RunState, spec: &EventSpec) -> Vec<EventOptionInfo> {
+    let mut options = default_option_info_from_spec(state, spec);
+    for option in &mut options {
+        let cost = match option.option_id {
+            "breathing" => ZEN_WEAVER_BREATHING_COST,
+            "emotional" => ZEN_WEAVER_EMOTIONAL_COST,
+            _ => ZEN_WEAVER_ACUPUNCTURE_COST,
+        };
+        option.enabled = state.gold >= cost;
+    }
+    options
+}
+
 const ZEN_WEAVER_OPTIONS: &[EventOptionSpec] = &[
     EventOptionSpec {
         option_id: "breathing",
@@ -2303,7 +2333,7 @@ pub const ZEN_WEAVER: EventSpec = EventSpec {
     id: EventId::ZenWeaver,
     python_name: "ZenWeaver",
     is_allowed: zen_weaver_allowed,
-    generate_options: default_option_info_from_spec,
+    generate_options: zen_weaver_options,
     options: ZEN_WEAVER_OPTIONS,
 };
 
@@ -2644,6 +2674,23 @@ mod tests {
         assert_eq!(rs.master_deck.last().unwrap().card_id, CardId::BadLuck);
         // Clones carry distinct instance UIDs from their sources.
         assert_ne!(rs.master_deck[0].uid, rs.master_deck[5].uid);
+    }
+
+    /// With Bing Bong, every shattered duplicate is copied again, including
+    /// the duplicate of an earlier Bing Bong copy.
+    #[test]
+    fn reflections_shatter_duplicates_are_copied_by_bing_bong() {
+        use sts2_core::relic_effects::AddSource;
+        crate::relics::dispatch::ensure_installed();
+        let mut rs = fresh_state();
+        rs.master_deck.clear();
+        rs.relics.push(RelicId::BingBong);
+        let card = crate::cards::spec_index::card_pod_from_id(CardId::Bash, false).unwrap();
+        rs.add_card_to_deck_with_hooks(card, AddSource::Reward);
+        assert_eq!(rs.master_deck.len(), 2);
+        let _ = (REFLECTIONS.options[1].handler)(&mut rs);
+        let bash = rs.master_deck.iter().filter(|c| c.card_id == CardId::Bash).count();
+        assert_eq!(bash, 6, "2 + two duplicates + a Bing Bong copy of each");
     }
 
     #[test]

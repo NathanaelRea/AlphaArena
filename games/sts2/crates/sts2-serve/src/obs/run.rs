@@ -59,33 +59,23 @@ fn bosses(rs: &RunState) -> (i32, i32) {
     (id(g.boss_id), g.second_boss_id.map_or(vocab::PAD, id))
 }
 
-/// C# 的几率是 float，逐次加减；内核用 f64。按内核的值数出加了几次，再用 float 逐次重算（float 在这些格点上与路径无关）。
-fn f32_steps(base: f64, step: f64, v: f64) -> f32 {
-    let k = ((v - base) / step).round() as i32;
-    let (b, s) = (base as f32, step as f32);
-    let mut x = b;
-    for _ in 0..k.abs() {
-        x = if k > 0 { x + s } else { x - s };
-    }
-    x
+/// The game's floor number. Each act opens with an ancient's room that counts
+/// as a floor once walked into (Neow in act 1), on top of the visited map rooms.
+fn game_floor(r: &RunSession) -> i32 {
+    let rs = &r.rm.run_state;
+    let on_new_act_map = r.rm.sls2_ancient_stage() == 1;
+    rs.total_floor + i32::from(rs.act_index.max(1)) - i32::from(on_new_act_map)
 }
 
-fn run_info(rs: &RunState) -> RunInfo {
+fn run_info(r: &RunSession) -> RunInfo {
+    let rs = &r.rm.run_state;
     use sts2_core::runstate::RoomType;
-    // 问号房几率：被抽中的重置为基数，没抽中的加一个基数
-    let odds = |t: RoomType| {
-        let v = rs.unknown_map_point_odds.current.get(&t).copied().unwrap_or(0.0);
-        let base = sts2_core::unknown_room_odds::UnknownMapPointOdds::new().current.get(&t).copied().unwrap_or(0.0);
-        if base > 0.0 { f32_steps(base, base, v).max(0.0) } else { v.max(0.0) as f32 }
-    };
     let room = rs.current_room.map_or(RoomType::Unknown, |r| r.room_type);
     RunInfo {
         act_index: i32::from(rs.act_index) - 1,
         act_id: vocab::id(act_name(rs)),
-        total_floor: rs.total_floor + 1,
+        total_floor: game_floor(r),
         ascension: i32::from(rs.ascension_level),
-        unknown_odds: [odds(RoomType::Monster), odds(RoomType::Treasure), odds(RoomType::Shop)],
-        potion_odds: f32_steps(sts2_core::card_rewards::POTION_REWARD_INITIAL_VALUE, sts2_core::card_rewards::POTION_REWARD_SWING, rs.potion_reward_odds.current_value),
         boss_encounter: 0,
         room_type: super::combat::room_type_id(room),
         room,
@@ -98,8 +88,13 @@ fn run_info(rs: &RunState) -> RunInfo {
 
 /// 整局层的遗物计数（Winged Boots 内核单独记已用次数）。
 fn run_counter(rs: &RunState, rid: sts2_core::RelicId) -> i32 {
-    if rid == sts2_core::RelicId::WingedBoots {
-        return rs.winged_boots_off_path_used as i32;
+    use sts2_core::RelicId;
+    match rid {
+        RelicId::WingedBoots => return rs.winged_boots_off_path_used as i32,
+        RelicId::PaelsWing => return rs.pael_sacrificed_count() as i32,
+        RelicId::PaelsTooth => return rs.paels_tooth_stored.len() as i32,
+        RelicId::ToyBox => return rs.wax_relics.difference(&rs.melted_relics).count() as i32,
+        _ => {}
     }
     // 整局里还没记过的倒计数遗物（Ember Tea、Bone Tea 等）取内核的初始值，与进战斗时的做法相同
     rs.relic_counters.get(&rid).copied().unwrap_or_else(|| rid.to_relic_kind().map_or(0, |k| k.initial_counter()))
@@ -127,7 +122,7 @@ pub fn encode_into(r: &RunSession, out: &mut super::Frame) {
     if let Some(st) = r.rm.combat.as_ref().filter(|st| !st.is_over && combat_choices) {
         let actions: Vec<crate::decision::Choice> =
             r.choices.iter().filter_map(|c| if let RunChoice::Combat(ch) = c { Some(ch.clone()) } else { None }).collect();
-        let mut info = run_info(rs);
+        let mut info = run_info(r);
         // 战斗房间（事件里打起来的战斗内核仍记为事件房间）
         let room = if st.is_boss {
             sts2_core::runstate::RoomType::Boss
@@ -138,11 +133,13 @@ pub fn encode_into(r: &RunSession, out: &mut super::Frame) {
         };
         info.room_type = super::combat::room_type_id(room);
         super::combat::encode_into(st, &actions, r.obs_picked(), &info, steps, super::combats_won(), out);
+        add_route_overview(out, r);
+        out.header[2] = out.num_tokens() as i32;
         out.header[16] = b1;
         out.header[17] = b2;
         return;
     }
-    let mut o = RunEnc { e: Enc::new(empty_combat(), out), rs, deck: HashMap::new(), relic_tok: HashMap::new(), potion_tok: HashMap::new(), map_tok: HashMap::new(), route_tok: HashMap::new(), bundle_first: Vec::new() };
+    let mut o = RunEnc { e: Enc::new(empty_combat(), out), rs, deck: HashMap::new(), relic_tok: HashMap::new(), potion_tok: HashMap::new(), potion_offers: Vec::new(), map_tok: HashMap::new(), route_tok: HashMap::new(), bundle_first: Vec::new(), shelf: HashMap::new(), options: Vec::new() };
     let kind = match r.kind.as_str() {
         "Map" => Kind::Map,
         "Event" => Kind::Event,
@@ -157,7 +154,7 @@ pub fn encode_into(r: &RunSession, out: &mut super::Frame) {
         "GameOver" => Kind::GameOver,
         _ => Kind::Stuck,
     };
-    let mut info = run_info(rs);
+    let mut info = run_info(r);
     // 事件选项开打的战斗：C# 的当前房间换成战斗房间，直到走进下一个地图节点或回到事件（内核仍记为事件房间）
     if let Some(st) = r.rm.combat.as_ref().filter(|_| r.obs_event_combat() && kind != Kind::Event) {
         let room = if st.is_boss {
@@ -175,7 +172,7 @@ pub fn encode_into(r: &RunSession, out: &mut super::Frame) {
     o.e.fr.begin();
     let f = &mut o.e.fr.f;
     f[0] = info.act_index as f32;
-    f[1] = (rs.total_floor + 1) as f32;
+    f[1] = info.total_floor as f32;
     f[2] = info.ascension as f32;
     f[3] = rs.gold as f32;
     f[4] = rs.current_hp as f32;
@@ -184,10 +181,6 @@ pub fn encode_into(r: &RunSession, out: &mut super::Frame) {
     f[12] = rs.master_deck.len() as f32;
     f[14] = info.room_type as f32;
     f[15] = selected as f32;
-    f[16] = info.unknown_odds[0];
-    f[17] = info.unknown_odds[1];
-    f[18] = info.unknown_odds[2];
-    f[19] = info.potion_odds;
     let ch = vocab::character(rs.character_id);
     o.e.fr.emit(Tok::Global, ch, Zone::None, -1, info.act_id);
 
@@ -210,6 +203,8 @@ pub fn encode_into(r: &RunSession, out: &mut super::Frame) {
 
     if kind == Kind::Map {
         o.add_map(r);
+    } else if kind != Kind::GameOver {
+        add_route_overview(o.e.fr, r);
     }
     if kind == Kind::Minigame {
         o.add_crystal_sphere(r);
@@ -232,15 +227,18 @@ pub fn encode_into(r: &RunSession, out: &mut super::Frame) {
             }
         }
     }
-    if kind == Kind::Shop && rs.potions.len() >= usize::try_from(rs.max_potion_slots.max(0)).unwrap_or(0) {
-        // 药水栏满：货架上的药水买不了、不是候选，照样摆着、标着价
-        if let Some(inv) = r.rm.shop_inventory() {
-            for e in &inv.potions {
-                if let (Some(k), true) = (e.potion_kind, sts2_core::shop::is_shop_entry_available(e.price)) {
-                    o.potion(k, Zone::Offer, -1, e.price as f32);
-                }
-            }
+    // A full belt hides the claim action, but the reward remains visible.
+    if kind == Kind::Rewards {
+        for &potion in &rs.sls2_staged_potions {
+            let tok = o.potion(potion, Zone::Offer, -1, 0.0);
+            o.potion_offers.push(tok);
         }
+    }
+    if kind == Kind::Shop {
+        o.shop(r);
+    }
+    if kind == Kind::Event {
+        o.options = sts2_content::events::dispatch::present(rs).unwrap_or_default();
     }
     for c in &r.choices {
         o.candidate(r, c);
@@ -254,7 +252,7 @@ pub fn encode_into(r: &RunSession, out: &mut super::Frame) {
     fr.header[4] = i32::from(kind == Kind::GameOver);
     fr.header[5] = i32::from(rs.is_over && rs.player_won);
     fr.header[6] = info.act_index;
-    fr.header[7] = rs.total_floor + 1;
+    fr.header[7] = info.total_floor;
     fr.header[8] = rs.current_hp;
     fr.header[9] = rs.max_hp;
     fr.header[10] = rs.gold;
@@ -305,6 +303,134 @@ fn card_id_of(key: &str) -> sts2_core::cards::CardId {
     sts2_content::names::card_id_from_str(key.trim_start_matches("CARD.")).unwrap_or(sts2_core::cards::CardId::Dazed)
 }
 
+/// Use the option's own localized template substitutions. Never execute a choice.
+fn option_vars(f: &mut [f32], rs: &RunState, opt: &sts2_core::EventOptionInfo) {
+    use sts2_core::EventVar;
+    for (j, (name, value)) in opt.vars.iter().take(10).enumerate() {
+        match value {
+            EventVar::Int(n) => f[2 + j] = *n as f32,
+            EventVar::Text(text) => {
+                let title = text.trim_end_matches(".title");
+                let category = if name.contains("Relic") { "RELIC" } else if name.contains("Potion") { "POTION" }
+                    else if name.contains("Enchantment") { "ENCHANTMENT" } else { "CARD" };
+                f[12 + j] = match *name {
+                    "Rarity" => ["Common", "Uncommon", "Rare"].iter().position(|v| *v == title).map_or(0, |i| i + 1) as f32,
+                    "Type" => ["Attack", "Skill", "Power"].iter().position(|v| *v == title).map_or(0, |i| i + 1) as f32,
+                    _ => vocab::model_key(category, title).map_or(0, vocab::id) as f32,
+                };
+            }
+        }
+    }
+    // Some buttons print literal numbers instead of localized placeholders.
+    // Only use the page and the option already offered, never another page's prize.
+    let literals: &[f32] = match opt.loc_key {
+        "ROOM_FULL_OF_CHEESE.pages.INITIAL.options.GORGE" => &[2., 8.],
+        "LUMINOUS_CHOIR.pages.INITIAL.options.REACH_INTO_THE_FLESH" => &[2.],
+        "MORPHIC_GROVE.pages.INITIAL.options.GROUP" => &[rs.gold as f32, 2.],
+        "WATERLOGGED_SCRIPTORIUM.pages.INITIAL.options.BLOODY_INK" => &[6.],
+        "WAR_HISTORIAN_REPY.pages.INITIAL.options.UNLOCK_CHEST" => &[2., 2.],
+        "ABYSSAL_BATHS.pages.ALL.options.LINGER" => &[2., 3. + rs.event_state.page as f32],
+        "COLOSSAL_FLOWER.pages.INITIAL.options.REACH_DEEPER_1" => &[5.],
+        "COLOSSAL_FLOWER.pages.REACH_DEEPER_1.options.REACH_DEEPER_2" => &[6.],
+        "COLOSSAL_FLOWER.pages.REACH_DEEPER_1.options.EXTRACT_CURRENT_PRIZE_2" => &[75.],
+        "COLOSSAL_FLOWER.pages.REACH_DEEPER_2.options.EXTRACT_INSTEAD" => &[135.],
+        "COLOSSAL_FLOWER.pages.REACH_DEEPER_2.options.POLLINOUS_CORE" => &[7.],
+        "HUNGRY_FOR_MUSHROOMS.pages.INITIAL.options.FRAGRANT_MUSHROOM" => &[15.],
+        "REFLECTIONS.pages.INITIAL.options.TOUCH_A_MIRROR" => &[2., 4.],
+        "ROUND_TEA_PARTY.pages.PICK_FIGHT.options.CONTINUE_FIGHT" => &[11.],
+        "TRIAL.pages.NOBLE.options.GUILTY" => &[10.],
+        "TRIAL.pages.NOBLE.options.INNOCENT" => &[300.],
+        "TRIAL.pages.MERCHANT.options.GUILTY" | "TRIAL.pages.MERCHANT.options.INNOCENT"
+        | "TRIAL.pages.NONDESCRIPT.options.GUILTY" | "TRIAL.pages.NONDESCRIPT.options.INNOCENT" => &[2.],
+        "ENDLESS_CONVEYOR.pages.ALL.options.GOLDEN_FYSH" => &[75.],
+        "ENDLESS_CONVEYOR.pages.ALL.options.CLAM_ROLL" => &[40., 10.],
+        "ENDLESS_CONVEYOR.pages.ALL.options.CAVIAR" => &[40., 4.],
+        key if key.starts_with("ENDLESS_CONVEYOR.") && opt.option_id == "grab" => &[40., 1.],
+        "ENDLESS_CONVEYOR.pages.INITIAL.options.OBSERVE_CHEF" | "POTION_COURIER.pages.INITIAL.options.RANSACK"
+        | "SYMBIOTE.pages.INITIAL.options.KILL_WITH_FIRE" | "AROMA_OF_CHAOS.pages.INITIAL.options.LET_GO"
+        | "AROMA_OF_CHAOS.pages.INITIAL.options.MAINTAIN_CONTROL" | "DOORS_OF_LIGHT_AND_DARK.pages.INITIAL.options.DARK" => &[1.],
+        _ => &[],
+    };
+    f[2..2 + literals.len()].copy_from_slice(literals);
+}
+
+/// Represent the deck viewer as a multiset, without duplicating the combat
+/// piles. Match visible attributes, never an internal card's provenance. A
+/// changed or absent card gets an explicit Deck record in its original form.
+pub fn deck_view(fr: &mut super::Frame, rs: &RunState, st: &CombatState) {
+    use super::{TOK_FEATS, TOK_INTS};
+    let mut unmatched: Vec<_> = rs.master_deck.iter().map(|c| (vocab::card(c.card_id), c)).collect();
+    for stolen in st.swipe_stolen.iter().filter(|s| !s.reclaimed) {
+        if let Some(i) = unmatched.iter().position(|(_, c)| c.card_id == stolen.card_id && c.upgraded == stolen.upgraded) {
+            unmatched.remove(i);
+        }
+    }
+    for (t, f) in fr.ti.chunks_exact(TOK_INTS).zip(fr.tf.chunks_exact_mut(TOK_FEATS)).skip(fr.tok_base) {
+        if t[0] != Tok::Card as i32 || !(Zone::Hand as i32..=Zone::Exhaust as i32).contains(&t[2]) {
+            continue;
+        }
+        if let Some(i) = unmatched.iter().position(|&(id, c)| {
+            id == t[1] && c.upgraded == (f[3] != 0.) &&
+                c.enchantments.first().map_or((vocab::PAD, 0), |&(e, n)| (vocab::enchantment(e), n)) == (t[4], f[13] as i32)
+        }) {
+            f[24] = 1.;
+            unmatched.swap_remove(i);
+        }
+    }
+    let mut enc = Enc::new(empty_combat(), fr);
+    for (id, c) in unmatched {
+        enc.card_feats(c, false);
+        let ench = c.enchantments.first().map_or(vocab::PAD, |&(e, _)| vocab::enchantment(e));
+        let tok = enc.fr.emit(Tok::Card, id, Zone::Deck, -1, ench);
+        enc.card_modifiers(c, Zone::Deck, tok);
+    }
+}
+
+/// One record for the routes ahead, excluding the room we are in. Use the
+/// same legal next columns as the map screen (including Winged Boots), then
+/// follow the visible edges. Do not resolve any unknown rooms.
+fn add_route_overview(fr: &mut super::Frame, r: &RunSession) {
+    use sts2_core::map::MapCoord;
+    let rs = &r.rm.run_state;
+    let Some(m) = &rs.current_act_map else { return };
+    let row = rs.current_room.and_then(|room| room.map_coord).map_or(0, |c| c.row);
+    let bosses: Vec<_> = m.boss.into_iter().chain(m.second_boss).map(|i| i as usize).collect();
+    let boss_row = bosses.iter().map(|&i| m.points[i].coord.row).find(|&b| b > row);
+    fr.begin();
+    if let Some(boss) = boss_row {
+        let mut memo = HashMap::new();
+        let mut low = [i32::MAX; ROUTE_KINDS];
+        let mut high = [0; ROUTE_KINDS];
+        let mut paths = 0.;
+        for col in r.rm.sls2_next_map_cols() {
+            let coord = MapCoord::new(col, row + 1);
+            let Some(i) = m.grid.get(&coord).map(|&i| i as usize)
+                .or_else(|| bosses.iter().copied().find(|&i| m.points[i].coord == coord)) else { continue };
+            let route = route_from(m, i, &bosses, &mut memo);
+            paths += route.paths;
+            for k in 0..ROUTE_KINDS {
+                low[k] = low[k].min(route.min[k]);
+                high[k] = high[k].max(route.max[k]);
+            }
+            let kind = route_kind(m.points[i].point_type);
+            if kind >= 0 {
+                fr.f[10 + kind as usize] += 1.;
+            } else if m.points[i].point_type == MapPointType::Boss {
+                fr.f[20] += 1.;
+            }
+        }
+        fr.f[0] = (boss - row) as f32;
+        fr.f[1] = (paths + 1.).log2() as f32;
+        if paths > 0. {
+            for (k, (min_col, max_col)) in [(7, 2), (8, 3), (16, 4), (17, 5), (9, 6), (18, 19)].into_iter().enumerate() {
+                fr.f[min_col] = low[k] as f32;
+                fr.f[max_col] = high[k] as f32;
+            }
+        }
+    }
+    fr.emit(Tok::RouteSummary, vocab::PAD, Zone::None, -1, 0);
+}
+
 struct RunEnc<'a> {
     e: Enc<'a>,
     rs: &'a RunState,
@@ -313,12 +439,15 @@ struct RunEnc<'a> {
     relic_tok: HashMap<usize, i32>,
     /// 药水栏下标（内核 potions 的下标）→ 记录
     potion_tok: HashMap<usize, i32>,
+    potion_offers: Vec<i32>,
     /// 地图坐标 (行, 列) → 记录
     map_tok: HashMap<(i32, i32), i32>,
     /// 现在可前往的节点 (行, 列) → 它的路线摘要记录
     route_tok: HashMap<(i32, i32), i32>,
     /// 卡包：每包第一张牌的记录
     bundle_first: Vec<i32>,
+    shelf: HashMap<(Tok, usize), (i32, i32)>,
+    options: Vec<sts2_core::EventOptionInfo>,
 }
 
 impl RunEnc<'_> {
@@ -354,6 +483,41 @@ impl RunEnc<'_> {
         self.e.fr.f[1] = f32::from(u8::from(tables::get().potions.get(key).is_some_and(|p| p.0 == "AnyTime")));
         self.e.fr.f[2] = price;
         self.e.fr.emit(Tok::Potion, vocab::potion(k), zone, -1, 0)
+    }
+
+    fn price(&mut self, kind: Tok, i: usize, tok: i32, base: i32) {
+        let price = self.rs.shop_price(base);
+        self.e.fr.set_tok_feat(tok, 24, price as f32);
+        self.e.fr.set_tok_feat(tok, 25, u8::from(self.rs.gold >= price) as f32);
+        self.shelf.insert((kind, i), (tok, price));
+    }
+
+    // Emit each unsold slot once. The legal actions reference this same shelf.
+    fn shop(&mut self, r: &RunSession) {
+        use sts2_core::shop::is_shop_entry_available as available;
+        let Some(inv) = r.rm.shop_inventory() else { return };
+        for (i, e) in inv.cards.iter().chain(&inv.colorless_cards).enumerate() {
+            if let Some(c) = e.card.filter(|_| available(e.price)) {
+                let t = self.card(&c, Zone::Offer);
+                self.price(Tok::Card, i, t, e.price);
+            }
+        }
+        for (i, e) in inv.relics.iter().enumerate() {
+            if let Some(id) = e.relic_id.filter(|_| available(e.price)) {
+                let t = self.relic(id, Zone::Offer);
+                self.price(Tok::Relic, i, t, e.price);
+            }
+        }
+        for (i, e) in inv.potions.iter().enumerate() {
+            if let Some(k) = e.potion_kind.filter(|_| available(e.price)) {
+                let t = self.potion(k, Zone::Offer, -1, self.rs.shop_price(e.price) as f32);
+                self.price(Tok::Potion, i, t, e.price);
+            }
+        }
+        if !inv.removal_used {
+            let t = self.option("SHOP:CARD_REMOVAL", 0, 0.0);
+            self.price(Tok::Option, 0, t, inv.removal_cost);
+        }
     }
 
     fn potions(&mut self) {
@@ -506,7 +670,7 @@ impl RunEnc<'_> {
             let f = &mut self.e.fr.f;
             f[0] = (boss_row - m.points[t].coord.row) as f32;
             f[1] = (r.paths + 1.0).log2() as f32;
-            for k in 0..ROUTE_KINDS {
+            for k in 0..5 {
                 f[2 + k] = r.max[k] as f32;
             }
             f[7] = r.min[0] as f32;
@@ -628,16 +792,22 @@ impl RunEnc<'_> {
             RunChoice::Map { row, col } => {
                 (15, self.map_tok.get(&(*row, *col)).copied().unwrap_or(-1), self.route_tok.get(&(*row, *col)).copied().unwrap_or(-1))
             }
-            RunChoice::Event { key: k, .. } => {
+            RunChoice::Event { key: k, idx } => {
                 // Neow 的选项附带所给的遗物，选项文字里的数值就是遗物描述里的数
-                let relic = k.strip_prefix("NEOW.pages.INITIAL.options.").map(|r| vocab::model("RELIC", r));
+                let relic = k.split_once(".pages.INITIAL.options.")
+                    .filter(|_| rs.neow_offers.is_some() && k.starts_with("NEOW.") || r.rm.phase() == sts2_core::run_manager::Phase::BossRelic)
+                    .map(|(_, name)| vocab::model("RELIC", name));
                 self.e.fr.begin();
                 if let Some(rid) = relic {
                     for (j, v) in tables::get().relic_vars.get(vocab::key(rid)).into_iter().flatten().take(6).enumerate() {
                         self.e.fr.f[2 + j] = *v;
                     }
                 }
-                let t = self.e.fr.emit(Tok::Option, vocab::id(&format!("EVENTOPT:{k}")), Zone::Offer, -1, relic.unwrap_or(vocab::PAD));
+                if let Some(opt) = self.options.get(*idx).filter(|o| o.loc_key == k) {
+                    option_vars(&mut self.e.fr.f, rs, opt);
+                }
+                let id = relic.unwrap_or_else(|| vocab::id(&format!("EVENTOPT:{k}")));
+                let t = self.e.fr.emit(Tok::Option, id, Zone::Offer, -1, relic.unwrap_or(vocab::PAD));
                 // 悬浮提示里的卡牌、遗物或药水（候选的对象 B）：按选项固定（对拍采集）
                 let hk = match relic {
                     Some(rid) => format!("NEOW:{}", vocab::key(rid)),
@@ -663,10 +833,7 @@ impl RunEnc<'_> {
                 };
                 (12, t, b)
             }
-            RunChoice::RewardPotion(i) => {
-                let t = self.potion(rs.sls2_staged_potions[*i], Zone::Offer, -1, 0.0);
-                (10, t, -1)
-            }
+            RunChoice::RewardPotion(i) => (10, self.potion_offers[*i], -1),
             RunChoice::RewardRelic(j) => {
                 let t = self.relic(rs.relic_rewards[*j].relic_id, Zone::Offer);
                 (10, t, -1)
@@ -679,7 +846,11 @@ impl RunEnc<'_> {
                 let t = self.option("REWARD:SpecialCardReward", 0, 0.0);
                 (10, t, -1)
             }
-            RunChoice::RewardLeave | RunChoice::LeaveShop | RunChoice::DeckCancel => (11, -1, -1),
+            RunChoice::RewardRemoval => {
+                let t = self.option("REWARD:CardRemovalReward", 0, 0.0);
+                (10, t, -1)
+            }
+            RunChoice::RewardLeave | RunChoice::LeaveShop | RunChoice::RestLeave | RunChoice::DeckCancel => (11, -1, -1),
             RunChoice::CardPick(i) => {
                 let id = r.rm.card_reward_options()[*i];
                 let up = r.rm.card_reward_upgraded_flags().get(*i).copied().unwrap_or(false);
@@ -693,6 +864,14 @@ impl RunEnc<'_> {
             }
             RunChoice::CardSkip => {
                 key = vocab::id("ALT:SKIP");
+                (8, -1, -1)
+            }
+            RunChoice::CardReroll => {
+                key = vocab::id("ALT:REROLL");
+                (8, -1, -1)
+            }
+            RunChoice::CardSacrifice => {
+                key = vocab::id("ALT:SACRIFICE");
                 (8, -1, -1)
             }
             RunChoice::DeckSelect(i) | RunChoice::Smith(i) => {
@@ -725,29 +904,13 @@ impl RunEnc<'_> {
             RunChoice::UsePotion(i) => (3, self.potion_tok.get(i).copied().unwrap_or(-1), -1),
             RunChoice::DiscardPotion(i) => (4, self.potion_tok.get(i).copied().unwrap_or(-1), -1),
             RunChoice::BuyCard(_) | RunChoice::BuyRelic(_) | RunChoice::BuyPotion(_) | RunChoice::BuyRemoval => {
-                let Some(inv) = r.rm.shop_inventory() else { return };
-                let i = &match c {
-                    RunChoice::BuyCard(i) | RunChoice::BuyRelic(i) | RunChoice::BuyPotion(i) => *i,
-                    _ => 0,
+                let slot = match c {
+                    RunChoice::BuyCard(i) => (Tok::Card, *i),
+                    RunChoice::BuyRelic(i) => (Tok::Relic, *i),
+                    RunChoice::BuyPotion(i) => (Tok::Potion, *i),
+                    _ => (Tok::Option, 0),
                 };
-                let (t, price) = match c {
-                    RunChoice::BuyCard(_) => {
-                        let e = inv.cards.iter().chain(inv.colorless_cards.iter()).nth(*i).unwrap();
-                        (e.card.map_or(-1, |card| self.card(&card, Zone::Offer)), e.price)
-                    }
-                    RunChoice::BuyRelic(_) => {
-                        let e = &inv.relics[*i];
-                        (e.relic_id.map_or(-1, |rid| self.relic(rid, Zone::Offer)), e.price)
-                    }
-                    RunChoice::BuyPotion(_) => {
-                        let e = &inv.potions[*i];
-                        (e.potion_kind.map_or(-1, |k| self.potion(k, Zone::Offer, -1, 0.0)), e.price)
-                    }
-                    _ => {
-                        let price = sts2_core::shop::merchant_price_with_modifiers(&rs.active_relics(), inv.removal_cost);
-                        (self.option("SHOP:CARD_REMOVAL", 0, 0.0), price)
-                    }
-                };
+                let (t, price) = self.shelf[&slot];
                 feats[0] = price as f32;
                 (14, t, -1)
             }
@@ -820,7 +983,7 @@ pub fn debug_op(op: &str, r: &RunSession) -> Result<serde_json::Value, String> {
 
 // ---------------------------------------------------------------- 路线摘要（C# `Observation.Route` / `RouteFrom`）
 
-const ROUTE_KINDS: usize = 5;
+const ROUTE_KINDS: usize = 6;
 
 /// 从某节点（含）到本幕 Boss（不含）的全部路线的汇总：路线条数，普通战、精英、未知、商店、休息处各自最少、最多几个，
 /// 走 0、1、2、3 个及以上精英时最多几个休息处（走不到为 −1），“前面有火堆”的精英最多几个与每个精英前都有火堆时最多几个精英
@@ -848,6 +1011,7 @@ fn route_kind(t: MapPointType) -> i32 {
         MapPointType::Unknown => 2,
         MapPointType::Shop => 3,
         MapPointType::RestSite => 4,
+        MapPointType::Treasure => 5,
         _ => -1,
     }
 }

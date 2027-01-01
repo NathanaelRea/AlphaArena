@@ -95,7 +95,7 @@ pub fn enter_combat(rs: &RunState, encounter: &EncounterSpec) -> CombatState {
     // Legacy [`EncounterSpec`] path: members carry pinned HP and no
     // spawn args. The EncounterDef-based run-loop builder
     // (`run_callbacks::build_combat_for_room_act1`) calls
-    // [`enter_combat_from_roster`] directly with rolled HP + real
+    // [`enter_combat_with_slots`] directly with rolled HP + real
     // [`MonsterSpawnArgs`]; this wrapper keeps the spec-driven callers
     // (scenario fixtures, the `select_encounter` fallback for Acts 2–3)
     // working unchanged.
@@ -170,35 +170,20 @@ pub fn spawn_roster(
 /// [`EncounterSpec`]. This lets the run loop roll roster randomizers +
 /// per-monster starting HP from the content [`crate::encounters::EncounterDef`]
 /// table while reusing one combat-assembly path.
-#[must_use]
-fn with_enchant_keywords(mut card: sts2_core::cards::Card) -> sts2_core::cards::Card {
-    use sts2_core::cards::{EnchantmentId as E, KeywordOverride as K};
-    if card.enchantments.is_empty() {
-        return card;
-    }
-    let mut kw = card
-        .keyword_override
-        .unwrap_or_else(|| sts2_core::card_effects::registry_keyword_override(card.card_id));
-    if card.has_enchantment(E::Steady) {
-        kw = kw.with(K::RETAIN);
-    }
-    if card.has_enchantment(E::RoyallyApproved) {
-        kw = kw.with(K::INNATE).with(K::RETAIN);
-    }
-    if card.has_enchantment(E::Goopy) {
-        kw = kw.with(K::EXHAUST);
-    }
-    if card.has_enchantment(E::SoulsPower) {
-        kw = K(kw.0 & !K::EXHAUST.0);
-    }
-    card.keyword_override = Some(kw);
-    card
-}
-
 pub fn enter_combat_from_roster(
     rs: &RunState,
     roster: &[(MonsterKind, MonsterSpawnArgs, i32)],
     room_type: sts2_core::runstate::RoomType,
+) -> CombatState {
+    enter_combat_with_slots(rs, roster, room_type, &[])
+}
+
+/// Build combat with the initial positions from [`crate::encounters::EncounterDef::member_slots`].
+pub fn enter_combat_with_slots(
+    rs: &RunState,
+    roster: &[(MonsterKind, MonsterSpawnArgs, i32)],
+    room_type: sts2_core::runstate::RoomType,
+    member_slots: &[u8],
 ) -> CombatState {
     use sts2_core::runstate::RoomType;
     let mut state = CombatState {
@@ -220,7 +205,10 @@ pub fn enter_combat_from_roster(
     let _ = state.init_player_creature();
 
     for card in rs.master_deck.iter().rev() {
-        let _ = state.add_card_to_draw_pile(with_enchant_keywords(*card));
+        // Insertion normalizes the card for this build. Derive enchantment
+        // overrides afterwards so they preserve version-specific keywords.
+        let uid = state.add_card_to_draw_pile(*card);
+        sts2_core::card_effects::apply_enchant_keywords(&mut state.cards[uid.get() as usize - 1]);
     }
 
     // Bead `sts2-rs-01o`: seed the combat-side potion belt from the
@@ -260,6 +248,12 @@ pub fn enter_combat_from_roster(
             .get(&relic_id)
             .copied()
             .unwrap_or_else(|| kind.initial_counter());
+        // Lava Lamp's "took damage" flag lasts one combat.
+        let counter = if relic_id == sts2_core::RelicId::LavaLamp {
+            0
+        } else {
+            counter
+        };
         let raw = u32::try_from(i + 1).expect("relic count fits in u32");
         relics.push(sts2_core::Relic {
             id: NonZeroU32::new(raw).expect("non-zero"),
@@ -273,7 +267,20 @@ pub fn enter_combat_from_roster(
 
     state.act_index = rs.act_index;
 
-    spawn_roster(&mut state, roster);
+    let uids = spawn_roster(&mut state, roster);
+    // Whispering Earring can play Void Form and advance through the first
+    // enemy turn during startup. Summoners already need their slots then.
+    state.assign_encounter_slots(member_slots);
+    // Fur Coat: enemies in a room it marked start at 1 HP.
+    state.fur_coat_room = rs.owns_active_relic(sts2_core::RelicId::FurCoat)
+        && rs
+            .current_room
+            .and_then(|r| r.map_coord)
+            .zip(rs.current_act_map.as_ref())
+            .is_some_and(|(coord, map)| map.is_marked_by(coord, sts2_core::RelicId::FurCoat));
+    for uid in uids {
+        state.apply_fur_coat_to(uid);
+    }
 
     state.is_elite = room_type == RoomType::Elite;
     state.is_boss = room_type == RoomType::Boss;
@@ -343,7 +350,10 @@ pub fn exit_combat(rs: &mut RunState, combat: &CombatState) {
     }
 
     let grimoire_stacks = combat.player_power_amount(sts2_core::PowerKind::ForbiddenGrimoire);
-    if grimoire_stacks > 0 {
+    if rs.sls2_stage_rewards {
+        // The pending reward queue would force removal after the card offer.
+        rs.sls2_card_removal_rewards = grimoire_stacks.max(0) as u32;
+    } else if grimoire_stacks > 0 {
         rs.add_card_removal_reward(grimoire_stacks as u32);
     }
 
@@ -381,7 +391,9 @@ pub fn exit_combat(rs: &mut RunState, combat: &CombatState) {
 
     rs.gold = combat.gold;
 
-    if combat.player_won {
+    // Royalties is a room reward. Act 3 bosses skip it, including the
+    // first fight of a double boss, so there is no reward draw to queue.
+    if combat.player_won && !(combat.is_boss && rs.act_index >= 3) {
         let royalties_stacks = combat.player_power_amount(sts2_core::PowerKind::Royalties);
         if royalties_stacks > 0 {
             rs.gain_gold(sts2_core::powers::regent::royalties_gold_on_victory(
@@ -389,6 +401,12 @@ pub fn exit_combat(rs: &mut RunState, combat: &CombatState) {
             ));
             rs.sls2_extra_gold_reward_draws = rs.sls2_extra_gold_reward_draws.saturating_add(1);
         }
+    }
+
+    if combat.player_won {
+        // The Hunt: each fatal blow adds a card reward to this fight's rewards.
+        let hunts = combat.player_power_amount(sts2_core::PowerKind::TheHunt).clamp(0, 255);
+        rs.sls2_extra_card_rewards = hunts as u8;
     }
 
     if combat.player_won && combat.heist_recovered_gold > 0 {
@@ -400,6 +418,40 @@ pub fn exit_combat(rs: &mut RunState, combat: &CombatState) {
     propagate_goopy_to_master_deck(rs, combat);
 
     rs.rng = combat.run_rng.clone();
+
+    if combat.player_won && combat.is_elite {
+        use sts2_core::RelicId::{SwordOfJade, SwordOfStone, WarHammer};
+
+        // The combat victory listener already counted this elite. Finish the
+        // transformation in the same relic slot once the counter reaches zero.
+        if rs.owns_active_relic(SwordOfStone) && rs.relic_counters.get(&SwordOfStone) == Some(&0) {
+            rs.transform_relic(SwordOfStone, SwordOfJade);
+            rs.relic_counters.remove(&SwordOfStone);
+        }
+        if rs.owns_active_relic(WarHammer) {
+            let _ = rs.upgrade_random_cards_stable(4);
+        }
+    }
+
+    if combat.player_won {
+        // Improvement (Mad Science rider): each stack upgrades one random
+        // upgradable card of the deck for good when the fight is won.
+        let stacks = combat.player_power_amount(sts2_core::PowerKind::Improvement);
+        let version = rs.game_version;
+        for _ in 0..stacks.max(0) {
+            let candidates: Vec<usize> = (0..rs.master_deck.len())
+                .filter(|&i| rs.master_deck[i].is_upgradable())
+                .collect();
+            if candidates.is_empty() {
+                break;
+            }
+            let pick = rs
+                .rng
+                .combat_card_selection
+                .next_int_exclusive(0, candidates.len() as i32) as usize;
+            let _ = rs.master_deck[candidates[pick]].upgrade_for(version);
+        }
+    }
 
     if combat.player_won
         && rs.owns_active_relic(sts2_core::RelicId::FishingRod)
@@ -462,18 +514,47 @@ pub fn exit_combat(rs: &mut RunState, combat: &CombatState) {
 }
 
 fn remove_swiped_cards_from_master_deck(rs: &mut RunState, combat: &CombatState) {
+    // The combat deck is built from the run deck in reverse, so deck card `j`
+    // of `n` is combat card uid `n - j`. Use that to take the stolen instance
+    // itself; among identical cards the first match would be the wrong one.
+    let n = rs.master_deck.len();
+    let mut taken: Vec<usize> = Vec::new();
     for stolen in &combat.swipe_stolen {
         if stolen.reclaimed && !rs.sls2_real_mode {
             continue;
         }
-        let exact = rs.master_deck.iter().position(|c| c.card_id == stolen.card_id && c.upgraded == stolen.upgraded);
-        let found = if rs.sls2_real_mode { exact.or_else(|| rs.master_deck.iter().position(|c| c.card_id == stolen.card_id)) } else { exact };
+        let free = |j: usize, taken: &[usize]| !taken.contains(&j);
+        let by_uid = stolen
+            .card_uid
+            .and_then(|uid| n.checked_sub(uid.get() as usize))
+            // The uid names the instance; its combat copy may have been
+            // upgraded for the fight only (Razor Tooth, Armaments), so the
+            // upgrade state is not compared here.
+            .filter(|&j| free(j, &taken) && rs.master_deck[j].card_id == stolen.card_id);
+        let exact = by_uid.or_else(|| {
+            (0..n).find(|&j| {
+                free(j, &taken)
+                    && rs.master_deck[j].card_id == stolen.card_id
+                    && rs.master_deck[j].upgraded == stolen.upgraded
+            })
+        });
+        let found = if rs.sls2_real_mode {
+            exact.or_else(|| {
+                (0..n).find(|&j| free(j, &taken) && rs.master_deck[j].card_id == stolen.card_id)
+            })
+        } else {
+            exact
+        };
         if let Some(idx) = found {
-            let card = rs.master_deck.remove(idx);
+            taken.push(idx);
             if stolen.reclaimed {
-                rs.sls2_special_card_rewards.push(card);
+                rs.sls2_special_card_rewards.push(rs.master_deck[idx]);
             }
         }
+    }
+    taken.sort_unstable_by(|a, b| b.cmp(a));
+    for idx in taken {
+        rs.master_deck.remove(idx);
     }
 }
 
@@ -532,6 +613,34 @@ fn propagate_scaling_cards_to_master_deck(rs: &mut RunState, combat: &CombatStat
             } else {
                 combat_base_down.push(stat.get(c));
             }
+        }
+
+        // A copy upgraded only for this combat (Bellows, Stone Cracker, …)
+        // still belongs to its un-upgraded deck card. When every deck copy
+        // has exactly one combat copy that started in the deck, pair them by
+        // position and ignore the upgrade flag.
+        let deck_copies: SmallVec<[i32; 2]> = combat
+            .cards
+            .iter()
+            .rev()
+            .filter(|c| {
+                c.card_id == id
+                    && c.combat_var(sts2_core::cards::VarKey::GeneratedInCombat) == 0
+            })
+            .map(|c| stat.get(c))
+            .collect();
+        let master_count = rs.master_deck.iter().filter(|m| m.card_id == id).count();
+        if deck_copies.len() == master_count {
+            for (m, &combat_base) in rs
+                .master_deck
+                .iter_mut()
+                .filter(|m| m.card_id == id)
+                .zip(deck_copies.iter())
+            {
+                let master = stat.get_mut(m);
+                *master = (*master).max(combat_base);
+            }
+            continue;
         }
 
         let (mut next_up, mut next_down) = (0usize, 0usize);
@@ -638,6 +747,124 @@ mod tests {
         let state = enter_combat(&rs, encounter);
         assert_eq!(state.phase, sts2_core::CombatPhase::PlayerPlayPhase);
         assert!(state.round >= 1, "start_combat sets round=1");
+    }
+
+    #[test]
+    fn enter_combat_applies_enchantments_to_versioned_keywords() {
+        use sts2_core::card_effects::{card_exhausts_inst, card_retain_inst};
+        use sts2_core::cards::{CardId, EnchantmentId};
+
+        crate::cards::dispatch::ensure_installed();
+        let mut rs = fresh_run();
+        rs.game_version = sts2_core::GameVersion::V0_111_0;
+        for (enchantment, exhaust, retain) in [
+            (EnchantmentId::Corrupted, true, false),
+            (EnchantmentId::Steady, true, true),
+            (EnchantmentId::SoulsPower, false, false),
+        ] {
+            // Arcane Scroll can grant a card built with the original keywords.
+            let mut card = crate::cards::spec_index::card_pod_from_id(CardId::Shatter, false)
+                .expect("Shatter registered");
+            card.set_enchantment(enchantment, 1);
+            rs.master_deck.clear();
+            rs.master_deck.push(card);
+            let state = enter_combat(&rs, select_first(act1_normal_pool()));
+            let shatter = &state.cards[0];
+            assert_eq!(card_exhausts_inst(shatter), exhaust, "{enchantment:?}");
+            assert_eq!(card_retain_inst(shatter), retain, "{enchantment:?}");
+        }
+    }
+
+    #[test]
+    fn dampen_preserves_enchantments_that_add_or_remove_exhaust() {
+        use sts2_core::cards::{CardId, EnchantmentId};
+        use sts2_core::runstate::RoomType;
+        use sts2_core::{apply, Action};
+
+        crate::cards::dispatch::ensure_installed();
+        let roster = [(MonsterKind::MagiKnight, MonsterSpawnArgs::None, 80)];
+        for (id, enchantment, exhaust) in [
+            (CardId::DefendSilent, EnchantmentId::Goopy, true),
+            (CardId::BladeDance, EnchantmentId::SoulsPower, false),
+        ] {
+            let mut rs = fresh_run();
+            rs.game_version = sts2_core::GameVersion::V0_111_0;
+            let mut card = crate::cards::spec_index::card_pod_from_id(id, true).unwrap();
+            card.set_enchantment(enchantment, 1);
+            rs.master_deck.clear();
+            rs.master_deck.push(card);
+            let mut state = enter_combat_from_roster(&rs, &roster, RoomType::Elite);
+            // The Magi Knight uses Dampen on its second turn.
+            apply(&mut state, Action::EndTurn);
+            apply(&mut state, Action::EndTurn);
+            let uid = state.player.hand[0];
+            assert!(!state.cards[uid.get() as usize - 1].upgraded);
+            sts2_core::combat_loop::play_card(&mut state, 0, None);
+            assert_eq!(state.player.exhaust.contains(&uid), exhaust, "{id:?}");
+            assert_eq!(state.player.discard.contains(&uid), !exhaust, "{id:?}");
+        }
+    }
+
+    #[test]
+    fn echoing_slash_repeats_with_restored_damage_when_dampen_ends() {
+        use sts2_core::cards::CardId;
+        use sts2_core::runstate::RoomType;
+        use sts2_core::{apply, Action};
+
+        crate::cards::dispatch::ensure_installed();
+        let mut rs = fresh_run();
+        rs.game_version = sts2_core::GameVersion::V0_111_0;
+        let slash = crate::cards::spec_index::card_pod_from_id(CardId::EchoingSlash, true).unwrap();
+        rs.master_deck.clear();
+        rs.master_deck.push(slash);
+        let roster = [
+            (MonsterKind::FlailKnight, MonsterSpawnArgs::None, 100),
+            (MonsterKind::MagiKnight, MonsterSpawnArgs::None, 9),
+        ];
+        let mut state = enter_combat_from_roster(&rs, &roster, RoomType::Elite);
+        apply(&mut state, Action::EndTurn);
+        apply(&mut state, Action::EndTurn);
+        assert_eq!(state.cards[0].base_damage, 10);
+
+        sts2_core::combat_loop::play_card(&mut state, 0, None);
+        let survivor = state
+            .creatures
+            .iter()
+            .find(|c| c.species == Some(MonsterKind::FlailKnight))
+            .unwrap();
+        assert_eq!(survivor.current_hp, 100 - 10 - 13);
+    }
+
+    #[test]
+    fn bone_shards_uses_restored_block_when_damage_lifts_dampen() {
+        use sts2_core::cards::CardId;
+        use sts2_core::runstate::RoomType;
+        use sts2_core::{apply, Action};
+
+        crate::cards::dispatch::ensure_installed();
+        let mut rs = fresh_run();
+        rs.game_version = sts2_core::GameVersion::V0_111_0;
+        let shards = crate::cards::spec_index::card_pod_from_id(CardId::BoneShards, true).unwrap();
+        rs.master_deck.clear();
+        rs.master_deck.push(shards);
+        let roster = [
+            (MonsterKind::FlailKnight, MonsterSpawnArgs::None, 100),
+            (MonsterKind::MagiKnight, MonsterSpawnArgs::None, 9),
+        ];
+        let mut state = enter_combat_from_roster(&rs, &roster, RoomType::Elite);
+        apply(&mut state, Action::EndTurn);
+        apply(&mut state, Action::EndTurn);
+        state.summon_osty(1);
+        assert!(!state.cards[0].upgraded);
+
+        sts2_core::combat_loop::play_card(&mut state, 0, None);
+        let survivor = state
+            .creatures
+            .iter()
+            .find(|c| c.species == Some(MonsterKind::FlailKnight))
+            .unwrap();
+        assert_eq!(survivor.current_hp, 100 - 9);
+        assert_eq!(state.player.block, 12);
     }
 
     #[test]
@@ -1033,6 +1260,91 @@ mod tests {
             bare.player.block, 0,
             "block only present because Anchor fired"
         );
+    }
+
+    #[test]
+    fn meat_on_the_bone_checks_hp_after_chosen_cheese() {
+        use sts2_core::RelicId::{ChosenCheese, MeatOnTheBone};
+
+        crate::relics::dispatch::ensure_installed();
+        sts2_core::relic_effects::ensure_installed();
+        for (hp, max_hp, relics, expected) in [
+            (40, 80, vec![MeatOnTheBone], (52, 80)),
+            (40, 80, vec![MeatOnTheBone, ChosenCheese], (41, 81)),
+            (40, 80, vec![ChosenCheese, MeatOnTheBone], (41, 81)),
+            (39, 79, vec![ChosenCheese, MeatOnTheBone], (52, 80)),
+        ] {
+            let mut rs = fresh_run();
+            rs.current_hp = hp;
+            rs.max_hp = max_hp;
+            rs.relics.extend(relics);
+            let mut combat = enter_combat(&rs, select_first(act1_normal_pool()));
+            combat.player_won = true;
+            let _ = sts2_core::relic_effects::dispatch_after_combat_victory(&mut combat);
+            exit_combat(&mut rs, &combat);
+            let _ = sts2_core::run_effects::dispatch_after_combat_end(&mut rs);
+            assert_eq!((rs.current_hp, rs.max_hp), expected, "{hp}/{max_hp}");
+        }
+    }
+
+    #[test]
+    fn sword_of_stone_transforms_on_fifth_elite_win() {
+        use sts2_core::runstate::RoomType::{Boss, Elite, Monster};
+        use sts2_core::RelicId::{Anchor, SwordOfJade, SwordOfStone};
+
+        crate::relics::dispatch::ensure_installed();
+        sts2_core::relic_effects::ensure_installed();
+        let mut rs = fresh_run();
+        rs.relics.extend([SwordOfStone, Anchor]);
+        let roster = [(MonsterKind::FuzzyWurmCrawler, MonsterSpawnArgs::None, 57)];
+        for room in [Elite, Elite, Boss, Elite, Monster, Elite, Elite] {
+            assert_eq!(rs.relics, [SwordOfStone, Anchor]);
+            let mut combat = enter_combat_from_roster(&rs, &roster, room);
+            let enemy = combat.enemy_uids[0];
+            sts2_core::creature_by_id_mut(&mut combat.creatures, enemy.0)
+                .unwrap()
+                .current_hp = 0;
+            let _ = sts2_core::combat_loop::check_combat_end(&mut combat);
+            assert!(combat.player_won);
+            exit_combat(&mut rs, &combat);
+        }
+        assert_eq!(rs.relics, [SwordOfJade, Anchor]);
+        let next = enter_combat_from_roster(&rs, &roster, Monster);
+        assert_eq!(next.player_power_amount(sts2_core::PowerKind::Strength), 3);
+    }
+
+    #[test]
+    fn lethal_beat_down_leaves_letter_opener_reset() {
+        use crate::cards::spec_index::card_pod_from_id;
+        use sts2_core::cards::CardId::{BeatDown, StrikeIronclad};
+        use sts2_core::runstate::RoomType;
+        use sts2_core::RelicId::LetterOpener;
+
+        crate::cards::dispatch::ensure_installed();
+        sts2_core::relic_effects::ensure_installed();
+        let mut rs = fresh_run();
+        rs.game_version = sts2_core::GameVersion::V0_111_0;
+        rs.relics.push(LetterOpener);
+        rs.master_deck.clear();
+        for id in [BeatDown, StrikeIronclad, StrikeIronclad] {
+            rs.master_deck.push(card_pod_from_id(id, false).unwrap());
+        }
+        let nibbit = MonsterSpawnArgs::Nibbit {
+            is_alone: true,
+            is_front: true,
+        };
+        let roster = [(MonsterKind::Nibbit, nibbit, 6)];
+        let mut combat = enter_combat_from_roster(&rs, &roster, RoomType::Monster);
+        // Checking for a second Strike ends combat before Beat Down finishes.
+        for uid in combat.player.hand.clone() {
+            if combat.cards[uid.get() as usize - 1].card_id == StrikeIronclad {
+                sts2_core::cards::discard(&mut combat.player, uid).unwrap();
+            }
+        }
+        sts2_core::combat_loop::play_card(&mut combat, 0, None);
+        assert!(combat.player_won);
+        exit_combat(&mut rs, &combat);
+        assert_eq!(rs.relic_counters[&LetterOpener], 0);
     }
 
     #[test]
@@ -1582,6 +1894,33 @@ mod tests {
             gold_before + 30,
             "Royalties(30) on victory grants 30 gold"
         );
+        assert_eq!(rs.sls2_extra_gold_reward_draws, 1);
+    }
+
+    #[test]
+    fn exit_combat_skips_royalties_only_for_act_three_bosses() {
+        use sts2_core::runstate::RoomType::{Boss, Monster};
+
+        for (act, room, payout) in [(2, Boss, 40), (3, Monster, 40), (3, Boss, 0)] {
+            let mut rs = fresh_run();
+            rs.act_index = act;
+            let gold_before = rs.gold;
+            let roster = [(MonsterKind::Nibbit, MonsterSpawnArgs::None, 45)];
+            let mut combat = enter_combat_from_roster(&rs, &roster, room);
+            combat.player_won = true;
+            let player_uid = combat.player.creature_uid.unwrap();
+            sts2_core::card_effects::apply_power_to_creature(
+                &mut combat,
+                player_uid,
+                sts2_core::PowerKind::Royalties,
+                40,
+            );
+
+            exit_combat(&mut rs, &combat);
+
+            assert_eq!(rs.gold, gold_before + payout, "act {act} {room:?}");
+            assert_eq!(rs.sls2_extra_gold_reward_draws, u8::from(payout > 0));
+        }
     }
 
     #[test]

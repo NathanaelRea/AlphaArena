@@ -26,11 +26,22 @@ pub(crate) fn play_distraction(state: &mut CombatState, _t: Option<CreatureUid>)
     for uid in uids {
         state.player.generated_cards_this_combat =
             state.player.generated_cards_this_combat.saturating_add(1);
-        if state.player.hand.len() < sts2_core::cards::HAND_LIMIT {
+        let pile = if state.player.hand.len() < sts2_core::cards::HAND_LIMIT {
             state.player.hand.push(uid);
+            sts2_core::card_effects::PileKind::Hand
         } else {
             state.player.discard.push(uid);
-        }
+            sts2_core::card_effects::PileKind::Discard
+        };
+        // Free this turn only (the game's `set_temporary_cost_for_turn(0)`).
+        sts2_core::card_effects::set_card_var(
+            state,
+            uid,
+            sts2_core::cards::VarKey::FreeThisTurn,
+            1,
+        );
+        // The created card is heard like any other (Arsenal gains Strength).
+        sts2_core::card_effects::fire_card_generation_listeners(state, uid, pile, true);
     }
     EffectResult::Resolved
 }

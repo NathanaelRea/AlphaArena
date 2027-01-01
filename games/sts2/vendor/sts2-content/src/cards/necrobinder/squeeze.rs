@@ -6,7 +6,7 @@ pub(crate) fn preview_squeeze(
     _target: Option<CreatureUid>,
 ) -> i32 {
     let (base_addend, per_stack) = if card.upgraded { (30, 6) } else { (25, 5) };
-    base_addend + per_stack * osty_attack_card_count(state)
+    base_addend + per_stack * osty_attack_card_count(state, card.uid)
 }
 
 pub(crate) fn play_squeeze(state: &mut CombatState, target: Option<CreatureUid>) -> EffectResult {
@@ -19,8 +19,7 @@ pub(crate) fn play_squeeze(state: &mut CombatState, target: Option<CreatureUid>)
     EffectResult::Resolved
 }
 
-fn osty_attack_card_count(state: &CombatState) -> i32 {
-    let resolving = sts2_core::card_effects::resolving_card_uid(state);
+fn osty_attack_card_count(state: &CombatState, squeeze: sts2_core::CardUid) -> i32 {
     let mut count = 0i32;
     for pile in [
         state.player.hand.as_slice(),
@@ -30,7 +29,7 @@ fn osty_attack_card_count(state: &CombatState) -> i32 {
         state.player.play.as_slice(),
     ] {
         for &uid in pile {
-            if Some(uid) == resolving {
+            if uid == squeeze {
                 continue;
             }
             let idx = uid.0.get() as usize - 1;
@@ -127,6 +126,6 @@ mod tests {
         state.player.play.push(squeeze);
 
         // Poke, Flatten, Snap, BoneShards, Unleash = 5 (Squeeze excluded; Defend ignored).
-        assert_eq!(osty_attack_card_count(&state), 5);
+        assert_eq!(osty_attack_card_count(&state, squeeze), 5);
     }
 }

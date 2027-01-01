@@ -30,12 +30,12 @@ use sts2_core::card_effects::{
 use sts2_core::hooks::{self, BlockCtx, BlockGainedCtx, CreatureRef, ValueProps};
 use sts2_core::powers::PowerKind;
 use sts2_core::relic_effects::{
-    register_after_card_played, register_after_player_turn_start, register_after_side_turn_start,
+    register_after_player_turn_start, register_after_side_turn_start, register_before_card_played,
     register_before_combat_start, register_before_side_turn_start, register_before_turn_end,
     register_modify_damage_additive, register_modify_damage_multiplicative,
     register_owned_after_card_entered_combat, register_owned_after_combat_end,
     register_owned_after_potion_used, register_owned_before_hand_draw,
-    register_owned_modify_vulnerable_multiplier, AfterCardEnteredCombatFn, AfterCardPlayedFn,
+    register_modify_vulnerable_multiplier, AfterCardEnteredCombatFn, BeforeCardPlayedFn,
     AfterCombatEndFn, AfterPlayerTurnStartFn, AfterPotionUsedFn, AfterSideTurnStartFn,
     BeforeCombatStartFn, BeforeHandDrawFn, BeforeSideTurnStartFn, BeforeTurnEndFn, CardEventCtx,
     ModifyDamageAdditiveFn, ModifyDamageCtx, ModifyDamageMultiplicativeFn,
@@ -122,9 +122,9 @@ pub fn install_pool() {
         RelicId::PenNib,
         listener_pen_nib_modify_damage as ModifyDamageMultiplicativeFn,
     );
-    register_after_card_played(
+    register_before_card_played(
         RelicId::PenNib,
-        listener_pen_nib_after_card_played as AfterCardPlayedFn,
+        listener_pen_nib_before_card_played as BeforeCardPlayedFn,
     );
     register_after_obtained(RelicId::Pear, listener_pear as AfterObtainedRunFn);
     register_should_gain_gold(
@@ -141,14 +141,13 @@ pub fn install_pool() {
         RelicId::Pantograph,
         listener_pantograph as AfterRoomEnteredRunFn,
     );
-    // Bead `sts2-rs-3wb0`: real `after_room_entered` listener for
-    // Planisphere's unknown-room heal (`HEAL = 4`). Python
-    // `uncommon.py::Planisphere`: on unknown-room entry, if alive,
-    // heal 4. Same channel + alive-gate as Pantograph (onyo), with
-    // `RoomType::Unknown` as the room-type predicate.
     register_after_room_entered(
         RelicId::Planisphere,
         listener_planisphere as AfterRoomEnteredRunFn,
+    );
+    register_before_combat_start(
+        RelicId::Planisphere,
+        listener_planisphere_combat_start as BeforeCombatStartFn,
     );
     // Bead `sts2-rs-9818`: real `on_card_added_to_deck` listener for
     // LuckyFysh's `GOLD = 15` per card added (Python
@@ -169,11 +168,6 @@ pub fn install_pool() {
         listener_funerary_mask as BeforeHandDrawFn,
     );
     register_after_player_turn_start(RelicId::Bellows, listener_bellows as AfterPlayerTurnStartFn);
-    // Bead `sts2-rs-lr0y`: real `modify_damage_additive` listener for
-    // MiniatureCannon (`EXTRA_DAMAGE = 3`). Python
-    // `uncommon.py::MiniatureCannon.modify_damage_additive`: when the
-    // dealer is the owner, the card is an upgraded Attack, and the
-    // damage carries MOVE without UNPOWERED, contribute +3 damage.
     register_modify_damage_additive(
         RelicId::MiniatureCannon,
         listener_miniature_cannon as ModifyDamageAdditiveFn,
@@ -246,17 +240,15 @@ pub fn install_pool() {
         RelicKind::ReptileTrinket,
         listener_reptile_trinket as AfterPotionUsedFn,
     );
-    register_owned_modify_vulnerable_multiplier(
+    // Vulnerable still counts a melted Toy Box copy of Paper Phrog.
+    // The Owned guard would skip the listener for that copy.
+    register_modify_vulnerable_multiplier(
         RelicId::PaperPhrog,
-        RelicKind::PaperPhrog,
         listener_paper_phrog_vulnerable_multiplier as ModifyVulnerableMultiplierFn,
     );
 }
 
 fn listener_paper_phrog_vulnerable_multiplier(state: &CombatState, ctx: &hooks::DamageCtx) -> i32 {
-    if !state.relics.owns(RelicKind::PaperPhrog) {
-        return 0;
-    }
     if !ctx.props.is_powered() {
         return 0;
     }
@@ -264,6 +256,9 @@ fn listener_paper_phrog_vulnerable_multiplier(state: &CombatState, ctx: &hooks::
         return 0;
     }
     if !matches!(ctx.dealer, CreatureRef::Player) {
+        return 0;
+    }
+    if !state.relics.iter().any(|r| r.kind == RelicKind::PaperPhrog) {
         return 0;
     }
     PAPER_PHROG_EXTRA_VULNERABLE_PCT
@@ -317,14 +312,7 @@ fn listener_symbiotic_virus(state: &mut CombatState, side: Side) -> EffectResult
     EffectResult::Resolved
 }
 
-/// `MiniatureCannon::modify_damage_additive` — `+EXTRA_DAMAGE` when
-/// the player deals MOVE-tagged powered damage from an upgraded
-/// Attack card (Python
-/// `sts2-rl-agent@01c094d:sts2_env/relics/uncommon.py::MiniatureCannon`,
-/// `EXTRA_DAMAGE = 3`). Reads `ctx.card` (4nh5 surface) and locates
-/// the matching `Card` in `state.cards` to inspect `upgraded` /
-/// `card_type`. Returns `0` (no contribution) when any gate fails.
-/// Bead `sts2-rs-lr0y`.
+/// Miniature Cannon boosts upgraded Attacks even when Osty deals the hit.
 #[allow(clippy::trivially_copy_pass_by_ref)]
 fn listener_miniature_cannon(state: &CombatState, ctx: &ModifyDamageCtx) -> i32 {
     if !state.relics.owns(RelicKind::MiniatureCannon) {
@@ -333,7 +321,10 @@ fn listener_miniature_cannon(state: &CombatState, ctx: &ModifyDamageCtx) -> i32 
     let Some(player_uid) = state.player.creature_uid else {
         return 0;
     };
-    if ctx.dealer != Some(player_uid) {
+    let Some(dealer) = ctx.dealer else {
+        return 0;
+    };
+    if dealer != player_uid && state.player.pet_uid != Some(dealer) {
         return 0;
     }
     if !ctx.props.contains(ValueProps::MOVE) || ctx.props.contains(ValueProps::UNPOWERED) {
@@ -425,7 +416,13 @@ fn listener_bowler_hat_should_gain_gold(
     // arithmetic in i32 and avoids the f64 round-trip; for the
     // canonical 20% pin the two are identical for all positive
     // i32 amounts.
-    let bonus = amount.saturating_mul(BOWLER_HAT_MULTIPLIER_PCT) / 100;
+    let mut bonus = amount.saturating_mul(BOWLER_HAT_MULTIPLIER_PCT) / 100;
+    if rs.gold_gain_fraction > 0.0 {
+        // The game multiplies the unrounded amount and floors the total.
+        let exact = f64::from(amount) + rs.gold_gain_fraction;
+        let total = (exact * f64::from(100 + BOWLER_HAT_MULTIPLIER_PCT) / 100.0).floor();
+        bonus = total as i32 - amount;
+    }
     rs.relic_counters.insert(RelicId::BowlerHat, bonus);
     EffectResult::Resolved
 }
@@ -447,10 +444,9 @@ fn listener_bowler_hat_should_gain_gold(
 ///         self._is_applying_bonus = False
 /// ```
 ///
-/// The recursive `gain_gold(bonus)` is intentional: other gold-
-/// channel listeners (e.g. DragonFruit's `+1 Max HP per positive
-/// gold gain`) MUST observe the bonus too. The re-entry guard
-/// only suppresses BowlerHat's own re-fire, matching Python.
+/// The game does not gain gold a second time for the bonus (observed: Bowler
+/// Hat + Dragon Fruit give +1 Max HP per gold reward, not +2), so the bonus is
+/// credited directly without re-firing the gold-gained listeners.
 /// Ownership-gated. Bead `sts2-rs-b31s6`.
 fn listener_bowler_hat_on_gold_gained(rs: &mut RunState, _amount: i32) -> EffectResult {
     if !rs.owns_active_relic(RelicId::BowlerHat) {
@@ -468,9 +464,10 @@ fn listener_bowler_hat_on_gold_gained(rs: &mut RunState, _amount: i32) -> Effect
         return EffectResult::NotImplemented;
     }
     rs.relic_counters.insert(RelicId::BowlerHat, 0);
-    rs.bowler_hat_applying_bonus = true;
-    rs.gain_gold(bonus);
-    rs.bowler_hat_applying_bonus = false;
+    // The bonus is part of the same gold gain: the game raises the amount
+    // rather than gaining gold a second time, so Dragon Fruit counts one
+    // gain, not two.
+    rs.gold = rs.gold.saturating_add(bonus);
     EffectResult::Resolved
 }
 
@@ -496,38 +493,51 @@ fn listener_pantograph(rs: &mut RunState, room_type: RoomType) -> EffectResult {
     EffectResult::Resolved
 }
 
-/// `Planisphere::after_room_entered` — heal `PLANISPHERE_HEAL`
-/// (= 4) on entry to an unknown room, gated on `current_hp > 0`
-/// (Python pin
-/// `sts2-rl-agent@01c094d:sts2_env/relics/uncommon.py::Planisphere`).
-///
-/// Python has a two-branch predicate: the `room_type.is_unknown`
-/// fast path + a fallback via `run_state.visited_map_coords[-1]
-/// .point_type.name == "UNKNOWN"`. The Rust port resolves both
-/// to `matches!(room_type, RoomType::Unknown)` because RunState
-/// doesn't track `visited_map_coords` or the act_map yet — when
-/// that surface lands, the fallback branch can be wired separately.
-/// Bead `sts2-rs-3wb0`.
+/// When a `?` opens directly into combat, Planisphere heals in relic
+/// acquisition order. An event that later starts a fight heals on entry.
 fn listener_planisphere(rs: &mut RunState, room_type: RoomType) -> EffectResult {
-    if !rs.owns_active_relic(RelicId::Planisphere) {
+    if !rs.owns_active_relic(RelicId::Planisphere) || rs.current_hp <= 0 {
         return EffectResult::NotImplemented;
     }
     if rs.game_version >= sts2_core::GameVersion::V0_111_0 {
         let at_unknown_point = rs.current_room.and_then(|r| r.map_point_type)
             == Some(sts2_core::map::MapPointType::Unknown);
-        if !at_unknown_point || rs.current_hp <= 0 {
+        if !at_unknown_point {
             return EffectResult::NotImplemented;
         }
-        rs.heal(PLANISPHERE_HEAL);
-        return EffectResult::Resolved;
-    }
-    if !matches!(room_type, RoomType::Unknown) {
-        return EffectResult::NotImplemented;
-    }
-    if rs.current_hp <= 0 {
+        if matches!(
+            room_type,
+            RoomType::Monster | RoomType::Elite | RoomType::Boss
+        ) {
+            rs.relic_counters.insert(RelicId::Planisphere, 1);
+            return EffectResult::Resolved;
+        }
+    } else if room_type != RoomType::Unknown {
         return EffectResult::NotImplemented;
     }
     rs.heal(PLANISPHERE_HEAL);
+    EffectResult::Resolved
+}
+
+fn listener_planisphere_combat_start(state: &mut CombatState) -> EffectResult {
+    let Some(relic) = state
+        .relics
+        .iter_mut()
+        .find(|r| !r.is_melted && r.kind == RelicKind::Planisphere && r.counter == 1)
+    else {
+        return EffectResult::NotImplemented;
+    };
+    relic.counter = 0;
+    // This room-entry heal doesn't trigger a combat HP change check.
+    // If Red Skull already granted Strength, it lasts until the next check.
+    if state.player.current_hp > 0 {
+        state.player.current_hp = state
+            .player
+            .current_hp
+            .saturating_add(PLANISPHERE_HEAL)
+            .min(state.player.max_hp);
+        state.sync_creature_current_hp_from_player();
+    }
     EffectResult::Resolved
 }
 
@@ -698,9 +708,6 @@ relic_factory!(pub pen_nib, PenNib, "PEN_NIB", Uncommon, RelicEffect::Noop);
 // — at combat start, push PotionShapedRock onto state.player.potions
 // (MAX_POTIONS cap respected). Factory body stays `Noop`.
 relic_factory!(pub petrified_toad, PetrifiedToad, "PETRIFIED_TOAD", Uncommon, RelicEffect::Noop);
-// Bead `sts2-rs-3wb0`: real listener (`listener_planisphere`)
-// registered via `register_after_room_entered` — heal 4 on Unknown
-// room entry (alive-gated). Factory body stays `Noop`.
 relic_factory!(pub planisphere, Planisphere, "PLANISPHERE", Uncommon, RelicEffect::Noop);
 relic_factory!(pub red_mask, RedMask, "RED_MASK", Common, RelicEffect::Noop);
 relic_factory!(pub regalite, Regalite, "REGALITE", Uncommon, RelicEffect::Noop);
@@ -763,25 +770,46 @@ fn listener_pen_nib_modify_damage(state: &CombatState, ctx: &hooks::DamageCtx) -
     if !is_player_or_osty {
         return DamageMul::ONE;
     }
-    // Nested attacks (e.g. Uproar) resolve before the outer attack's after-play hook.
-    let pending = state.player.play.iter().filter(|&&uid| {
-        sts2_core::card_by_uid(&state.cards, uid)
-            .is_some_and(|c| c.card_type == sts2_core::cards::CardType::Attack
-                && c.combat_var(sts2_core::cards::VarKey::PendingBatchAutoPlay) == 0)
-    }).count() as i32;
-    if (relic.counter + pending.max(1)) % PEN_NIB_THRESHOLD != 0 {
+    if pen_nib_attack_number(state, relic.counter) % PEN_NIB_THRESHOLD != 0 {
         return DamageMul::ONE;
     }
     DamageMul::new(2, 1)
 }
 
-/// `PenNib::after_card_played` listener body — bead `sts2-rs-w46z`.
-/// Increments the attacks-played counter when the just-played card
-/// was an `Attack`. Counter is the per-relic-instance scratch field
-/// (`Relic.counter`) — wraps at i32::MAX (saturating add); the
-/// `% THRESHOLD` predicate makes wrap-around behavior cosmetic in
-/// practice.
-fn listener_pen_nib_after_card_played(state: &mut CombatState, ctx: &CardEventCtx) -> EffectResult {
+/// The resolving attack has already advanced the counter. Outside an
+/// attack, damage previews use the next attack instead.
+fn pen_nib_attack_number(state: &CombatState, counter: i32) -> i32 {
+    let attacking = sts2_core::card_effects::resolving_card_inst(state).is_some_and(|card| {
+        card.card_type == sts2_core::cards::CardType::Attack
+            && card.combat_var(sts2_core::cards::VarKey::PendingBatchAutoPlay) == 0
+    });
+    counter + i32::from(!attacking)
+}
+
+/// Rescales a damage value computed for the attack being played to the value
+/// of a card still in hand, as `(num, den)`. Pen Nib doubles a hand card when
+/// that card would be the tenth attack, i.e. the one after the attack in play.
+pub(crate) fn pen_nib_hand_card_rescale(state: &CombatState) -> (i64, i64) {
+    let Some(relic) = state
+        .relics
+        .iter()
+        .find(|r| !r.is_melted && r.kind == RelicKind::PenNib)
+    else {
+        return (1, 1);
+    };
+    let played = pen_nib_attack_number(state, relic.counter);
+    let in_play_doubled = played % PEN_NIB_THRESHOLD == 0;
+    let next_doubled = (played + 1) % PEN_NIB_THRESHOLD == 0;
+    match (in_play_doubled, next_doubled) {
+        (true, false) => (1, 2),
+        (false, true) => (2, 1),
+        _ => (1, 1),
+    }
+}
+
+/// Count each attack when it starts. The outer card stays in Play during
+/// after-play effects, including Iron Club draws that trigger Hellraiser.
+fn listener_pen_nib_before_card_played(state: &mut CombatState, ctx: &CardEventCtx) -> EffectResult {
     let Some(uid) = ctx.card_uid else {
         return EffectResult::NotImplemented;
     };
@@ -908,19 +936,16 @@ fn listener_stone_cracker(state: &mut CombatState) -> EffectResult {
     if candidates.is_empty() {
         return EffectResult::NotImplemented;
     }
-    let cmp = |a: CardUid, b: CardUid| {
-        let ia = a.0.get() as usize - 1;
-        let ib = b.0.get() as usize - 1;
-        let (ca, cb) = (&state.cards[ia], &state.cards[ib]);
-        ca.card_id
-            .to_python_name()
-            .cmp(cb.card_id.to_python_name())
-            .then_with(|| u8::from(ca.upgraded).cmp(&u8::from(cb.upgraded)))
+    let sort_key = |uid: CardUid| {
+        let card = &state.cards[uid.get() as usize - 1];
+        let name = card.card_id.to_python_name();
+        // The game's IDs omit the Python suffix, so THUNDER precedes THUNDERCLAP.
+        (name.strip_suffix("_CARD").unwrap_or(name), card.upgraded)
     };
     state
         .run_rng
         .combat_card_selection
-        .stable_shuffle_by(candidates.as_mut_slice(), &cmp);
+        .stable_shuffle_by(&mut candidates, &|a, b| sort_key(a).cmp(&sort_key(b)));
     for uid in candidates.into_iter().take(STONE_CRACKER_CARDS as usize) {
         upgrade_card_uid(state, uid);
     }
@@ -948,7 +973,7 @@ fn listener_gold_plated_cables_after_side_turn_start(
     EffectResult::Resolved
 }
 
-/// `GoldPlatedCables::before_turn_end` — on player-side turn end, if
+/// Legacy `GoldPlatedCables::before_turn_end` — on player-side turn end, if
 /// the front-most filled orb is NOT Plasma, re-fire its passive.
 /// Mirrors Python's `_trigger_first_passive_if(plasma=False)` arm —
 /// covers Lightning, Frost, Dark, and Glass via
@@ -958,7 +983,8 @@ fn listener_gold_plated_cables_before_turn_end(
     side: Side,
 ) -> EffectResult {
     use sts2_core::orbs::{trigger_first_orb_passive, Orb};
-    if side != Side::Player {
+    // In v0.111 the extra trigger is part of orbs::passive_tick.
+    if side != Side::Player || state.game_version >= sts2_core::GameVersion::V0_111_0 {
         return EffectResult::NotImplemented;
     }
     if !state.relics.owns(RelicKind::GoldPlatedCables) {
@@ -1003,7 +1029,7 @@ mod tests {
 
     /// Bead `sts2-rs-cr4y8`: PenNib must register both a
     /// `modify_damage_multiplicative` listener (for the ×2 on the 10th
-    /// attack) and an `after_card_played` listener (for the counter
+    /// attack) and a `before_card_played` listener (for the counter
     /// increment). The earlier `sts2-rs-w46z` port used the
     /// `modify_damage_additive` channel, which under-doubled flat
     /// bonuses; assert it is no longer registered there.
@@ -1020,9 +1046,44 @@ mod tests {
             "PenNib must NOT register a modify_damage_additive listener (moved to multiplicative)"
         );
         assert!(
-            sts2_core::relic_effects::lookup_after_card_played(RelicId::PenNib).is_some(),
-            "PenNib must register after_card_played listener"
+            sts2_core::relic_effects::lookup_before_card_played(RelicId::PenNib).is_some(),
+            "PenNib must register before_card_played listener"
         );
+    }
+
+    #[test]
+    fn pen_nib_counts_the_outer_attack_once_when_iron_club_triggers_hellraiser() {
+        use std::num::NonZeroU32;
+        use sts2_core::{cards::CardId, CombatPhase, Relic};
+
+        crate::cards::dispatch::ensure_installed();
+        crate::relics::dispatch::ensure_installed();
+        let strike = |upgraded| {
+            crate::cards::spec_index::card_pod_from_id(CardId::StrikeIronclad, upgraded).unwrap()
+        };
+        // Strike deals 6, then Hellraiser plays Strike+ for 9.
+        for (prior_attacks, damage) in [(7, 15), (8, 24), (9, 21)] {
+            let mut state = CombatState::default();
+            mercury_setup(&mut state, false, &[100]);
+            state.phase = CombatPhase::PlayerPlayPhase;
+            state.player.energy = 3;
+            let player = state.player.creature_uid.unwrap();
+            apply_power_to_creature(&mut state, player, PowerKind::Hellraiser, 1);
+            let mut nib = Relic::new(NonZeroU32::MIN, RelicKind::PenNib);
+            nib.counter = prior_attacks;
+            state.relics.push(nib);
+            let mut club = Relic::new(NonZeroU32::new(2).unwrap(), RelicKind::IronClub);
+            club.counter = 3;
+            state.relics.push(club);
+            sts2_core::card_effects::spawn_card_into_hand(&mut state, strike(false));
+            state.add_card_to_draw_pile(strike(true));
+
+            sts2_core::combat_loop::play_card(&mut state, 0, Some(0));
+
+            assert_eq!(state.creatures[1].current_hp, 100 - damage);
+            assert_eq!(state.relics[0].counter, prior_attacks + 2);
+            assert_eq!(state.run_rng.combat_targets.counter(), 1);
+        }
     }
 
     #[test]
@@ -1772,6 +1833,49 @@ mod tests {
         );
     }
 
+    #[test]
+    fn planisphere_and_red_skull_resolve_in_acquisition_order_at_unknown_fights() {
+        use crate::monster_dispatch::MonsterSpawnArgs;
+        use sts2_core::map::{MapCoord, MapPointType};
+        use sts2_core::runstate::Room;
+        use sts2_core::RelicId::{Planisphere, RedSkull};
+
+        crate::relics::dispatch::ensure_installed();
+        sts2_core::relic_effects::ensure_installed();
+        for (relics, strength) in [([RedSkull, Planisphere], 3), ([Planisphere, RedSkull], 0)] {
+            let mut rs = RunState::new();
+            rs.game_version = sts2_core::GameVersion::V0_111_0;
+            rs.max_hp = 80;
+            rs.current_hp = 40;
+            rs.relics.extend(relics);
+            rs.enter_room(Room::at(
+                MapCoord::new(0, 1),
+                MapPointType::Unknown,
+                RoomType::Monster,
+            ));
+            let roster = [(sts2_core::MonsterKind::Nibbit, MonsterSpawnArgs::None, 45)];
+            let mut state =
+                crate::run_bridge::enter_combat_from_roster(&rs, &roster, RoomType::Monster);
+            assert_eq!(state.player.current_hp, 45);
+            assert_eq!(state.player_power_amount(PowerKind::Strength), strength);
+
+            let target = state.enemy_uids[0];
+            let damage = sts2_core::damage::apply_damage(
+                &mut state,
+                CreatureRef::Player,
+                target,
+                6,
+                ValueProps::MOVE,
+                None,
+            );
+            assert_eq!(damage, 6 + strength);
+            assert_eq!(state.player_power_amount(PowerKind::Strength), 0);
+            crate::run_bridge::exit_combat(&mut rs, &state);
+            assert_eq!(rs.current_hp, 45);
+            assert_eq!(rs.relic_counters[&Planisphere], 0);
+        }
+    }
+
     /// No-op on non-Unknown room types.
     #[test]
     fn listener_planisphere_is_noop_on_other_rooms() {
@@ -1935,6 +2039,30 @@ mod tests {
                 .expect("enemy present");
             assert_eq!(c.max_hp - c.current_hp, MERCURY_HOURGLASS_DAMAGE);
         }
+    }
+
+    #[test]
+    fn lethal_mercury_hourglass_stops_mayhem_before_reshuffle() {
+        use sts2_core::{card_effects::apply_power_to_creature, cards::CardId, PowerKind};
+        crate::relics::dispatch::ensure_installed();
+        let mut state = CombatState::default();
+        mercury_setup(&mut state, true, &[MERCURY_HOURGLASS_DAMAGE]);
+        let player = state.player.creature_uid.unwrap();
+        apply_power_to_creature(&mut state, player, PowerKind::Mayhem, 1);
+        for _ in 0..5 {
+            let uid = push_card_with_id(&mut state, CardId::DefendIronclad);
+            state.player.draw.push(uid);
+        }
+        for _ in 0..2 {
+            let uid = push_card_with_id(&mut state, CardId::DefendIronclad);
+            state.player.discard.push(uid);
+        }
+        state.phase = sts2_core::CombatPhase::PlayerTurnStart;
+        state.round = 2;
+        let before = state.run_rng.shuffle.counter();
+        let result = sts2_core::combat_loop::start_player_turn(&mut state);
+        assert_eq!(result, sts2_core::StepResult::CombatWon);
+        assert_eq!(state.run_rng.shuffle.counter(), before);
     }
 
     #[test]
@@ -2341,11 +2469,8 @@ mod tests {
         assert_eq!(miniature_cannon_call_listener(&state, &ctx), 0);
     }
 
-    /// **MiniatureCannon #5** — when the dealer is not the player
-    /// (e.g. enemy reflect damage), the listener returns 0 — Python's
-    /// `dealer is owner` gate.
     #[test]
-    fn listener_miniature_cannon_is_zero_when_dealer_is_not_player() {
+    fn listener_miniature_cannon_is_zero_for_unrelated_dealer() {
         use std::num::NonZeroU32;
         use sts2_core::cards::CardType;
         use sts2_core::relic_effects::ModifyDamageCtx;
@@ -2384,6 +2509,23 @@ mod tests {
             card_uid: Some(uid),
         };
         assert_eq!(miniature_cannon_call_listener(&state, &ctx), 0);
+    }
+
+    #[test]
+    fn miniature_cannon_boosts_upgraded_attacks_by_osty() {
+        use sts2_core::card_effects::deal_damage_from_osty_to_enemy;
+        use sts2_core::cards::CardId;
+        crate::relics::dispatch::ensure_installed();
+        let mut state = CombatState::default();
+        miniature_cannon_setup(&mut state, true);
+        let enemy = state.spawn_enemy(sts2_core::MonsterKind::Nibbit);
+        state.restore_osty(5, 10, 0);
+        let mut fetch = crate::cards::spec_index::card_pod_from_id(CardId::Fetch, true).unwrap();
+        fetch.uid = sts2_core::CardUid::new(1).unwrap();
+        state.player.play.push(fetch.uid);
+        state.cards.push(fetch);
+
+        assert_eq!(deal_damage_from_osty_to_enemy(&mut state, enemy, 6), 9);
     }
 
     #[test]
@@ -2695,6 +2837,14 @@ mod tests {
             hooks::modify_damage(&state, 6, &ctx),
             10,
             "PaperPhrog bumps Vulnerable to 1.75× (floor(6×1.75)=10)"
+        );
+        state.relics[0].is_wax = true;
+        state.relics.set_melted(0, true);
+        assert!(!state.relics.owns(RelicKind::PaperPhrog));
+        assert_eq!(
+            hooks::modify_damage(&state, 9, &ctx),
+            15,
+            "a melted Paper Phrog still boosts Vulnerable"
         );
     }
 
@@ -3052,6 +3202,29 @@ mod tests {
     }
 
     #[test]
+    fn listener_stone_cracker_sorts_by_game_card_id_before_shuffling() {
+        use sts2_core::{cards::CardId, GameVersion, RunRngSet};
+
+        let mut state = CombatState::default();
+        stone_cracker_setup(&mut state, true, false);
+        let version = GameVersion::V0_111_0;
+        state.game_version = version;
+        state.run_rng = RunRngSet::new_for(version, version.run_seed_hash("X1"));
+        for id in [CardId::ThunderCard, CardId::Thunderclap, CardId::Bash] {
+            let uid = push_card_with_id(&mut state, id);
+            state.player.draw.push(uid);
+        }
+
+        listener_stone_cracker(&mut state);
+
+        // The game upgrades Thunderclap and Bash on X1.
+        assert!(!state.cards[0].upgraded);
+        assert!(state.cards[1].upgraded);
+        assert!(state.cards[2].upgraded);
+        assert_eq!(state.run_rng.combat_card_selection.counter(), 2);
+    }
+
+    #[test]
     fn listener_stone_cracker_boss_owned_upgrades_two() {
         use sts2_core::relic_effects::dispatch_before_combat_start;
         crate::relics::dispatch::ensure_installed();
@@ -3232,6 +3405,41 @@ mod tests {
             .expect("enemy")
             .current_hp;
         assert_eq!(hp, 47, "Lightning re-fire deals 3 damage");
+    }
+
+    #[test]
+    fn gold_plated_cables_both_lightning_hits_follow_screaming_flagon_v0111() {
+        use std::num::NonZeroU32;
+        use sts2_core::{orbs, CombatPhase, GameVersion, Relic};
+
+        crate::relics::dispatch::ensure_installed();
+        let mut state = CombatState {
+            game_version: GameVersion::V0_111_0,
+            phase: CombatPhase::PlayerPlayPhase,
+            ..CombatState::default()
+        };
+        gold_plated_cables_setup(&mut state, true);
+        state.relics.push(Relic {
+            id: NonZeroU32::new(2).unwrap(),
+            kind: RelicKind::ScreamingFlagon,
+            counter: 0,
+            is_wax: false,
+            is_melted: false,
+        });
+        // The first target roll would hit the first enemy if it were still alive.
+        create_test_enemy(&mut state, 18);
+        let survivor = create_test_enemy(&mut state, 46);
+        orbs::channel_orb(&mut state, orbs::Orb::Lightning);
+
+        let _ = sts2_core::combat_loop::end_player_turn_phase_one(&mut state);
+
+        let enemy = state
+            .creatures
+            .iter()
+            .find(|c| c.id.get() == survivor)
+            .expect("survivor");
+        assert_eq!(enemy.current_hp, 46 - 20 - 3 - 3);
+        assert_eq!(state.run_rng.combat_targets.counter(), 2);
     }
 
     /// **GoldPlatedCables #4** — Plasma at turn-end is a no-op (the

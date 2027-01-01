@@ -4,8 +4,8 @@ use super::prelude::*;
 /// Overclock. Cost 0. Draw 2 + add a Burn to discard. Bead `sts2-rs-5om`.
 pub(crate) fn play_overclock(state: &mut CombatState, _t: Option<CreatureUid>) -> EffectResult {
     let draws = if current_card_upgraded(state) { 3 } else { 2 };
-    let _ = sts2_core::cards::draw_via_state(state, draws);
-    let _ = spawn_burn(state, PileKind::Discard);
+    // If Stratagem pauses the draw, keep Burn out of the pile until the draw finishes.
+    sts2_core::cards::draw_then(state, draws, sts2_core::PostChoiceEffect::AddBurnToDiscard);
     EffectResult::Resolved
 }
 

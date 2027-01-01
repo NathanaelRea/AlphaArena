@@ -13,14 +13,7 @@ pub(crate) fn play_tesla_coil(
         .player
         .orbs
         .count_kind(sts2_core::orbs::OrbKind::Lightning);
-    let focus = orbs::focus_bonus(state);
-    let infused = i32::from(
-        state
-            .relics
-            .iter()
-            .any(|r| !r.is_melted && r.kind == sts2_core::RelicKind::InfusedCore),
-    );
-    let zap = orbs::focus_scaled(3 + infused, focus);
+    let zap = orbs::lightning_value(state, 3, orbs::focus_bonus(state));
     let hits_per_orb = if current_card_upgraded(state) { 2 } else { 1 };
     for _ in 0..lightning {
         for _ in 0..hits_per_orb {

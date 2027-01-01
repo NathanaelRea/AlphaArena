@@ -3,8 +3,11 @@ use super::prelude::*;
 
 pub(crate) fn play_prepared(state: &mut CombatState, _t: Option<CreatureUid>) -> EffectResult {
     let n = if current_card_upgraded(state) { 2 } else { 1 };
-    let _ = sts2_core::cards::draw_via_state(state, n);
-    request_discard_from_hand(state, n as usize);
+    sts2_core::cards::draw_then(
+        state,
+        i32::from(n),
+        sts2_core::PostChoiceEffect::DiscardFromHand(n),
+    );
     EffectResult::Resolved
 }
 

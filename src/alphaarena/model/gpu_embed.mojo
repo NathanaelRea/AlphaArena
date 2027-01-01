@@ -56,9 +56,13 @@ def k_project_gen(proj: FM, x: FP, w: FP, nc: Int32, d: Int32, cat: Int32):
     proj[unsafe_offset=i] = sum
 
 
-def k_embed(
+# Compute adjacent channels together. One thread can reuse the sparse
+# row, coefficient and parameter addresses without changing reduction order.
+def k_embed[V: Int](
     tokens: FM,
     actions: FM,
+    original: FM,
+    save: Int32,
     x: FP,
     proj: FP,
     w: FP,
@@ -69,7 +73,7 @@ def k_embed(
     token_stride: Int32,
     action_stride: Int32,
 ):
-    var i = index()
+    var i = index() * Int32(V)
     if i >= nr * d:
         return
     var row = i // d
@@ -79,21 +83,23 @@ def k_embed(
     )
     var count = get(x, at)
     var c = i % d
-    var total: Float32 = 0
+    var total = SIMD[DType.float32, V](0)
     for k in range(count):
         var p = get(x, at + 1 + 2 * k)
         var value = x[unsafe_offset=at + 2 + 2 * k]
         if p >= 0:
-            total += value * w[unsafe_offset=p + c]
+            total += value * w.unsafe_load[width=V](p + c)
         else:
-            total += proj[unsafe_offset=(-1 - p) * d + c]
+            total += proj.unsafe_load[width=V]((-1 - p) * d + c)
     if i < nt * d:
-        tokens[unsafe_offset=i] = total
+        tokens.unsafe_store(i, total)
+        if save != 0:
+            original.unsafe_store(i, total)
     else:
-        actions[unsafe_offset=i - nt * d] = total
+        actions.unsafe_store(i - nt * d, total)
 
 
-def k_parts(
+def k_parts[V: Int](
     part: FM,
     x: FP,
     dt: FP,
@@ -106,7 +112,7 @@ def k_parts(
     segments: Int32,
     ns: Int32,
 ):
-    var i = index()
+    var i = index() * Int32(V)
     if i >= ns * d:
         return
     var desc = segments + (i // d) * 2
@@ -114,17 +120,17 @@ def k_parts(
     var end = get(x, desc + 1)
     var c = i % d
     var act_base = base + nt * token_stride
-    var sum: Float32 = 0
+    var sum = SIMD[DType.float32, V](0)
     for j in range(begin, end):
         var edge = get(x, j)
         var a = x[unsafe_offset=edge + 1]
         if edge < act_base:
             var row = (edge - base) // token_stride
-            sum += a * dt[unsafe_offset=row * d + c]
+            sum += a * dt.unsafe_load[width=V](row * d + c)
         else:
             var arow = (edge - act_base) // action_stride
-            sum += a * da[unsafe_offset=arow * d + c]
-    part[unsafe_offset=i] = sum
+            sum += a * da.unsafe_load[width=V](arow * d + c)
+    part.unsafe_store(i, sum)
 
 
 def k_combine(
@@ -182,6 +188,77 @@ def k_projection_grad(
     grads[unsafe_offset=mat + j] += sum
 
 
+def project_categories(
+    ctx: DeviceContext, temp: FBuf, x: FBuf, w: FBuf, nc: Int, d: Int, cw: Int
+) raises:
+    """Project each category once. The first nc pairs in x give the
+    embedding and projection offsets in w, encoded as Int32."""
+    if nc:
+        var launched = False
+        comptime for CAT in [4, 8, 16, 32]:
+            if cw == CAT:
+                ctx.enqueue_function[k_project[CAT]](
+                    temp,
+                    x,
+                    w,
+                    Int32(nc),
+                    Int32(d),
+                    grid_dim=grid(nc * d),
+                    block_dim=BLOCK,
+                )
+                launched = True
+        if not launched:
+            ctx.enqueue_function[k_project_gen](
+                temp,
+                x,
+                w,
+                Int32(nc),
+                Int32(d),
+                Int32(cw),
+                grid_dim=grid(nc * d),
+                block_dim=BLOCK,
+            )
+
+
+def category_grads(
+    ctx: DeviceContext,
+    grads: FBuf,
+    temp: FBuf,
+    x: FBuf,
+    w: FBuf,
+    nc: Int,
+    np: Int,
+    d: Int,
+    cw: Int,
+) raises:
+    """Backpropagate the projected rows in temp. After the nc offset pairs
+    in x, each projection has a [start, end) range of category rows."""
+    if nc:
+        ctx.enqueue_function[k_category_grad](
+            grads,
+            temp,
+            x,
+            w,
+            Int32(nc),
+            Int32(d),
+            Int32(cw),
+            grid_dim=grid(nc * cw),
+            block_dim=BLOCK,
+        )
+        ctx.enqueue_function[k_projection_grad](
+            grads,
+            temp,
+            x,
+            w,
+            Int32(nc),
+            Int32(np),
+            Int32(d),
+            Int32(cw),
+            grid_dim=grid(np * d * cw),
+            block_dim=BLOCK,
+        )
+
+
 struct Embeddings(Movable):
     var stride: Int
     var token_stride: Int
@@ -192,6 +269,8 @@ struct Embeddings(Movable):
     var cats: List[Int]
     var projections: List[Int]
     var edges: List[List[Int32]]
+    var touched: List[Int]
+    var is_touched: List[Bool]
     var chunk_edges: List[List[List[Int32]]]
     var record: Bool
     var segments: Int
@@ -210,6 +289,8 @@ struct Embeddings(Movable):
         self.cats = []
         self.projections = []
         self.edges = []
+        self.touched = []
+        self.is_touched = []
         self.chunk_edges = []
         self.record = False
         self.segments = 0
@@ -224,6 +305,7 @@ struct Embeddings(Movable):
         self.stride = 5
         self.cat_width = cat_width
         self.targets = List[Int](length=len(offsets), fill=-1)
+        self.is_touched = List[Bool](length=len(offsets), fill=False)
         for _ in range(len(offsets)):
             self.edges.append(List[Int32]())
 
@@ -277,8 +359,10 @@ struct Embeddings(Movable):
         for i in range(len(self.projections)):
             put(x, len(self.cats) + i, self.projections[i])
         if record:
-            for p in self.params:
+            for p in self.touched:
                 self.edges[p].clear()
+                self.is_touched[p] = False
+            self.touched.clear()
 
     def begin_parallel(mut self, x: FM, record: Bool, workers: Int):
         self.record = record
@@ -304,6 +388,9 @@ struct Embeddings(Movable):
         put(x, edge, target if target >= 0 else target + 1)
         x[unsafe_offset=edge + 1] = v
         if self.record:
+            if not self.is_touched[p]:
+                self.is_touched[p] = True
+                self.touched.append(p)
             self.edges[p].append(Int32(edge))
         count += 1
 
@@ -339,7 +426,7 @@ struct Embeddings(Movable):
             return
         var total_edges = 0
         var total_segs = 0
-        for p in self.params:
+        for p in self.touched:
             var n = len(self.edges[p])
             if n > 0:
                 total_edges += n
@@ -348,7 +435,7 @@ struct Embeddings(Movable):
         self.groups = self.segments + 2 * total_segs
         self.ns = 0
         self.ng = 0
-        for p in self.params:
+        for p in self.touched:
             ref items = self.edges[p]
             if len(items) == 0:
                 continue
@@ -429,6 +516,8 @@ struct Embeddings(Movable):
         ctx: DeviceContext,
         dt: FBuf,
         da: FBuf,
+        original: FBuf,
+        save: Bool,
         x: FBuf,
         temp: FBuf,
         w: FBuf,
@@ -437,46 +526,26 @@ struct Embeddings(Movable):
         na: Int,
     ) raises:
         var nc = len(self.cats) // 2
-        if nc:
-            var launched = False
-            comptime for CAT in [4, 8, 16, 32]:
-                if self.cat_width == CAT:
-                    ctx.enqueue_function[k_project[CAT]](
-                        temp,
-                        x,
-                        w,
-                        Int32(nc),
-                        Int32(d),
-                        grid_dim=grid(nc * d),
-                        block_dim=BLOCK,
-                    )
-                    launched = True
-            if not launched:
-                ctx.enqueue_function[k_project_gen](
-                    temp,
+        project_categories(ctx, temp, x, w, nc, d, self.cat_width)
+        comptime for V in [8, 1]:
+            if V == (8 if d % 8 == 0 else 1):
+                ctx.enqueue_function[k_embed[V]](
+                    dt,
+                    da,
+                    original,
+                    Int32(save),
                     x,
+                    temp,
                     w,
-                    Int32(nc),
                     Int32(d),
-                    Int32(self.cat_width),
-                    grid_dim=grid(nc * d),
+                    Int32(nt),
+                    Int32(nt + na),
+                    Int32(self.base()),
+                    Int32(self.token_stride),
+                    Int32(self.action_stride),
+                    grid_dim=grid((nt + na) * d // V),
                     block_dim=BLOCK,
                 )
-        ctx.enqueue_function[k_embed](
-            dt,
-            da,
-            x,
-            temp,
-            w,
-            Int32(d),
-            Int32(nt),
-            Int32(nt + na),
-            Int32(self.base()),
-            Int32(self.token_stride),
-            Int32(self.action_stride),
-            grid_dim=grid((nt + na) * d),
-            block_dim=BLOCK,
-        )
 
     def backward(
         self,
@@ -493,21 +562,23 @@ struct Embeddings(Movable):
         var nc = len(self.cats) // 2
         var np = len(self.projections) // 2
         var part = temp.create_sub_buffer[DType.float32](nc * d, self.ns * d)
-        ctx.enqueue_function[k_parts](
-            part,
-            x,
-            dt,
-            da,
-            Int32(d),
-            Int32(nt),
-            Int32(self.token_stride),
-            Int32(self.action_stride),
-            Int32(self.base()),
-            Int32(self.segments),
-            Int32(self.ns),
-            grid_dim=grid(self.ns * d),
-            block_dim=BLOCK,
-        )
+        comptime for V in [8, 1]:
+            if V == (8 if d % 8 == 0 else 1):
+                ctx.enqueue_function[k_parts[V]](
+                    part,
+                    x,
+                    dt,
+                    da,
+                    Int32(d),
+                    Int32(nt),
+                    Int32(self.token_stride),
+                    Int32(self.action_stride),
+                    Int32(self.base()),
+                    Int32(self.segments),
+                    Int32(self.ns),
+                    grid_dim=grid(self.ns * d // V),
+                    block_dim=BLOCK,
+                )
         if nc:
             var table = temp.create_sub_buffer[DType.float32](0, nc * d)
             table.enqueue_fill(0)
@@ -522,28 +593,4 @@ struct Embeddings(Movable):
             grid_dim=grid(self.ng * d),
             block_dim=BLOCK,
         )
-        if nc:
-            var cw = self.cat_width
-            ctx.enqueue_function[k_category_grad](
-                grads,
-                temp,
-                x,
-                w,
-                Int32(nc),
-                Int32(d),
-                Int32(cw),
-                grid_dim=grid(nc * cw),
-                block_dim=BLOCK,
-            )
-            ctx.enqueue_function[k_projection_grad](
-                grads,
-                temp,
-                x,
-                w,
-                Int32(nc),
-                Int32(np),
-                Int32(d),
-                Int32(cw),
-                grid_dim=grid(np * d * cw),
-                block_dim=BLOCK,
-            )
+        category_grads(ctx, grads, temp, x, w, nc, np, d, self.cat_width)

@@ -162,6 +162,23 @@ fn strike_regent_deals_base_damage() {
 }
 
 #[test]
+fn collision_course_generates_debris_only_if_combat_continues() {
+    install_pool();
+    for (hp, expected) in [(11, 0), (12, 1)] {
+        let (mut state, enemy) = fresh_state_with_enemy(hp);
+        push_play_card(&mut state, CardId::CollisionCourse, 11, 0);
+        apply_power_to_player(&mut state, PowerKind::TrashToTreasure, 1);
+        let before = state.run_rng.combat_orbs.counter();
+
+        let _ = play_collision_course(&mut state, Some(enemy));
+
+        assert_eq!(state.creatures[0].current_hp, hp - 11);
+        assert_eq!(state.player.hand.len(), expected as usize);
+        assert_eq!(state.run_rng.combat_orbs.counter() - before, expected);
+    }
+}
+
+#[test]
 fn regent_power_amounts_scale_with_upgrade() {
     install_pool();
     let player_power = |card: CardId, kind: PowerKind, upgraded: bool| -> Option<i32> {
@@ -668,7 +685,7 @@ fn glitterstream_next_turn_block_carries_dexterity() {
     assert_eq!(player_has_power(&state, PowerKind::BlockNextTurn), Some(8));
 }
 
-/// Glow: 1 Star + draws 2 cards from the draw pile.
+/// Glow grants one star, draws one card now and one next turn.
 #[test]
 fn glow_gains_one_star_draws_one_and_arms_next_turn_draw() {
     install_pool();
@@ -691,6 +708,34 @@ fn glow_gains_one_star_draws_one_and_arms_next_turn_draw() {
             .map(|p| p.amount)
     });
     assert_eq!(dnt_amount, Some(1));
+}
+
+#[test]
+fn glow_grants_stars_before_stratagem_and_next_turn_draw_after_the_pick() {
+    use sts2_core::{
+        combat_loop::play_card, resolve_choice_atomic_apply, CombatPhase, Side, StepResult,
+    };
+
+    install_pool();
+    let (mut state, _) = fresh_state_with_enemy(200);
+    state.init_player_creature();
+    state.side = Side::Player;
+    state.phase = CombatPhase::PlayerPlayPhase;
+    state.player.energy = 1;
+    apply_power_to_player(&mut state, PowerKind::Stratagem, 1);
+    push_hand_skill(&mut state, CardId::Glow);
+    push_hand_skill(&mut state, CardId::DefendRegent);
+    push_hand_skill(&mut state, CardId::Venerate);
+    state.player.discard.extend(state.player.hand.drain(1..));
+
+    assert_eq!(play_card(&mut state, 0, None), StepResult::PendingChoice);
+    assert_eq!(state.player.stars, 1);
+    assert!(state.player.hand.is_empty());
+    assert_eq!(state.player_power_amount(PowerKind::DrawCardsNextTurn), 0);
+
+    resolve_choice_atomic_apply(&mut state, &[0]);
+    assert_eq!(state.player.hand.len(), 2, "Stratagem pick plus Glow draw");
+    assert_eq!(state.player_power_amount(PowerKind::DrawCardsNextTurn), 1);
 }
 
 /// Bead `sts2-rs-tc2ah`: upgraded Glow gains 2 stars (StarsVar
@@ -874,6 +919,75 @@ fn black_hole_stacks_player() {
     assert_eq!(player_has_power(&state, PowerKind::BlackHole), Some(3));
 }
 
+#[test]
+fn black_hole_hits_skittish_block_after_spending_or_gaining_stars() {
+    install_pool();
+    crate::monsters::act1_underdocks::install_skittish_handlers();
+    for (id, damage, stars_left) in [
+        (CardId::FallingStar, 8, 1),
+        (CardId::SolarStrike, 9, 4),
+        (CardId::Stardust, 15, 0),
+    ] {
+        let (mut state, enemy) = fresh_state_with_enemy(30);
+        state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+        state.player.energy = 3;
+        state.player.stars = 3;
+        apply_power_to_player(&mut state, PowerKind::BlackHole, 3);
+        apply_power_to_enemy(&mut state, enemy, PowerKind::Skittish, 7);
+        push_hand_skill(&mut state, id);
+        let _ = sts2_core::combat_loop::play_card(&mut state, 0, Some(0));
+        assert_eq!(state.player.stars, stars_left, "{id:?}");
+        assert_eq!(state.creatures[0].current_hp, 30 - damage, "{id:?}");
+        assert_eq!(state.creatures[0].block, 4, "{id:?}");
+    }
+}
+
+#[test]
+fn black_hole_hits_before_curl_up_on_the_final_play() {
+    install_pool();
+    crate::monsters::act2_hive::install_curl_up_handlers();
+    // A replay hits the block granted after the first play. Only the
+    // final play triggers Black Hole for the stars spent on the card.
+    for (replays, hp, block) in [(0, 19, 18), (1, 22, 3)] {
+        let (mut state, enemy) = fresh_state_with_enemy(30);
+        state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+        state.player.stars = 3;
+        apply_power_to_player(&mut state, PowerKind::BlackHole, 3);
+        apply_power_to_enemy(&mut state, enemy, PowerKind::CurlUp, 18);
+        let uid = push_hand_skill(&mut state, CardId::FallingStar);
+        state.cards[uid.0.get() as usize - 1].base_replay_count = replays;
+
+        let _ = sts2_core::combat_loop::play_card(&mut state, 0, Some(0));
+
+        assert_eq!(state.player.stars, 1);
+        assert_eq!(state.creatures[0].current_hp, hp);
+        assert_eq!(state.creatures[0].block, block);
+    }
+}
+
+#[test]
+fn black_hole_waits_for_both_quasar_choices_but_child_of_the_stars_is_immediate() {
+    install_pool();
+    let (mut state, _) = fresh_state_with_enemy(30);
+    state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+    state.player.stars = 3;
+    apply_power_to_player(&mut state, PowerKind::BlackHole, 3);
+    apply_power_to_player(&mut state, PowerKind::ChildOfTheStars, 2);
+    let uid = push_hand_skill(&mut state, CardId::Quasar);
+    state.cards[uid.0.get() as usize - 1].base_replay_count = 1;
+
+    let _ = sts2_core::combat_loop::play_card(&mut state, 0, None);
+    for _ in 0..2 {
+        assert!(state.pending_choice.is_some());
+        assert_eq!(state.player.stars, 1);
+        assert_eq!(state.player.block, 4);
+        assert_eq!(state.creatures[0].current_hp, 30);
+        let _ = sts2_core::resolve_choice_atomic_apply(&mut state, &[]);
+    }
+    assert!(state.pending_choice.is_none());
+    assert_eq!(state.creatures[0].current_hp, 27);
+}
+
 /// Bulwark: block portion only — the forge rider is asserted by
 /// [`bulwark_blocks_and_forges_ten`] (sts2-rs-5o9w).
 #[test]
@@ -1026,10 +1140,48 @@ fn photon_cut_damages_draws_and_opens_putback_choice() {
     }
 }
 
-/// PhotonCut with empty post-draw hand (e.g. empty draw pile)
-/// must NOT open a card-choice — mirrors the guard at
-/// `play_glimmer` (`if state.player.hand.is_empty() { return; }`).
-/// Bead `sts2-rs-k2gai`.
+#[test]
+fn photon_cut_and_glimmer_put_back_only_after_stratagem_and_remaining_draws() {
+    use sts2_core::{
+        combat_loop::play_card, resolve_choice_atomic_apply, CombatPhase, Side, StepResult,
+    };
+
+    install_pool();
+    for (id, target) in [(CardId::PhotonCut, Some(0)), (CardId::Glimmer, None)] {
+        let (mut state, _) = fresh_state_with_enemy(200);
+        state.init_player_creature();
+        state.side = Side::Player;
+        state.phase = CombatPhase::PlayerPlayPhase;
+        state.player.energy = 1;
+        apply_power_to_player(&mut state, PowerKind::Stratagem, 1);
+        let card = push_hand_skill(&mut state, id);
+        state.cards[0].upgraded = true;
+        let first = push_play_card(&mut state, CardId::StrikeRegent, 6, 0);
+        let a = push_play_card(&mut state, CardId::Venerate, 0, 0);
+        let b = push_play_card(&mut state, CardId::DefendRegent, 0, 5);
+        state.player.play.clear();
+        state.player.draw.push(first);
+        state.player.discard.extend([a, b]);
+
+        assert_eq!(play_card(&mut state, 0, target), StepResult::PendingChoice);
+        assert_eq!(state.player.hand.as_slice(), &[first]);
+        let pick = state.pending_choice.as_ref().unwrap();
+        assert_eq!(pick.kind, ChoiceKind::AddFromDrawToHand);
+        assert_eq!(pick.options.len(), 2);
+        assert_eq!(
+            resolve_choice_atomic_apply(&mut state, &[0]),
+            StepResult::PendingChoice
+        );
+        let put_back = state.pending_choice.as_ref().unwrap();
+        assert_eq!(put_back.kind, ChoiceKind::PutBack);
+        assert_eq!(put_back.options.len(), 3);
+        let drawn = state.player.hand[2];
+        resolve_choice_atomic_apply(&mut state, &[2]);
+        assert_eq!(state.player.draw.as_slice(), &[drawn]);
+        assert_eq!(state.player.discard.as_slice(), &[card]);
+    }
+}
+
 #[test]
 fn photon_cut_empty_hand_skips_putback_choice() {
     install_pool();
@@ -1042,6 +1194,43 @@ fn photon_cut_empty_hand_skips_putback_choice() {
         state.pending_choice.is_none(),
         "no pending choice when post-draw hand is empty",
     );
+}
+
+#[test]
+fn mayhem_waits_for_glimmers_draw_and_putback_after_stratagem() {
+    use sts2_core::{combat_loop::start_player_turn, resolve_choice_atomic_apply, StepResult};
+
+    install_pool();
+    let (mut state, _) = fresh_state_with_enemy(200);
+    state.init_player_creature();
+    apply_power_to_player(&mut state, PowerKind::Stratagem, 1);
+    apply_power_to_player(&mut state, PowerKind::Mayhem, 2);
+    for _ in 0..5 {
+        let strike = push_hand_card(&mut state, CardId::StrikeRegent);
+        state.player.draw.push(strike);
+    }
+    let glimmer = push_hand_skill(&mut state, CardId::Glimmer);
+    let defend = push_hand_skill(&mut state, CardId::DefendRegent);
+    let a = push_hand_card(&mut state, CardId::StrikeRegent);
+    let b = push_hand_card(&mut state, CardId::StrikeRegent);
+    state.player.hand.clear();
+    state.player.draw.extend([glimmer, defend]);
+    state.player.discard.extend([a, b]);
+
+    state.phase = sts2_core::CombatPhase::PlayerTurnStart;
+    state.round = 2;
+    assert_eq!(start_player_turn(&mut state), StepResult::PendingChoice);
+    assert_eq!(state.pending_choice.as_ref().unwrap().kind, ChoiceKind::AddFromDrawToHand);
+    assert_eq!(resolve_choice_atomic_apply(&mut state, &[0]), StepResult::PendingChoice);
+    let choice = state.pending_choice.as_ref().unwrap();
+    assert_eq!(choice.kind, ChoiceKind::PutBack);
+    assert_eq!(choice.options.len(), 7);
+    assert!(state.player.discard.is_empty());
+    assert_eq!(state.player.block, 0);
+
+    resolve_choice_atomic_apply(&mut state, &[0]);
+    assert_eq!(state.player.discard.as_slice(), &[glimmer, defend]);
+    assert_eq!(state.player.block, 5);
 }
 
 #[test]
@@ -1219,6 +1408,23 @@ fn kingly_punch_gains_four_damage_per_draw() {
 }
 
 #[test]
+fn kingly_kick_slither_replaces_the_draw_discount() {
+    use sts2_core::cards::EnchantmentId;
+    let mut state = CombatState::default();
+    state.player.current_hp = 30;
+    let mut rng = state.run_rng.combat_energy_costs.clone();
+    for _ in 0..5 {
+        let mut card = crate::cards::spec_index::card_pod_from_id(CardId::KinglyKick, false).unwrap();
+        card.set_enchantment(EnchantmentId::Slither, 1);
+        let uid = state.add_card_to_draw_pile(card);
+        assert_eq!(state.draw_into_hand(1), 1);
+        let rolled = rng.next_int(0, 3) as i8;
+        assert_eq!(state.cards[uid.0.get() as usize - 1].cost, rolled);
+    }
+    assert_eq!(state.run_rng.combat_energy_costs.counter(), rng.counter());
+}
+
+#[test]
 fn kingly_kick_loses_one_cost_per_draw() {
     use sts2_core::{Card, CardUid};
     install_pool();
@@ -1379,6 +1585,89 @@ fn parry_card_applies_power() {
     assert_eq!(player_has_power(&state, PowerKind::Parry), Some(10));
 }
 
+fn state_with_intimidating_helmet() -> CombatState {
+    install_pool();
+    sts2_core::relic_effects::install_default_registry();
+    let (mut state, _) = fresh_state_with_enemy(200);
+    state.relics.push(sts2_core::Relic {
+        id: NonZeroU32::new(1).unwrap(),
+        kind: sts2_core::RelicKind::IntimidatingHelmet,
+        counter: 0,
+        is_wax: false,
+        is_melted: false,
+    });
+    state
+}
+
+#[test]
+fn intimidating_helmet_grants_block_for_each_auto_played_celestial_might() {
+    let mut state = state_with_intimidating_helmet();
+    apply_power_to_player(&mut state, PowerKind::OneTwoPunch, 1);
+    let uid = push_play_card(&mut state, CardId::CelestialMight, 6, 0);
+    state.cards[0].cost = 2;
+    state.player.play.clear();
+    state.player.draw.push(uid);
+
+    assert!(sts2_core::combat_loop::auto_play_card_from_draw_top(&mut state, false));
+    assert_eq!(state.player.block, 8);
+}
+
+#[test]
+fn intimidating_helmet_counts_bombardment_from_exhaust_under_void_form() {
+    let mut state = state_with_intimidating_helmet();
+    apply_power_to_player(&mut state, PowerKind::VoidForm, 2);
+    let uid = push_play_card(&mut state, CardId::Bombardment, 18, 0);
+    state.cards[0].cost = 3;
+    state.player.play.clear();
+    state.player.exhaust.push(uid);
+
+    assert!(sts2_core::combat_loop::auto_play_specific_card_from_exhaust_at_target(
+        &mut state, uid, None, false
+    ));
+    assert_eq!(state.player.block, 4);
+    assert_eq!(sts2_core::combat_loop::void_form_cards_played_this_turn(&state), 0);
+}
+
+#[test]
+fn intimidating_helmet_distinguishes_selected_and_top_deck_plays_under_scarf() {
+    let mut state = state_with_intimidating_helmet();
+    state.relics.push(sts2_core::Relic {
+        id: NonZeroU32::new(2).unwrap(),
+        kind: sts2_core::RelicKind::BrilliantScarf,
+        counter: 4,
+        is_wax: false,
+        is_melted: false,
+    });
+    apply_power_to_player(&mut state, PowerKind::OneTwoPunch, 1);
+    apply_power_to_player(&mut state, PowerKind::DanseMacabre, 4);
+    let uid = push_play_card(&mut state, CardId::CelestialMight, 6, 0);
+    state.cards[0].cost = 2;
+    state.player.play.clear();
+    state.player.draw.push(uid);
+
+    let mut top = state.clone();
+    assert!(sts2_core::combat_loop::auto_play_card_from_draw_top(&mut top, true));
+    assert_eq!(top.player.block, 0);
+
+    assert!(sts2_core::combat_loop::auto_play_specific_card(&mut state, uid, false));
+    assert_eq!(state.player.block, 8, "Helmet twice, no Danse Macabre");
+}
+
+#[test]
+fn auto_played_particle_wall_returns_to_hand() {
+    install_pool();
+    let (mut state, _) = fresh_state_with_enemy(200);
+    let uid = push_hand_skill(&mut state, CardId::ParticleWall);
+    state.player.hand.clear();
+    state.player.draw.push(uid);
+
+    let played = sts2_core::combat_loop::auto_play_card_from_draw_top(&mut state, false);
+    assert!(played);
+    assert_eq!(state.player.block, 9);
+    assert_eq!(state.player.hand.as_slice(), &[uid]);
+    assert!(state.player.discard.is_empty());
+}
+
 #[test]
 fn particle_wall_grants_block() {
     install_pool();
@@ -1530,6 +1819,59 @@ fn resonance_buffs_self_and_weakens_enemies() {
 }
 
 #[test]
+fn resonance_triggers_sleight_of_flesh_only_on_unblocked_strength_loss() {
+    install_pool();
+    let (mut state, warded, exposed) = fresh_state_with_two_enemies(50, 50);
+    apply_power_to_player(&mut state, PowerKind::SleightOfFlesh, 9);
+    apply_power_to_enemy(&mut state, warded, PowerKind::Artifact, 1);
+    let _ = push_play_card(&mut state, CardId::Resonance, 0, 0);
+    let _ = dispatch(&mut state, CardId::Resonance, None);
+
+    assert_eq!(enemy_has_power(&state, warded, PowerKind::Artifact), None);
+    assert_eq!(state.creatures[0].current_hp, 50);
+    assert_eq!(enemy_has_power(&state, exposed, PowerKind::Strength), Some(-1));
+    assert_eq!(state.creatures[1].current_hp, 41);
+}
+
+#[test]
+fn unsettling_lamp_doubles_only_the_first_unblocked_resonance_drain_for_all_enemies() {
+    install_pool();
+    crate::relics::dispatch::ensure_installed();
+    let (mut state, a, b) = fresh_state_with_two_enemies(50, 50);
+    state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+    state.player.energy = 3;
+    state.player.stars = 9;
+    state.relics.push(sts2_core::Relic {
+        id: NonZeroU32::new(1).unwrap(),
+        kind: sts2_core::RelicKind::UnsettlingLamp,
+        counter: 0,
+        is_wax: false,
+        is_melted: false,
+    });
+    for uid in [a, b] {
+        apply_power_to_enemy(&mut state, uid, PowerKind::Artifact, 1);
+    }
+    push_hand_skill(&mut state, CardId::Resonance);
+    sts2_core::combat_loop::play_card(&mut state, 0, None);
+    assert_eq!(player_has_power(&state, PowerKind::Strength), Some(1));
+    for uid in [a, b] {
+        assert_eq!(enemy_has_power(&state, uid, PowerKind::Artifact), None);
+        assert_eq!(enemy_has_power(&state, uid, PowerKind::Strength), None);
+    }
+    for (gain, drain) in [(2, -2), (3, -3)] {
+        push_hand_skill(&mut state, CardId::Resonance);
+        sts2_core::combat_loop::play_card(&mut state, 0, None);
+        assert_eq!(player_has_power(&state, PowerKind::Strength), Some(gain));
+        for uid in [a, b] {
+            assert_eq!(
+                enemy_has_power(&state, uid, PowerKind::Strength),
+                Some(drain)
+            );
+        }
+    }
+}
+
+#[test]
 fn resonance_drain_to_zero_removes_enemy_strength() {
     install_pool();
     let (mut state, a, b) = fresh_state_with_two_enemies(50, 50);
@@ -1568,6 +1910,46 @@ fn royal_gamble_grants_stars() {
     let _ = push_play_card(&mut state, CardId::RoyalGamble, 0, 0);
     let _ = dispatch(&mut state, CardId::RoyalGamble, None);
     assert_eq!(state.player.stars, 9);
+}
+
+#[test]
+fn regent_cards_return_after_iron_club_draw_pauses_for_stratagem() {
+    use sts2_core::{combat_loop::play_card, resolve_choice_atomic_apply, CombatPhase, Side};
+
+    install_pool();
+    crate::relics::dispatch::ensure_installed();
+    for (id, target) in [(CardId::ShiningStrike, Some(0)), (CardId::ParticleWall, None)] {
+        let (mut state, _) = fresh_state_with_enemy(200);
+        state.init_player_creature();
+        state.side = Side::Player;
+        state.phase = CombatPhase::PlayerPlayPhase;
+        state.player.energy = 1;
+        state.relics.push(sts2_core::Relic {
+            id: NonZeroU32::new(1).unwrap(),
+            kind: sts2_core::RelicKind::IronClub,
+            counter: 3,
+            is_wax: false,
+            is_melted: false,
+        });
+        apply_power_to_player(&mut state, PowerKind::Stratagem, 1);
+        let played = push_hand_skill(&mut state, id);
+        push_hand_skill(&mut state, CardId::DefendRegent);
+        push_hand_skill(&mut state, CardId::Venerate);
+        state.player.discard.extend(state.player.hand.drain(1..));
+
+        play_card(&mut state, 0, target);
+        assert!(state.pending_choice.is_some());
+        assert!(state.player.play.contains(&played));
+        resolve_choice_atomic_apply(&mut state, &[0]);
+        assert!(state.player.play.is_empty());
+        if id == CardId::ShiningStrike {
+            assert_eq!(state.player.draw.first(), Some(&played));
+            assert_eq!(state.player.pinned_top.first(), Some(&played));
+        } else {
+            assert_eq!(state.player.hand.last(), Some(&played));
+        }
+        assert!(state.player.discard.is_empty());
+    }
 }
 
 /// ShiningStrike: damage + 2 Stars + reinsert resolving card on
@@ -1626,6 +2008,143 @@ fn stardust_consumes_stars_and_hits() {
     let hp_after = state.creatures[0].current_hp;
     let _ = dispatch(&mut state, CardId::Stardust, None);
     assert_eq!(state.creatures[0].current_hp, hp_after);
+}
+
+#[test]
+fn stardust_stops_rolling_targets_when_only_minions_remain() {
+    install_pool();
+    let (mut state, first) = fresh_state_with_enemy(5);
+    let second = CreatureUid(NonZeroU32::new(2).unwrap());
+    state.creatures.push(Creature {
+        id: second.0,
+        ..state.creatures[0].clone()
+    });
+    state.enemy_uids.push(second);
+    // Make the first target lethal and the other enemy a surviving minion.
+    let target = card_effects::pick_random_alive_enemy(&mut state.clone()).unwrap();
+    let minion = if target == first { second } else { first };
+    apply_power_to_enemy(&mut state, minion, PowerKind::Minion, 1);
+    state.player.stars = 3;
+    push_play_card(&mut state, CardId::Stardust, 5, 0);
+    let _ = dispatch(&mut state, CardId::Stardust, None);
+    assert_eq!(state.player.stars, 0);
+    assert_eq!(state.run_rng.combat_targets.counter(), 1);
+}
+
+#[test]
+fn stardust_leaves_the_sealed_throne_stars_for_the_next_play() {
+    install_pool();
+    for stars in [0, 3] {
+        let (mut state, _) = fresh_state_with_enemy(200);
+        state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+        state.player.stars = stars;
+        apply_power_to_player(&mut state, PowerKind::TheSealedThrone, 1);
+        apply_power_to_player(&mut state, PowerKind::ChildOfTheStars, 2);
+        push_hand_skill(&mut state, CardId::Stardust);
+        push_hand_skill(&mut state, CardId::Stardust);
+
+        for hits in [stars, stars + 1] {
+            let _ = sts2_core::combat_loop::play_card(&mut state, 0, None);
+            assert_eq!(state.player.stars, 1);
+            assert_eq!(state.player.block, 2 * i32::from(hits));
+            assert_eq!(state.creatures[0].current_hp, 200 - 5 * i32::from(hits));
+            assert_eq!(state.run_rng.combat_targets.counter(), hits as u32);
+        }
+    }
+}
+
+#[test]
+fn stardust_replays_use_the_original_star_payment() {
+    install_pool();
+    let (mut state, _) = fresh_state_with_enemy(200);
+    state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+    state.player.stars = 3;
+    apply_power_to_player(&mut state, PowerKind::ChildOfTheStars, 2);
+    apply_power_to_player(&mut state, PowerKind::BlackHole, 5);
+    let uid = push_hand_skill(&mut state, CardId::Stardust);
+    state.cards[0].base_replay_count = 1;
+
+    let _ = sts2_core::combat_loop::play_card(&mut state, 0, None);
+    assert_eq!(state.player.stars, 0);
+    assert_eq!(state.player.block, 6);
+    assert_eq!(state.run_rng.combat_targets.counter(), 6);
+    assert_eq!(state.creatures[0].current_hp, 165);
+
+    // Drawing the same instance again starts a new payment.
+    state.player.discard.clear();
+    state.player.hand.push(uid);
+    state.player.stars = 1;
+    let _ = sts2_core::combat_loop::play_card(&mut state, 0, None);
+    assert_eq!(state.run_rng.combat_targets.counter(), 8);
+    assert_eq!(state.creatures[0].current_hp, 150);
+}
+
+#[test]
+fn stardust_music_box_copy_spends_only_current_stars() {
+    install_pool();
+    crate::relics::dispatch::ensure_installed();
+    for (new_stars, expected_hp, expected_rolls) in [(0, 185, 3), (2, 175, 5)] {
+        let (mut state, _) = fresh_state_with_enemy(200);
+        state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+        state.relics.push(sts2_core::Relic {
+            id: NonZeroU32::new(1).unwrap(),
+            kind: sts2_core::RelicKind::MusicBox,
+            counter: 0,
+            is_wax: false,
+            is_melted: false,
+        });
+        state.player.stars = 3;
+        push_hand_skill(&mut state, CardId::Stardust);
+        sts2_core::combat_loop::play_card(&mut state, 0, None);
+        assert_eq!(state.player.stars, 0);
+        assert_eq!(state.player.hand.len(), 1);
+
+        state.player.stars = new_stars;
+        sts2_core::combat_loop::play_card(&mut state, 0, None);
+        assert_eq!(state.player.stars, 0);
+        assert_eq!(state.creatures[0].current_hp, expected_hp);
+        assert_eq!(state.run_rng.combat_targets.counter(), expected_rolls);
+    }
+}
+
+#[test]
+fn auto_played_stardust_replays_without_spending_stars() {
+    install_pool();
+    let (mut state, _) = fresh_state_with_enemy(200);
+    state.player.stars = 3;
+    let uid = push_hand_skill(&mut state, CardId::Stardust);
+    state.cards[0].base_replay_count = 1;
+    state.player.hand.pop();
+    state.player.draw.push(uid);
+
+    assert!(sts2_core::combat_loop::auto_play_specific_card(&mut state, uid, false));
+    assert_eq!(state.player.stars, 3);
+    assert_eq!(state.run_rng.combat_targets.counter(), 6);
+    assert_eq!(state.creatures[0].current_hp, 170);
+}
+
+#[test]
+fn stardust_chemical_x_adds_hits_without_spending_extra_stars() {
+    install_pool();
+    crate::relics::dispatch::ensure_installed();
+    let (mut state, _) = fresh_state_with_enemy(200);
+    state.relics.push(sts2_core::Relic {
+        id: NonZeroU32::new(1).unwrap(),
+        kind: sts2_core::RelicKind::ChemicalX,
+        counter: 0,
+        is_wax: false,
+        is_melted: false,
+    });
+    state.player.stars = 3;
+    apply_power_to_player(&mut state, PowerKind::ChildOfTheStars, 2);
+    apply_power_to_player(&mut state, PowerKind::BlackHole, 5);
+    for expected_hp in [170, 160] {
+        let _ = push_play_card(&mut state, CardId::Stardust, 5, 0);
+        let _ = dispatch(&mut state, CardId::Stardust, None);
+        assert_eq!(state.player.stars, 0);
+        assert_eq!(state.player.block, 6);
+        assert_eq!(state.creatures[0].current_hp, expected_hp);
+    }
 }
 
 #[test]
@@ -1899,6 +2418,44 @@ fn big_bang_grants_resources() {
     assert_eq!(state.player.hand.len() - hand_before, 2);
 }
 
+#[test]
+fn big_bang_waits_for_stratagem_and_the_draw_before_granting_resources() {
+    use sts2_core::{
+        combat_loop::play_card, resolve_choice_atomic_apply, CombatPhase, Side, StepResult,
+    };
+
+    crate::cards::dispatch::ensure_installed();
+    let (mut state, _) = fresh_state_with_enemy(200);
+    state.init_player_creature();
+    state.side = Side::Player;
+    state.phase = CombatPhase::PlayerPlayPhase;
+    state.player.energy = 0;
+    apply_power_to_player(&mut state, PowerKind::Stratagem, 1);
+    let bang = push_hand_skill(&mut state, CardId::BigBang);
+    let a = push_hand_skill(&mut state, CardId::DefendRegent);
+    let b = push_hand_skill(&mut state, CardId::DefendRegent);
+    state.player.hand.truncate(1);
+    state.player.discard.extend([a, b]);
+
+    assert_eq!(play_card(&mut state, 0, None), StepResult::PendingChoice);
+    let pick = state.pending_choice.as_ref().unwrap();
+    assert_eq!(pick.kind, ChoiceKind::AddFromDrawToHand);
+    assert_eq!((state.player.energy, state.player.stars), (0, 0));
+    assert!(state.player.hand.is_empty());
+    assert_eq!(sovereign_blade_total_damage(&state), 0);
+
+    resolve_choice_atomic_apply(&mut state, &[0]);
+    assert_eq!((state.player.energy, state.player.stars), (1, 1));
+    assert_eq!(state.player.hand.len(), 3);
+    let last = state.player.hand[2];
+    assert_eq!(
+        state.cards[last.0.get() as usize - 1].card_id,
+        CardId::SovereignBlade
+    );
+    assert_eq!(sovereign_blade_total_damage(&state), 15);
+    assert!(state.player.exhaust.contains(&bang));
+}
+
 /// Bombardment: pure damage.
 #[test]
 fn bombardment_deals_damage() {
@@ -1960,6 +2517,32 @@ fn bombardment_auto_plays_from_exhaust_at_turn_start() {
         targets_before + 1,
         "the auto-play rolls exactly one random-enemy target off combat_targets"
     );
+}
+
+#[test]
+fn lethal_bombardment_stops_mayhem_before_reshuffle() {
+    crate::cards::dispatch::install_default_registry();
+    let (mut state, _) = fresh_state_with_enemy(18);
+    let player = state.init_player_creature();
+    sts2_core::card_effects::apply_power_to_creature(&mut state, player, PowerKind::Mayhem, 1);
+    let bomb = push_play_card(&mut state, CardId::Bombardment, 18, 0);
+    state.player.play.clear();
+    state.player.exhaust.push(bomb);
+    for _ in 0..5 {
+        let uid = push_hand_card(&mut state, CardId::StrikeRegent);
+        state.player.draw.push(uid);
+    }
+    for _ in 0..2 {
+        let uid = push_hand_card(&mut state, CardId::StrikeRegent);
+        state.player.discard.push(uid);
+    }
+    state.player.hand.clear();
+    state.phase = sts2_core::CombatPhase::PlayerTurnStart;
+    state.round = 2;
+    let before = state.run_rng.shuffle.counter();
+    let result = sts2_core::combat_loop::start_player_turn(&mut state);
+    assert_eq!(result, sts2_core::StepResult::CombatWon);
+    assert_eq!(state.run_rng.shuffle.counter(), before);
 }
 
 #[test]
@@ -2134,6 +2717,45 @@ fn decisions_decisions_draws_three() {
 }
 
 #[test]
+fn decisions_decisions_waits_for_stratagem_and_includes_the_remaining_draws() {
+    use sts2_core::{
+        combat_loop::play_card, resolve_choice_atomic_apply, CombatPhase, Side, StepResult,
+    };
+
+    crate::cards::dispatch::ensure_installed();
+    let (mut state, _) = fresh_state_with_enemy(200);
+    state.init_player_creature();
+    state.side = Side::Player;
+    state.phase = CombatPhase::PlayerPlayPhase;
+    state.player.stars = 6;
+    apply_power_to_player(&mut state, PowerKind::Stratagem, 1);
+    let parent = push_hand_skill(&mut state, CardId::DecisionsDecisions);
+    let defend = push_hand_skill(&mut state, CardId::DefendRegent);
+    let a = push_hand_skill(&mut state, CardId::Venerate);
+    let b = push_hand_skill(&mut state, CardId::Venerate);
+    state.player.hand.truncate(2);
+    state.player.discard.extend([a, b]);
+
+    assert_eq!(play_card(&mut state, 0, None), StepResult::PendingChoice);
+    let pick = state.pending_choice.as_ref().unwrap();
+    assert_eq!(pick.kind, ChoiceKind::AddFromDrawToHand);
+    assert_eq!(state.player.block, 0);
+    assert_eq!(
+        resolve_choice_atomic_apply(&mut state, &[0]),
+        StepResult::PendingChoice
+    );
+    let skills = state.pending_choice.as_ref().unwrap();
+    assert_eq!(skills.kind, ChoiceKind::AutoPlaySkillFromHand);
+    assert_eq!(skills.options.len(), 3);
+    assert_eq!(skills.options[0].card_uid, Some(defend));
+    assert!(state.player.play.contains(&parent));
+
+    resolve_choice_atomic_apply(&mut state, &[0]);
+    assert_eq!(state.player.block, 15);
+    assert!(state.player.exhaust.contains(&parent));
+}
+
+#[test]
 fn decisions_decisions_surfaces_skill_select_with_multiple_skills() {
     crate::cards::dispatch::install_default_registry();
     sts2_core::register_card_factory(crate::cards::spec_index::card_pod_from_id);
@@ -2157,6 +2779,56 @@ fn decisions_decisions_surfaces_skill_select_with_multiple_skills() {
     assert_eq!(uids, vec![d, v], "only the two Skills, in hand order");
     for o in &pc.options {
         assert_eq!(o.source_pile, Some(sts2_core::cards::PileKind::Hand));
+    }
+}
+
+#[test]
+fn decisions_decisions_waits_for_each_begone_choice_before_finishing_the_batch() {
+    crate::cards::dispatch::install_default_registry();
+    sts2_core::register_card_factory(crate::cards::spec_index::card_pod_from_id);
+    install_pool();
+    for multiple in [false, true] {
+        let (mut state, _) = fresh_state_with_enemy(200);
+        let skill = push_hand_skill(&mut state, CardId::Begone);
+        if multiple {
+            push_hand_skill(&mut state, CardId::Venerate);
+        }
+        for _ in 0..3 {
+            push_hand_card(&mut state, CardId::StrikeRegent);
+        }
+        let parent = push_hand_skill(&mut state, CardId::DecisionsDecisions);
+        let sibling = push_hand_skill(&mut state, CardId::DefendRegent);
+        let last = push_hand_skill(&mut state, CardId::Begone);
+        for uid in [parent, sibling, last] {
+            state.player.hand.retain(|u| *u != uid);
+            state.player.draw.push(uid);
+        }
+        let pick_first = || sts2_core::Action::ResolveChoice {
+            selection: [0].into_iter().collect(),
+        };
+        sts2_core::combat_loop::auto_play_n_from_draw_top(&mut state, 3, false);
+        if multiple {
+            let _ = sts2_core::apply(&mut state, pick_first());
+        }
+        for _ in 0..3 {
+            assert_eq!(
+                state.pending_choice.as_ref().map(|pc| pc.kind),
+                Some(sts2_core::ChoiceKind::TransformInHandToMinionStrike)
+            );
+            assert!(state.player.play.contains(&parent));
+            assert!(state.player.play.contains(&skill));
+            assert_eq!(state.player.block, 0);
+            let _ = sts2_core::apply(&mut state, pick_first());
+        }
+        // The final card in the batch still needs a separate selection.
+        assert!(state.pending_choice.is_some());
+        assert_eq!(state.player.play.as_slice(), &[last]);
+        let _ = sts2_core::apply(&mut state, pick_first());
+        assert!(state.pending_choice.is_none());
+        assert!(state.player.play.is_empty());
+        assert!(state.player.exhaust.contains(&parent));
+        assert!(state.player.discard.contains(&skill));
+        assert_eq!(state.player.block, 5);
     }
 }
 
@@ -2287,6 +2959,31 @@ fn dying_star_aoes_and_applies() {
     assert_eq!(hp_a, 44);
 }
 
+#[test]
+fn dying_star_debuffs_survivors_but_skips_enemies_spawned_by_the_hit() {
+    crate::cards::dispatch::ensure_installed();
+    for (kind, count) in [(MonsterKind::PhrogParasite, 4), (MonsterKind::Axebot, 1)] {
+        let (mut state, survivor) = fresh_state_with_enemy(50);
+        let victim = state.spawn_enemy(kind);
+        state.creatures.last_mut().unwrap().current_hp = 8;
+        push_play_card(&mut state, CardId::DyingStar, 9, 0);
+
+        let _ = dispatch(&mut state, CardId::DyingStar, None);
+
+        assert_eq!(enemy_has_power(&state, survivor, PowerKind::DyingStar), Some(9));
+        assert_eq!(enemy_has_power(&state, survivor, PowerKind::Strength), Some(-9));
+        let mut spawned = 0;
+        for &uid in &state.enemy_uids {
+            if uid != survivor && uid != victim {
+                spawned += 1;
+                assert_eq!(enemy_has_power(&state, uid, PowerKind::DyingStar), None);
+                assert_eq!(enemy_has_power(&state, uid, PowerKind::Strength), None);
+            }
+        }
+        assert_eq!(spawned, count);
+    }
+}
+
 /// `DyingStar` vs Artifact (bead `sts2-rs-crush-under-artifact`): same
 /// `TemporaryStrengthPower` debuff family as CrushUnder — an Artifact-warded
 /// enemy consumes one stack and negates both the DyingStar marker and its
@@ -2327,6 +3024,45 @@ fn foregone_conclusion_applies_power() {
         player_has_power(&state, PowerKind::ForegoneConclusion),
         Some(2)
     );
+}
+
+#[test]
+fn foregone_conclusion_pauses_later_generators_until_selection() {
+    use sts2_core::card_effects::{spawn_card_into_pile, PileKind};
+
+    crate::cards::dispatch::ensure_installed();
+    for foregone_first in [true, false] {
+        let (mut state, _) = fresh_state_with_enemy(200);
+        let mut order = [CardId::ForegoneConclusion, CardId::SpectrumShift];
+        if !foregone_first {
+            order.reverse();
+        }
+        for id in order {
+            let _ = push_play_card(&mut state, id, 0, 0);
+            let _ = dispatch(&mut state, id, None);
+        }
+        for _ in 0..3 {
+            let strike = crate::cards::spec_index::card_pod_from_id(CardId::StrikeRegent, false)
+                .unwrap();
+            let _ = spawn_card_into_pile(&mut state, strike, PileKind::Draw);
+        }
+
+        sts2_core::hooks::dispatch_before_hand_draw_powers(&mut state);
+        assert!(state.pending_choice.is_some());
+        assert_eq!(state.player.hand.len(), usize::from(!foregone_first));
+        let _ = sts2_core::apply(
+            &mut state,
+            sts2_core::Action::ResolveChoice {
+                selection: smallvec::smallvec![0, 1],
+            },
+        );
+        assert_eq!(state.player.hand.len(), 3);
+        let first = state.player.hand[0];
+        assert_eq!(
+            state.cards[first.0.get() as usize - 1].card_id == CardId::StrikeRegent,
+            foregone_first
+        );
+    }
 }
 
 /// Genesis: 2 Genesis on player.
@@ -2545,6 +3281,68 @@ fn make_it_so_damages() {
 }
 
 #[test]
+fn make_it_so_waits_for_stratagem_and_the_iron_club_draw() {
+    use sts2_core::{combat_loop::play_card, resolve_choice_atomic_apply, CombatPhase, Side};
+
+    install_pool();
+    crate::relics::dispatch::ensure_installed();
+    for (other_cards, replay, echo) in [
+        (9, false, false),
+        (0, false, false),
+        (0, true, false),
+        (0, false, true),
+    ] {
+        let (mut state, _) = fresh_state_with_enemy(200);
+        state.init_player_creature();
+        state.side = Side::Player;
+        state.phase = CombatPhase::PlayerPlayPhase;
+        state.player.energy = 1;
+        // The third Skill is also Iron Club's fourth play.
+        let extra = i32::from(replay || echo);
+        state.player.cards_played_this_turn[CardType::Skill as usize] = (2 - extra) as u32;
+        state.relics.push(sts2_core::Relic {
+            id: NonZeroU32::new(1).unwrap(),
+            kind: sts2_core::RelicKind::IronClub,
+            counter: 3 - extra,
+            is_wax: false,
+            is_melted: false,
+        });
+        apply_power_to_player(&mut state, PowerKind::Stratagem, 1);
+        if echo {
+            apply_power_to_player(&mut state, PowerKind::EchoForm, 1);
+        }
+        let played = push_hand_skill(&mut state, CardId::DefendRegent);
+        state.cards[0].base_replay_count = i32::from(replay);
+        for _ in 0..other_cards {
+            push_hand_skill(&mut state, CardId::DefendRegent);
+        }
+        let make_it_so = push_hand_skill(&mut state, CardId::MakeItSo);
+        let pick = push_hand_skill(&mut state, CardId::StrikeRegent);
+        let draw = push_hand_skill(&mut state, CardId::Venerate);
+        state.player.discard.extend(state.player.hand.drain(other_cards + 1..));
+
+        play_card(&mut state, 0, None);
+        let choice = state.pending_choice.as_ref().unwrap();
+        assert_eq!(state.player.hand.len(), other_cards);
+        assert!(state.player.draw.contains(&make_it_so));
+        // Keep Iron Club from drawing Make It So itself, regardless of the shuffle.
+        state.player.draw.sort_by_key(|&uid| uid == make_it_so);
+        let index = choice.options.iter().position(|c| c.card_uid == Some(pick)).unwrap();
+        resolve_choice_atomic_apply(&mut state, &[index as u8]);
+        assert_eq!(state.player.hand[other_cards], pick);
+        if other_cards == 9 {
+            assert_eq!(state.player.draw.as_slice(), &[draw]);
+            assert_eq!(state.player.discard.as_slice(), &[make_it_so, played]);
+        } else {
+            assert_eq!(state.player.hand.as_slice(), &[pick, draw, make_it_so]);
+            assert_eq!(state.player.discard.as_slice(), &[played]);
+        }
+        assert_eq!(state.relics[0].counter, 4);
+        assert_eq!(state.count_player_cards_played_this_turn(Some(CardType::Skill)), 3);
+    }
+}
+
+#[test]
 fn make_it_so_late_effect_returns_card_to_hand() {
     use sts2_core::cards::CardType;
     use sts2_core::hooks::CardCtx;
@@ -2578,14 +3376,14 @@ fn make_it_so_late_effect_returns_card_to_hand() {
     // Drive the WIRE-CARRIED bucket: `skills_played_this_turn` is a
     // forward-only duplicate that no reconstructed state ever carries.
     state.player.cards_played_this_turn[CardType::Skill as usize] = 1;
-    sts2_core::card_effects::fire_late_effects(&mut state, &played_skill);
+    sts2_core::card_effects::fire_late_effects(&mut state, &played_skill, 1);
     assert!(state.player.discard.contains(&make_it_so_uid));
     assert!(!state.player.hand.contains(&make_it_so_uid));
 
     // 3 skills played → late-effect fires → MakeItSo returns to
     // hand from Discard.
     state.player.cards_played_this_turn[CardType::Skill as usize] = 3;
-    sts2_core::card_effects::fire_late_effects(&mut state, &played_skill);
+    sts2_core::card_effects::fire_late_effects(&mut state, &played_skill, 1);
     assert!(!state.player.discard.contains(&make_it_so_uid));
     assert!(state.player.hand.contains(&make_it_so_uid));
 }
@@ -2616,7 +3414,7 @@ fn make_it_so_late_effect_ignores_non_skill_plays() {
         card_tags: sts2_core::cards::CardTags::NONE,
         card_type: Some(CardType::Attack),
     };
-    sts2_core::card_effects::fire_late_effects(&mut state, &played_attack);
+    sts2_core::card_effects::fire_late_effects(&mut state, &played_attack, 1);
     assert!(state.player.discard.contains(&make_it_so_uid));
     assert!(!state.player.hand.contains(&make_it_so_uid));
 }
@@ -2650,7 +3448,7 @@ fn make_it_so_late_effect_noop_when_already_in_hand() {
         card_tags: sts2_core::cards::CardTags::NONE,
         card_type: Some(CardType::Skill),
     };
-    sts2_core::card_effects::fire_late_effects(&mut state, &played_skill);
+    sts2_core::card_effects::fire_late_effects(&mut state, &played_skill, 1);
     // No duplicate insertion — hand stays the same length.
     assert_eq!(state.player.hand.len(), hand_len_before);
     assert!(state.player.hand.contains(&make_it_so_uid));
@@ -2818,14 +3616,112 @@ fn tyranny_card_applies_power() {
     assert_eq!(player_has_power(&state, PowerKind::Tyranny), Some(1));
 }
 
-/// `VoidForm`: 2 `VoidForm` on player (end-turn rider TODO).
 #[test]
-fn void_form_applies_power() {
+fn mayhem_playing_void_form_ends_the_turn_before_manual_play() {
+    crate::cards::dispatch::install_default_registry();
+    let (mut state, _) = fresh_state_with_enemy(200);
+    state.init_player_creature();
+    apply_power_to_player(&mut state, PowerKind::Mayhem, 1);
+    // Mayhem plays the sixth card after each five-card draw.
+    for i in 1..=12 {
+        let id = if i == 6 {
+            CardId::VoidForm
+        } else {
+            CardId::StrikeRegent
+        };
+        let card = crate::cards::spec_index::card_pod_from_id(id, false).unwrap();
+        sts2_core::card_effects::spawn_card_into_draw_pile_bottom(&mut state, card);
+    }
+    state.phase = sts2_core::CombatPhase::PlayerTurnStart;
+    state.round = 2;
+
+    let result = sts2_core::combat_loop::start_player_turn(&mut state);
+
+    assert_eq!(result, sts2_core::StepResult::Advanced);
+    assert_eq!(player_has_power(&state, PowerKind::VoidForm), Some(2));
+    assert_eq!(state.round, 3);
+    assert_eq!(state.phase, sts2_core::CombatPhase::PlayerPlayPhase);
+    assert!(!state.player.request_end_turn_after_play);
+}
+
+#[test]
+fn void_form_keeps_hand_free_until_the_last_replay_choice_resolves() {
+    use sts2_core::combat_loop::{play_card, void_form_cards_played_this_turn};
+    use sts2_core::hooks::effective_card_cost;
+    use sts2_core::{resolve_choice_atomic_apply, StepResult};
+
+    install_pool();
+    let (mut state, _) = fresh_state_with_enemy(200);
+    state.init_player_creature();
+    state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+    apply_power_to_player(&mut state, PowerKind::VoidForm, 2);
+    push_hand_skill(&mut state, CardId::DefendRegent);
+    push_hand_skill(&mut state, CardId::CosmicIndifference);
+    state.cards[1].set_enchantment(sts2_core::cards::EnchantmentId::Glam, 1);
+    let strike = push_hand_card(&mut state, CardId::StrikeRegent);
+    for _ in 0..2 {
+        let uid = push_hand_card(&mut state, CardId::StrikeRegent);
+        state.player.hand.pop();
+        state.player.discard.push(uid);
+    }
+
+    let _ = play_card(&mut state, 0, None);
+    assert_eq!(play_card(&mut state, 0, None), StepResult::PendingChoice);
+    assert_eq!(effective_card_cost(&state, strike), 0);
+    assert_eq!(resolve_choice_atomic_apply(&mut state, &[0]), StepResult::PendingChoice);
+    assert_eq!(effective_card_cost(&state, strike), 0);
+    let _ = resolve_choice_atomic_apply(&mut state, &[0]);
+    assert_eq!(void_form_cards_played_this_turn(&state), 2);
+    assert_eq!(effective_card_cost(&state, strike), 1);
+}
+
+#[test]
+fn mummified_hand_sees_costs_after_the_last_void_form_charge() {
+    install_pool();
+    sts2_core::relic_effects::install_default_registry();
+    let (mut state, _) = fresh_state_with_enemy(200);
+    state.init_player_creature();
+    state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+    state.relics.push(sts2_core::Relic {
+        id: NonZeroU32::new(1).unwrap(),
+        kind: sts2_core::RelicKind::MummifiedHand,
+        counter: 0,
+        is_wax: false,
+        is_melted: false,
+    });
+    apply_power_to_player(&mut state, PowerKind::VoidForm, 2);
+    // Both rolls pick the last card if every printed cost is eligible.
+    state.run_rng.combat_card_selection = sts2_core::DotNetRng::new(0);
+    push_hand_skill(&mut state, CardId::SpectrumShift);
+    push_hand_skill(&mut state, CardId::NeutronAegis);
+    let strike = push_hand_card(&mut state, CardId::StrikeRegent);
+    let defend = push_hand_skill(&mut state, CardId::DefendRegent);
+    for _ in 0..2 {
+        let _ = sts2_core::combat_loop::play_card(&mut state, 0, None);
+    }
+    assert_eq!(state.run_rng.combat_card_selection.counter(), 2);
+    assert_eq!(sts2_core::hooks::effective_card_cost(&state, strike), 0);
+    assert_eq!(sts2_core::hooks::effective_card_cost(&state, defend), 0);
+}
+
+#[test]
+fn void_form_discounts_start_on_the_next_player_turn() {
     install_pool();
     let (mut state, _e) = fresh_state_with_enemy(200);
-    let _ = push_play_card(&mut state, CardId::VoidForm, 0, 0);
-    let _ = dispatch(&mut state, CardId::VoidForm, None);
-    assert_eq!(player_has_power(&state, PowerKind::VoidForm), Some(2));
+    let player = state.init_player_creature();
+    let _ = combat_forge(&mut state, player, 7, None);
+    let blade = state.player.hand[0];
+    for amount in [2, 4] {
+        let _ = push_play_card(&mut state, CardId::VoidForm, 0, 0);
+        let _ = dispatch(&mut state, CardId::VoidForm, None);
+        assert_eq!(player_has_power(&state, PowerKind::VoidForm), Some(amount));
+        assert!(state.player.request_end_turn_after_play);
+        assert_eq!(sts2_core::hooks::effective_card_cost(&state, blade), 2);
+
+        state.phase = sts2_core::CombatPhase::PlayerTurnStart;
+        let _ = sts2_core::combat_loop::start_player_turn(&mut state);
+        assert_eq!(sts2_core::hooks::effective_card_cost(&state, blade), 0);
+    }
 }
 
 // -----------------------------------------------------------------
@@ -3392,6 +4288,20 @@ fn heirloom_hammer_no_colorless_no_clone() {
     assert_eq!(hp0 - state.creatures[0].current_hp, 20);
     assert_eq!(state.player.hand.len(), hand_before, "no clone added");
     assert!(state.pending_choice.is_none());
+}
+
+#[test]
+fn heirloom_hammer_skips_trash_heap_cards_but_copies_other_colorless_events() {
+    install_pool();
+    let (mut state, enemy) = fresh_state_with_enemy(200);
+    let _ = push_hand_card(&mut state, CardId::Stack);
+    let _ = push_hand_card(&mut state, CardId::DualWield);
+    let _ = push_hand_card(&mut state, CardId::Enlightenment);
+    let _ = push_play_card(&mut state, CardId::HeirloomHammer, 20, 0);
+    let _ = dispatch(&mut state, CardId::HeirloomHammer, Some(enemy));
+    assert!(state.pending_choice.is_none());
+    assert_eq!(state.player.hand.len(), 4);
+    assert_eq!(state.cards.last().unwrap().card_id, CardId::Enlightenment);
 }
 
 #[test]

@@ -920,6 +920,9 @@ fn hash_player_tail<E: HashEncoding, H: Hasher>(
     // `power.id`, masking counter/applier diffs on player-side stacked
     // powers like Unmovable / CrimsonMantle / Inferno).
     E::player_powers(p, state, h);
+    for (_, template) in &p.nightmare_cards {
+        template.hash(h);
+    }
 
     // Defect orb belt. Bead `sts2-rs-jyd15`: the orb belt
     // (Lightning/Frost/Dark passive + evoke payloads) is observable

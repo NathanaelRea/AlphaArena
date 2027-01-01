@@ -62,6 +62,31 @@ mod tests {
     }
 
     #[test]
+    fn sic_em_triggers_on_direct_kills_but_not_sleight_of_flesh_kills() {
+        crate::cards::dispatch::install_default_registry();
+        // Poke deals 6. If the target survives, Reaper Form's Doom
+        // triggers another 9 damage from Sleight of Flesh.
+        for (hp_after_mark, expected_osty_hp) in [(6, 4), (8, 1)] {
+            let mut state = CombatState::default();
+            let enemy = state.spawn_enemy(sts2_core::MonsterKind::Nibbit);
+            state.player.max_hp = 80;
+            state.player.current_hp = 80;
+            state.init_player_creature();
+            let pet = state.summon_osty(1).unwrap();
+            play_sic_em(&mut state, Some(enemy));
+            state.creatures[0].current_hp = hp_after_mark;
+            apply_power_to_player(&mut state, PowerKind::ReaperForm, 1);
+            apply_power_to_player(&mut state, PowerKind::SleightOfFlesh, 9);
+
+            super::super::poke::play_poke(&mut state, Some(enemy));
+
+            assert_eq!(state.creatures[0].current_hp, 0);
+            let osty = sts2_core::creature_by_id(&state.creatures, pet.0).unwrap();
+            assert_eq!(osty.current_hp, expected_osty_hp);
+        }
+    }
+
+    #[test]
     fn sic_em_marks_three_base_four_upgraded() {
         let mut state = CombatState::default();
         let enemy = state.spawn_enemy(sts2_core::MonsterKind::Nibbit);

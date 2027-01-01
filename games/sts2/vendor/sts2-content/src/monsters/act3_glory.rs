@@ -276,44 +276,6 @@ fn remove_power_from_creature(state: &mut CombatState, creature: CreatureUid, ki
     }
 }
 
-fn aeonglass_creature_id(state: &CombatState) -> Option<std::num::NonZeroU32> {
-    state
-        .creatures
-        .iter()
-        .find(|c| {
-            c.powers.iter().any(|pu| {
-                state
-                    .powers
-                    .iter()
-                    .any(|p| p.id == pu.0 && p.kind == PowerKind::WitheringPresence)
-            })
-        })
-        .map(|c| c.id)
-}
-
-fn aeonglass_wither_upgrade_count(state: &CombatState) -> i32 {
-    aeonglass_creature_id(state)
-        .and_then(|cid| state.creatures.iter().find(|c| c.id == cid))
-        .and_then(|c| c.ai.as_ref())
-        .map_or(0, sts2_core::monster_ai::MonsterAi::counter)
-}
-
-/// Set the Aeonglass `WitherUpgradeCount` on the boss's `MonsterAi` counter.
-/// No-op if the boss / its AI is absent.
-fn aeonglass_set_wither_upgrade_count(state: &mut CombatState, value: i32) {
-    let Some(cid) = aeonglass_creature_id(state) else {
-        return;
-    };
-    if let Some(ai) = state
-        .creatures
-        .iter_mut()
-        .find(|c| c.id == cid)
-        .and_then(|c| c.ai.as_mut())
-    {
-        ai.set_counter(value);
-    }
-}
-
 fn aeonglass_bump_existing_withers(state: &mut CombatState) {
     use sts2_core::cards::{CardId, VarKey};
     let wither_uids: smallvec::SmallVec<[usize; 8]> = state
@@ -344,7 +306,6 @@ fn aeonglass_ebb_effect(state: &mut CombatState, owner: CreatureUid) {
 fn aeonglass_increasing_intensity_effect(state: &mut CombatState, owner: CreatureUid) {
     use sts2_core::ascension::{get_value_if_ascension, AscensionLevel::DeadlyEnemies};
     use sts2_core::card_effects::PileKind;
-    use sts2_core::cards::VarKey;
 
     let base_strength = crate::ascension_scaling::scaled_buff(
         state.ascension,
@@ -356,23 +317,20 @@ fn aeonglass_increasing_intensity_effect(state: &mut CombatState, owner: Creatur
     );
     let wither_amount = get_value_if_ascension(state.ascension, DeadlyEnemies, 2, 1);
 
-    // AdditionalStrength == WitherUpgradeCount BEFORE this move's increment.
-    let count_before = aeonglass_wither_upgrade_count(state);
-
-    // 1. Bump every existing Wither (+1 level).
     aeonglass_bump_existing_withers(state);
-    // 2. WitherUpgradeCount++.
+    // Increase intensity before generating Withers so they enter at the new level.
+    let ai = state
+        .creatures
+        .iter_mut()
+        .find(|c| c.id == owner.0)
+        .and_then(|c| c.ai.as_mut());
+    let count_before = ai.as_deref().map_or(0, MonsterAi::counter);
     let count_after = count_before + 1;
-    aeonglass_set_wither_upgrade_count(state, count_after);
-    // 3. Add `wither_amount` Withers, each matched to the new upgrade count.
+    if let Some(ai) = ai {
+        ai.set_counter(count_after);
+    }
     for _ in 0..wither_amount {
-        let card_uid = crate::cards::status::spawn_wither(state, PileKind::Discard);
-        for _ in 0..count_after {
-            if let Some(card) = state.cards.get_mut(card_uid.0.get() as usize - 1) {
-                let next = card.combat_var(VarKey::WitherFakeUpgradeLevel) + 1;
-                card.set_combat_var(VarKey::WitherFakeUpgradeLevel, next);
-            }
-        }
+        crate::cards::status::spawn_wither(state, PileKind::Discard);
     }
     sts2_core::card_effects::apply_power_to_creature(
         state,
@@ -1691,7 +1649,7 @@ fn queen_after_death(
     };
     ai.set_counter(1);
     if ai.current_state_id() == "BURN_BRIGHT_FOR_ME_MOVE" {
-        ai.force_current_state("ENRAGE_MOVE");
+        ai.override_until_stunned("ENRAGE_MOVE");
     }
 }
 
@@ -2673,6 +2631,18 @@ mod tests {
     }
 
     #[test]
+    fn flail_knight_counts_interrupted_ram_toward_repeat_limit() {
+        let mut ai = create_flail_knight_ai();
+        assert!(ai.stun_generic());
+        ai.on_move_performed();
+        assert_eq!(ai.roll_move_seeded(0).id, "RAM");
+        ai.on_move_performed();
+        for seed in 0..32 {
+            assert_ne!(ai.clone().roll_move_seeded(seed).id, "RAM", "seed {seed}");
+        }
+    }
+
+    #[test]
     fn flail_knight_war_chant_never_consecutive() {
         let mut ai = create_flail_knight_ai();
         let mut last = "";
@@ -3221,6 +3191,35 @@ mod tests {
     }
 
     #[test]
+    fn aeonglass_nightmare_copies_add_current_intensity_to_saved_wither_level() {
+        use sts2_core::cards::CardId;
+        use sts2_core::{CombatState, MonsterKind};
+
+        crate::cards::silent::install_pool();
+        let mut state = CombatState::default();
+        state.player.current_hp = 80;
+        state.player.max_hp = 80;
+        state.init_player_creature();
+        let owner = state.spawn_enemy(MonsterKind::Aeonglass);
+        state.set_creature_ai(owner, create_aeonglass_ai());
+
+        aeonglass_increasing_intensity_effect(&mut state, owner);
+        let wither = state.player.discard.pop().unwrap();
+        state.player.hand.push(wither);
+        let nightmare = sts2_core::card_effects::lookup(CardId::Nightmare).unwrap();
+        let _ = nightmare(&mut state, None);
+        state.player.discard.push(state.player.hand.pop().unwrap());
+
+        // Nightmare saved level 1. Aeonglass reaches intensity 2 before the copies arrive.
+        aeonglass_increasing_intensity_effect(&mut state, owner);
+        sts2_core::hooks::dispatch_before_hand_draw_powers(&mut state);
+        assert_eq!(state.player.hand.len(), 3);
+        state.phase = sts2_core::CombatPhase::PlayerEndTurnPhaseOne;
+        let _ = sts2_core::combat_loop::end_player_turn_phase_two(&mut state);
+        assert_eq!(state.player.current_hp, 80 - 3 * 12);
+    }
+
+    #[test]
     fn queen_opens_with_puppet_strings_then_youre_mine_then_burn_bright() {
         let mut ai = create_queen_ai();
         assert_eq!(
@@ -3322,6 +3321,38 @@ mod tests {
             Some("ENRAGE_MOVE"),
             "BURN_BRIGHT → ENRAGE short-circuit",
         );
+    }
+
+    #[test]
+    fn queen_stun_resumes_the_move_selected_before_the_amalgam_died() {
+        use sts2_core::MonsterKind;
+
+        let mut combat = CombatState::default();
+        let queen = push_enemy(&mut combat, 1, MonsterKind::Queen, 400);
+        let amalgam = push_enemy(&mut combat, 2, MonsterKind::TorchHeadAmalgam, 0);
+        let mut ai = create_queen_ai();
+        ai.set_owner(queen);
+        run_three_moves(&mut ai);
+        combat.set_creature_ai(queen, ai);
+        queen_after_death(&mut combat, amalgam, queen);
+
+        let mut ai = combat.creatures[0].ai.take().unwrap();
+        let advance = |ai: &mut MonsterAi| {
+            ai.on_move_performed();
+            ai.roll_move_with_combat_seeded(0, &combat).id
+        };
+        assert_eq!(ai.current_state_id(), "ENRAGE_MOVE");
+        assert_eq!(advance(&mut ai.clone()), "OFF_WITH_YOUR_HEAD_MOVE");
+
+        assert!(ai.stun_generic());
+        assert_eq!(advance(&mut ai), "BURN_BRIGHT_FOR_ME_MOVE");
+        assert_eq!(advance(&mut ai), "OFF_WITH_YOUR_HEAD_MOVE");
+        assert_eq!(advance(&mut ai), "EXECUTION_MOVE");
+        assert_eq!(advance(&mut ai), "ENRAGE_MOVE");
+
+        // A regularly scheduled Enrage resumes as usual.
+        assert!(ai.stun_generic());
+        assert_eq!(advance(&mut ai), "ENRAGE_MOVE");
     }
 
     #[test]
@@ -3694,6 +3725,34 @@ mod tests {
             let c = combat.creatures.iter().find(|c| c.id == bot.0).unwrap();
             assert_eq!(c.intent, Some(Intent::Defend { block }), "{at}: telegraph");
         }
+    }
+
+    #[test]
+    fn ruined_helmet_doubles_strength_returned_by_the_lost_once() {
+        use sts2_core::card_effects::apply_power_to_creature;
+        use sts2_core::{MonsterKind, Relic, RelicKind};
+
+        sts2_core::relic_effects::install_default_registry();
+        let mut combat = combat_with_monster(MonsterKind::TheLost, "TheLost");
+        let lost = combat.enemy_uids[0];
+        combat.player.current_hp = 80;
+        combat.player.max_hp = 80;
+        let player = combat.init_player_creature();
+        combat.relics.push(Relic {
+            id: std::num::NonZeroU32::new(1).unwrap(),
+            kind: RelicKind::RuinedHelmet,
+            counter: 0,
+            is_wax: false,
+            is_melted: false,
+        });
+        apply_power_to_creature(&mut combat, lost, PowerKind::PossessStrength, 1);
+        the_lost_debilitating_smog_effect(&mut combat, lost);
+        assert_eq!(player_power(&combat, PowerKind::Strength), -2);
+        combat.creatures[0].current_hp = 0;
+        possess_strength_after_death(&mut combat, lost);
+        assert_eq!(player_power(&combat, PowerKind::Strength), 2);
+        apply_power_to_creature(&mut combat, player, PowerKind::Strength, 1);
+        assert_eq!(player_power(&combat, PowerKind::Strength), 3);
     }
 
     #[test]
@@ -5082,8 +5141,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn magi_knight_dampen_applies_and_stamps_applier() {
+    fn magi_knight_combat() -> (CombatState, CreatureUid) {
         use std::num::NonZeroU32;
 
         use smallvec::SmallVec;
@@ -5091,8 +5149,6 @@ mod tests {
 
         let mut combat = CombatState::default();
         let owner = push_enemy(&mut combat, 1, sts2_core::MonsterKind::MagiKnight, 50);
-        // Minimal player creature so the effect's `player.creature_uid.expect`
-        // succeeds; no cards present so the card-walk hook is a no-op.
         let player_raw = NonZeroU32::new(2).expect("nz");
         combat.creatures.push(Creature {
             id: player_raw,
@@ -5107,7 +5163,124 @@ mod tests {
             ai: None,
         });
         combat.player.creature_uid = Some(CreatureUid(player_raw));
+        combat.player.current_hp = 70;
+        combat.player.max_hp = 70;
+        (combat, owner)
+    }
 
+    #[test]
+    fn lethal_drain_power_restores_dampened_cards_only_if_combat_continues() {
+        use crate::cards::necrobinder::drain_power::play_drain_power;
+        use crate::cards::spec_index::card_pod_from_id;
+        use sts2_core::cards::{move_card, CardId, PileKind};
+
+        crate::cards::dispatch::install_default_registry();
+        for another_knight_alive in [false, true] {
+            let (mut combat, owner) = magi_knight_combat();
+            combat.creatures[0].current_hp = 5;
+            if another_knight_alive {
+                push_enemy(&mut combat, 3, sts2_core::MonsterKind::SpectralKnight, 50);
+            }
+            for _ in 0..3 {
+                let card = card_pod_from_id(CardId::DefendNecrobinder, true).unwrap();
+                let uid = combat.add_card_to_draw_pile(card);
+                move_card(&mut combat.player, uid, PileKind::Draw, PileKind::Discard).unwrap();
+            }
+            magi_knight_dampen_effect(&mut combat, owner);
+            assert!(combat.cards.iter().all(|c| !c.upgraded));
+
+            let drain = card_pod_from_id(CardId::DrainPower, false).unwrap();
+            let uid = combat.add_card_to_draw_pile(drain);
+            move_card(&mut combat.player, uid, PileKind::Draw, PileKind::Play).unwrap();
+            let before = combat.run_rng.combat_card_selection.counter();
+            let _ = play_drain_power(&mut combat, Some(owner));
+
+            assert_eq!(combat.creatures[0].current_hp, 0);
+            // Restoring the three Defends leaves nothing to shuffle. On the
+            // final kill they are still eligible when Drain chooses upgrades.
+            assert_eq!(
+                combat.run_rng.combat_card_selection.counter() - before,
+                if another_knight_alive { 0 } else { 2 }
+            );
+        }
+    }
+
+    #[test]
+    fn high_five_checks_its_upgrade_again_after_dampen_ends() {
+        use crate::cards::necrobinder::high_five::play_high_five;
+        use crate::cards::spec_index::card_pod_from_id;
+        use sts2_core::cards::{move_card, CardId, PileKind};
+
+        crate::cards::dispatch::ensure_installed();
+        for (upgraded, magi_hp, expected_vulnerable) in
+            [(true, 11, 3), (true, 12, 2), (false, 11, 2)]
+        {
+            let (mut combat, owner) = magi_knight_combat();
+            combat.creatures[0].current_hp = magi_hp;
+            let target = push_enemy(&mut combat, 3, sts2_core::MonsterKind::SpectralKnight, 50);
+            combat.summon_osty(1).unwrap();
+            let card = card_pod_from_id(CardId::HighFive, upgraded).unwrap();
+            let uid = combat.add_card_to_draw_pile(card);
+            magi_knight_dampen_effect(&mut combat, owner);
+            move_card(&mut combat.player, uid, PileKind::Draw, PileKind::Play).unwrap();
+
+            let _ = play_high_five(&mut combat, None);
+            let survivor = sts2_core::creature_by_id(&combat.creatures, target.0).unwrap();
+            assert_eq!(survivor.current_hp, 50 - 11);
+            let vulnerable = survivor
+                .powers
+                .iter()
+                .filter_map(|uid| combat.powers.get_by_id(uid.0))
+                .find(|p| p.kind == PowerKind::Vulnerable)
+                .unwrap();
+            assert_eq!(vulnerable.amount, expected_vulnerable);
+        }
+    }
+
+    #[test]
+    fn magi_knight_dampen_preserves_banshees_cry_discounts_below_zero() {
+        use crate::cards::spec_index::card_pod_from_id;
+        use sts2_core::cards::CardId;
+
+        sts2_core::register_card_factory(card_pod_from_id);
+        for (plays, expected) in [(3, 3), (4, 1), (5, 0)] {
+            let (mut combat, owner) = magi_knight_combat();
+            let card = card_pod_from_id(CardId::BansheesCry, true).unwrap();
+            combat.add_card_to_draw_pile(card);
+            for _ in 0..plays {
+                combat.combat_log.ethereal_cards_played_this_combat += 1;
+                combat.discount_banshees_cry_on_ethereal_played();
+            }
+            magi_knight_dampen_effect(&mut combat, owner);
+            assert!(!combat.cards[0].upgraded);
+            assert_eq!(combat.cards[0].cost, expected, "{plays} Ethereal plays");
+        }
+    }
+
+    #[test]
+    fn magi_knight_dampen_preserves_absolute_costs() {
+        use crate::cards::spec_index::card_pod_from_id;
+        use sts2_core::cards::{CardId, VarKey};
+
+        sts2_core::register_card_factory(card_pod_from_id);
+        let (mut combat, owner) = magi_knight_combat();
+        for roll in [None, Some(0), Some(1), Some(3)] {
+            let mut card = card_pod_from_id(CardId::Feral, true).unwrap();
+            if let Some(cost) = roll {
+                card.cost = cost;
+                card.set_combat_var(VarKey::CostAbsolutelySet, 1);
+            }
+            combat.add_card_to_draw_pile(card);
+        }
+        magi_knight_dampen_effect(&mut combat, owner);
+        assert!(combat.cards.iter().all(|c| !c.upgraded));
+        let costs: Vec<_> = combat.cards.iter().map(|c| c.cost).collect();
+        assert_eq!(costs, [2, 0, 1, 3]);
+    }
+
+    #[test]
+    fn magi_knight_dampen_applies_and_stamps_applier() {
+        let (mut combat, owner) = magi_knight_combat();
         magi_knight_dampen_effect(&mut combat, owner);
 
         assert_eq!(
@@ -5139,27 +5312,7 @@ mod tests {
     /// that one requires Dampen to be the player's sole power.)
     #[test]
     fn magi_knight_dampen_stamps_dampen_not_a_decoy_power() {
-        use std::num::NonZeroU32;
-
-        use smallvec::SmallVec;
-        use sts2_core::{Creature, CreatureUid, IntentHistory, MonsterId, PowerUid};
-
-        let mut combat = CombatState::default();
-        let owner = push_enemy(&mut combat, 1, sts2_core::MonsterKind::MagiKnight, 50);
-        let player_raw = NonZeroU32::new(2).expect("nz");
-        combat.creatures.push(Creature {
-            id: player_raw,
-            current_hp: 70,
-            max_hp: 70,
-            block: 0,
-            powers: SmallVec::<[PowerUid; 8]>::new(),
-            species: None,
-            monster_id: MonsterId("Player"),
-            intent: None,
-            intent_history: IntentHistory::default(),
-            ai: None,
-        });
-        combat.player.creature_uid = Some(CreatureUid(player_raw));
+        let (mut combat, owner) = magi_knight_combat();
         // Decoy player power whose uid sorts AHEAD of Dampen.
         apply_power_to_player_via_legacy_surface(&mut combat, PowerKind::Weak, 1);
 
