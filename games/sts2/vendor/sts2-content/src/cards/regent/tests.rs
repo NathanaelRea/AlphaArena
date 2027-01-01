@@ -3376,14 +3376,14 @@ fn make_it_so_late_effect_returns_card_to_hand() {
     // Drive the WIRE-CARRIED bucket: `skills_played_this_turn` is a
     // forward-only duplicate that no reconstructed state ever carries.
     state.player.cards_played_this_turn[CardType::Skill as usize] = 1;
-    sts2_core::card_effects::fire_late_effects(&mut state, &played_skill);
+    sts2_core::card_effects::fire_late_effects(&mut state, &played_skill, 1);
     assert!(state.player.discard.contains(&make_it_so_uid));
     assert!(!state.player.hand.contains(&make_it_so_uid));
 
     // 3 skills played → late-effect fires → MakeItSo returns to
     // hand from Discard.
     state.player.cards_played_this_turn[CardType::Skill as usize] = 3;
-    sts2_core::card_effects::fire_late_effects(&mut state, &played_skill);
+    sts2_core::card_effects::fire_late_effects(&mut state, &played_skill, 1);
     assert!(!state.player.discard.contains(&make_it_so_uid));
     assert!(state.player.hand.contains(&make_it_so_uid));
 }
@@ -3414,7 +3414,7 @@ fn make_it_so_late_effect_ignores_non_skill_plays() {
         card_tags: sts2_core::cards::CardTags::NONE,
         card_type: Some(CardType::Attack),
     };
-    sts2_core::card_effects::fire_late_effects(&mut state, &played_attack);
+    sts2_core::card_effects::fire_late_effects(&mut state, &played_attack, 1);
     assert!(state.player.discard.contains(&make_it_so_uid));
     assert!(!state.player.hand.contains(&make_it_so_uid));
 }
@@ -3448,7 +3448,7 @@ fn make_it_so_late_effect_noop_when_already_in_hand() {
         card_tags: sts2_core::cards::CardTags::NONE,
         card_type: Some(CardType::Skill),
     };
-    sts2_core::card_effects::fire_late_effects(&mut state, &played_skill);
+    sts2_core::card_effects::fire_late_effects(&mut state, &played_skill, 1);
     // No duplicate insertion — hand stays the same length.
     assert_eq!(state.player.hand.len(), hand_len_before);
     assert!(state.player.hand.contains(&make_it_so_uid));

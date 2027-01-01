@@ -537,6 +537,7 @@ pub(crate) fn make_it_so_late_effect(
     state: &mut CombatState,
     watched_uid: sts2_core::CardUid,
     played_ctx: &sts2_core::hooks::CardCtx,
+    _energy_spent: i32,
 ) {
     use sts2_core::cards::{CardType, VarKey};
 

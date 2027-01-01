@@ -249,6 +249,16 @@ fn x_cost_card_captures_the_energy_it_spent() {
     );
 }
 
+#[test]
+fn prepaid_x_does_not_return_right_hand_hand() {
+    let (state, uids, _) = run_turn_one(Setup::new(&[CardId::RightHandHand, CardId::Eradicate]));
+    // The Earring spends all four energy before the auto-play. Eradicate
+    // keeps its four hits, but Right Hand Hand sees a zero-energy play.
+    assert_eq!(state.cards[uids[1].0.get() as usize - 1].energy_spent, 4);
+    assert_eq!(state.player.card_plays_started_this_turn, 2);
+    assert_eq!(state.player.discard.as_slice(), uids.as_slice());
+}
+
 /// The loop is capped at 13 plays (`maxCardsToPlay`).
 #[test]
 fn stops_after_thirteen_plays() {

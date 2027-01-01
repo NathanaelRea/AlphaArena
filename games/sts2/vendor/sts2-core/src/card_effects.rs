@@ -3345,8 +3345,14 @@ pub fn card_is_any_ally(id: crate::cards::CardId) -> bool {
 ///   late-effect sweep; mirrors the `played_card` argument in
 ///   Python's `register_late_effect` signature. Carries `card_id`,
 ///   `card_uid`, `card_type`, `card_tags`.
-pub type LateEffectFn =
-    fn(state: &mut CombatState, watched_uid: CardUid, played_ctx: &hooks::CardCtx);
+/// * `energy_spent` — the play's energy value, as seen by after-play relics.
+///   This can differ from the X captured on the card for its own effect.
+pub type LateEffectFn = fn(
+    state: &mut CombatState,
+    watched_uid: CardUid,
+    played_ctx: &hooks::CardCtx,
+    energy_spent: i32,
+);
 
 static LATE_REGISTRY: OnceLock<RwLock<BTreeMap<CardId, LateEffectFn>>> = OnceLock::new();
 
@@ -3422,12 +3428,12 @@ pub fn late_effects_empty() -> bool {
 /// late-effect that moves the watched card across piles does NOT
 /// cause the same uid to fire twice (the snapshot was taken pre-move,
 /// and we already deduplicate on uid).
-pub fn fire_late_effects(state: &mut CombatState, played_ctx: &hooks::CardCtx) {
+pub fn fire_late_effects(state: &mut CombatState, played_ctx: &hooks::CardCtx, energy_spent: i32) {
     if late_effects_empty() {
         return;
     }
     if let Some(table) = LATE_TABLE.get() {
-        fire_late_effects_frozen(state, played_ctx, table);
+        fire_late_effects_frozen(state, played_ctx, energy_spent, table);
         return;
     }
 
@@ -3490,7 +3496,7 @@ pub fn fire_late_effects(state: &mut CombatState, played_ctx: &hooks::CardCtx) {
         }
     }
     for (watched_uid, handler) in to_fire {
-        handler(state, watched_uid, played_ctx);
+        handler(state, watched_uid, played_ctx, energy_spent);
     }
 }
 
@@ -3505,6 +3511,7 @@ pub fn fire_late_effects(state: &mut CombatState, played_ctx: &hooks::CardCtx) {
 fn fire_late_effects_frozen(
     state: &mut CombatState,
     played_ctx: &hooks::CardCtx,
+    energy_spent: i32,
     table: &[Option<LateEffectFn>],
 ) {
     if !state
@@ -3536,7 +3543,7 @@ fn fire_late_effects_frozen(
         }
     }
     for (watched_uid, handler) in to_fire {
-        handler(state, watched_uid, played_ctx);
+        handler(state, watched_uid, played_ctx, energy_spent);
     }
 }
 
@@ -5847,7 +5854,7 @@ mod tests {
         );
         let snapshot_hand = state.player.hand.clone();
         let snapshot_discard = state.player.discard.clone();
-        fire_late_effects(&mut state, &hooks::CardCtx::default());
+        fire_late_effects(&mut state, &hooks::CardCtx::default(), 0);
         assert_eq!(state.player.hand, snapshot_hand);
         assert_eq!(state.player.discard, snapshot_discard);
     }
@@ -5861,7 +5868,7 @@ mod tests {
         use std::sync::atomic::{AtomicU32, Ordering};
 
         static PROBE_COUNT: AtomicU32 = AtomicU32::new(0);
-        fn probe(_s: &mut CombatState, _w: CardUid, _c: &hooks::CardCtx) {
+        fn probe(_s: &mut CombatState, _w: CardUid, _c: &hooks::CardCtx, _energy: i32) {
             PROBE_COUNT.fetch_add(1, Ordering::SeqCst);
         }
         // `Burn` is a status card; no production code registers a
@@ -5891,7 +5898,7 @@ mod tests {
             PileKind::Exhaust,
         );
 
-        fire_late_effects(&mut state, &hooks::CardCtx::default());
+        fire_late_effects(&mut state, &hooks::CardCtx::default(), 0);
         assert_eq!(
             PROBE_COUNT.load(Ordering::SeqCst),
             3,
@@ -5900,7 +5907,7 @@ mod tests {
 
         // Restore: replace probe with a no-op so any later tests in
         // the same process don't observe spurious fires.
-        fn noop(_s: &mut CombatState, _w: CardUid, _c: &hooks::CardCtx) {}
+        fn noop(_s: &mut CombatState, _w: CardUid, _c: &hooks::CardCtx, _energy: i32) {}
         register_late_effect(crate::cards::CardId::Burn, noop as LateEffectFn);
     }
 
@@ -5909,7 +5916,7 @@ mod tests {
         use std::sync::atomic::{AtomicU32, Ordering};
 
         static PROBE_COUNT: AtomicU32 = AtomicU32::new(0);
-        fn probe(_s: &mut CombatState, _w: CardUid, _c: &hooks::CardCtx) {
+        fn probe(_s: &mut CombatState, _w: CardUid, _c: &hooks::CardCtx, _energy: i32) {
             PROBE_COUNT.fetch_add(1, Ordering::SeqCst);
         }
         register_late_effect(crate::cards::CardId::Burn, probe as LateEffectFn);
@@ -5935,14 +5942,14 @@ mod tests {
             );
         }
 
-        fire_late_effects(&mut state, &hooks::CardCtx::default());
+        fire_late_effects(&mut state, &hooks::CardCtx::default(), 0);
         assert_eq!(
             PROBE_COUNT.load(Ordering::SeqCst),
             1,
             "exactly the one handler-bearing Burn fires; the 5000 Anger copies are skipped"
         );
 
-        fn noop(_s: &mut CombatState, _w: CardUid, _c: &hooks::CardCtx) {}
+        fn noop(_s: &mut CombatState, _w: CardUid, _c: &hooks::CardCtx, _energy: i32) {}
         register_late_effect(crate::cards::CardId::Burn, noop as LateEffectFn);
     }
 
@@ -5956,12 +5963,12 @@ mod tests {
         use std::sync::Mutex;
 
         static FIRED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
-        fn probe(_s: &mut CombatState, w: CardUid, _c: &hooks::CardCtx) {
+        fn probe(_s: &mut CombatState, w: CardUid, _c: &hooks::CardCtx, _energy: i32) {
             FIRED.lock().expect("probe log").push(w.0.get());
         }
         fn sweep(state: &CombatState) -> Vec<u32> {
             FIRED.lock().expect("probe log").clear();
-            fire_late_effects(&mut state.clone(), &hooks::CardCtx::default());
+            fire_late_effects(&mut state.clone(), &hooks::CardCtx::default(), 0);
             FIRED.lock().expect("probe log").clone()
         }
         register_late_effect(crate::cards::CardId::Burn, probe as LateEffectFn);
@@ -6013,7 +6020,7 @@ mod tests {
         assert!(locked_none.is_empty());
         assert!(frozen_none.is_empty());
 
-        fn noop(_s: &mut CombatState, _w: CardUid, _c: &hooks::CardCtx) {}
+        fn noop(_s: &mut CombatState, _w: CardUid, _c: &hooks::CardCtx, _energy: i32) {}
         register_late_effect(crate::cards::CardId::Burn, noop as LateEffectFn);
     }
 

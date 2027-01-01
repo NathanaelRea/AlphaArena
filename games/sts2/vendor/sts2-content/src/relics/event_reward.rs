@@ -1,5 +1,6 @@
 use sts2_core::card_effects::{
-    apply_power_to_creature, deal_damage_to_all_alive_enemies, upgrade_card_uid, EffectResult,
+    apply_power_to_creature, deal_damage_to_all_alive_enemies, fire_late_effects, upgrade_card_uid,
+    EffectResult,
 };
 use sts2_core::cards::{Card, EnchantmentId};
 use sts2_core::hooks::{self, BlockCtx, BlockGainedCtx, CreatureRef, ValueProps};
@@ -881,7 +882,7 @@ fn listener_history_course(state: &mut CombatState) -> EffectResult {
     }
     state.player.card_plays_started_this_turn =
         state.player.card_plays_started_this_turn.saturating_add(1);
-    sts2_core::card_effects::fire_late_effects(state, &hook_played_ctx);
+    fire_late_effects(state, &hook_played_ctx, played_ctx.energy_spent);
     if !skip_dispatch {
         let dupe_idx = new_uid.0.get() as usize - 1;
         let base_replay = state
@@ -925,7 +926,7 @@ fn listener_history_course(state: &mut CombatState) -> EffectResult {
             }
             state.player.card_plays_started_this_turn =
                 state.player.card_plays_started_this_turn.saturating_add(1);
-            sts2_core::card_effects::fire_late_effects(state, &hook_played_ctx);
+            fire_late_effects(state, &hook_played_ctx, played_ctx.energy_spent);
         }
     }
     state.autoplay_inline_resolve = prev_inline;

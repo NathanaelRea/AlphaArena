@@ -17,6 +17,7 @@
 //! Subsequent P3-3..P3-8 beads extend this module with the end-turn
 //! pipeline, enemy turn execution, and `check_combat_end`.
 
+use crate::card_effects::fire_late_effects;
 use crate::cards::{self, PileKind, TargetType, VarKey};
 use crate::hooks::{
     self, CardCtx, CombatLifecycleCtx, CreatureRef, DamageCtx, HandDrawCtx, HpLostCtx,
@@ -5326,7 +5327,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
         resume_stage,
         0 | AFTER_ENCHANTMENT | BEFORE_LATE_EFFECTS | BEFORE_ECHO_LATE_EFFECTS
     ) {
-        crate::card_effects::fire_late_effects(state, &hook_played_ctx);
+        fire_late_effects(state, &hook_played_ctx, played_ctx.energy_spent);
     }
 
     // ── OneTwoPunch replay loop (bead `sts2-rs-76t5`) ────────────────────
@@ -5414,7 +5415,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
         if pause_for_draw(state, BEFORE_LATE_EFFECTS, replay_i + 1) {
             return StepResult::PendingChoice;
         }
-        crate::card_effects::fire_late_effects(state, &hook_played_ctx);
+        fire_late_effects(state, &hook_played_ctx, played_ctx.energy_spent);
         if state.is_over {
             break;
         }
@@ -5502,7 +5503,7 @@ pub(crate) fn finish_card_play(state: &mut CombatState, fin: CardPlayFinish) -> 
             if pause_for_draw(state, BEFORE_ECHO_LATE_EFFECTS, 0) {
                 return StepResult::PendingChoice;
             }
-            crate::card_effects::fire_late_effects(state, &hook_played_ctx);
+            fire_late_effects(state, &hook_played_ctx, played_ctx.energy_spent);
             // (EchoForm now grants a single extra play, so there is no replay
             // loop to break out of on a combat-ending replay — the cleanup
             // below already no-ops on an empty board.)
@@ -6399,9 +6400,9 @@ pub(crate) fn resolve_auto_played_card_with(
         })
         .collect();
 
-    // Relics see the same energy value before and after the play. For an
+    // Relics and late effects see the same energy value for a play. For an
     // X-cost card Whispering Earring has already paid, so the card effect
-    // keeps the captured X while relics see the remaining energy.
+    // keeps the captured X while listeners see the remaining energy.
     let auto_energy_value = if state.cards[top_idx].is_x_cost() {
         i32::from(state.player.energy)
     } else {
@@ -6781,7 +6782,7 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, mut fin: AutoPlay
     flush_rupture_deferred_strength(state);
 
     auto_play_tally_finished(state, top_card_type, top_idx, cards_before_relics);
-    crate::card_effects::fire_late_effects(state, &hook_played_ctx);
+    fire_late_effects(state, &hook_played_ctx, played_ctx.energy_spent);
 
     if !skip_dispatch {
         for replay in 0..extra_plays {
@@ -6832,7 +6833,7 @@ pub(crate) fn finish_auto_played_card(state: &mut CombatState, mut fin: AutoPlay
             crate::enchantment_hooks::dispatch_after_card_played(state, top_uid);
             flush_rupture_deferred_strength(state);
             auto_play_tally_finished(state, top_card_type, top_idx, cards_before_relics);
-            crate::card_effects::fire_late_effects(state, &hook_played_ctx);
+            fire_late_effects(state, &hook_played_ctx, played_ctx.energy_spent);
         }
     }
 
