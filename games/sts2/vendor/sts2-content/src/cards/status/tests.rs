@@ -285,6 +285,43 @@ fn play_shiv_inky_adds_only_weak_v0111() {
     assert_eq!(weak, Some(1), "Inky still applies 1 Weak");
 }
 
+#[test]
+fn play_shiv_inky_weakens_a_replacement_only_with_fan_of_knives() {
+    use crate::cards::silent::helpers::{apply_power_to_player, power_amount_on_creature};
+    use sts2_core::cards::EnchantmentId;
+    use sts2_core::{GameVersion, MonsterKind, PowerKind};
+
+    crate::cards::dispatch::install_default_registry();
+    for fan in [false, true] {
+        let mut state = CombatState {
+            game_version: GameVersion::V0_111_0,
+            ..CombatState::default()
+        };
+        let bot = state.spawn_enemy(MonsterKind::Axebot);
+        state.creatures[0].current_hp = 2;
+        if fan {
+            apply_power_to_player(&mut state, PowerKind::FanOfKnives, 1);
+        }
+        let shiv = spawn_shiv(&mut state, PileKind::Hand);
+        state.cards[0].set_enchantment(EnchantmentId::Inky, 1);
+        state.player.hand.clear();
+        state.player.play.push(shiv);
+
+        play_shiv(&mut state, (!fan).then_some(bot));
+
+        let replacement = state
+            .creatures
+            .iter()
+            .find(|c| c.id != bot.0)
+            .expect("Stock respawn");
+        assert_eq!(replacement.current_hp, replacement.max_hp);
+        assert_eq!(
+            power_amount_on_creature(&state, CreatureUid(replacement.id), PowerKind::Weak),
+            i32::from(fan)
+        );
+    }
+}
+
 /// GH #335: an untargeted Shiv whose FanOfKnives has lapsed between the moment
 /// the untargeted action was surfaced and the moment the effect runs must NOT
 /// abort the process. `play_shiv` used to `expect("Shiv: Enemy-targeted")`
