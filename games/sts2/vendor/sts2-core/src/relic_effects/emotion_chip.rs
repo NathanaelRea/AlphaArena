@@ -2,7 +2,7 @@
 use super::prelude::*;
 
 /// The damage listener receives HP loss. The player damage pipeline also
-/// arms the chip for unblocked hits reduced to zero by HP loss modifiers.
+/// arms the chip for unblocked hits that cause no HP loss.
 pub(crate) fn on_after_damage_received_emotion_chip(
     state: &mut CombatState,
     ctx: &crate::hooks::DamageCtx,

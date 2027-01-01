@@ -3829,9 +3829,9 @@ pub fn apply_damage_to_player(
         was_fully_blocked,
     );
     hooks::dispatch_after_damage_received(state, &ctx, modified_hp_loss);
-    // Emotion Chip counts unblocked hits even when Osty, Buffer or Tungsten
-    // Rod prevented all player HP loss. Other listeners still see zero.
-    if modified_hp_loss == 0 && !was_fully_blocked && unblocked > 0 {
+    // Emotion Chip counts any hit that wasn't fully blocked, even if Weak
+    // rounded the damage to zero or Osty, Buffer or Tungsten Rod prevented HP loss.
+    if modified_hp_loss == 0 && !was_fully_blocked {
         crate::relic_effects::emotion_chip::arm(state);
     }
     if state.player.current_hp > 0 && state.player_power_amount(crate::PowerKind::Reflect) > 0 {
