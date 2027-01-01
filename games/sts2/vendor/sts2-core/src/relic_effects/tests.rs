@@ -6451,6 +6451,48 @@ fn gremlin_horn_fires_once_on_lethal_hit_via_apply_damage() {
 
 #[test]
 #[serial_test::serial(global_registry)]
+fn gremlin_horn_stratagem_on_poison_kill_pauses_before_enemy_actions() {
+    ensure_installed();
+    let (mut state, target) = gremlin_horn_state(5);
+    let player = state.player.creature_uid.unwrap();
+    apply_power_to_creature(&mut state, player, PowerKind::Stratagem, 1);
+    apply_power_to_creature(&mut state, target, PowerKind::Poison, 5);
+    push_enemy(&mut state, 3, 30);
+    state.creatures.last_mut().unwrap().intent = Some(crate::Intent::Attack { damage: 14 });
+    for id in 1..=8 {
+        let uid = push_card(&mut state, id, crate::cards::CardType::Skill);
+        state.player.discard.push(uid);
+    }
+    state.phase = crate::CombatPhase::PlayerPlayPhase;
+
+    let result = crate::apply(&mut state, crate::Action::EndTurn);
+    assert_eq!(result, crate::StepResult::PendingChoice);
+    assert_eq!(state.round, 1);
+    assert_eq!(state.player.current_hp, 70);
+    assert!(state.player.hand.is_empty());
+    let choice = state.pending_choice.as_ref().unwrap();
+    assert_eq!(choice.kind, crate::ChoiceKind::AddFromDrawToHand);
+    let picked = choice.options[0].card_uid.unwrap();
+
+    crate::apply(
+        &mut state,
+        crate::Action::ResolveChoice {
+            selection: smallvec::smallvec![0],
+        },
+    );
+    assert_eq!(state.player.hand[0], picked);
+    assert_eq!(
+        state.player.hand.len(),
+        7,
+        "Stratagem, Horn, then five for the turn"
+    );
+    assert_eq!(state.player.current_hp, 56);
+    assert_eq!(state.round, 2);
+    assert_eq!(state.phase, crate::CombatPhase::PlayerPlayPhase);
+}
+
+#[test]
+#[serial_test::serial(global_registry)]
 fn gremlin_horn_draws_before_each_melancholy_discount() {
     use crate::cards::{Card, CardId};
     use crate::hooks::{CreatureRef, ValueProps};

@@ -2685,6 +2685,23 @@ pub fn enemy_turn_start(state: &mut CombatState) -> StepResult {
         let _ = crate::relic_effects::dispatch_after_side_turn_start(state, Side::Enemy);
     });
 
+    // A poison kill can trigger Gremlin Horn and pause its draw for Stratagem.
+    // Finish the draw before enemies revive or perform their intents.
+    if state.pending_choice.is_some() {
+        state.pending_end_turn_resume = Some(crate::EndTurnResume::AfterEnemyTurnStart);
+        return StepResult::PendingChoice;
+    }
+    finish_enemy_turn_start(state)
+}
+
+pub(crate) fn resume_after_enemy_turn_start(state: &mut CombatState) -> StepResult {
+    match finish_enemy_turn_start(state) {
+        StepResult::Advanced => end_turn_dispatch_from(state, 3),
+        other => other,
+    }
+}
+
+fn finish_enemy_turn_start(state: &mut CombatState) -> StepResult {
     // Step 6: Poison can kill the last primary without setting is_over.
     // Resolve victory before surviving minions can perform their intents.
     if state.is_over || !state.enemy_uids.is_empty() {

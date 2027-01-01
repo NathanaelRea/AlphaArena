@@ -2232,6 +2232,8 @@ pub enum EndTurnResume {
     AfterBeforeTurnEnd,
     /// Player turn-end hooks have run. The extra-turn check is still pending.
     AfterPlayerTurnEnd,
+    /// Enemy turn-start hooks have run. Check for victory before enemies act.
+    AfterEnemyTurnStart,
 }
 
 #[derive(Clone, Debug)]
@@ -6604,6 +6606,9 @@ fn resume_suspended_end_turn(state: &mut CombatState) -> Option<StepResult> {
         ),
         EndTurnResume::AfterPlayerTurnEnd => {
             Some(crate::combat_loop::resume_after_player_turn_end(state))
+        }
+        EndTurnResume::AfterEnemyTurnStart => {
+            Some(crate::combat_loop::resume_after_enemy_turn_start(state))
         }
     }
 }
