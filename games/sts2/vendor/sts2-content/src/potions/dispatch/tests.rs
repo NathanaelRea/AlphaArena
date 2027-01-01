@@ -2513,6 +2513,23 @@ fn orobic_acid_spawns_one_of_each_card_type() {
     );
 }
 
+#[test]
+fn potion_generated_shivs_and_souls_trigger_arsenal_per_card() {
+    ensure_installed();
+    for (character, potion, count) in [
+        (CharacterId::Silent, PotionKind::CunningPotion, 3),
+        (CharacterId::Necrobinder, PotionKind::PotOfGhouls, 2),
+    ] {
+        let mut state = fresh_state_for_character(character);
+        let player = state.player.creature_uid.unwrap();
+        apply_power_to_creature(&mut state, player, PowerKind::Arsenal, 1);
+
+        assert_eq!(dispatch(&mut state, potion, None), EffectResult::Resolved);
+        assert_eq!(state.player.generated_cards_this_combat, count);
+        assert_eq!(state.player_power_amount(PowerKind::Strength), count as i32);
+    }
+}
+
 /// CunningPotion: adds exactly 3 upgraded Shivs to the Silent's
 /// hand. Bead `sts2-rs-k66v`.
 #[test]
