@@ -22155,22 +22155,28 @@ mod tests {
 
     #[test]
     fn stampede_keeps_selecting_after_lethal_without_playing_another_attack() {
+        crate::relic_effects::ensure_installed();
         for attacks in [1, 2] {
             let mut state = stampede_arena(0);
             let _ = state.spawn_enemy(crate::MonsterKind::Nibbit);
+            state
+                .relics
+                .push(Relic::new(relic_uid(1).0, RelicKind::UnceasingTop));
+            let strike = crate::cards::Card {
+                card_type: crate::cards::CardType::Attack,
+                target_type: crate::cards::TargetType::Enemy,
+                card_id: CardId::StrikeIronclad,
+                base_damage: 100,
+                ..crate::cards::Card::pod_defaults()
+            };
+            let draw = state.add_card_to_draw_pile(strike);
             for _ in 0..attacks {
-                let strike = crate::cards::Card {
-                    card_type: crate::cards::CardType::Attack,
-                    target_type: crate::cards::TargetType::Enemy,
-                    card_id: CardId::StrikeIronclad,
-                    base_damage: 100,
-                    ..crate::cards::Card::pod_defaults()
-                };
                 crate::card_effects::spawn_card_into_hand(&mut state, strike);
             }
             let shuffle = state.run_rng.shuffle.counter();
             let targets = state.run_rng.combat_targets.counter();
             auto_play_random_attacks_from_hand(&mut state, 4);
+            assert_eq!(state.player.draw.as_slice(), &[draw]);
             let selections = if attacks == 1 { 1 } else { 4 };
             assert_eq!(state.run_rng.shuffle.counter() - shuffle, selections);
             assert_eq!(state.run_rng.combat_targets.counter() - targets, 1);
