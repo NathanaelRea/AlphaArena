@@ -2095,6 +2095,7 @@ pub enum PostChoiceEffect {
     /// (Hidden Daggers: the discard happens before the Shivs arrive).
     AddShivsToHand { count: u8, upgraded: bool },
     AddBurnToDiscard,
+    PainfulStabs { dealer: CreatureUid, amount: i32 },
     PutBackFromHand,
     AutoPlaySkillFromHand,
     LosePlayerMaxHp(i32),
@@ -7594,6 +7595,12 @@ fn apply_post_choice_effect(state: &mut CombatState, effect: Option<PostChoiceEf
                 crate::card_effects::apply_power_to_creature(state, uid, kind, amount);
             } else {
                 apply_player_power_legacy(state, kind, amount);
+            }
+        }
+        Some(PostChoiceEffect::PainfulStabs { dealer, amount }) => {
+            event_log::flash_power(state, dealer, PowerKind::PainfulStabs);
+            for _ in 0..amount {
+                card_effects::spawn_wound_into_pile(state, card_effects::PileKind::Discard);
             }
         }
         Some(PostChoiceEffect::AddBurnToDiscard) => {

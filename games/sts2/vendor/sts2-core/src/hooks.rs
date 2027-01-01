@@ -7927,12 +7927,20 @@ fn after_damage_given_powers(
                 if amount <= 0 {
                     continue;
                 }
-                crate::event_log::flash_power(state, dealer_uid, PowerKind::PainfulStabs);
-                for _ in 0..amount {
-                    crate::card_effects::spawn_wound_into_pile(
-                        state,
-                        crate::card_effects::PileKind::Discard,
-                    );
+                // Centennial Puzzle's draw must finish first, even when
+                // Stratagem pauses it for a choice during the hit.
+                let effect = crate::PostChoiceEffect::PainfulStabs {
+                    dealer: dealer_uid,
+                    amount,
+                };
+                if let Some(draw) = state
+                    .pending_draw_resume
+                    .as_mut()
+                    .filter(|d| d.post_effect.is_none())
+                {
+                    draw.post_effect = Some(effect);
+                } else {
+                    crate::apply_post_choice_effect(state, Some(effect));
                 }
             }
         }

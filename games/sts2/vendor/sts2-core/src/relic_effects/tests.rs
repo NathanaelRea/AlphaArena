@@ -6080,6 +6080,7 @@ fn centennial_puzzle_stratagem_pauses_draw_and_enemy_turn() {
     state.creatures.last_mut().unwrap().intent =
         Some(crate::Intent::MultiAttack { damage: 5, hits: 4 });
     apply_power_to_creature(&mut state, attacker, PowerKind::Suck, 1);
+    apply_power_to_creature(&mut state, attacker, PowerKind::PainfulStabs, 1);
     push_enemy(&mut state, 3, 30);
     state.creatures.last_mut().unwrap().intent = Some(crate::Intent::Attack { damage: 5 });
     state.side = Side::Enemy;
@@ -6089,6 +6090,7 @@ fn centennial_puzzle_stratagem_pauses_draw_and_enemy_turn() {
     assert_eq!(state.player.hand.len(), 1, "only the pre-shuffle draw");
     assert_eq!(result, crate::StepResult::PendingChoice);
     assert_eq!(state.player.current_hp, 55, "pause at the first unblocked hit");
+    assert!(state.player.discard.is_empty(), "the hit adds its Wound after the draw");
     assert_eq!(state.creatures[1].intent_history.turn_index, 0);
     assert_eq!(state.round, 1);
     let choice = state.pending_choice.as_ref().unwrap();
@@ -6104,6 +6106,7 @@ fn centennial_puzzle_stratagem_pauses_draw_and_enemy_turn() {
     assert_eq!(state.player.hand[1], picked);
     assert_eq!(state.player.hand.len(), 9, "3 from Puzzle, 1 pick, 5 for the turn");
     assert_eq!(state.player.current_hp, 40, "two remaining hits and the next attacker");
+    assert_eq!(state.player.discard.len(), 3, "one Wound per unblocked claw hit");
     assert_eq!(state.creatures[1].intent_history.turn_index, 1);
     assert_eq!(enemy_power_amount(&state, attacker, PowerKind::Strength), 3);
     assert_eq!(state.round, 2);
